@@ -7,5 +7,5 @@ runner = ["tests/test_promises.py::LauncherProbeHoldsNothingTests::test_a_probe_
 
 [proof]
 file = "hooks/run.sh"
-find = '''    $PY -c "$PROBE" </dev/null >/dev/null 2>&1 &'''
-replace = '''    $PY -c "$PROBE" </dev/null 2>/dev/null &'''
+find = '''    $PY -S -c "$PROBE" </dev/null >/dev/null 2>&1 &'''
+replace = '''    $PY -S -c "$PROBE" </dev/null 2>/dev/null &'''

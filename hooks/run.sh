@@ -49,7 +49,8 @@ find_python() {
   for PY in python3 python "py -3" python3.14 python3.13 python3.12 python3.11 python3.10 python3.9 \
             /opt/homebrew/bin/python3 /usr/local/bin/python3 \
             /Library/Frameworks/Python.framework/Versions/Current/bin/python3; do
-    $PY -c "$PROBE" </dev/null >/dev/null 2>&1 &
+    # -S: the probe reads only the version, so it skips the site packages (7 ms of each hook call, #129)
+    $PY -S -c "$PROBE" </dev/null >/dev/null 2>&1 &
     PROBE_PID=$!
     wait "$PROBE_PID"
     RC=$?

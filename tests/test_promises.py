@@ -55,7 +55,7 @@ def with_budget(text: str, seconds: int) -> str:
 # a python3 that says it is 3.8: the probe of run.sh gets 60 + minor, as from a real 3.8, and any other call
 # (a run of dispatch.py) is recorded in the tripwire
 _PY38 = """#!/bin/sh
-case "$2" in
+case "$*" in
   *"sys.exit(0 if v >= (3, 9) else 60 + v[1]"*) exit 68 ;;
 esac
 echo "python3 $*" >> "$MS_TEST_TRIPWIRE"
@@ -296,6 +296,22 @@ class LauncherProbeHoldsNothingTests(unittest.TestCase):
         self.assertEqual(out.get("reason"), "dispatch ran", f"stdout: {r.stdout!r} stderr: {r.stderr!r}")
         self.assertIn("probe-payload", out["payload"])
         self.assertLess(took, self.LIMIT)
+
+    def test_the_probe_starts_python_without_its_site_packages(self):
+        # #129: the site packages cost 7 ms of each hook call, and the probe reads only the version. The log holds the
+        # arguments of each start of python3: the probe's, then the hook's (which keeps its site packages)
+        log = self.sb.root / "python3-args"
+        (self.tools / "python").unlink()
+        self.addCleanup(lambda: os.symlink(sys.executable, self.tools / "python"))
+        r, _took = self.launch(f"#!/bin/sh\necho \"$1\" >> {log}\nexec {sys.executable} \"$@\"\n",
+                               budget=RESULT_BUDGET)
+        self.assertEqual(json.loads(r.stdout).get("reason"), "dispatch ran", r.stderr)
+        self.assertEqual(log.read_text().splitlines()[0], "-S", "the probe starts python3 with -S")
+        self.assertNotEqual(log.read_text().splitlines()[-1], "-S", "the hook itself keeps its site packages")
+        probe = re.search(r"^PROBE='([^']*)'$", RUN_SH.read_text(encoding="utf-8"), re.M).group(1)
+        for flags in ((), ("-S",)):
+            with self.subTest(flags=flags):
+                self.assertEqual(subprocess.run([sys.executable, *flags, "-c", probe]).returncode, 0)
 
     def test_without_a_stalling_candidate_the_first_python_answers(self):
         r, took = self.launch(None, budget=RESULT_BUDGET)
