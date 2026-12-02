@@ -509,13 +509,14 @@ class SrefClientTests(unittest.TestCase):
         self.assertTrue(S.logged_in(self.backend, self.found["origin"]))
 
     def test_a_killed_renewal_is_retried_no_sooner_than_retry_after_its_send(self):
-        self._fast_retry()
+        # the one test of the retry at the real 3 s: the others run with 0.3 s (_fast_retry), so a wait cut to a
+        # fixed shorter time in _retry or _retry_at fails only here
         old = self._with_window(30)
         self._rotate_and_lose_the_answer(old, time.time())
         t0, at = time.monotonic(), S._inflight_entry(self.found["origin"])["at"]
         self._refresh_in_process()
         self.assertGreaterEqual(time.time() - at, S.RETRY_AFTER)
-        self.assertGreater(time.monotonic() - t0, S.RETRY_AFTER - 0.05)
+        self.assertGreater(time.monotonic() - t0, S.RETRY_AFTER - 0.5)
 
     def test_a_short_deadline_keeps_the_record_for_a_renewal_with_time(self):
         self._fast_retry()

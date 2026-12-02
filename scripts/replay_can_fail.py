@@ -585,14 +585,15 @@ def _replay_one(belief: dict, proof: dict, root: Path = ROOT) -> tuple[bool, str
             return False, bad, set()
         # an invariant's mutation may name the owning tests of its own path; the check that each owning test of the
         # belief is red under some mutation stays (replay, _verdict)
-        rc, outcomes = run_tests(proof.get("runner", belief["runner"]), root, belief["belief"])
+        ids = proof.get("runner", belief["runner"])
+        rc, outcomes = run_tests(ids, root, belief["belief"])
     if _text(target) != original:
         return False, "the file was not restored", set()
     if rc == SKIPPED:
         return False, "an owning test was skipped under the mutation; a skip is no evidence", set()
     if rc == BROKEN:
         return False, ("the mutation broke an import or a class set-up, so the owning tests did not run; "
-                       "a red there proves nothing" + run_note(root, belief["runner"], outcomes)), set()
+                       "a red there proves nothing" + run_note(root, ids, outcomes)), set()
     red = {tid for tid, o in outcomes.items() if o == "fail"}
     if rc == 0:
         return False, "the owning tests stayed GREEN under the mutation: they do not carry this belief", red

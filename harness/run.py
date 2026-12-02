@@ -1717,15 +1717,19 @@ def run_scenario(name: str, sc: dict, update_golden: bool) -> list[str]:
             except OSError:
                 return True     # replaced while read: look again
             shown = txt.replace("Try it: send ms:(", "")
-            if any(m in txt for m in (MARK, MARK2, MARK[-8:])) or \
+            if any(m in txt for m in (MARK, MARK2, MARK[-8:], MCP_TASK_VALUE)) or \
                     any(m in shown for m in sc.get("expect_not_in_transcript", [])):
                 return True
         return False
 
     # the blocked prompt's record is scrubbed by a detached child shortly after the session ends: wait until no
     # transcript holds a value the checks below look for, for at most the 2 s that were a fixed sleep before
+    # A transcript that is not there yet does not count as clean
     settle = time.monotonic() + 2
-    while still_held(find_transcripts()) and time.monotonic() < settle:
+    while time.monotonic() < settle:
+        found = find_transcripts()
+        if (found or not (session_ids or sc.get("expect_dropped"))) and not still_held(found):
+            break
         time.sleep(0.1)
     transcripts = find_transcripts()
     if not session_ids and sc.get("expect_dropped"):
