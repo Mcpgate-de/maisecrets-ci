@@ -405,11 +405,42 @@ def mod_suite(root: Path = ROOT) -> dict[str, str] | None:
     return seen
 
 
+_PRIVATE_TREES: set[Path] = set()
+_SET_ASIDE = ".replay-set-aside"
+
+
+@contextmanager
+def _only_test_files(root: Path, keep: set[str]):
+    """Rename every *.test.ts and *.test.tsx of `root` that `keep` (paths relative to root) does not name, so
+    `claude plugin test` does not find it; put each back on any exit."""
+    moved = []
+    try:
+        for pattern in ("*.test.ts", "*.test.tsx"):
+            for p in root.rglob(pattern):
+                if p.relative_to(root).as_posix() not in keep and ".git" not in p.parts:
+                    aside = p.with_name(p.name + _SET_ASIDE)
+                    p.rename(aside)
+                    moved.append((aside, p))
+        yield
+    finally:
+        for aside, p in moved:
+            aside.rename(p)
+
+
 def run_mod_tests(ids: list[str], root: Path = ROOT, suite: dict[str, str] | None = None) -> tuple[int, dict[str, str]]:
     """The outcome of each owning test of the mod: from `suite`, the outcomes of a run of the unmutated tree, or else
     from a run of its own (mod_suite). A test whose line is missing (renamed, or a file that did not load) is broken,
     not green."""
-    seen = suite if suite is not None else mod_suite(root)
+    if suite is not None:
+        seen = suite
+    elif root in _PRIVATE_TREES:
+        # a mutation in a worker's own copy: only the owning test files run, the others are set aside for the run.
+        # Each file runs in a child of its own (`claude plugin test`), so a file's outcomes do not depend on the
+        # others; the owning tests alone decide the belief. In this tree (--jobs 1) every file runs, as before.
+        with _only_test_files(root, {t.partition("::")[0] for t in ids}):
+            seen = mod_suite(root)
+    else:
+        seen = mod_suite(root)
     if seen is None:
         return BROKEN, {t: "broken" for t in ids}
     outcomes = {t: seen.get(t, "broken") for t in ids}
@@ -623,6 +654,7 @@ def _tree_copy(tmp: str, n: int) -> Path:
     repository history goes red at its baseline and says so."""
     dest = Path(tmp) / f"tree-{n}"
     shutil.copytree(ROOT, dest, ignore=shutil.ignore_patterns(*_COPY_IGNORE), symlinks=True)
+    _PRIVATE_TREES.add(dest)
     return dest
 
 
