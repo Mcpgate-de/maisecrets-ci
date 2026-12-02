@@ -1702,13 +1702,33 @@ def run_scenario(name: str, sc: dict, update_golden: bool) -> list[str]:
         sid = json.loads(pf.read_text()).get("session_id")
         if sid:
             session_ids.add(sid)
-    time.sleep(2)   # the blocked prompt's record is scrubbed by a detached child shortly after the session ends
-    transcripts = [t for sid in session_ids for t in (_client_dir() / "projects").glob(f"*/{sid}.jsonl")]
+    def find_transcripts() -> list:
+        if not session_ids and sc.get("expect_dropped"):
+            # a prompt the mod dropped reaches no hook, so no payload names the session: the project folder of this
+            # run's working directory does (Claude Code writes '_' as '-')
+            slug = re.sub(r"[^A-Za-z0-9-]", "-", work.name)
+            return list((_client_dir() / "projects").glob(f"*{slug}-proj/*.jsonl"))
+        return [t for sid in session_ids for t in (_client_dir() / "projects").glob(f"*/{sid}.jsonl")]
+
+    def still_held(paths: list) -> bool:
+        for t in paths:
+            try:
+                txt = t.read_text(errors="ignore")
+            except OSError:
+                return True     # replaced while read: look again
+            shown = txt.replace("Try it: send ms:(", "")
+            if any(m in txt for m in (MARK, MARK2, MARK[-8:])) or \
+                    any(m in shown for m in sc.get("expect_not_in_transcript", [])):
+                return True
+        return False
+
+    # the blocked prompt's record is scrubbed by a detached child shortly after the session ends: wait until no
+    # transcript holds a value the checks below look for, for at most the 2 s that were a fixed sleep before
+    settle = time.monotonic() + 2
+    while still_held(find_transcripts()) and time.monotonic() < settle:
+        time.sleep(0.1)
+    transcripts = find_transcripts()
     if not session_ids and sc.get("expect_dropped"):
-        # a prompt the mod dropped reaches no hook, so no payload names the session: the project folder of this
-        # run's working directory does (Claude Code writes '_' as '-')
-        slug = re.sub(r"[^A-Za-z0-9-]", "-", work.name)
-        transcripts = list((_client_dir() / "projects").glob(f"*{slug}-proj/*.jsonl"))
         if not transcripts:
             fails.append("transcript not found for the dropped prompt; the on-disk check did not run")
     if session_ids and not transcripts:
