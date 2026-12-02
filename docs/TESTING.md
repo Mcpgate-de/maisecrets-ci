@@ -55,7 +55,9 @@ on the same git tree exists (the release then reuses it). A merge without a rele
   several tests and a mutation per path (`[[proof]]`, each with a `path`). The replay runs the
   tests green once, then each mutation, and demands that every mutation turns at least one test
   red and that every test is red under at least one mutation; a test that no mutation reaches is
-  named as ballast. The five invariants:
+  named as ballast. A mutation may name its own `runner`, the owning tests of its path (a part of
+  the belief's `runner`); the replay then runs only those under it, and the green run and the
+  ballast check still cover every owning test. The five invariants:
 
   | invariant | module | the population it covers |
   |---|---|---|

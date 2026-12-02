@@ -552,7 +552,9 @@ def _replay_one(belief: dict, proof: dict, root: Path = ROOT) -> tuple[bool, str
         bad = _check_mutation(target, mutated)
         if bad:
             return False, bad, set()
-        rc, outcomes = run_tests(belief["runner"], root, belief["belief"])
+        # an invariant's mutation may name the owning tests of its own path; the check that each owning test of the
+        # belief is red under some mutation stays (replay, _verdict)
+        rc, outcomes = run_tests(proof.get("runner", belief["runner"]), root, belief["belief"])
     if _text(target) != original:
         return False, "the file was not restored", set()
     if rc == SKIPPED:

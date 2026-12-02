@@ -22,108 +22,126 @@ runner = [
 
 [[proof]]
 path = "the path refusal of the read tools and MCP arguments"
+runner = ["tests/test_invariant_store_reads.py::FileToolTests::test_every_reading_tool_refuses_every_spelling_of_a_store_path", "tests/test_invariant_store_reads.py::FileToolTests::test_a_search_that_covers_the_store_is_refused", "tests/test_invariant_store_reads.py::FileToolTests::test_an_mcp_argument_that_names_the_store_is_refused", "tests/test_invariant_store_reads.py::FileToolTests::test_a_resource_read_that_names_the_store_is_refused"]
 file = "maisecrets/hooks.py"
 find = "    if not hits:\n        return None\n    return _deny(f\"maisecrets: {tool} would read the stored values of maisecrets"
 replace = "    if True:\n        return None\n    return _deny(f\"maisecrets: {tool} would read the stored values of maisecrets"
 
 [[proof]]
 path = "a hard link to a store file"
+runner = ["tests/test_invariant_store_reads.py::FileToolTests::test_every_reading_tool_refuses_every_spelling_of_a_store_path"]
 file = "maisecrets/guarded_paths.py"
 find = "    if _hardlinked_into(real, protected):\n        return True\n"
 replace = "    if False:\n        return True\n"
 
 [[proof]]
 path = "a symlink resolved to its target"
+runner = ["tests/test_invariant_store_reads.py::FileToolTests::test_an_mcp_argument_that_names_the_store_is_refused"]
 file = "maisecrets/guarded_paths.py"
 find = "    return os.path.realpath(p if os.path.isabs(p) else os.path.join(cwd or os.getcwd(), p))"
 replace = "    return os.path.abspath(p if os.path.isabs(p) else os.path.join(cwd or os.getcwd(), p))"
 
 [[proof]]
 path = "a recursive Grep over a parent of the store"
+runner = ["tests/test_invariant_store_reads.py::FileToolTests::test_a_search_that_covers_the_store_is_refused"]
 file = "maisecrets/hooks.py"
 find = "_touches_store(tool_input.get(f, \"\"), cwd, contains=tool == \"Grep\")"
 replace = "_touches_store(tool_input.get(f, \"\"), cwd, contains=False)"
 
 [[proof]]
 path = "the directory in a Glob pattern"
+runner = ["tests/test_invariant_store_reads.py::FileToolTests::test_a_search_that_covers_the_store_is_refused"]
 file = "maisecrets/hooks.py"
 find = "            if fixed and _touches_store(base.rstrip(\"/\") or \"/\", cwd):"
 replace = "            if False:"
 
 [[proof]]
 path = "a file URI in an MCP argument"
+runner = ["tests/test_invariant_store_reads.py::FileToolTests::test_an_mcp_argument_that_names_the_store_is_refused", "tests/test_invariant_store_reads.py::FileToolTests::test_a_resource_read_that_names_the_store_is_refused"]
 file = "maisecrets/hooks.py"
 find = "            path = _uri_path(v)\n"
 replace = "            path = v\n"
 
 [[proof]]
 path = "the editing tools know the run directory and a hard link"
+runner = ["tests/test_invariant_store_reads.py::FileToolTests::test_every_reading_tool_refuses_every_spelling_of_a_store_path"]
 file = "maisecrets/guarded_paths.py"
 find = "        inside = inside or _touches_store(path, cwd)\n"
 replace = "        inside = inside\n"
 
 [[proof]]
 path = "Bash names the configured home"
+runner = ["tests/test_invariant_store_reads.py::BashTests::test_a_command_that_names_the_store_is_refused", "tests/test_invariant_store_reads.py::PowerShellTests::test_a_command_that_names_the_store_is_refused", "tests/test_invariant_store_reads.py::PowerShellTests::test_a_windows_spelling_of_the_store_is_refused"]
 file = "maisecrets/shell_commands.py"
 find = "    for d in _store_dir_spellings():\n"
 replace = "    for d in []:\n"
 
 [[proof]]
 path = "Bash names the default home, the keychain or a delivery path"
+runner = ["tests/test_invariant_store_reads.py::BashTests::test_a_command_that_names_the_store_is_refused", "tests/test_invariant_store_reads.py::PowerShellTests::test_a_command_that_names_the_store_is_refused", "tests/test_invariant_store_reads.py::PowerShellTests::test_a_windows_spelling_of_the_store_is_refused", "tests/test_invariant_store_reads.py::PopulationTests::test_every_shell_tool_meets_the_store_backstop"]
 file = "maisecrets/shell_commands.py"
 find = "    m = (_STORE_READ_RE_I if windows_paths else _STORE_READ_RE).search(command)"
 replace = "    m = None"
 
 [[proof]]
 path = "a reading tool the matcher does not reach (ReadMcpResourceTool out of the matcher)"
+runner = ["tests/test_invariant_store_reads.py::PopulationTests::test_every_tool_that_reads_a_path_is_in_the_matcher"]
 file = "hooks/hooks.json"
 find = "\"Bash|PowerShell|Write|Edit|MultiEdit|NotebookEdit|Read|Grep|Glob|LS|NotebookRead|ReadMcpResourceTool|ReadMcpResourceDirTool|mcp__.*\""
 replace = "\"Bash|PowerShell|Write|Edit|MultiEdit|NotebookEdit|Read|Grep|Glob|LS|NotebookRead|ReadMcpResourceDirTool|mcp__.*\""
 
 [[proof]]
 path = "a tool the hooks handle that this invariant does not list"
+runner = ["tests/test_invariant_store_reads.py::PopulationTests::test_the_hook_code_knows_no_reading_tool_this_module_does_not"]
 file = "maisecrets/hooks.py"
 find = "_READ_TOOLS = (\"Read\", \"Grep\", \"Glob\", \"LS\", \"NotebookRead\")"
 replace = "_READ_TOOLS = (\"Read\", \"Grep\", \"Glob\", \"LS\", \"NotebookRead\", \"View\")"
 
 [[proof]]
 path = "a directory next to the store is not the store"
+runner = ["tests/test_invariant_store_reads.py::FileToolTests::test_a_path_outside_the_store_still_passes"]
 file = "maisecrets/guarded_paths.py"
 find = "any(probe == d for d in protected)"
 replace = "any(probe.startswith(d) for d in protected)"
 
 [[proof]]
 path = "a path next to the configured home in Bash"
+runner = ["tests/test_invariant_store_reads.py::BashTests::test_a_command_near_the_store_still_runs"]
 file = "maisecrets/shell_commands.py"
 find = "re.escape(d) + r\"(?![\\w.-])\", command)"
 replace = "re.escape(d), command)"
 
 [[proof]]
 path = "a resource read by URI (ReadMcpResourceTool, ReadMcpResourceDirTool)"
+runner = ["tests/test_invariant_store_reads.py::FileToolTests::test_a_resource_read_that_names_the_store_is_refused"]
 file = "maisecrets/hooks.py"
 find = "    if tool in _READ_TOOLS or tool in _MCP_RESOURCE_TOOLS or tool.startswith(\"mcp__\"):"
 replace = "    if tool in _READ_TOOLS or tool.startswith(\"mcp__\"):"
 
 [[proof]]
 path = "the PowerShell tool reaches no guard (the hole of 0.5.11 on Windows without Git Bash)"
+runner = ["tests/test_invariant_store_reads.py::PowerShellTests::test_a_command_that_names_the_store_is_refused", "tests/test_invariant_store_reads.py::PowerShellTests::test_a_windows_spelling_of_the_store_is_refused", "tests/test_invariant_store_reads.py::PopulationTests::test_every_shell_tool_meets_the_store_backstop"]
 file = "maisecrets/hooks.py"
 find = "    if tool == \"PowerShell\":\n        return _pre_powershell(payload, tool_input, cfg)"
 replace = "    if False:\n        return _pre_powershell(payload, tool_input)"
 
 [[proof]]
 path = "the PowerShell tool out of the matcher"
+runner = ["tests/test_invariant_store_reads.py::PopulationTests::test_every_tool_that_reads_a_path_is_in_the_matcher"]
 file = "hooks/hooks.json"
 find = "\"matcher\": \"Bash|PowerShell|Write|"
 replace = "\"matcher\": \"Bash|Write|"
 
 [[proof]]
 path = "a Windows path to the configured home in another case"
+runner = ["tests/test_invariant_store_reads.py::PowerShellTests::test_a_windows_spelling_of_the_store_is_refused"]
 file = "maisecrets/shell_commands.py"
 find = "            if re.search(rx, command, re.IGNORECASE):"
 replace = "            if re.search(rx, command):"
 
 [[proof]]
 path = "a path next to the configured home in PowerShell"
+runner = ["tests/test_invariant_store_reads.py::PowerShellTests::test_a_command_near_the_store_still_runs"]
 file = "maisecrets/shell_commands.py"
 find = 're.split(r"[/\\]+", d)) + r"\.*(?![\w.-])"'
 replace = 're.split(r"[/\\]+", d)) + r"\.*"'

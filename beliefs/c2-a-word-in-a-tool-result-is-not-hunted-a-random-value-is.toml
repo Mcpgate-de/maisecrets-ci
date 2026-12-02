@@ -25,102 +25,119 @@ runner = [
 
 [[proof]]
 path = "the tool hook stores a word as a value to hunt in prompts, as 0.6.16 did"
+runner = ["tests/test_word_values_not_hunted.py::WordValuesNotHuntedTests::test_a_word_after_a_password_label_in_a_tool_result_blocks_no_later_prompt", "tests/test_word_values_not_hunted.py::WordValuesNotHuntedTests::test_a_random_value_that_reads_like_a_word_is_still_masked_in_a_later_tool_result", "tests/test_word_values_not_hunted.py::WordValuesNotHuntedTests::test_a_quiet_word_this_session_used_in_a_command_blocks_no_later_prompt", "tests/test_word_values_not_hunted.py::WordValuesNotHuntedTests::test_a_later_tool_result_with_another_rule_keeps_the_word_quiet", "tests/test_word_values_not_hunted.py::WordValuesNotHuntedTests::test_a_quiet_mark_an_older_process_drops_falls_back_to_hunted", "tests/test_word_values_not_hunted.py::WordValuesNotHuntedTests::test_an_english_word_from_a_tool_result_is_masked_only_where_it_was_found", "tests/test_word_values_not_hunted.py::WordValuesNotHuntedTests::test_a_quiet_english_word_an_older_version_stored_is_weak_after_the_next_start", "tests/test_word_values_not_hunted.py::WordValuesNotHuntedTests::test_a_word_from_one_session_is_not_hunted_in_the_web_and_agent_results_of_others", "tests/test_word_values_not_hunted.py::WordValuesNotHuntedTests::test_the_migration_at_the_start_is_idempotent_and_weakens_only_quiet_words", "tests/test_word_values_not_hunted.py::WordValuesNotHuntedTests::test_a_weak_word_the_person_then_gives_is_hunted_again", "tests/test_word_values_not_hunted.py::WordValuesNotHuntedTests::test_a_quiet_word_with_an_ending_an_older_version_stored_is_weak_after_the_next_start"]
 file = "maisecrets/hooks.py"
 find = "            out, ents = _replace(s, matches, vault, session, tool=True,"
 replace = "            out, ents = _replace(s, matches, vault, session, tool=False,"
 
 [[proof]]
 path = "every value of letters counts as a word, a random one too"
+runner = ["tests/test_word_values_not_hunted.py::WordValuesNotHuntedTests::test_a_random_value_after_a_label_is_still_hunted_in_a_later_prompt"]
 file = "maisecrets/detection/value_checks.py"
 find = "    return sum(q not in common for q in pairs) <= 0.1 * len(pairs)"
 replace = "    return True"
 
 [[proof]]
 path = "a word the person gives in a prompt is quiet too"
+runner = ["tests/test_leak_direction.py::WeakWordTests::test_a_chosen_word_stays_hunted_and_a_common_word_does_not"]
 file = "maisecrets/vault.py"
 find = "    return tool and is_label(kind) and reads_as_word(value.strip())"
 replace = "    return is_label(kind) and reads_as_word(value.strip())"
 
 [[proof]]
 path = "a word first seen in a tool result stays quiet when the person gives it as a password"
+runner = ["tests/test_word_values_not_hunted.py::WordValuesNotHuntedTests::test_a_word_the_person_then_gives_after_a_label_is_hunted_in_prompts_again"]
 file = "maisecrets/vault.py"
 find = "                    e.quiet = False     # a value the person gives in a prompt is hunted in prompts again"
 replace = "                    pass"
 
 [[proof]]
 path = "a quiet value is not hunted in tool results either"
+runner = ["tests/test_word_values_not_hunted.py::WordValuesNotHuntedTests::test_a_word_after_a_password_label_in_a_tool_result_blocks_no_later_prompt", "tests/test_word_values_not_hunted.py::WordValuesNotHuntedTests::test_a_random_value_that_reads_like_a_word_is_still_masked_in_a_later_tool_result", "tests/test_word_values_not_hunted.py::WordValuesNotHuntedTests::test_an_english_word_from_a_tool_result_is_masked_only_where_it_was_found", "tests/test_word_values_not_hunted.py::WordValuesNotHuntedTests::test_a_quiet_english_word_an_older_version_stored_is_weak_after_the_next_start", "tests/test_word_values_not_hunted.py::WordValuesNotHuntedTests::test_a_word_from_one_session_is_not_hunted_in_the_web_and_agent_results_of_others", "tests/test_word_values_not_hunted.py::WordValuesNotHuntedTests::test_the_migration_at_the_start_is_idempotent_and_weakens_only_quiet_words", "tests/test_word_values_not_hunted.py::WordValuesNotHuntedTests::test_a_quiet_word_with_an_ending_an_older_version_stored_is_weak_after_the_next_start"]
 file = "maisecrets/vault.py"
 find = "                if not m.get(\"purged\") and not m.get(\"weak\") and not (prompt and m.get(\"quiet\"))}"
 replace = "                if not m.get(\"purged\") and not m.get(\"weak\") and not m.get(\"quiet\")}"
 
 [[proof]]
 path = "a quiet word this session used in a command blocks a later prompt"
+runner = ["tests/test_word_values_not_hunted.py::WordValuesNotHuntedTests::test_a_quiet_word_this_session_used_in_a_command_blocks_no_later_prompt"]
 file = "maisecrets/hooks.py"
 find = "        resolved = [(v, r) for v, r in _resolved_values(vault, session, prompt=True) if len(v) >= _EXACT_MIN_LEN]"
 replace = "        resolved = [(v, r) for v, r in _resolved_values(vault, session) if len(v) >= _EXACT_MIN_LEN]"
 
 [[proof]]
 path = "a later tool result infers the quiet mark of an existing entry from the rule of this hit"
+runner = ["tests/test_word_values_not_hunted.py::WordValuesNotHuntedTests::test_a_word_the_person_typed_stays_hunted_when_an_older_process_drops_its_mark", "tests/test_word_values_not_hunted.py::WordValuesNotHuntedTests::test_a_quiet_mark_an_older_process_drops_falls_back_to_hunted"]
 file = "maisecrets/vault.py"
 find = "                # and only a new entry from a tool result is known to come from one (final codex review of 0.6.17)"
 replace = "                e.quiet = e.quiet or bool(tool and is_quiet(kind, value, True))"
 
 [[proof]]
 path = "an entry without a mark is judged from the rule that stored it"
+runner = ["tests/test_word_values_not_hunted.py::WordValuesNotHuntedTests::test_a_word_the_person_typed_stays_hunted_when_an_older_process_drops_its_mark", "tests/test_word_values_not_hunted.py::WordValuesNotHuntedTests::test_a_quiet_mark_an_older_process_drops_falls_back_to_hunted"]
 file = "maisecrets/vault.py"
 find = "                # and only a new entry from a tool result is known to come from one (final codex review of 0.6.17)"
 replace = "                e.quiet = e.quiet or bool(tool and \"quiet\" not in self._index[\"entries\"][existing] and is_quiet(str(self._index[\"entries\"][existing].get(\"kind\", \"\")), value, True))"
 
 [[proof]]
 path = "an English word from a tool result is hunted in every later tool result, as in 0.6.37"
+runner = ["tests/test_word_values_not_hunted.py::WordValuesNotHuntedTests::test_an_english_word_from_a_tool_result_is_masked_only_where_it_was_found", "tests/test_word_values_not_hunted.py::WordValuesNotHuntedTests::test_a_word_from_one_session_is_not_hunted_in_the_web_and_agent_results_of_others", "tests/test_word_values_not_hunted.py::WordValuesNotHuntedTests::test_a_weak_word_the_person_then_gives_is_hunted_again"]
 file = "maisecrets/vault.py"
 find = "    return tool and is_dictionary_word(value)"
 replace = "    return False"
 
 [[proof]]
 path = "an English word the person gives after a label is weak too"
+runner = ["tests/test_word_values_not_hunted.py::WordValuesNotHuntedTests::test_an_english_word_the_person_gives_after_a_label_stays_hunted", "tests/test_word_values_not_hunted.py::WordValuesNotHuntedTests::test_a_weak_word_the_person_then_gives_is_hunted_again"]
 file = "maisecrets/vault.py"
 find = "    return tool and is_dictionary_word(value)"
 replace = "    return is_dictionary_word(value)"
 
 [[proof]]
 path = "a quiet English word an older version stored stays hunted after the next start"
+runner = ["tests/test_word_values_not_hunted.py::WordValuesNotHuntedTests::test_a_quiet_english_word_an_older_version_stored_is_weak_after_the_next_start", "tests/test_word_values_not_hunted.py::WordValuesNotHuntedTests::test_the_migration_at_the_start_is_idempotent_and_weakens_only_quiet_words", "tests/test_word_values_not_hunted.py::WordValuesNotHuntedTests::test_a_quiet_word_with_an_ending_an_older_version_stored_is_weak_after_the_next_start"]
 file = "hooks/dispatch.py"
 find = "        v.weaken_quiet_words()\n"
 replace = ""
 
 [[proof]]
 path = "an English word with an ending or of two words is no dictionary word, as in 0.8.1"
+runner = ["tests/test_word_values_not_hunted.py::WordValuesNotHuntedTests::test_a_word_from_one_session_is_not_hunted_in_the_web_and_agent_results_of_others", "tests/test_word_values_not_hunted.py::WordValuesNotHuntedTests::test_the_migration_at_the_start_is_idempotent_and_weakens_only_quiet_words", "tests/test_word_values_not_hunted.py::WordValuesNotHuntedTests::test_a_weak_word_the_person_then_gives_is_hunted_again", "tests/test_word_values_not_hunted.py::WordValuesNotHuntedTests::test_a_quiet_word_with_an_ending_an_older_version_stored_is_weak_after_the_next_start"]
 file = "maisecrets/vault.py"
 find = "    return all(len(w) >= 2 and _known_word(w, known) for w in parts)"
 replace = "    return all(len(w) >= 2 and (w in known or (w.endswith(\"s\") and w[:-1] in known)) for w in parts)"
 
 [[proof]]
 path = "the word for password in another language is compared with its accents"
+runner = ["tests/test_word_values_not_hunted.py::WordValuesNotHuntedTests::test_a_word_from_one_session_is_not_hunted_in_the_web_and_agent_results_of_others"]
 file = "maisecrets/vault.py"
 find = "    if _folded(value) in DEFAULT_WORDS:"
 replace = "    if value.strip().lower() in DEFAULT_WORDS:"
 
 [[proof]]
 path = "a quiet default word an older version stored stays hunted after the next start"
+runner = ["tests/test_word_values_not_hunted.py::WordValuesNotHuntedTests::test_a_quiet_word_with_an_ending_an_older_version_stored_is_weak_after_the_next_start"]
 file = "maisecrets/vault.py"
 find = "            if value is not None and (is_dictionary_word(value) or _folded(value) in DEFAULT_WORDS):"
 replace = "            if value is not None and is_dictionary_word(value):"
 
 [[proof]]
 path = "the start weakens a value stored by hand too"
+runner = ["tests/test_word_values_not_hunted.py::WordValuesNotHuntedTests::test_the_migration_at_the_start_is_idempotent_and_weakens_only_quiet_words"]
 file = "maisecrets/vault.py"
 find = "                if m.get(\"quiet\") and not m.get(\"weak\") and not m.get(\"purged\")]"
 replace = "                if not m.get(\"weak\") and not m.get(\"purged\")]"
 
 [[proof]]
 path = "a weak word the person stores by hand stays weak"
+runner = ["tests/test_word_values_not_hunted.py::WordValuesNotHuntedTests::test_a_weak_word_the_person_then_gives_is_hunted_again"]
 file = "maisecrets/vault.py"
 find = "            e.weak = e.weak and is_weak(kind, value)   # and in every text, unless it is a default word\n"
 replace = ""
 
 [[proof]]
 path = "a weak word the person gives after a label in a prompt stays weak"
+runner = ["tests/test_word_values_not_hunted.py::WordValuesNotHuntedTests::test_a_weak_word_the_person_then_gives_is_hunted_again"]
 file = "maisecrets/vault.py"
 find = "                    e.weak = e.weak and is_weak(kind, value)\n"
 replace = ""

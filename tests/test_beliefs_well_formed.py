@@ -71,9 +71,16 @@ class BeliefsWellFormedTests(unittest.TestCase):
                     self.assertGreaterEqual(len(proofs), 2, f"{path.name}: an invariant needs several mutations")
                     for proof in proofs:
                         self.assertIn("path", proof, f"{path.name}: each mutation names the path it removes")
+                        # the owning tests of one path: a part of the belief's own, so the check that each owning
+                        # test is red under some mutation still covers all of them
+                        if "runner" in proof:
+                            self.assertTrue(proof["runner"], f"{path.name}: a mutation's runner names a test")
+                            self.assertEqual([t for t in proof["runner"] if t not in b["runner"]], [],
+                                             f"{path.name}: a mutation's runner names only owning tests")
                 else:
                     self.assertNotIn("kind", b, f"{path.name}: the only kind is \"invariant\"")
                     self.assertIsInstance(b["proof"], dict, f"{path.name}: several mutations make an invariant")
+                    self.assertNotIn("runner", b["proof"], f"{path.name}: one mutation runs the belief's runner")
 
     def test_every_documented_control_with_code_has_a_belief(self):
         covered = set()
