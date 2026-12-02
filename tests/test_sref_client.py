@@ -124,8 +124,10 @@ class SrefClientTests(unittest.TestCase):
         self.assertIn("srefr_", stored)
 
     def test_a_forged_state_ends_the_login_without_a_token(self):
+        # the browser call returns only after the listener answered the forged callback, so the wait after it only
+        # ends the login: 1 s, not 10
         with self.assertRaises(S.Refused):
-            S.login(self.cfg, self.backend, self.found, lambda url: self.browser(url, state="forged"), wait=10)
+            S.login(self.cfg, self.backend, self.found, lambda url: self.browser(url, state="forged"), wait=1)
         self.assertFalse(S.logged_in(self.backend, self.found["origin"]))
 
     def test_a_file_and_a_command_get_their_values_and_the_gateway_learns_the_sink(self):
@@ -393,6 +395,16 @@ class SrefClientTests(unittest.TestCase):
         S._keep(self.backend, self.found["origin"], {**rec, "expires": 0})
         return rec["refresh"]
 
+    def _fast_retry(self) -> None:
+        """The retry waits RETRY_AFTER and needs RETRY_MIN (3 s each); 0.3 s keeps their order against the 30 s window
+        and the deadlines. test_the_retry_waits_three_seconds_and_needs_three holds the real values."""
+        patcher = mock.patch.multiple(S, RETRY_AFTER=0.3, RETRY_MIN=0.3)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_the_retry_waits_three_seconds_and_needs_three(self):
+        self.assertEqual((S.RETRY_AFTER, S.RETRY_MIN), (3.0, 3.0), "the tests of the retry order run with 0.3 s")
+
     def _refresh_in_process(self, seconds: float = 20):
         with mock.patch.object(S, "_spawn", side_effect=OSError):
             return S._access(self.cfg, self.backend, self.found, time.monotonic() + seconds)
@@ -414,6 +426,7 @@ class SrefClientTests(unittest.TestCase):
                 self.assertEqual(S.discover(self.cfg, self.srv.url + "/mcp")["reuse"], kept)
 
     def test_a_lost_answer_is_sent_once_more_inside_the_reuse_window_and_the_login_stays(self):
+        self._fast_retry()
         old = self._with_window(30)
         self.srv.drop_answers = 1
         t0 = time.monotonic()
@@ -443,6 +456,7 @@ class SrefClientTests(unittest.TestCase):
         self.assertEqual(S.ended_why(self.found["origin"]), "uncertain")
 
     def test_a_renewal_killed_inside_the_window_is_finished_by_the_next_one(self):
+        self._fast_retry()
         old = self._with_window(30)
         self._rotate_and_lose_the_answer(old, time.time())
         self._refresh_in_process()
@@ -464,6 +478,7 @@ class SrefClientTests(unittest.TestCase):
                 self.assertEqual(S.ended_why(self.found["origin"]), "uncertain")
 
     def test_a_token_is_retried_once_and_never_a_third_time(self):
+        self._fast_retry()
         old = self._with_window(30)
         self.srv.drop_answers = 2              # the retry loses its answer too
         with self.assertRaises(S.Refused):
@@ -494,18 +509,20 @@ class SrefClientTests(unittest.TestCase):
         self.assertTrue(S.logged_in(self.backend, self.found["origin"]))
 
     def test_a_killed_renewal_is_retried_no_sooner_than_retry_after_its_send(self):
+        self._fast_retry()
         old = self._with_window(30)
         self._rotate_and_lose_the_answer(old, time.time())
         t0, at = time.monotonic(), S._inflight_entry(self.found["origin"])["at"]
         self._refresh_in_process()
         self.assertGreaterEqual(time.time() - at, S.RETRY_AFTER)
-        self.assertGreater(time.monotonic() - t0, S.RETRY_AFTER - 0.5)
+        self.assertGreater(time.monotonic() - t0, S.RETRY_AFTER - 0.05)
 
     def test_a_short_deadline_keeps_the_record_for_a_renewal_with_time(self):
+        self._fast_retry()
         old = self._with_window(30)
         self._rotate_and_lose_the_answer(old, time.time())
         with self.assertRaises(S.Refused) as cm:
-            self._refresh_in_process(2)
+            self._refresh_in_process(0.2)      # shorter than RETRY_AFTER, as 2 s was against 3 s
         self.assertNotIn("did not finish", str(cm.exception))
         self.assertIsNotNone(S._inflight(self.found["origin"]), "the record stays")
         self.assertFalse(S.ended(self.found["origin"]))
@@ -515,6 +532,7 @@ class SrefClientTests(unittest.TestCase):
         self.assertEqual(self.srv.refreshes, [old, old])
 
     def test_a_retry_that_never_left_keeps_the_one_retry(self):
+        self._fast_retry()
         old = self._with_window(30)
         self._rotate_and_lose_the_answer(old, time.time())
         real = S._request
