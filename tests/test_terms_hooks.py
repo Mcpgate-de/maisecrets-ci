@@ -511,8 +511,9 @@ class ReviewRoundTwoTests(_Base):
                 "from maisecrets import terms, term_files; "
                 "term_files.team_files = lambda cfg: [('team/x.terms', Path(%r) / 'x.terms')]; "
                 "print([r.reason for r in terms._team_sources({})[1]])" % (str(ROOT), str(ROOT / "tests"), str(team)))
+        # the bounded read ends at once (under a second); a read that waits for a writer is cut at 15 s
         r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=dict(os.environ),
-                           timeout=60)
+                           timeout=15)
         self.assertEqual(r.stdout.strip(), "['a file that cannot be read']", r.stderr[-400:])
 
     def test_a_name_with_a_capital_inside_a_word_or_spaces_in_the_braces_is_marked(self):

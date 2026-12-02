@@ -222,15 +222,18 @@ class RecordGzipPoolTests(unittest.TestCase):
         from maisecrets.detection import Active, Detector
         self.detector = Detector(regions=Active(regions=("generic", "de"), languages=("en", "de"), source="pool test"))
 
-    def _inflated(self, obj) -> tuple:
+    def _inflated(self, obj, bound: int | None = None) -> tuple:
         """The bytes every gzip inflate of one record scan made (also those of a broken stream or a refused output),
-        the number of inflates, and the findings."""
+        the number of inflates, and the findings. Past `bound` the scan stops red at once: the records left would
+        only inflate more."""
         got = []
         real = normalise._inflate
 
         def spy(*a):
             out = real(*a)
             got.append(out[1])
+            if bound is not None and sum(got) > bound:
+                raise AssertionError(f"the record scan inflated {sum(got)} bytes after {len(got)} runs, past {bound}")
             return out
         with mock.patch.object(normalise, "_inflate", spy):
             found = leaves.findings_by_leaf(self.detector, obj, channel="tool")
@@ -242,10 +245,10 @@ class RecordGzipPoolTests(unittest.TestCase):
         for form in ("{}", "KEY={}", "KEY=" + ESC + "[0m{}" + ESC + "[0m"):
             with self.subTest(form=form):
                 obj = [{"f": form.format(self.BOMB)} for _ in range(100)]
-                total, calls, _found = self._inflated(obj)
+                chars = sum(len(r["f"]) for r in obj)
+                total, calls, _found = self._inflated(obj, bound=65_536 + 4 * chars)
                 # once per record: the second copy of a coloured line (decodes) does not inflate the run again
                 self.assertEqual(calls, 100, "premise: each record opens its run once")
-                chars = sum(len(r["f"]) for r in obj)
                 self.assertLessEqual(total, 65_536 + 4 * chars, "the stated bound, in numbers")
         with normalise.one_gzip_pool():   # a nested pool: the outer one holds
             with normalise.one_gzip_pool():

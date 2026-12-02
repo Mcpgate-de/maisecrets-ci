@@ -246,8 +246,10 @@ class LauncherProbeHoldsNothingTests(unittest.TestCase):
                              preexec_fn=(lambda: [signal.signal(s, signal.SIG_IGN) for s in ignored])
                              if ignored else None)
         try:
-            # past the 60 s of a held descriptor, so a held one fails at LIMIT with its time, not here
-            out, err = p.communicate(payload, timeout=120)
+            # a sound launcher ends within LIMIT; a held one is cut just past it, and the check of LIMIT names its time
+            out, err = p.communicate(payload, timeout=self.LIMIT + 5)
+        except subprocess.TimeoutExpired:
+            out, err = "", f"run.sh still ran after {self.LIMIT + 5:.0f} s"
         finally:
             # the jobs the fakes left: only the group this test started
             try:
@@ -267,6 +269,8 @@ class LauncherProbeHoldsNothingTests(unittest.TestCase):
                 self.assertEqual(out.get("reason"), "dispatch ran", f"the working Python must answer; {said}")
                 self.assertIn("probe-payload", out["payload"], "the payload must reach dispatch.py whole")
                 self.assertEqual(r.stderr, "")
+            if took >= self.LIMIT:
+                break       # red already: each further case would wait for its cut as well
 
     def test_a_probe_that_never_answers_is_stopped_and_the_hook_refuses(self):
         for event in EVENTS:
@@ -278,6 +282,8 @@ class LauncherProbeHoldsNothingTests(unittest.TestCase):
                 self.assertNotIn("dispatch ran", r.stdout)
                 self.assertEqual(r.stderr, "", "the end of the stopped probe is not reported")
                 assert_refuses(self, event, r)
+            if took >= self.LIMIT:
+                break       # red already: each further event would wait for its cut as well
 
     def test_a_signal_ignored_by_the_client_does_not_take_the_bound(self):
         # USR1 ignored when the launcher starts: the timer must use another signal (codex review, 2026-10-17)

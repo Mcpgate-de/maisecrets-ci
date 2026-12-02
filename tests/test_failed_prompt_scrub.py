@@ -66,7 +66,9 @@ class FailedPromptScrubTests(unittest.TestCase):
         return json.loads(r.stdout)
 
     def wait_masked(self) -> str:
-        deadline = time.time() + 20
+        # the child masks within about a second of the record (it polls every 0.2 s); 10 s leaves a loaded runner
+        # room, and a prompt whose value never reaches the child fails at 10 s, not at 20
+        deadline = time.time() + 10
         while GLPAT in self.transcript.read_text(encoding="utf-8") and time.time() < deadline:
             time.sleep(0.2)
         return self.transcript.read_text(encoding="utf-8")

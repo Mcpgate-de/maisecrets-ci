@@ -769,7 +769,9 @@ class ParallelProcessTests(_Env):
     """Both hooks as processes, started together, as Claude Code starts the hooks of one event."""
 
     def run_both(self, payload: dict, with_maisecrets: bool, guards: int = 1) -> list:
-        env = dict(os.environ, MAISECRETS_GUARD_WAIT="5" if with_maisecrets else "1")
+        # 1 s, not the real 5: maisecrets ends before any guard reads its input, so its heartbeat is there at the
+        # first look; a missing one fails after 1 s plus ANSWER_WAIT instead of 5 s plus ANSWER_WAIT
+        env = dict(os.environ, MAISECRETS_GUARD_WAIT="1")
         # every process started before any gets its input: Claude Code starts the hooks of one event together
         procs = [subprocess.Popen([sys.executable, str(GUARD)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   env=env, text=True) for _ in range(guards)]
@@ -782,11 +784,15 @@ class ParallelProcessTests(_Env):
     def test_with_maisecrets_running_every_event_passes_and_without_it_every_event_is_stopped(self):
         self.installed("always")
         for name, payload in PAYLOADS.items():
+            passed = False
             with self.subTest(name):
                 self.assertEqual(self.run_both(payload, with_maisecrets=True, guards=2), [{}, {}],
                                  "two registrations of the guard both let a healthy call pass")
                 other = dict(payload, prompt_id="p-other", tool_use_id="call-other")
                 self.assertNotEqual(self.run_both(other, with_maisecrets=False), [{}])
+                passed = True
+            if not passed:
+                break       # red already: each further event would wait out ANSWER_WAIT as well
 
 
 if __name__ == "__main__":
