@@ -172,15 +172,15 @@ class CodexRunRefusalTests(unittest.TestCase):
         other = Path(tempfile.mkdtemp(prefix="maisecrets-codex-other-"))
         self.addCleanup(shutil.rmtree, other, True)
         self.assertIsNone(codex_trust.exec_refusal("codex exec 'x'", ROOT, other))
-        self.assertIsNotNone(codex_trust.exec_refusal(f"CODEX_HOME={self.home} codex exec 'x'", ROOT, other))
+        self.assertIsNotNone(codex_trust.exec_refusal(f"CODEX_HOME={self.home.as_posix()} codex exec 'x'", ROOT, other))
 
     def test_a_codex_home_in_quotes_is_read_and_a_computed_one_is_unknown(self):
         self.config(None)
         other = Path(tempfile.mkdtemp(prefix="maisecrets-codex-other-"))
         self.addCleanup(shutil.rmtree, other, True)
-        for command in (f'CODEX_HOME="{self.home}" codex exec x', f"CODEX_HOME='{self.home}' codex exec x",
-                        f"export CODEX_HOME={self.home}; codex exec x",
-                        f"codex exec a; CODEX_HOME={self.home} codex e b"):
+        home = self.home.as_posix()             # Git Bash on Windows reads a backslash as an escape
+        for command in (f'CODEX_HOME="{home}" codex exec x', f"CODEX_HOME='{home}' codex exec x",
+                        f"export CODEX_HOME={home}; codex exec x", f"codex exec a; CODEX_HOME={home} codex e b"):
             with self.subTest(command=command):
                 self.assertIsNotNone(codex_trust.exec_refusal(command, ROOT, other))
         self.assertIsNone(codex_trust.exec_refusal("CODEX_HOME=$H codex exec x", ROOT, self.home))
