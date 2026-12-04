@@ -7,9 +7,7 @@ runner = ["tests/test_codex_exec_trust.py::CodexRunRefusalTests::test_untrusted_
 
 [proof]
 file = "maisecrets/codex_trust.py"
-find = '''    if check.state != "FAIL":
-        return None
+find = '''        if check is not None and check.state == "FAIL":
 '''
-replace = '''    if check.state != "FAIL" or True:
-        return None
+replace = '''        if check is not None and check.state == "FAIL" and False:
 '''
