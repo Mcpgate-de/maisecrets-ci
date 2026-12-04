@@ -84,7 +84,7 @@ class CodexRunCommandTests(unittest.TestCase):
                         "for f in $(ls); do codex exec \"$f\"; done", "out=$(codex exec x)",
                         "nohup codex exec \"$(cat b)\" > out 2>&1 &", "echo start; codex exec x; echo `date`",
                         "codex -c 'a|b' exec \"$(cat b)\"", "bash -lc \"codex exec \\\"$(cat b)\\\"\"",
-                        "# review\ncodex exec \"$(cat b)\"", "sh -c \"x\\\\\" ; bash -c 'codex exec y'"):
+                        "# review\ncodex exec \"$(cat b)\"", "bash -c \"echo 'hi'; codex exec x\"", "sh -c \"x\\\\\" ; bash -c 'codex exec y'"):
             with self.subTest(command=command):
                 self.assertTrue(codex_trust.runs_codex_exec(command))
 
