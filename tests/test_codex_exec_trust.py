@@ -53,6 +53,8 @@ class CodexRunCommandTests(unittest.TestCase):
                         "git commit -m \"fix: bash -lc 'codex exec x' is seen\"", "codex exec --help",
                         "codex review -h", "codex exec --version", "bash -lc 'codex exec --help'",
                         "codex --version; echo review", "codex login status && make e",
+                        "codex --version; echo \"ran codex review $(date)\"", "~/codex/bin/tool review \"$(cat b)\"",
+                        "command -v zsh\necho 'then run codex exec by hand'",
                         # round 4: Claude Code's own commit and PR forms (the parser is unsure at $( and a backtick)
                         "git commit -m \"$(cat <<'EOF'\nfix: the codex review found a miss\nEOF\n)\"",
                         "gh pr create --title t --body \"$(cat <<'EOF'\nGate A: codex review, no findings\nEOF\n)\"",
@@ -75,7 +77,14 @@ class CodexRunCommandTests(unittest.TestCase):
                         "case $x in a) codex exec x;; esac",
                         "</dev/null codex exec x", "npx -y @openai/codex@latest exec x", "sudo codex exec x",
                         "codex exec \"$(cat brief.md)\"", "cd /r && codex exec - < $(pwd)/brief.md",
-                        "X=1 timeout 600 codex exec \"$(cat b)\""):
+                        "X=1 timeout 600 codex exec \"$(cat b)\"",
+                        # round 5: a run after a first command on a line with $( or a backtick
+                        "git diff > d; codex exec \"$(cat d)\"", "BRIEF=$(cat brief.md)\ncodex exec \"$BRIEF\"",
+                        "cd \"$(git rev-parse --show-toplevel)\" && codex exec x", "echo \"$(cat b)\" | codex exec -",
+                        "for f in $(ls); do codex exec \"$f\"; done", "out=$(codex exec x)",
+                        "nohup codex exec \"$(cat b)\" > out 2>&1 &", "echo start; codex exec x; echo `date`",
+                        "codex -c 'a|b' exec \"$(cat b)\"", "bash -lc \"codex exec \\\"$(cat b)\\\"\"",
+                        "# review\ncodex exec \"$(cat b)\"", "sh -c \"x\\\\\" ; bash -c 'codex exec y'"):
             with self.subTest(command=command):
                 self.assertTrue(codex_trust.runs_codex_exec(command))
 
@@ -85,7 +94,8 @@ class CodexRunCommandTests(unittest.TestCase):
         for command in ("codex " + " ".join(f"-o{i}" for i in range(60)), "timeout " + "-k " * 40 + "z codex",
                         "a=do " * 16000 + "codex", "env " + "A=1 " * 16000 + "codex",
                         "codex " * 20000, "ls " + "codex/ " * 10000, "sh " * 20000 + "codex",
-                        "codex; " + "sh -a " * 10000, "a=" * 20000 + "$(x) codex", "x=$(y) " + "a=a=" * 20000,
+                        "codex; " + "sh -a " * 10000, "a=" * 20000 + "$(x) codex",
+                        "x=$(y) " + "a=a=" * 20000 + " codex",
                         "echo `date` codex " + "&a" * 40000, "x=$(date); codex " + ";a" * 40000):
             with self.subTest(command=command[:30]):
                 start = time.process_time()
