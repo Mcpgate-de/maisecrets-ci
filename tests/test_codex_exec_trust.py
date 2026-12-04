@@ -64,6 +64,9 @@ class CodexRunCommandTests(unittest.TestCase):
                 self.assertFalse(codex_trust.runs_codex_exec(command))
 
 
+    def test_a_shell_text_in_double_quotes_is_read_past_a_single_quote(self):
+        self.assertTrue(codex_trust.runs_codex_exec("bash -c \"echo 'hi'; codex exec x\""))
+
     def test_an_unquoted_mention_counts_as_a_run(self):
         # the rule is wide on purpose (three review rounds of exact shell forms each found a new miss); such a line is
         # refused only while Codex skips the hooks, and the refusal says to quote the words
@@ -84,7 +87,8 @@ class CodexRunCommandTests(unittest.TestCase):
                         "for f in $(ls); do codex exec \"$f\"; done", "out=$(codex exec x)",
                         "nohup codex exec \"$(cat b)\" > out 2>&1 &", "echo start; codex exec x; echo `date`",
                         "codex -c 'a|b' exec \"$(cat b)\"", "bash -lc \"codex exec \\\"$(cat b)\\\"\"",
-                        "# review\ncodex exec \"$(cat b)\"", "bash -c \"echo 'hi'; codex exec x\"", "sh -c \"x\\\\\" ; bash -c 'codex exec y'"):
+                        "# review\ncodex exec \"$(cat b)\"",
+                        "sh -c \"x\\\\\" ; bash -c 'codex exec y'"):
             with self.subTest(command=command):
                 self.assertTrue(codex_trust.runs_codex_exec(command))
 
