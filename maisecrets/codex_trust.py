@@ -295,7 +295,7 @@ def runs_codex_exec(command: str) -> bool:
         if quote:
             end, depth = quote.end(), 0
             while end < len(flat) and (ctxs[end] != "" or depth):   # past a $(…) inside "…", to the closing quote
-                if flat.startswith("$(", end) and ctxs[end] != "":
+                if (flat.startswith("$(", end) and ctxs[end] != "") or (ctxs[end] == "" and flat[end] == "("):
                     depth += 1
                 elif ctxs[end] == "" and flat[end] == ")":
                     depth -= 1

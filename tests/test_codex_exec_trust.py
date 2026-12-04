@@ -92,7 +92,8 @@ class CodexRunCommandTests(unittest.TestCase):
                         "sh -c \"x\\\\\" ; bash -c 'codex exec y'",
                         # round 6: a substitution in a shell's "…" text before the run; a quoted newline before the verb
                         "bash -c \"cd $(pwd) && codex exec x\"", "bash -c \"echo `date`; codex exec x\"",
-                        "codex -c \"a\nb\" exec x"):
+                        "codex -c \"a\nb\" exec x", "bash -c \"cd $(dirname $(which x)) && codex exec x\"",
+                        "bash -c \"echo $( (echo a) ) && codex exec x\""):
             with self.subTest(command=command):
                 self.assertTrue(codex_trust.runs_codex_exec(command))
 
