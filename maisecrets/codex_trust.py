@@ -241,52 +241,49 @@ def status_lines(root: Path, codex_home: Path, windows: bool | None = None) -> l
     return out
 
 
-# `codex exec`, its short form `codex e`, and `codex review`, also after global options (`codex -m x exec`): a run with
-# no person who sees the /hooks prompt. Where Codex skips or refuses the maisecrets hooks, such a run either sends its
-# prompts unprotected or exits 0 with every prompt "Blocked" and no reason (#145, a review run that reviewed nothing).
-# A hint for an ordinary agent, not a control: the forms it runs (the codex-code-review skill: `codex exec … - < brief`,
-# `command codex exec`), where a command starts, behind assignments, shell keywords and the usual wrappers.
-# `echo codex exec` and `grep codex review` start none; `codex exec --help` asks nothing
-# a word stops at a separator (W), so each start reads only up to the next one: linear in the length of the line
-_W = r"[^\s;&|()`]"
-_WRAPPER = (r"[A-Za-z_]\w*={W}*|g?timeout(?:\s+-k\s+{W}+|\s+-{W}+)*\s+{W}+|nice(?:\s+-n\s+{W}+|\s+-{W}+)*"
-            r"|nohup|command|exec|time(?:\s+-p)?|caffeinate(?:\s+-{W}+)*|xargs(?:\s+-{W}+)*|npx(?:\s+-{W}+)*"
-            r"|env(?:\s+-u\s+{W}+|\s+-{W}+|\s+[A-Za-z_]\w*={W}*)*").replace("{W}", _W)
-_EXEC_RE = re.compile(
-    r"(?:^|[;&|(`{!]|\$\(|\b(?:then|do|else|elif)\b)\s*(?:(?:" + _WRAPPER + r")\s+)*"
-    r"(?:" + _W + r"*/)?codex(?:\s+-{1,2}[\w-]+(?:[= ][^\s;&|()`-]" + _W + r"*)?)*\s+(?:exec|e|review)(?![\w.-])"
-    r"(?!\s+(?:--help|-h|--version)(?![\w-]))", re.M)
-# a shell that runs a quoted text: that text is a command, not data (`bash -lc 'codex exec …'`), where the shell
-# itself is code and not a mention in data (`git commit -m "bash -c 'codex exec' is seen"`)
-_SHELL_TEXT_RE = re.compile(r"(?<![\w.-])(?:bash|sh|zsh|dash)(?:\s+-\w+)*?\s+-\w*c\w*\s+(['\"])(?P<text>.*?)\1", re.S)
-# a CODEX_HOME the line sets: as written, in '…' or "…"; a value the shell computes ($VAR) is unknown
-_HOME_RE = re.compile(r"(?<![\w.-])CODEX_HOME=(?:'([^']*)'|\"([^\"$`\\]*)\"|([^\s;&|()$`'\"\\]+))?")
+# `codex exec`, `codex e`, `codex review`: a run with no person who sees the /hooks prompt (#145: exit 0, no review).
+# A hint, not a control, so the rule is wide: the word codex in code (not data), one of the three words after it in
+# the same simple command. Exact shell forms failed three review rounds; the refusal says how to quote a mention
+_EXEC_RE = re.compile(r"(?<![\w.-])codex(?![\w.-])[^;&|\n]*?(?<![\w.-])(?:exec|e|review)(?![\w.-])")
+# a shell that runs a quoted text: that text is a command (`bash -euo pipefail -c 'codex exec …'`), where the shell
+# itself is code and not a mention in data
+_SHELL_TEXT_RE = re.compile(r"(?<![\w.-])(?:bash|sh|zsh|dash)(?:\s+[-\w][\w-]*)*?\s+(['\"])(?P<text>.*?)(?<!\\)\1",
+                            re.S)
+# a CODEX_HOME the line sets in its code, as a plain word or in '…' or "…"; a value the shell computes is unknown
+_HOME_RE = re.compile(r"(?<![\w.-])CODEX_HOME=(?:'([^']*)'|\"([^\"$`\\]*)\"|([^\s;&|()$`'\"\\]+))?(?=[\s;&|)]|$)")
+_HELP_RE = re.compile(r"\s--?(?:help|h|version)(?![\w-])")
 
 
-def _codex_runs(command: str) -> bool:
-    if "codex" not in command:
-        return False
+def _code(command: str) -> str:
     from .shell_commands import _code_of
     command = command.replace("\\\n", " ")         # a line continuation is one command
     code = _code_of(command)
-    if _EXEC_RE.search(command if code is None else code):
-        return True
-    return any(_EXEC_RE.search(m.group("text")) for m in _SHELL_TEXT_RE.finditer(command)
-               if code is None or code[m.start()] == command[m.start()])
+    return command if code is None else code
 
 
 def runs_codex_exec(command: str) -> bool:
     """Whether a Bash command starts a Codex run with no person: not when the words stand only in data (a commit
     message, a heredoc body), unless the parser is unsure (shell_commands._code_of gives None)."""
-    return _codex_runs(command)
+    if "codex" not in command:
+        return False
+    code = _code(command)
+    runs = [m for m in _EXEC_RE.finditer(code) if not _HELP_RE.search(code, m.end(), m.end() + 8)]
+    if runs:
+        return True
+    flat = command.replace("\\\n", " ")
+    return any(_EXEC_RE.search(m.group("text")) for m in _SHELL_TEXT_RE.finditer(flat)
+               if code[m.start()] == flat[m.start()])
 
 
 def _homes(command: str, default: Path) -> list[Path]:
-    """The Codex homes the command's runs read: each CODEX_HOME the line sets, else the hook's own; none when a value
-    is computed by the shell. A line that sets one for one run and not for another is checked for the one it sets."""
+    """The Codex homes to check: each CODEX_HOME the code of the line sets (not one named in a message or a prompt),
+    else the hook's own; none when a value is computed by the shell. A line that sets one for one command and runs
+    codex in another is checked for the one it sets."""
     homes = []
-    for m in _HOME_RE.finditer(command):
-        value = next((g for g in m.groups() if g is not None), "")
+    code = _code(command)
+    for m in re.finditer(r"(?<![\w.-])CODEX_HOME=", code):
+        given = _HOME_RE.match(command.replace("\\\n", " "), m.start())
+        value = next((g for g in given.groups() if g is not None), "") if given else ""
         if not value:
             return []
         homes.append(Path(os.path.expanduser(value)))
@@ -307,13 +304,13 @@ def _live_root(root: Path, home: Path) -> Path | None:
 
 
 def exec_refusal(command: str, root: Path, codex_home: Path) -> str | None:
-    """The refusal of a Bash command that starts `codex exec` while Codex does not run the maisecrets hooks of its
-    installed version (the FAIL of /maisecrets status); None otherwise, for a Codex where maisecrets is not enabled,
-    and when the check itself fails (it is a hint for the agent, not a protection: /maisecrets status names it)."""
-    if not _codex_runs(command):
+    """The refusal of a Bash command that starts `codex exec` while Codex does not run the maisecrets hooks of the
+    version it has enabled (the check of /maisecrets status, on that folder); None otherwise, for a Codex where
+    maisecrets is not enabled, and when the check itself fails (a hint for the agent, not a protection)."""
+    if not runs_codex_exec(command):
         return None
     from .status_verdict import codex_verdict
-    for home in _homes(command.replace("\\\n", " "), codex_home):
+    for home in _homes(command, codex_home):
         try:
             live = _live_root(root, home)
             check = codex_verdict(live, home) if live else None
@@ -327,4 +324,4 @@ def exec_refusal(command: str, root: Path, codex_home: Path) -> str | None:
             f"installed version ({check.detail}). The run would send its prompts unprotected, or Codex would block "
             "each prompt with no reason and the run would end with exit code 0 and no result. The command did not "
             "run. Tell the person: start codex in a terminal, open /hooks, trust the maisecrets entries, then run the "
-            "command again.")
+            "command again. If the command starts no Codex run and only names the words, put them in quotes.")

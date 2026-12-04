@@ -49,18 +49,33 @@ class CodexRunCommandTests(unittest.TestCase):
         for command in ("git commit -m 'fix the codex exec brief'", "echo 'codex exec'", "codex --version",
                         "codex plugin add maisecrets@maisecrets", "ls codex-exec-logs", "grep -rn codex_exec src",
                         "cat <<'EOF' > notes.md\ncodex exec runs the review\nEOF", "mycodex exec x",
-                        "echo codex exec", "grep -rn codex review src", "which codex e", "ls ~/src/codex e",
-                        "git log --grep codex review",
+                        "echo 'codex exec'", "grep -rn 'codex review' src", "git log --grep 'codex review'",
                         "git commit -m \"fix: bash -lc 'codex exec x' is seen\"", "codex exec --help",
                         "codex review -h"):
             with self.subTest(command=command):
                 self.assertFalse(codex_trust.runs_codex_exec(command))
 
 
+    def test_an_unquoted_mention_counts_as_a_run(self):
+        # the rule is wide on purpose (three review rounds of exact shell forms each found a new miss); such a line is
+        # refused only while Codex skips the hooks, and the refusal says to quote the words
+        for command in ("echo codex exec", "grep -rn codex review src", "echo do codex exec"):
+            with self.subTest(command=command):
+                self.assertTrue(codex_trust.runs_codex_exec(command))
+
+    def test_more_shell_forms_of_gate_b_round_3(self):
+        for command in ("bash -euo pipefail -c 'codex exec x'", "bash --login -c 'codex exec x'",
+                        "timeout -s KILL 600 codex exec x", "xargs -n 1 codex exec",
+                        "case $x in a) codex exec x;; esac",
+                        "</dev/null codex exec x", "npx -y @openai/codex@latest exec x", "sudo codex exec x"):
+            with self.subTest(command=command):
+                self.assertTrue(codex_trust.runs_codex_exec(command))
+
     def test_a_long_command_is_read_in_linear_time(self):
         # Gate B: options with no exec backtracked exponentially, and an unsure line with many separators was slow
         import time
-        for command in ("codex " + " ".join(f"-o{i}" for i in range(60)),
+        for command in ("codex " + " ".join(f"-o{i}" for i in range(60)), "timeout " + "-k " * 40 + "z codex",
+                        "a=do " * 16000 + "codex", "env " + "A=1 " * 16000 + "codex",
                         "echo `date` codex " + "&a" * 40000, "x=$(date); codex " + ";a" * 40000):
             with self.subTest(command=command[:30]):
                 start = time.process_time()
@@ -140,6 +155,30 @@ class CodexRunRefusalTests(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertIsNotNone(codex_trust.exec_refusal(command, ROOT, other))
         self.assertIsNone(codex_trust.exec_refusal("CODEX_HOME=$H codex exec x", ROOT, self.home))
+
+    @unittest.skipIf(os.name == "nt", "the fixture declaration hash is the posix one")
+    def test_a_newer_untrusted_folder_of_a_removed_plugin_does_not_refuse_a_trusted_live_one(self):
+        # round 3: the witness the enabled filter needs; the stale folder alone would be refused
+        self.config(FIXTURE_DECLARATION)
+        stale = self.home / "plugins" / "cache" / "old" / "maisecrets" / "9.9.9"
+        write_fixture(stale)
+        later = (self.root / "hooks" / "hooks.json").stat().st_mtime + 100
+        os.utime(stale, (later, later))
+        os.utime(stale / "hooks" / "hooks.json", (later, later))
+        self.assertIsNone(codex_trust.exec_refusal("codex exec x", ROOT, self.home))
+
+    def test_a_codex_home_named_in_data_does_not_change_the_home_checked(self):
+        self.config(None)
+        other = Path(tempfile.mkdtemp(prefix="maisecrets-codex-other-"))
+        self.addCleanup(shutil.rmtree, other, True)
+        for command in (f'codex exec "why does CODEX_HOME={other} not work"',
+                        f"git commit -m 'CODEX_HOME={other} is read' && codex exec x"):
+            with self.subTest(command=command):
+                self.assertIsNotNone(codex_trust.exec_refusal(command, ROOT, self.home))
+
+    def test_the_refusal_says_how_to_write_a_mention(self):
+        self.config(None)
+        self.assertIn("put them in quotes", self.refusal() or "")
 
     def test_a_newer_folder_of_a_removed_plugin_does_not_hide_the_live_one(self):
         # Gate B: the newest cache folder by time belonged to a marketplace Codex no longer runs
