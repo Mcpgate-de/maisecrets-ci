@@ -273,7 +273,7 @@ def _read(command: str) -> tuple[str, list, str]:
     from .shell_commands import _shell_contexts
     flat = command.replace("\\\n", " ")
     ctxs = _shell_contexts(flat)
-    return flat, ctxs, "".join(c if x == "" or c == "\n" else " " for c, x in zip(flat, ctxs))
+    return flat, ctxs, "".join(c if x == "" else " " for c, x in zip(flat, ctxs))
 
 
 def runs_codex_exec(command: str) -> bool:
@@ -293,8 +293,12 @@ def runs_codex_exec(command: str) -> bool:
         quote = _QUOTE_RE.match(flat, words.end())
         end = max(words.end(), shell.end())
         if quote:
-            end = quote.end()
-            while end < len(flat) and ctxs[end] in ("sq", "dq"):
+            end, depth = quote.end(), 0
+            while end < len(flat) and (ctxs[end] != "" or depth):   # past a $(…) inside "…", to the closing quote
+                if flat.startswith("$(", end) and ctxs[end] != "":
+                    depth += 1
+                elif ctxs[end] == "" and flat[end] == ")":
+                    depth -= 1
                 end += 1
             if _starts_run(flat[quote.end():end]):
                 return True

@@ -55,6 +55,7 @@ class CodexRunCommandTests(unittest.TestCase):
                         "codex --version; echo review", "codex login status && make e",
                         "codex --version; echo \"ran codex review $(date)\"", "~/codex/bin/tool review \"$(cat b)\"",
                         "command -v zsh\necho 'then run codex exec by hand'",
+                        "echo hi # codex exec by hand", "cat > b.md <<EOF\nrun codex exec $x\nEOF",
                         # round 4: Claude Code's own commit and PR forms (the parser is unsure at $( and a backtick)
                         "git commit -m \"$(cat <<'EOF'\nfix: the codex review found a miss\nEOF\n)\"",
                         "gh pr create --title t --body \"$(cat <<'EOF'\nGate A: codex review, no findings\nEOF\n)\"",
@@ -88,7 +89,10 @@ class CodexRunCommandTests(unittest.TestCase):
                         "nohup codex exec \"$(cat b)\" > out 2>&1 &", "echo start; codex exec x; echo `date`",
                         "codex -c 'a|b' exec \"$(cat b)\"", "bash -lc \"codex exec \\\"$(cat b)\\\"\"",
                         "# review\ncodex exec \"$(cat b)\"",
-                        "sh -c \"x\\\\\" ; bash -c 'codex exec y'"):
+                        "sh -c \"x\\\\\" ; bash -c 'codex exec y'",
+                        # round 6: a substitution in a shell's "…" text before the run; a quoted newline before the verb
+                        "bash -c \"cd $(pwd) && codex exec x\"", "bash -c \"echo `date`; codex exec x\"",
+                        "codex -c \"a\nb\" exec x"):
             with self.subTest(command=command):
                 self.assertTrue(codex_trust.runs_codex_exec(command))
 
