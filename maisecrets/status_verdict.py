@@ -513,19 +513,11 @@ def newer_version_note(root: Path, claude_dir: Path, codex_home: Path) -> str | 
 
 # --- Codex, the store, the incidents ------------------------------------------------------------------------------
 
-def codex_root(root: Path, codex_home: Path) -> Path | None:
-    """The maisecrets folder Codex installed: this one, or else the newest in Codex's plugin cache."""
+def codex_verdict(root: Path, codex_home: Path) -> Check:
     from . import codex_trust
     roots = [root] if codex_trust._plugin_id(root, codex_home) else sorted(
         (p.parent.parent for p in (codex_home / "plugins" / "cache").glob("*/maisecrets/*/hooks/hooks.json")),
         key=lambda p: p.stat().st_mtime)[-1:]
-    return roots[0] if roots else None
-
-
-def codex_verdict(root: Path, codex_home: Path) -> Check:
-    from . import codex_trust
-    found = codex_root(root, codex_home)
-    roots = [found] if found else []
     if not roots:
         return Check("n/a", "codex", "not installed", None, "Codex did not install maisecrets on this computer")
     lines = codex_trust.status_lines(roots[0], codex_home)

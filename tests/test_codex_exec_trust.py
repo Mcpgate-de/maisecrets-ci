@@ -34,7 +34,14 @@ class CodexRunCommandTests(unittest.TestCase):
                         "codex -c model_reasoning_effort=high exec - < brief.md",
                         "/opt/homebrew/bin/codex exec 'x'", "cd /tmp && codex exec 'x' > out.txt 2>&1",
                         "timeout 600 codex exec 'x'", "bash -lc 'codex exec x'", "timeout 600 bash -c \"codex e -\"",
-                        "CODEX_HOME=/tmp/h codex exec 'x'", "nohup env -i codex review &", "(codex exec x)"):
+                        "CODEX_HOME=/tmp/h codex exec 'x'", "nohup env -i codex review &", "(codex exec x)",
+                        # the review skill's form, and the shell forms of Gate B
+                        "codex exec --sandbox read-only --color never \\\n  --output-last-message o.md -C . - \\\n"
+                        "  < brief.md > events.log 2>&1", "command codex exec -",
+                        "if true; then codex exec x; fi", "for f in a b; do codex exec \"$f\"; done", "! codex exec x",
+                        "{ codex exec x; }", "out=$(codex exec x)", "gtimeout -k 5 600 codex exec x",
+                        "time -p codex exec x", "env -u FOO codex exec x", "xargs codex exec", "exec codex exec x",
+                        "codex \\\nexec x", "bash -l -c 'codex exec x'", "codex exec x | tee out.txt"):
             with self.subTest(command=command):
                 self.assertTrue(codex_trust.runs_codex_exec(command))
 
@@ -43,9 +50,22 @@ class CodexRunCommandTests(unittest.TestCase):
                         "codex plugin add maisecrets@maisecrets", "ls codex-exec-logs", "grep -rn codex_exec src",
                         "cat <<'EOF' > notes.md\ncodex exec runs the review\nEOF", "mycodex exec x",
                         "echo codex exec", "grep -rn codex review src", "which codex e", "ls ~/src/codex e",
-                        "git log --grep codex review"):
+                        "git log --grep codex review",
+                        "git commit -m \"fix: bash -lc 'codex exec x' is seen\"", "codex exec --help",
+                        "codex review -h"):
             with self.subTest(command=command):
                 self.assertFalse(codex_trust.runs_codex_exec(command))
+
+
+    def test_a_long_command_is_read_in_linear_time(self):
+        # Gate B: options with no exec backtracked exponentially, and an unsure line with many separators was slow
+        import time
+        for command in ("codex " + " ".join(f"-o{i}" for i in range(60)),
+                        "echo `date` codex " + "&a" * 40000, "x=$(date); codex " + ";a" * 40000):
+            with self.subTest(command=command[:30]):
+                start = time.process_time()
+                codex_trust.runs_codex_exec(command)
+                self.assertLess(time.process_time() - start, 1.0)
 
 
 class CodexRunRefusalTests(unittest.TestCase):
@@ -110,10 +130,32 @@ class CodexRunRefusalTests(unittest.TestCase):
         self.assertIsNone(codex_trust.exec_refusal("codex exec 'x'", ROOT, other))
         self.assertIsNotNone(codex_trust.exec_refusal(f"CODEX_HOME={self.home} codex exec 'x'", ROOT, other))
 
+    def test_a_codex_home_in_quotes_is_read_and_a_computed_one_is_unknown(self):
+        self.config(None)
+        other = Path(tempfile.mkdtemp(prefix="maisecrets-codex-other-"))
+        self.addCleanup(shutil.rmtree, other, True)
+        for command in (f'CODEX_HOME="{self.home}" codex exec x', f"CODEX_HOME='{self.home}' codex exec x",
+                        f"export CODEX_HOME={self.home}; codex exec x",
+                        f"codex exec a; CODEX_HOME={self.home} codex e b"):
+            with self.subTest(command=command):
+                self.assertIsNotNone(codex_trust.exec_refusal(command, ROOT, other))
+        self.assertIsNone(codex_trust.exec_refusal("CODEX_HOME=$H codex exec x", ROOT, self.home))
+
+    def test_a_newer_folder_of_a_removed_plugin_does_not_hide_the_live_one(self):
+        # Gate B: the newest cache folder by time belonged to a marketplace Codex no longer runs
+        self.config(None)
+        stale = self.home / "plugins" / "cache" / "old" / "maisecrets" / "9.9.9"
+        write_fixture(stale)
+        later = (self.root / "hooks" / "hooks.json").stat().st_mtime + 100
+        os.utime(stale / "hooks" / "hooks.json", (later, later))
+        os.utime(stale, (later, later))
+        self.assertIsNotNone(codex_trust.exec_refusal("codex exec x", ROOT, self.home))
+
     def test_a_check_that_fails_lets_the_command_start(self):
         self.config(None)
-        with mock.patch.object(status_verdict, "codex_verdict", side_effect=TypeError("hooks.json is a list")):
-            self.assertIsNone(self.refusal())
+        for target, name in ((status_verdict, "codex_verdict"), (codex_trust, "_plugin_id")):
+            with self.subTest(name=name), mock.patch.object(target, name, side_effect=TypeError("a list")):
+                self.assertIsNone(self.refusal())
 
     def test_a_command_that_starts_no_codex_run_reads_no_trust(self):
         self.config(None)

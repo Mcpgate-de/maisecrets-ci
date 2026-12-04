@@ -244,53 +244,84 @@ def status_lines(root: Path, codex_home: Path, windows: bool | None = None) -> l
 # `codex exec`, its short form `codex e`, and `codex review`, also after global options (`codex -m x exec`): a run with
 # no person who sees the /hooks prompt. Where Codex skips or refuses the maisecrets hooks, such a run either sends its
 # prompts unprotected or exits 0 with every prompt "Blocked" and no reason (#145, a review run that reviewed nothing).
-# Only where a command starts: at a line start or after ; & | (, behind assignments and the wrappers an agent puts
-# before it; `echo codex exec` and `grep codex review` start none
+# A hint for an ordinary agent, not a control: the forms it runs (the codex-code-review skill: `codex exec … - < brief`,
+# `command codex exec`), where a command starts, behind assignments, shell keywords and the usual wrappers.
+# `echo codex exec` and `grep codex review` start none; `codex exec --help` asks nothing
+# a word stops at a separator (W), so each start reads only up to the next one: linear in the length of the line
+_W = r"[^\s;&|()`]"
+_WRAPPER = (r"[A-Za-z_]\w*={W}*|g?timeout(?:\s+-k\s+{W}+|\s+-{W}+)*\s+{W}+|nice(?:\s+-n\s+{W}+|\s+-{W}+)*"
+            r"|nohup|command|exec|time(?:\s+-p)?|caffeinate(?:\s+-{W}+)*|xargs(?:\s+-{W}+)*|npx(?:\s+-{W}+)*"
+            r"|env(?:\s+-u\s+{W}+|\s+-{W}+|\s+[A-Za-z_]\w*={W}*)*").replace("{W}", _W)
 _EXEC_RE = re.compile(
-    r"(?:^|[;&|(])\s*(?P<pre>(?:(?:[A-Za-z_]\w*=\S*|timeout(?:\s+-\S+)*\s+\S+|nohup|time|command|env(?:\s+-\S+)*)\s+)*)"
-    r"(?:\S*/)?codex(?:\s+-{1,2}[\w-]+(?:[= ][^\s;&|()]+)?)*\s+(?:exec|e|review)(?![\w.-])", re.M)
-# a shell that runs a quoted text: that text is a command, not data (`bash -lc 'codex exec …'`)
-_SHELL_TEXT_RE = re.compile(r"(?<![\w.-])(?:bash|sh|zsh|dash)\s+-\w*c\w*\s+(['\"])(?P<text>.*?)\1", re.S)
-_HOME_RE = re.compile(r"(?:^|\s)CODEX_HOME=(\S+)")
+    r"(?:^|[;&|(`{!]|\$\(|\b(?:then|do|else|elif)\b)\s*(?:(?:" + _WRAPPER + r")\s+)*"
+    r"(?:" + _W + r"*/)?codex(?:\s+-{1,2}[\w-]+(?:[= ][^\s;&|()`-]" + _W + r"*)?)*\s+(?:exec|e|review)(?![\w.-])"
+    r"(?!\s+(?:--help|-h|--version)(?![\w-]))", re.M)
+# a shell that runs a quoted text: that text is a command, not data (`bash -lc 'codex exec …'`), where the shell
+# itself is code and not a mention in data (`git commit -m "bash -c 'codex exec' is seen"`)
+_SHELL_TEXT_RE = re.compile(r"(?<![\w.-])(?:bash|sh|zsh|dash)(?:\s+-\w+)*?\s+-\w*c\w*\s+(['\"])(?P<text>.*?)\1", re.S)
+# a CODEX_HOME the line sets: as written, in '…' or "…"; a value the shell computes ($VAR) is unknown
+_HOME_RE = re.compile(r"(?<![\w.-])CODEX_HOME=(?:'([^']*)'|\"([^\"$`\\]*)\"|([^\s;&|()$`'\"\\]+))?")
 
 
-def _codex_runs(command: str) -> list:
+def _codex_runs(command: str) -> bool:
     if "codex" not in command:
-        return []
+        return False
     from .shell_commands import _code_of
+    command = command.replace("\\\n", " ")         # a line continuation is one command
     code = _code_of(command)
-    found = list(_EXEC_RE.finditer(command if code is None else code))
-    for shell in _SHELL_TEXT_RE.finditer(command):
-        found += list(_EXEC_RE.finditer(shell.group("text")))
-    return found
+    if _EXEC_RE.search(command if code is None else code):
+        return True
+    return any(_EXEC_RE.search(m.group("text")) for m in _SHELL_TEXT_RE.finditer(command)
+               if code is None or code[m.start()] == command[m.start()])
 
 
 def runs_codex_exec(command: str) -> bool:
     """Whether a Bash command starts a Codex run with no person: not when the words stand only in data (a commit
     message, a heredoc body), unless the parser is unsure (shell_commands._code_of gives None)."""
-    return bool(_codex_runs(command))
+    return _codex_runs(command)
+
+
+def _homes(command: str, default: Path) -> list[Path]:
+    """The Codex homes the command's runs read: each CODEX_HOME the line sets, else the hook's own; none when a value
+    is computed by the shell. A line that sets one for one run and not for another is checked for the one it sets."""
+    homes = []
+    for m in _HOME_RE.finditer(command):
+        value = next((g for g in m.groups() if g is not None), "")
+        if not value:
+            return []
+        homes.append(Path(os.path.expanduser(value)))
+    return homes or [default]
+
+
+def _live_root(root: Path, home: Path) -> Path | None:
+    """The maisecrets folder that Codex at `home` runs: this folder if Codex installed it, else the newest cache folder
+    whose plugin is enabled in config.toml (`codex plugin add` writes `[plugins."<id>"] enabled = true` and `remove`
+    deletes it and the folder, codex-cli 0.174.0). A folder of a plugin Codex no longer runs has nothing to trust."""
+    plugins = ((_load_toml(home / "config.toml") or {}).get("plugins") or {})
+    found = [root] if _plugin_id(root, home) else sorted(
+        (p.parent.parent for p in (home / "plugins" / "cache").glob("*/maisecrets/*/hooks/hooks.json")),
+        key=lambda p: p.stat().st_mtime)
+    live = [r for r in found if isinstance(plugins.get(_plugin_id(r, home)), dict)
+            and plugins[_plugin_id(r, home)].get("enabled", True) is not False]
+    return live[-1] if live else None
 
 
 def exec_refusal(command: str, root: Path, codex_home: Path) -> str | None:
     """The refusal of a Bash command that starts `codex exec` while Codex does not run the maisecrets hooks of its
     installed version (the FAIL of /maisecrets status); None otherwise, for a Codex where maisecrets is not enabled,
     and when the check itself fails (it is a hint for the agent, not a protection: /maisecrets status names it)."""
-    runs = _codex_runs(command)
-    if not runs:
+    if not _codex_runs(command):
         return None
-    try:
-        given = _HOME_RE.search(runs[0].group("pre"))
-        home = Path(os.path.expanduser(given.group(1).strip("'\""))) if given else codex_home
-        from .status_verdict import codex_root, codex_verdict
-        found = codex_root(root, home)
-        cfg = _load_toml(home / "config.toml") if found else None
-        entry = ((cfg or {}).get("plugins") or {}).get(_plugin_id(found, home) or "") if found else None
-        if not isinstance(entry, dict) or entry.get("enabled", True) is False:
-            return None                  # a cache folder of a plugin Codex no longer runs: nothing to trust
-        check = codex_verdict(root, home)
-    except Exception:  # noqa: BLE001 - no verdict, no refusal
-        return None
-    if check.state != "FAIL":
+    from .status_verdict import codex_verdict
+    for home in _homes(command.replace("\\\n", " "), codex_home):
+        try:
+            live = _live_root(root, home)
+            check = codex_verdict(live, home) if live else None
+        except Exception:  # noqa: BLE001 - no verdict, no refusal
+            check = None
+        if check is not None and check.state == "FAIL":
+            break
+    else:
         return None
     return ("maisecrets: this command starts a Codex run, but Codex does not run the maisecrets hooks of its "
             f"installed version ({check.detail}). The run would send its prompts unprotected, or Codex would block "
