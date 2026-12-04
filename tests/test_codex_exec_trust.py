@@ -52,6 +52,7 @@ class CodexRunCommandTests(unittest.TestCase):
                         "echo 'codex exec'", "grep -rn 'codex review' src", "git log --grep 'codex review'",
                         "git commit -m \"fix: bash -lc 'codex exec x' is seen\"", "codex exec --help",
                         "codex review -h", "codex exec --version", "bash -lc 'codex exec --help'",
+                        "codex --version; echo review", "codex login status && make e",
                         # round 4: Claude Code's own commit and PR forms (the parser is unsure at $( and a backtick)
                         "git commit -m \"$(cat <<'EOF'\nfix: the codex review found a miss\nEOF\n)\"",
                         "gh pr create --title t --body \"$(cat <<'EOF'\nGate A: codex review, no findings\nEOF\n)\"",
