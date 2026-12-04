@@ -239,3 +239,35 @@ def status_lines(root: Path, codex_home: Path, windows: bool | None = None) -> l
     else:
         out.append(f"codex hooks: trusted ({total} of {total})")
     return out
+
+
+# `codex exec`, its short form `codex e`, and `codex review`, also after global options (`codex -m x exec`): a run with
+# no person who sees the /hooks prompt. Where Codex skips or refuses the maisecrets hooks, such a run either sends its
+# prompts unprotected or exits 0 with every prompt "Blocked" and no reason (#145, a review run that reviewed nothing)
+_EXEC_RE = re.compile(r"(?<![\w.-])codex(?:\s+-{1,2}[\w-]+(?:[= ][^\s;&|()]+)?)*\s+(?:exec|e|review)(?![\w.-])")
+
+
+def runs_codex_exec(command: str) -> bool:
+    """Whether a Bash command starts a Codex run with no person: not when the words stand only in data (a commit
+    message, a heredoc body), unless the parser is unsure (shell_commands._code_of gives None)."""
+    if "codex" not in command:
+        return False
+    from .shell_commands import _code_of
+    code = _code_of(command)
+    return bool(_EXEC_RE.search(command if code is None else code))
+
+
+def exec_refusal(command: str, root: Path, codex_home: Path) -> str | None:
+    """The refusal of a Bash command that starts `codex exec` while Codex does not run the maisecrets hooks of its
+    installed version (the FAIL of /maisecrets status); None otherwise, and for a Codex without maisecrets."""
+    if not runs_codex_exec(command):
+        return None
+    from .status_verdict import codex_verdict
+    check = codex_verdict(root, codex_home)
+    if check.state != "FAIL":
+        return None
+    return ("maisecrets: this command starts a Codex run, but Codex does not run the maisecrets hooks of its "
+            f"installed version ({check.detail}). The run would send its prompts unprotected, or Codex would block "
+            "each prompt with no reason and the run would end with exit code 0 and no result. The command did not "
+            "run. Tell the person: start codex in a terminal, open /hooks, trust the maisecrets entries, then run the "
+            "command again.")
