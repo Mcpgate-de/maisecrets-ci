@@ -24,7 +24,7 @@ from _hygiene import CLAUDE  # noqa: E402
 from maisecrets import codex_trust, codex_vault, hooks, status_verdict  # noqa: E402
 from test_codex_trust import FIXTURE_DECLARATION, write_fixture  # noqa: E402
 
-KEY = "fx@fxm:hooks/hooks.json:user_prompt_submit:0:0"
+KEY = "maisecrets@fxm:hooks/hooks.json:user_prompt_submit:0:0"
 
 
 class CodexRunCommandTests(unittest.TestCase):
@@ -33,14 +33,17 @@ class CodexRunCommandTests(unittest.TestCase):
                         "codex exec review --uncommitted", "codex -m gpt-5.5 exec 'x'",
                         "codex -c model_reasoning_effort=high exec - < brief.md",
                         "/opt/homebrew/bin/codex exec 'x'", "cd /tmp && codex exec 'x' > out.txt 2>&1",
-                        "timeout 600 codex exec 'x'"):
+                        "timeout 600 codex exec 'x'", "bash -lc 'codex exec x'", "timeout 600 bash -c \"codex e -\"",
+                        "CODEX_HOME=/tmp/h codex exec 'x'", "nohup env -i codex review &", "(codex exec x)"):
             with self.subTest(command=command):
                 self.assertTrue(codex_trust.runs_codex_exec(command))
 
     def test_a_mention_or_another_codex_command_is_no_run(self):
         for command in ("git commit -m 'fix the codex exec brief'", "echo 'codex exec'", "codex --version",
                         "codex plugin add maisecrets@maisecrets", "ls codex-exec-logs", "grep -rn codex_exec src",
-                        "cat <<'EOF' > notes.md\ncodex exec runs the review\nEOF", "mycodex exec x"):
+                        "cat <<'EOF' > notes.md\ncodex exec runs the review\nEOF", "mycodex exec x",
+                        "echo codex exec", "grep -rn codex review src", "which codex e", "ls ~/src/codex e",
+                        "git log --grep codex review"):
             with self.subTest(command=command):
                 self.assertFalse(codex_trust.runs_codex_exec(command))
 
@@ -53,7 +56,7 @@ class CodexRunRefusalTests(unittest.TestCase):
             self.skipTest("tomllib is Python 3.11+")
         self.home = Path(tempfile.mkdtemp(prefix="maisecrets-codex-home-"))
         self.addCleanup(shutil.rmtree, self.home, True)
-        self.root = self.home / "plugins" / "cache" / "fxm" / "fx" / "1.0.0"
+        self.root = self.home / "plugins" / "cache" / "fxm" / "maisecrets" / "1.0.0"
         write_fixture(self.root)
         # the fixture hook has no onFailure: the status needs no codex version, and none is asked
         patcher = mock.patch.object(codex_trust, "codex_version", return_value=(0, 174, 0))
@@ -61,7 +64,7 @@ class CodexRunRefusalTests(unittest.TestCase):
         self.addCleanup(patcher.stop)
 
     def config(self, trusted_hash: str | None) -> None:
-        text = '[plugins."fx@fxm"]\nenabled = true\n'
+        text = '[plugins."maisecrets@fxm"]\nenabled = true\n'
         if trusted_hash:
             contents = codex_trust.content_hash(self.root, windows=os.name == "nt")
             text += f'[hooks.state."{KEY}"]\ntrusted_hash = "{trusted_hash}"\ntrusted_content_hash = "{contents}"\n'
@@ -92,6 +95,25 @@ class CodexRunRefusalTests(unittest.TestCase):
         empty = Path(tempfile.mkdtemp(prefix="maisecrets-codex-none-"))
         self.addCleanup(shutil.rmtree, empty, True)
         self.assertIsNone(codex_trust.exec_refusal("codex exec 'x'", ROOT, empty))
+
+    def test_a_plugin_codex_does_not_run_is_not_refused(self):
+        # Gate A: a cache folder stays when the person turns the plugin off, and /hooks then lists nothing to trust
+        for text in ('[plugins."maisecrets@fxm"]\nenabled = false\n', "model = \"x\"\n"):
+            with self.subTest(config=text):
+                (self.home / "config.toml").write_text(text, encoding="utf-8")
+                self.assertIsNone(self.refusal())
+
+    def test_a_codex_home_given_on_the_command_line_is_the_one_checked(self):
+        self.config(None)
+        other = Path(tempfile.mkdtemp(prefix="maisecrets-codex-other-"))
+        self.addCleanup(shutil.rmtree, other, True)
+        self.assertIsNone(codex_trust.exec_refusal("codex exec 'x'", ROOT, other))
+        self.assertIsNotNone(codex_trust.exec_refusal(f"CODEX_HOME={self.home} codex exec 'x'", ROOT, other))
+
+    def test_a_check_that_fails_lets_the_command_start(self):
+        self.config(None)
+        with mock.patch.object(status_verdict, "codex_verdict", side_effect=TypeError("hooks.json is a list")):
+            self.assertIsNone(self.refusal())
 
     def test_a_command_that_starts_no_codex_run_reads_no_trust(self):
         self.config(None)

@@ -243,27 +243,53 @@ def status_lines(root: Path, codex_home: Path, windows: bool | None = None) -> l
 
 # `codex exec`, its short form `codex e`, and `codex review`, also after global options (`codex -m x exec`): a run with
 # no person who sees the /hooks prompt. Where Codex skips or refuses the maisecrets hooks, such a run either sends its
-# prompts unprotected or exits 0 with every prompt "Blocked" and no reason (#145, a review run that reviewed nothing)
-_EXEC_RE = re.compile(r"(?<![\w.-])codex(?:\s+-{1,2}[\w-]+(?:[= ][^\s;&|()]+)?)*\s+(?:exec|e|review)(?![\w.-])")
+# prompts unprotected or exits 0 with every prompt "Blocked" and no reason (#145, a review run that reviewed nothing).
+# Only where a command starts: at a line start or after ; & | (, behind assignments and the wrappers an agent puts
+# before it; `echo codex exec` and `grep codex review` start none
+_EXEC_RE = re.compile(
+    r"(?:^|[;&|(])\s*(?P<pre>(?:(?:[A-Za-z_]\w*=\S*|timeout(?:\s+-\S+)*\s+\S+|nohup|time|command|env(?:\s+-\S+)*)\s+)*)"
+    r"(?:\S*/)?codex(?:\s+-{1,2}[\w-]+(?:[= ][^\s;&|()]+)?)*\s+(?:exec|e|review)(?![\w.-])", re.M)
+# a shell that runs a quoted text: that text is a command, not data (`bash -lc 'codex exec …'`)
+_SHELL_TEXT_RE = re.compile(r"(?<![\w.-])(?:bash|sh|zsh|dash)\s+-\w*c\w*\s+(['\"])(?P<text>.*?)\1", re.S)
+_HOME_RE = re.compile(r"(?:^|\s)CODEX_HOME=(\S+)")
+
+
+def _codex_runs(command: str) -> list:
+    if "codex" not in command:
+        return []
+    from .shell_commands import _code_of
+    code = _code_of(command)
+    found = list(_EXEC_RE.finditer(command if code is None else code))
+    for shell in _SHELL_TEXT_RE.finditer(command):
+        found += list(_EXEC_RE.finditer(shell.group("text")))
+    return found
 
 
 def runs_codex_exec(command: str) -> bool:
     """Whether a Bash command starts a Codex run with no person: not when the words stand only in data (a commit
     message, a heredoc body), unless the parser is unsure (shell_commands._code_of gives None)."""
-    if "codex" not in command:
-        return False
-    from .shell_commands import _code_of
-    code = _code_of(command)
-    return bool(_EXEC_RE.search(command if code is None else code))
+    return bool(_codex_runs(command))
 
 
 def exec_refusal(command: str, root: Path, codex_home: Path) -> str | None:
     """The refusal of a Bash command that starts `codex exec` while Codex does not run the maisecrets hooks of its
-    installed version (the FAIL of /maisecrets status); None otherwise, and for a Codex without maisecrets."""
-    if not runs_codex_exec(command):
+    installed version (the FAIL of /maisecrets status); None otherwise, for a Codex where maisecrets is not enabled,
+    and when the check itself fails (it is a hint for the agent, not a protection: /maisecrets status names it)."""
+    runs = _codex_runs(command)
+    if not runs:
         return None
-    from .status_verdict import codex_verdict
-    check = codex_verdict(root, codex_home)
+    try:
+        given = _HOME_RE.search(runs[0].group("pre"))
+        home = Path(os.path.expanduser(given.group(1).strip("'\""))) if given else codex_home
+        from .status_verdict import codex_root, codex_verdict
+        found = codex_root(root, home)
+        cfg = _load_toml(home / "config.toml") if found else None
+        entry = ((cfg or {}).get("plugins") or {}).get(_plugin_id(found, home) or "") if found else None
+        if not isinstance(entry, dict) or entry.get("enabled", True) is False:
+            return None                  # a cache folder of a plugin Codex no longer runs: nothing to trust
+        check = codex_verdict(root, home)
+    except Exception:  # noqa: BLE001 - no verdict, no refusal
+        return None
     if check.state != "FAIL":
         return None
     return ("maisecrets: this command starts a Codex run, but Codex does not run the maisecrets hooks of its "
