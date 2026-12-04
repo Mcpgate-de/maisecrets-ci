@@ -51,7 +51,12 @@ class CodexRunCommandTests(unittest.TestCase):
                         "cat <<'EOF' > notes.md\ncodex exec runs the review\nEOF", "mycodex exec x",
                         "echo 'codex exec'", "grep -rn 'codex review' src", "git log --grep 'codex review'",
                         "git commit -m \"fix: bash -lc 'codex exec x' is seen\"", "codex exec --help",
-                        "codex review -h"):
+                        "codex review -h", "codex exec --version", "bash -lc 'codex exec --help'",
+                        # round 4: Claude Code's own commit and PR forms (the parser is unsure at $( and a backtick)
+                        "git commit -m \"$(cat <<'EOF'\nfix: the codex review found a miss\nEOF\n)\"",
+                        "gh pr create --title t --body \"$(cat <<'EOF'\nGate A: codex review, no findings\nEOF\n)\"",
+                        "git commit -m \"fix: `codex exec` hint\"", "git commit -m \"docs: codex review $(date +%F)\"",
+                        "git log --grep='codex review' | head; echo $(date)"):
             with self.subTest(command=command):
                 self.assertFalse(codex_trust.runs_codex_exec(command))
 
@@ -67,7 +72,9 @@ class CodexRunCommandTests(unittest.TestCase):
         for command in ("bash -euo pipefail -c 'codex exec x'", "bash --login -c 'codex exec x'",
                         "timeout -s KILL 600 codex exec x", "xargs -n 1 codex exec",
                         "case $x in a) codex exec x;; esac",
-                        "</dev/null codex exec x", "npx -y @openai/codex@latest exec x", "sudo codex exec x"):
+                        "</dev/null codex exec x", "npx -y @openai/codex@latest exec x", "sudo codex exec x",
+                        "codex exec \"$(cat brief.md)\"", "cd /r && codex exec - < $(pwd)/brief.md",
+                        "X=1 timeout 600 codex exec \"$(cat b)\""):
             with self.subTest(command=command):
                 self.assertTrue(codex_trust.runs_codex_exec(command))
 
@@ -76,6 +83,8 @@ class CodexRunCommandTests(unittest.TestCase):
         import time
         for command in ("codex " + " ".join(f"-o{i}" for i in range(60)), "timeout " + "-k " * 40 + "z codex",
                         "a=do " * 16000 + "codex", "env " + "A=1 " * 16000 + "codex",
+                        "codex " * 20000, "ls " + "codex/ " * 10000, "sh " * 20000 + "codex",
+                        "codex; " + "sh -a " * 10000, "a=" * 20000 + "$(x) codex", "x=$(y) " + "a=a=" * 20000,
                         "echo `date` codex " + "&a" * 40000, "x=$(date); codex " + ";a" * 40000):
             with self.subTest(command=command[:30]):
                 start = time.process_time()

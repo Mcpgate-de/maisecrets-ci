@@ -243,36 +243,69 @@ def status_lines(root: Path, codex_home: Path, windows: bool | None = None) -> l
 
 # `codex exec`, `codex e`, `codex review`: a run with no person who sees the /hooks prompt (#145: exit 0, no review).
 # A hint, not a control, so the rule is wide: the word codex in code (not data), one of the three words after it in
-# the same simple command. Exact shell forms failed three review rounds; the refusal says how to quote a mention
-_EXEC_RE = re.compile(r"(?<![\w.-])codex(?![\w.-])[^;&|\n]*?(?<![\w.-])(?:exec|e|review)(?![\w.-])")
-# a shell that runs a quoted text: that text is a command (`bash -euo pipefail -c 'codex exec …'`), where the shell
-# itself is code and not a mention in data
-_SHELL_TEXT_RE = re.compile(r"(?<![\w.-])(?:bash|sh|zsh|dash)(?:\s+[-\w][\w-]*)*?\s+(['\"])(?P<text>.*?)(?<!\\)\1",
-                            re.S)
+# the same simple command. Exact shell forms failed three review rounds; the refusal says how to quote a mention.
+# Each scan moves forward only, so a line is read in linear time
+_SEGMENT_RE = re.compile(r"[^;&|\n]+")
+_CODEX_RE = re.compile(r"(?<![\w.-])codex(?![\w.-])")
+_VERB_RE = re.compile(r"(?<![\w.-])(?:exec|e|review)(?![\w.-])")
+_HELP_RE = re.compile(r"\s+--?(?:help|h|version)(?![\w-])")
+# where the parser is unsure (a $(…) or a backtick: the usual `git commit -m "$(cat <<'EOF' …)"`), a quoted text is not
+# told from code, so only a line that itself starts the run counts: after cd and assignments, at its start
+_UNSURE_RE = re.compile(r"\A\s*(?:cd\s+[^\s;&|]+\s*(?:&&|;)\s*|[A-Za-z_]\w*=\$\(\s*|[A-Za-z_]\w*=[^\s;&|$]*\s+)*"
+                        r"(?:command\s+|timeout\s+\d\S*\s+)?(?:[^\s;&|()`]*/)?codex(?![\w.-])")
+# a shell that runs a quoted text: that text is a command (`bash -euo pipefail -c 'codex exec …'`)
+_SHELL_RE = re.compile(r"(?<![\w.-])(?:bash|sh|zsh|dash)(?![\w.-])")
+_WORDS_RE = re.compile(r"(?:\s+[-\w][\w-]*)*")      # one way to read it: a word ends where blanks start
+_QUOTE_RE = re.compile(r"\s+(['\"])")
 # a CODEX_HOME the line sets in its code, as a plain word or in '…' or "…"; a value the shell computes is unknown
 _HOME_RE = re.compile(r"(?<![\w.-])CODEX_HOME=(?:'([^']*)'|\"([^\"$`\\]*)\"|([^\s;&|()$`'\"\\]+))?(?=[\s;&|)]|$)")
-_HELP_RE = re.compile(r"\s--?(?:help|h|version)(?![\w-])")
 
 
-def _code(command: str) -> str:
+def _starts_run(text: str) -> bool:
+    """A simple command of `text` that names codex and then exec, e or review, with no --help or --version after it."""
+    for seg in _SEGMENT_RE.finditer(text):
+        word = _CODEX_RE.search(seg.group())
+        verb = _VERB_RE.search(seg.group(), word.end()) if word else None
+        if verb and not _HELP_RE.match(seg.group(), verb.end()):
+            return True
+    return False
+
+
+def _code(command: str) -> str | None:
     from .shell_commands import _code_of
-    command = command.replace("\\\n", " ")         # a line continuation is one command
-    code = _code_of(command)
-    return command if code is None else code
+    return _code_of(command.replace("\\\n", " "))     # a line continuation is one command
 
 
 def runs_codex_exec(command: str) -> bool:
     """Whether a Bash command starts a Codex run with no person: not when the words stand only in data (a commit
-    message, a heredoc body), unless the parser is unsure (shell_commands._code_of gives None)."""
+    message, a heredoc body). Where the parser is unsure, only a line that starts with the run counts."""
     if "codex" not in command:
         return False
-    code = _code(command)
-    runs = [m for m in _EXEC_RE.finditer(code) if not _HELP_RE.search(code, m.end(), m.end() + 8)]
-    if runs:
-        return True
     flat = command.replace("\\\n", " ")
-    return any(_EXEC_RE.search(m.group("text")) for m in _SHELL_TEXT_RE.finditer(flat)
-               if code[m.start()] == flat[m.start()])
+    code = _code(command)
+    if code is None:
+        start = _UNSURE_RE.match(flat)
+        return bool(start) and _starts_run(flat[start.start():].split("\n", 1)[0])
+    if _starts_run(code):
+        return True
+    pos = 0
+    while True:                                        # each shell word whose quoted text is a command
+        shell = _SHELL_RE.search(code, pos)
+        if not shell:
+            return False
+        words = _WORDS_RE.match(flat, shell.end())
+        quote = _QUOTE_RE.match(flat, words.end())
+        if not quote:
+            pos = max(words.end(), shell.end())       # the next shell word lies after this chain of words
+            continue
+        close = flat.find(quote.group(1), quote.end())
+        while close > 0 and flat[close - 1] == "\\":
+            close = flat.find(quote.group(1), close + 1)
+        if close < 0:
+            return False
+        if _starts_run(flat[quote.end():close]):
+            return True
+        pos = close + 1
 
 
 def _homes(command: str, default: Path) -> list[Path]:
@@ -280,9 +313,10 @@ def _homes(command: str, default: Path) -> list[Path]:
     else the hook's own; none when a value is computed by the shell. A line that sets one for one command and runs
     codex in another is checked for the one it sets."""
     homes = []
+    flat = command.replace("\\\n", " ")
     code = _code(command)
-    for m in re.finditer(r"(?<![\w.-])CODEX_HOME=", code):
-        given = _HOME_RE.match(command.replace("\\\n", " "), m.start())
+    for m in re.finditer(r"(?<![\w.-])CODEX_HOME=", flat if code is None else code):
+        given = _HOME_RE.match(flat, m.start())
         value = next((g for g in given.groups() if g is not None), "") if given else ""
         if not value:
             return []
