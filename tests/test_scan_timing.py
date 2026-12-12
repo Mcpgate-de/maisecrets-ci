@@ -61,7 +61,10 @@ class RulesTests(unittest.TestCase):
     def assert_numbers_only(self, rec: ScanTiming):
         d = rec.as_dict()
         self.assertEqual(set(d), {"rules_ms", "ner_ms", "ner_calls", "ner_chunks", "ner_wait_ms", "chars_scanned",
-                                  "chars_total", "stopped_in", "slowest_rule", "slowest_rule_ms", "prepare_ms"})
+                                  "chars_total", "stopped_in", "slowest_rule", "slowest_rule_ms", "prepare_ms",
+                                  "ner_cache_hits", "ner_cache_misses", "ner_cache_saved_chars"})
+        for field in ("ner_cache_hits", "ner_cache_misses", "ner_cache_saved_chars"):
+            self.assertIs(type(d[field]), int)
         dumped = json.dumps(d) + repr(rec)
         for v in values_of(self.t):
             self.assertNotIn(v, dumped)
@@ -75,6 +78,7 @@ class RulesTests(unittest.TestCase):
         self.assertGreater(rec.rules_ms, 0.0)
         self.assertEqual((rec.chars_total, rec.chars_scanned, rec.stopped_in), (len(self.t), len(self.t), None))
         self.assertEqual((rec.ner_calls, rec.ner_chunks, rec.ner_ms), (0, 0, 0.0))
+        self.assertEqual((rec.ner_cache_hits, rec.ner_cache_misses, rec.ner_cache_saved_chars), (0, 0, 0))
         self.assert_numbers_only(rec)
 
     def test_without_a_deadline_or_a_record_a_scan_reads_no_clock_for_it(self):

@@ -492,6 +492,13 @@ does not reliably catch a cache that is published before it is filled. `tests/te
 
 ## A remote detector (optional)
 
+Hosts that cache checked NER pieces can use `maisecrets.detection.ner_cache.ResultCache`.
+A miss returns `None`. An empty result records a successfully checked piece with no
+spans. The host chooses the key, binds it to the relevant lookup context, and
+supplies validated spans without the original text. `MemoryResultCache` provides
+a process-local LRU with an idle TTL. Hosts sharing it between threads serialize
+access with their own lock. The package creates no cache by default.
+
 The rules find few names (docs/NER-EXPERIMENT.md). A named-entity service can add them after the rules, through
 `maisecrets/detection/remote.py`. It is off unless a caller gives one, and the entry point above never asks one: it
 reads no network.

@@ -606,6 +606,7 @@ def _store_login(backend, found: dict, client_id: str, data: dict, wait: float |
     few seconds only). `device_code`: the code of a device login; the record names its digest (_spent_by_login)."""
     rec = {"client_id": client_id, "access": data["access_token"], "refresh": data["refresh_token"],
            "scope": _granted(data, found["scope"]), "account": _hint(data),
+           "ner_cache_key": secrets.token_hex(32),
            "expires": time.time() + float(data.get("expires_in") or 3600)}
     if device_code is not None:
         rec["device"] = _code_digest(device_code)
@@ -913,6 +914,7 @@ def _refresh_locked(cfg: dict, backend, found: dict, stale: str | None, deadline
             _keep(backend, found["origin"], {**rec, "access": data["access_token"], "refresh": data["refresh_token"],
                                              "scope": _granted(data, str(rec.get("scope") or SCOPE)),
                                              "account": _hint(data) or rec.get("account", ""),
+                                             "ner_cache_key": rec.get("ner_cache_key") or secrets.token_hex(32),
                                              "expires": time.time() + float(data.get("expires_in") or 3600)})
             _set_inflight(found["origin"], None)        # only after the new pair is in the store
         clear_unreachable(found["origin"])

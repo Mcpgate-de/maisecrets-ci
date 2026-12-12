@@ -138,7 +138,10 @@ image). Connections start only from a command you run, or go to a service you se
   and not when a machine policy sets `"prompts": false`. A prompt of a program (`claude -p`, the
   Agent SDK) never goes to a service on the network. The gateway source sends the text with the access token of your own `/maisecrets sref login`.
   That login holds the name scope whenever the gateway offers it, but the gateway gets text only while you chose it
-  as the source.
+  as the source. The optional gateway NER result cache keeps authenticated fingerprints, categories, scores,
+  offsets and timestamps in a bounded local database. It records no text, names, access tokens or Sensitive
+  References. Each use asks the same gateway whether the login and cache revision are current, without sending
+  text in that check. Logging out removes the key that verifies and looks up the affected login's entries.
   A fallback you add (`/maisecrets ner fallback url URL`) gets tool results only while the
   service on this computer is not running, and never a prompt. `ner.log` in the store folder
   records per request the time, the service, the kind, the length and the count of names, never text. The plugin accepts only a loopback address (127.0.0.0/8, `::1`, `localhost`)

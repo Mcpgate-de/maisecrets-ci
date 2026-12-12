@@ -1036,6 +1036,22 @@ a source, with one command typed as your own prompt:
 | `/maisecrets ner` | one screen: a head line (the source and whether it answers), then one line per check, marked as in `/maisecrets status` (✓ ok, ! warn, ✗ FAIL, – n/a), with the next command after → for a warn or a FAIL. The checks: the source and what it reads; for `local` the service (and its secret), the image and the load; for `url` whether it is reachable; for `gateway` the login with the name scope and your quota; and today's count from `ner.log` (a warn when the rules alone took at least 10 texts and at least a fifth of all) |
 | `/maisecrets ner all` | the same, then the details: what the service reads, what a tool result gets while it does not answer, the model and types, the image against the pin, the load from `GET /metrics` (workers in use, requests that wait, CPU and memory of its container; numbers only) and today's counts per service |
 
+For a gateway that advertises a pinned NER cache revision, set these keys in the existing
+`remote_detector` object to try the local result cache:
+
+- `"cache": true` enables the pilot.
+- `"cache_idle_seconds": 1800` keeps a result for 30 minutes from last use.
+- `"cache_max_age_seconds": 7200` expires it two hours after inference, including frequently used results.
+- `"cache_probe_timeout_ms": 750` caps the extra authorization request. Accepts 250 to 2000 ms and uses
+  at most half of the remaining setup time.
+
+Both times accept whole seconds from 1 through 86400. Each scan obtains a fresh NER grant and revision before
+using a cached span. A warm scan sends the authorization probe, with no text, and omits the NER POSTs it can
+serve locally. Reusing the same gateway login and maisecrets home across processes shares the cache. Logging
+in again creates a fresh cache partition. Turning the option off stops reading and writing the cache. To
+delete all cached results, close active hooks and remove the `ner-results` folder in the maisecrets home.
+
+
 In Codex, send `maisecrets: ner local` (or `url URL`, `off`) alone as your
 prompt. An argument the command does not know gets an answer with the valid
 forms, and nothing changes. One source at a time: a new one replaces the old one. A fallback only

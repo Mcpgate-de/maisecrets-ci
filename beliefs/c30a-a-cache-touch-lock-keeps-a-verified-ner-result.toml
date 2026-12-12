@@ -1,0 +1,10 @@
+belief = "c30a-a-cache-touch-lock-keeps-a-verified-ner-result"
+control = "C30a"
+serves = ["M6.4"]
+statement = "A write lock while updating the last use of a verified NER result does not force the client to resend the text."
+runner = ["tests/test_ner_result_cache.py::CacheTests::test_a_writer_lock_does_not_turn_a_verified_result_into_a_miss"]
+
+[proof]
+file = "maisecrets/ner_result_cache.py"
+find = "            return verified\n        except (OSError, ValueError, TypeError):"
+replace = "            return None\n        except (OSError, ValueError, TypeError):"

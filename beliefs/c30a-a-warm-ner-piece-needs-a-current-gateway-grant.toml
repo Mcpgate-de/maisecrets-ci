@@ -1,0 +1,10 @@
+belief = "c30a-a-warm-ner-piece-needs-a-current-gateway-grant"
+control = "C30a"
+serves = ["M6.4"]
+statement = "A live successful NER probe is required before a hook can use a cached piece for that gateway login and revision."
+runner = ["tests/test_ner_result_cache.py::WireTests::test_warm_piece_skips_post_and_refusal_or_revision_change_sends_it"]
+
+[proof]
+file = "maisecrets/ner_gateway.py"
+find = "        if code != 200 or not re.fullmatch"
+replace = "        if False or not re.fullmatch"

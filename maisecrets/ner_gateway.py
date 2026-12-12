@@ -14,6 +14,7 @@ filler, as for a tool result.
 from __future__ import annotations
 
 import json
+import re
 import time
 
 from .vault import HOME
@@ -253,5 +254,47 @@ def detector(cfg: dict, conf: dict, make, deadline: float | None = None) -> tupl
         return None, str(exc)
     # the cached record is checked again: a file of an older version has no such field, one edited by hand no other
     ner = found["ner"]
-    return make(ner["endpoint"], token, int(ner.get("max_chars") or 20000), pieces=takes_pieces(ner.get("pieces")),
-                deadline_ms=deadline_ms_of(ner.get("deadline_ms")), parallel=parallel_of(ner.get("parallel"))), ""
+    result = make(ner["endpoint"], token, int(ner.get("max_chars") or 20000), pieces=takes_pieces(ner.get("pieces")),
+                  deadline_ms=deadline_ms_of(ner.get("deadline_ms")), parallel=parallel_of(ner.get("parallel")))
+    if conf.get("cache") is True and ner.get("status"):
+        _configure_cache(result, cfg, conf, found, backend, token, deadline)
+    return result, ""
+
+
+def _configure_cache(det, cfg, conf, found, backend, token, deadline):
+    from urllib.parse import urlsplit, urlunsplit
+
+    from . import ner_result_cache, sref_client
+    from .home import _check_home
+
+    try:
+        _check_home()
+        origin = found["origin"]
+        current = sref_client._load_or_refuse(backend, origin, deadline)
+        key = current.get("ner_cache_key")
+        if current.get("access") != token or not isinstance(key, str) or not re.fullmatch(r"[a-f0-9]{64}", key):
+            return
+        ner = found["ner"]
+        status_url = urlsplit(ner["status"])
+        if sref_client.origin_of(ner["status"]) != origin or status_url.query or status_url.fragment:
+            return
+        probe = urlunsplit(status_url._replace(query="cache_probe=1"))
+        now = time.monotonic()
+        budget_ms = conf.get("cache_probe_timeout_ms")
+        if type(budget_ms) is not int or not 250 <= budget_ms <= 2000:
+            budget_ms = 750
+        probe_budget = min(budget_ms / 1000, (deadline - now) / 2)
+        if probe_budget < 0.25:
+            return
+        code, headers, _ = sref_client._request(cfg, "GET", probe, {"Authorization": "Bearer " + token},
+                                                None, now + probe_budget)
+        revision = headers.get("x-ner-cache-revision", "")
+        if code != 200 or not re.fullmatch(r"[a-f0-9]{64}", revision) or time.monotonic() >= deadline:
+            return
+        scope = (origin, conf.get("gateway_url") or origin, det.url, revision, det.classes, det.min_score, det.mask)
+        idle = ner_result_cache.seconds(conf, "cache_idle_seconds", ner_result_cache.DEFAULT_IDLE)
+        age = ner_result_cache.seconds(conf, "cache_max_age_seconds", ner_result_cache.DEFAULT_MAX_AGE)
+        cache = ner_result_cache.Cache(HOME, bytes.fromhex(key), scope, idle, age)
+        det._cache_grant.append((cache, revision, round((time.monotonic() - now) * 1000)))
+    except sref_client._net_errors() + (ValueError, TypeError, RuntimeError, sref_client.Refused):
+        pass

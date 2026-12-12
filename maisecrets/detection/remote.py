@@ -39,8 +39,10 @@ import socket
 import threading
 import time
 from dataclasses import dataclass, field
+from typing import Protocol
 from urllib.parse import urlsplit
 from . import timing as _timing
+from .ner_cache import ResultCache
 from .wordlists import words as _words
 
 FORMATS = ("hf", "presidio")
@@ -79,6 +81,7 @@ class RemoteStatus:
     ms: float = 0.0
     checked_to: int = 0
     total: int = 0
+    cache_counts: tuple = ()
 
     @property
     def available(self) -> bool:
@@ -249,6 +252,10 @@ def is_local(url: str) -> bool:
         return False
 
 
+class _GatewayPieceCache(ResultCache[tuple[bytes, int], list], Protocol):
+    def key(self, wire: bytes) -> bytes: ...
+
+
 class RemoteDetector:
     """One named-entity service. `classes` maps an entity class of the service to a maisecrets type (DEFAULT_CLASSES:
     names only); `min_score` the least score per maisecrets type (none by default: no threshold is chosen here);
@@ -330,10 +337,12 @@ class RemoteDetector:
         if not (isinstance(parallel, int) and not isinstance(parallel, bool) and 1 <= parallel <= PARALLEL_MAX):
             raise ValueError(f"parallel is a whole number from 1 to {PARALLEL_MAX}")
         self.parallel = parallel
+        # A probe authorizes one ask, even if a caller reuses the detector.
+        self._cache_grant: list[tuple[_GatewayPieceCache, str, int]] = []
 
     def status(self, state: str, reason: str = "", added: int = 0, ms: float = 0.0, checked_to: int = 0,
-               total: int = 0) -> RemoteStatus:
-        return RemoteStatus(self.format, self.model, state, reason, added, ms, checked_to, total)
+               total: int = 0, cache_counts: tuple = ()) -> RemoteStatus:
+        return RemoteStatus(self.format, self.model, state, reason, added, ms, checked_to, total, cache_counts)
 
     # ------------------------------------------------------------------ wire --
     def _request(self, body: bytes, deadline: float, gate: dict | None = None) -> bytes:
@@ -404,7 +413,7 @@ class RemoteDetector:
         finally:
             conn.close()
 
-    def _exchange(self, body: bytes, deadline: float, gate: dict | None = None) -> bytes:
+    def _exchange(self, body: bytes, deadline: float, gate: dict | None = None, revisions=None) -> bytes:
         conn, target = self._connection(max(0.001, deadline - time.monotonic()), gate)
         if self.format == "presidio" and not target.rstrip("/").endswith("/analyze"):
             target = target.rstrip("/") + "/analyze"
@@ -444,6 +453,8 @@ class RemoteDetector:
                 refused = _HttpStatus(resp.status, error)
                 refused.retry_after = wait
                 raise refused
+            if revisions is not None:
+                revisions.append(resp.getheader("X-NER-Cache-Revision"))
             chunks, size = [], 0
             while True:
                 if time.monotonic() > deadline:
@@ -518,6 +529,10 @@ class RemoteDetector:
                 _define_connections()
             except BaseException:  # noqa: BLE001 - ask() never raises; the request's guard meets it again
                 pass
+        try:
+            cache, revision, probe_ms = self._cache_grant.pop()
+        except IndexError:
+            cache, revision, probe_ms = None, "", 0
         t0 = time.monotonic()
         total = len(text)
         if not self.pieces and total > self.max_chars:
@@ -580,6 +595,14 @@ class RemoteDetector:
                     # the first piece waits from the start of ask() (the proof included), each other from its start
                     piece_cap = deadline if to_deadline else cap if n == 0 else min(deadline, began + self.timeout)
                     caps[n] = piece_cap
+                    cache_key = (cache.key(body), e - p) if cache is not None else None
+                    if cache is not None and time.monotonic() < piece_cap and not gate["cancelled"]:
+                        hit = cache.lookup(cache_key)
+                        if hit is not None and time.monotonic() < piece_cap and not gate["cancelled"]:
+                            _timing.ner_cache_lookup(st, True, e - p)
+                            return hit, piece_cap
+                        _timing.ner_cache_lookup(st, False, e - p)
+                    revisions: list = []
                     while True:
                         # no request after the deadline, and none for a piece behind a failed one: it cannot move
                         # checked_to. A piece before the failed one still runs, as it would one after the other
@@ -590,7 +613,11 @@ class RemoteDetector:
                             raise _Skipped
                         try:
                             _timing.ner_count(st, calls=1, chunks=0 if retried else 1, piece=n, stage="ner_request")
-                            raw = self._request(body, piece_cap, gate)
+                            if cache is None:
+                                raw = self._request(body, piece_cap, gate)
+                            else:
+                                revisions.clear()
+                                raw = self._exchange(body, piece_cap, gate, revisions)
                             break
                         except _HttpStatus as exc:
                             # Retry-After once per piece, only for `busy` (the one client slot frees in a second;
@@ -612,6 +639,8 @@ class RemoteDetector:
                             piece_cap = deadline if to_deadline else min(deadline, began + self.timeout)
                             caps[n] = piece_cap
                     found = self._parse(raw, e - p)
+                    if cache is not None and revisions == [revision] and not gate["cancelled"]:
+                        cache.store(cache_key, found)
                     last["took"] = time.monotonic() - began
                     return found, piece_cap
 
@@ -700,13 +729,16 @@ class RemoteDetector:
         # read from the cap of the request, not from a clock that can be a tick behind (Windows)
         _timing.ner_done(timed, t0, st, _timing.ner_stage(st) if cut or getattr(box.get("error"), "_at_deadline", False)
                          else None)
+        with st["lock"]:
+            cache_counts = (st["hits"], st["misses"], st["saved_chars"], probe_ms) if cache else ()
         if not why and checked >= total:
-            return kept, self.status("ok", added=len(kept), ms=_ms(t0), checked_to=total, total=total)
+            return kept, self.status("ok", added=len(kept), ms=_ms(t0), checked_to=total, total=total,
+                                     cache_counts=cache_counts)
         if checked > 0:
             # the checked pieces keep their spans; the rest of the text got the rules alone
             return kept, self.status("partial", why or "answer", added=len(kept), ms=_ms(t0), checked_to=checked,
-                                     total=total)
-        return [], self.status("unavailable", why or "answer", ms=_ms(t0), total=total)
+                                     total=total, cache_counts=cache_counts)
+        return [], self.status("unavailable", why or "answer", ms=_ms(t0), total=total, cache_counts=cache_counts)
 
     @staticmethod
     def _keep(text: str, spans: list, occupied: list, deadline: float) -> list:

@@ -462,7 +462,8 @@ def _proves(conf) -> bool:
     """A real proof, as a tool result gets it: the detector of the setting asks the service with a neutral text."""
     from . import remote_layer
     from .vault import load_config
-    det, _why = remote_layer.from_config(load_config())
+    cfg = load_config()
+    det, _why = remote_layer.from_config({**cfg, "remote_detector": {**remote_layer.conf_of(cfg), "cache": False}})
     if det is None:
         return False
     _spans, status = det.ask("A check of the name service.", [])
@@ -948,7 +949,7 @@ def _gateway_report(conf: dict, lines: list, facts: dict) -> tuple[int, list]:
     from . import ner_gateway, ner_health, remote_layer
     from .home import load_config
     ner_gateway.LAST["cause"] = ""
-    det, why = remote_layer.from_config({**load_config(), "remote_detector": conf})
+    det, why = remote_layer.from_config({**load_config(), "remote_detector": {**conf, "cache": False}})
     if det is None:
         lines.append(f"the gateway: not asked; {why}")
         facts["why"] = why
@@ -1147,7 +1148,8 @@ def _version() -> str:
     return _VERSION[0]
 
 
-def log(source: str, kind: str, chars: int, names: int, why: str = "", ms: float = 0.0, share: int = 0) -> None:
+def log(source: str, kind: str, chars: int, names: int, why: str = "", ms: float = 0.0, share: int = 0,
+        cache_counts: tuple = ()) -> None:
     """`why`: the reason no service answered (timeout, too_long, refused …), for a line of the rules alone, or why
     the rest of a text was not checked. `share`: the checked share in percent of a text the service checked only in
     part (#105); 0 for a whole check."""
@@ -1159,6 +1161,9 @@ def log(source: str, kind: str, chars: int, names: int, why: str = "", ms: float
         entry["why"] = why
     if share:
         entry["share"] = int(share)
+    if cache_counts:
+        hits, misses, saved_chars, probe_ms = cache_counts
+        entry.update(cache_hits=hits, cache_misses=misses, cache_saved_chars=saved_chars, cache_probe_ms=probe_ms)
     if VIA["v"]:
         entry["via"] = VIA["v"]
     line = json.dumps(entry)

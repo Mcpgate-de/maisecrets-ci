@@ -81,6 +81,7 @@
 "maisecrets/detection/many.py" = { none = "Detector.findings_many of the library API, for a caller with many texts (a gateway); no hook of the plugin asks it" }
 "maisecrets/detection/lazy_regex.py" = { none = "compiles a regex at its first use; the patterns and their effect belong to the modules that use it" }
 "maisecrets/detection/leaves.py" = { controls = ["C1"] }
+"maisecrets/detection/ner_cache.py" = { none = "the host authorizes and keys the result; this module only declares the storage interface and maintains the RAM cache's capacity and idle lifetime" }
 "maisecrets/detection/normalise.py" = { controls = ["C1", "C2"] }
 "maisecrets/detection/own_rules.py" = { controls = ["C1"] }
 "maisecrets/detection/personal.py" = { controls = ["C1"] }
@@ -117,6 +118,7 @@
 "maisecrets/lazy_regex.py" = { none = "an old module name: the same module object as maisecrets/detection/lazy_regex.py" }
 "maisecrets/links.py" = { none = "the web addresses that maisecrets shows to a person, as text; it reads nothing and connects nowhere" }
 "maisecrets/ner_gateway.py" = { controls = ["C30a"] }
+"maisecrets/ner_result_cache.py" = { controls = ["C30a"] }
 "maisecrets/ner_health.py" = { controls = ["C30a"] }
 "maisecrets/ner_metrics.py" = { controls = ["C30"] }
 "maisecrets/ner_secret.py" = { controls = ["C30"] }
