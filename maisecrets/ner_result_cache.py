@@ -75,7 +75,8 @@ class Cache:
         clock = f"{float(touched).hex()} {float(created).hex()}".encode()
         return self._mac(b"ner-result-v1", key, clock, payload)
 
-    def get(self, key: bytes, size: int) -> list | None:
+    def lookup(self, piece: tuple[bytes, int], /) -> list | None:
+        key, size = piece
         verified = None
         try:
             with self._db() as db:
@@ -106,7 +107,8 @@ class Cache:
             return None
         return verified
 
-    def put(self, key: bytes, spans: list) -> None:
+    def store(self, piece: tuple[bytes, int], spans: list, /) -> None:
+        key, _ = piece
         payload = json.dumps(spans, allow_nan=False, separators=(",", ":")).encode()
         if len(payload) > MAX_VALUE:
             return

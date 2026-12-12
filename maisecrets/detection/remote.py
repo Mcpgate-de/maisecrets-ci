@@ -39,8 +39,10 @@ import socket
 import threading
 import time
 from dataclasses import dataclass, field
+from typing import Protocol
 from urllib.parse import urlsplit
 from . import timing as _timing
+from .ner_cache import ResultCache
 from .wordlists import words as _words
 
 FORMATS = ("hf", "presidio")
@@ -250,6 +252,10 @@ def is_local(url: str) -> bool:
         return False
 
 
+class _GatewayPieceCache(ResultCache[tuple[bytes, int], list], Protocol):
+    def key(self, wire: bytes) -> bytes: ...
+
+
 class RemoteDetector:
     """One named-entity service. `classes` maps an entity class of the service to a maisecrets type (DEFAULT_CLASSES:
     names only); `min_score` the least score per maisecrets type (none by default: no threshold is chosen here);
@@ -332,7 +338,7 @@ class RemoteDetector:
             raise ValueError(f"parallel is a whole number from 1 to {PARALLEL_MAX}")
         self.parallel = parallel
         # A probe authorizes one ask, even if a caller reuses the detector.
-        self._cache_grant: list = []
+        self._cache_grant: list[tuple[_GatewayPieceCache, str, int]] = []
 
     def status(self, state: str, reason: str = "", added: int = 0, ms: float = 0.0, checked_to: int = 0,
                total: int = 0, cache_counts: tuple = ()) -> RemoteStatus:
@@ -589,9 +595,9 @@ class RemoteDetector:
                     # the first piece waits from the start of ask() (the proof included), each other from its start
                     piece_cap = deadline if to_deadline else cap if n == 0 else min(deadline, began + self.timeout)
                     caps[n] = piece_cap
-                    cache_key = cache.key(body) if cache else None
+                    cache_key = (cache.key(body), e - p) if cache is not None else None
                     if cache is not None and time.monotonic() < piece_cap and not gate["cancelled"]:
-                        hit = cache.get(cache_key, e - p)
+                        hit = cache.lookup(cache_key)
                         if hit is not None and time.monotonic() < piece_cap and not gate["cancelled"]:
                             _timing.ner_cache_lookup(st, True, e - p)
                             return hit, piece_cap
@@ -634,7 +640,7 @@ class RemoteDetector:
                             caps[n] = piece_cap
                     found = self._parse(raw, e - p)
                     if cache is not None and revisions == [revision] and not gate["cancelled"]:
-                        cache.put(cache_key, found)
+                        cache.store(cache_key, found)
                     last["took"] = time.monotonic() - began
                     return found, piece_cap
 
