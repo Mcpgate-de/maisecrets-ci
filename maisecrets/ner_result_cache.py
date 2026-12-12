@@ -76,13 +76,14 @@ class Cache:
         return self._mac(b"ner-result-v1", key, clock, payload)
 
     def get(self, key: bytes, size: int) -> list | None:
-        now = time.time()
+        verified = None
         try:
             with self._db() as db:
                 row = db.execute("SELECT payload, mac, touched, created FROM spans WHERE key=?", (key,)).fetchone()
                 if row is None:
                     return None
                 payload, mac, touched, created = row
+                now = time.time()  # another reader may have renewed the entry while this lookup started
                 if not 0 <= now - touched < self.idle or not 0 <= now - created < self.max_age:
                     return None
                 if len(payload) > MAX_VALUE or not hmac.compare_digest(self._seal(key, payload, touched, created), mac):
@@ -94,11 +95,16 @@ class Cache:
                             not isinstance(label, str) or not math.isfinite(score) or not 0 <= score <= 1):
                         return None
                     validated.append((a, b, label, score))
+                verified = validated
                 db.execute("UPDATE spans SET touched=?, mac=? WHERE key=? AND mac=?",
                            (now, self._seal(key, payload, now, created), key, mac))
-                return validated
-        except (OSError, sqlite3.Error, ValueError, TypeError):
+        except sqlite3.Error:
+            # A write lock can prevent renewing the idle timer after a valid read.
+            # The verified result still holds for this scan; the original expiry stays in force.
+            return verified
+        except (OSError, ValueError, TypeError):
             return None
+        return verified
 
     def put(self, key: bytes, spans: list) -> None:
         payload = json.dumps(spans, allow_nan=False, separators=(",", ":")).encode()

@@ -40,6 +40,42 @@ class CacheTests(unittest.TestCase):
             self.assertIsNone(cache.get(cache.key(b"0"), 22))
 
 
+    def test_a_writer_lock_does_not_turn_a_verified_result_into_a_miss(self):
+        import sqlite3
+        from contextlib import closing
+
+        with tempfile.TemporaryDirectory() as home:
+            cache = ner_result_cache.Cache(Path(home), b"a" * 32, ("scope",), 30, 60)
+            key = cache.key(b"synthetic masked piece")
+            spans = [(2, 10, "NAME", 0.9)]
+            cache.put(key, spans)
+            with closing(sqlite3.connect(Path(home) / "ner-results" / "spans.sqlite")) as db, db:
+                db.execute("BEGIN IMMEDIATE")
+                self.assertEqual(cache.get(key, 22), spans)
+
+    def test_a_result_renewed_during_database_open_is_current(self):
+        from contextlib import contextmanager
+
+        with tempfile.TemporaryDirectory() as home:
+            first = ner_result_cache.Cache(Path(home), b"a" * 32, ("scope",), 30, 60)
+            second = ner_result_cache.Cache(Path(home), b"a" * 32, ("scope",), 30, 60)
+            key = first.key(b"synthetic masked piece")
+            original_db = first._db
+            now = 100
+
+            @contextmanager
+            def renewed_before_read():
+                nonlocal now
+                now = 101
+                self.assertEqual(second.get(key, 22), [])
+                with original_db() as db:
+                    yield db
+
+            with patch.object(ner_result_cache.time, "time", side_effect=lambda: now):
+                first.put(key, [])
+                with patch.object(first, "_db", side_effect=renewed_before_read):
+                    self.assertEqual(first.get(key, 22), [])
+
     def test_separate_claude_profiles_share_only_the_same_local_login(self):
         import os
         import subprocess
