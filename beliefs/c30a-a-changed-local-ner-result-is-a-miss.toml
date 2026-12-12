@@ -1,0 +1,10 @@
+belief = "c30a-a-changed-local-ner-result-is-a-miss"
+control = "C30a"
+serves = ["M6.4"]
+statement = "Changing a stored NER result into a syntactically valid empty list does not count as a successful name check."
+runner = ["tests/test_ner_result_cache.py::WireTests::test_valid_shape_with_altered_payload_cannot_be_a_hit"]
+
+[proof]
+file = "maisecrets/ner_result_cache.py"
+find = "                if len(payload) > MAX_VALUE or not hmac.compare_digest(self._seal(key, payload, touched, created), mac):"
+replace = "                if len(payload) > MAX_VALUE:"
