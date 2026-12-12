@@ -148,8 +148,19 @@ class WireTests(unittest.TestCase):
                 self.assertIsNotNone(det, why)
                 return det.ask("A Dana Test arrived.", [])[0]
 
+            db_path = Path(home) / "ner-results" / "spans.sqlite"
+            with patch.dict(cfg["remote_detector"], {"cache": False}), \
+                    patch.object(ner_result_cache.Cache, "_db") as db:
+                self.assertTrue(ask())
+                self.assertFalse(db_path.exists())
+                db.assert_not_called()
+            self.assertFalse(probes)
+            self.assertEqual(len(posts), 1)
+            posts.clear()
+
             cold = ask()
             self.assertTrue(cold)
+            self.assertTrue(db_path.is_file())
             self.assertEqual(ask(), cold)
             self.assertEqual(len(posts), 1)
             status = 403
@@ -184,6 +195,12 @@ class WireTests(unittest.TestCase):
             self.assertEqual(remapped.cache_counts[:2], (1, 0))
             self.assertEqual(len(posts), 7)
             self.assertEqual([(a, b) for a, b, _, _ in spans], [(a, b + 5) for a, b, _, _ in cold])
+
+            with patch.dict(cfg["remote_detector"], {"cache": False}), \
+                    patch.object(ner_result_cache.Cache, "_db") as db:
+                self.assertEqual(ask(), cold)
+                db.assert_not_called()
+            self.assertEqual(len(posts), 8)
 
     def test_valid_shape_with_altered_payload_cannot_be_a_hit(self):
         import sqlite3
