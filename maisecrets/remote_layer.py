@@ -349,7 +349,7 @@ def _prepare(cfg: dict, strings: list, scan, protect=None, use_fallback: bool = 
     partial = status.state == "partial"
     ner_setup.log(source if status.available or partial else "rules", kind, len(joined), len(spans),
                   why="" if status.available else (status.reason or status.state), ms=status.ms,
-                  share=share(status) if partial else 0)
+                  share=share(status) if partial else 0, cache_counts=status.cache_counts)
     starts = [off for _s, off in pieces]
     added: dict = {}
     # the allow list holds for the service's names as for the rules' findings: an exact value, never a part of one

@@ -48,6 +48,9 @@ class ScanTiming:
     ner_ms: float = 0.0
     ner_calls: int = 0
     ner_chunks: int = 0
+    ner_cache_hits: int = 0
+    ner_cache_misses: int = 0
+    ner_cache_saved_chars: int = 0
     ner_wait_ms: float = 0.0
     chars_scanned: int = 0
     chars_total: int = 0
@@ -249,7 +252,7 @@ def attach(exc):
 def ner_state() -> dict:
     """The counts of one remote.ask(), written by its piece threads under the lock."""
     return {"calls": 0, "chunks": 0, "wait": 0.0, "pieces": {}, "sleeping": {}, "kept_to": 0, "merging": False,
-            "lock": threading.Lock()}
+            "hits": 0, "misses": 0, "saved_chars": 0, "lock": threading.Lock()}
 
 
 def ner_count(st: dict, calls: int = 0, chunks: int = 0, piece: int | None = None, stage: str | None = None) -> None:
@@ -265,6 +268,13 @@ def ner_count(st: dict, calls: int = 0, chunks: int = 0, piece: int | None = Non
                 st["wait"] += time.monotonic() - began
             if stage == "ner_wait":
                 st["sleeping"][piece] = time.monotonic()
+
+
+def ner_cache_lookup(st: dict, hit: bool, chars: int) -> None:
+    with st["lock"]:
+        st["hits" if hit else "misses"] += 1
+        if hit:
+            st["saved_chars"] += chars
 
 
 def ner_kept(st: dict, kept_to: int | None = None, merging: bool | None = None) -> None:
@@ -293,6 +303,7 @@ def ner_done(rec, t0: float, st: dict, stopped: str | None) -> None:
     with st["lock"]:
         now = time.monotonic()
         wait = st["wait"] + sum(now - began for began in st["sleeping"].values())   # a sleep that still runs
-        rec.add(ner_ms=(now - t0) * 1000, ner_calls=st["calls"], ner_chunks=st["chunks"], ner_wait_ms=wait * 1000)
+        rec.add(ner_ms=(now - t0) * 1000, ner_calls=st["calls"], ner_chunks=st["chunks"], ner_wait_ms=wait * 1000,
+                ner_cache_hits=st["hits"], ner_cache_misses=st["misses"], ner_cache_saved_chars=st["saved_chars"])
     if stopped is not None:
         stop(stopped, rec)

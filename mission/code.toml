@@ -117,6 +117,7 @@
 "maisecrets/lazy_regex.py" = { none = "an old module name: the same module object as maisecrets/detection/lazy_regex.py" }
 "maisecrets/links.py" = { none = "the web addresses that maisecrets shows to a person, as text; it reads nothing and connects nowhere" }
 "maisecrets/ner_gateway.py" = { controls = ["C30a"] }
+"maisecrets/ner_result_cache.py" = { controls = ["C30a"] }
 "maisecrets/ner_health.py" = { controls = ["C30a"] }
 "maisecrets/ner_metrics.py" = { controls = ["C30"] }
 "maisecrets/ner_secret.py" = { controls = ["C30"] }
