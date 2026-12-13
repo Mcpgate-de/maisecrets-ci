@@ -66,7 +66,7 @@ class LabelTests(unittest.TestCase):
         server = ner_service.make_server(
             ner_service.make_handler(find, {"model": "stub", "labels": ["LOC", "ORG", "PER"]}), port=0)
         self.addCleanup(server.server_close)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
         self.addCleanup(server.shutdown)
         self.url = f"http://127.0.0.1:{server.server_address[1]}/"
 
