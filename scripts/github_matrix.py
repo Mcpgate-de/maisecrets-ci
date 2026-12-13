@@ -367,7 +367,7 @@ def cmd_wait() -> int:
         return 1
     print(f"waiting for the matrix on {sha[:12]} in github.com/{CI_REPO}")
     rc, runs = wait_for_github_checks.wait(sha, CI_REPO, float(os.environ.get("MATRIX_TIMEOUT_MIN", "40")),
-                                           poll=20)
+                                           poll=20, early_check=True)
     if rc != 0:
         _report_failures(runs)
     return rc

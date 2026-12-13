@@ -64,6 +64,9 @@ def runner_miss(job: dict) -> bool:
 # (If-None-Match) does not help here: an unauthenticated 304 still counts (X-RateLimit-Remaining 59, 58, 57 for one 200
 # and two 304 of `curl -H "If-None-Match: <etag>" https://api.github.com/repos/<repo>/commits/<sha>/check-runs`).
 PENDING_POLL = 300
+# Permit one extra check for a merge request once GitHub has started all of its unfinished jobs.
+# Leave spare requests for other waits and their retry checks on the same runner address.
+EARLY_CHECK_RESERVE = 24
 LIMIT_JITTER = 30
 
 
@@ -98,7 +101,7 @@ def _nap(seconds: float, deadline: float) -> None:
 
 
 def wait(sha: str, repo: str, timeout_min: float, superseded=None, poll: float = 30,
-         superseded_note: str = "superseded", job_of=None) -> tuple[int, list]:
+         superseded_note: str = "superseded", job_of=None, *, early_check: bool = False) -> tuple[int, list]:
     """Poll the check runs of one commit until all are done. Return (rc, the newest run per name).
 
     rc 0: every check run concluded with success (or skipped), or `superseded()` said the SHA no
@@ -110,6 +113,8 @@ def wait(sha: str, repo: str, timeout_min: float, superseded=None, poll: float =
     job_of = job_of or (lambda job_id: _job(repo, job_id))
     missed: dict = {}      # check-run id of a runner miss (or not yet known) -> when the wait saw it
     confirmed: dict = {}   # check-run id -> whether its job is a first attempt without a runner (once GitHub said)
+    regular_poll = max(poll, PENDING_POLL)
+    resume_at = None
     while time.time() < deadline:
         if superseded is not None and superseded(sha):
             print(superseded_note)
@@ -121,6 +126,7 @@ def wait(sha: str, repo: str, timeout_min: float, superseded=None, poll: float =
             req = urllib.request.Request(url, headers=headers)
             with urllib.request.urlopen(req, timeout=30) as r:
                 data = json.load(r)
+                remaining = getattr(r, "headers", {}).get("X-RateLimit-Remaining", "")
         except urllib.error.HTTPError as e:
             if e.code in (403, 429):
                 import random
@@ -184,8 +190,22 @@ def wait(sha: str, repo: str, timeout_min: float, superseded=None, poll: float =
             print("GitHub Actions green for", sha[:7], ":", ", ".join(c["name"] for c in runs))
             return 0, runs
         print("waiting for", ", ".join(pending))
-        # a run that GitHub has takes minutes: no need to ask more than every PENDING_POLL s
-        _nap(max(poll, PENDING_POLL), deadline)
+        # Keep the regular poll at its original time if the extra check finds work still running.
+        if resume_at is not None:
+            pause = resume_at - time.time()
+            resume_at = None
+            if pause <= 0:
+                pause = regular_poll
+        elif (early_check and isinstance(remaining, str) and remaining.isdecimal()
+              and int(remaining) >= EARLY_CHECK_RESERVE
+              and all(newest.get(name, {}).get("status") == "in_progress" for name in pending)):
+            early_check = False
+            pause = regular_poll / 2
+            resume_at = time.time() + regular_poll
+            print(f"one early matrix check in {pause:.0f} s (GitHub rate budget available)")
+        else:
+            pause = regular_poll
+        _nap(pause, deadline)
     print("timeout waiting for GitHub Actions on", sha[:7])
     return 1, []
 

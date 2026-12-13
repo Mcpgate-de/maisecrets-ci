@@ -322,8 +322,8 @@ class WaitJobTests(unittest.TestCase):
     def wait(self, decision, env=None):
         calls = []
 
-        def fake_wait(sha, repo, timeout, poll=30):
-            calls.append((sha, repo, timeout))
+        def fake_wait(sha, repo, timeout, poll=30, *, early_check=False):
+            calls.append((sha, repo, timeout, early_check))
             return 1, []
         with tempfile.TemporaryDirectory() as d:
             cwd = os.getcwd()
@@ -351,7 +351,7 @@ class WaitJobTests(unittest.TestCase):
     def test_the_wait_takes_the_pushed_commit_and_a_red_matrix_fails(self):
         rc, calls = self.wait({"sha": "a" * 40, "reused": ""}, {"MATRIX_TIMEOUT_MIN": "32"})
         self.assertEqual(rc, 1)
-        self.assertEqual(calls, [("a" * 40, G.CI_REPO, 32.0)])
+        self.assertEqual(calls, [("a" * 40, G.CI_REPO, 32.0, True)])
 
     def test_the_jobs_read_no_variable_for_the_commit_or_the_reuse(self):
         # matrix.json carries both: a dotenv or pipeline variable must not be able to stand in for it

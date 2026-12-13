@@ -370,6 +370,30 @@ class WaitForChecksTests(unittest.TestCase):
         # a 403 without a reset: 60 s; no runs yet: 60 s; a run in progress: PENDING_POLL; no answer: 60 s
         self.assertEqual(sleeps, [60, 60, self.w.PENDING_POLL, 60])
 
+    def test_mr_can_check_once_early_with_api_budget_and_jobs_running(self):
+        w = self.w
+        for budget, first_state, green_at, expected in (
+                ("40", "in_progress", 130, [0, 150]),
+                ("40", "in_progress", 450, [0, 150, 300, 600]),
+                ("23", "in_progress", 130, [0, 300]),
+                ("40", "queued", 130, [0, 300])):
+            now, asked = [0.0], []
+
+            def fake_urlopen(req, timeout=30):
+                asked.append(now[0])
+                state = ("completed", "success") if now[0] >= green_at else (first_state, None)
+                response = _Resp(json.dumps(self._matrix(*state)).encode())
+                response.headers = {"X-RateLimit-Remaining": budget}
+                return response
+
+            with self.subTest(budget=budget, state=first_state, green_at=green_at), \
+                    mock.patch.object(w.urllib.request, "urlopen", fake_urlopen), \
+                    mock.patch.object(w.time, "time", lambda: now[0]), \
+                    mock.patch.object(w.time, "sleep", lambda seconds: now.__setitem__(0, now[0] + seconds)), \
+                    redirect_stdout(io.StringIO()):
+                rc, _results = w.wait("cafe1234beef", "o/r", 32, early_check=True)
+                self.assertEqual((rc, asked), (0, expected))
+
     def test_a_rate_limit_waits_for_its_reset_and_a_run_in_progress_is_asked_rarely(self):
         """Four pipelines on one runner address used up the 60 unauthenticated requests an hour (#122): a 403 now waits
         until the reset GitHub names (plus a jitter), and a pending run is asked every PENDING_POLL s, not every 20."""
