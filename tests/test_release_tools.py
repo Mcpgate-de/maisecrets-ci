@@ -88,7 +88,7 @@ class GitHubWaitTests(unittest.TestCase):
 
             def __exit__(self, *a):
                 return False
-        red = {"check_runs": [{"name": "tests (windows-latest, 1/1)", "status": "completed", "conclusion": "failure"}]}
+        red = {"check_runs": [{"name": "tests (windows-latest, 1/2)", "status": "completed", "conclusion": "failure"}]}
         with mock.patch.object(w.urllib.request, "urlopen", lambda req, timeout=30: _Resp(json.dumps(red).encode())), \
                 mock.patch.object(w, "_main_moved", lambda sha: False), \
                 mock.patch.object(w.time, "sleep", lambda s: None), \
@@ -109,7 +109,7 @@ class GitHubWaitTests(unittest.TestCase):
                 return False
 
         def runs(newest: str) -> dict:
-            win = "tests (windows-latest, 1/1)"
+            win = "tests (windows-latest, 1/2)"
             checks = [{"id": 1, "name": win, "status": "completed", "conclusion": "cancelled"},
                       {"id": 2, "name": win, "status": "completed", "conclusion": newest}]
             checks.extend({"name": name, "status": "completed", "conclusion": "success"}

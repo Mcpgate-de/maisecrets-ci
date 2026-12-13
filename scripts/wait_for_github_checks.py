@@ -34,8 +34,8 @@ RERUN_GRACE_S = 300
 
 # A successful response may list only the jobs GitHub has created so far. The matrix passes
 # once all four jobs from .github/workflows/ci.yml have run successfully on this commit.
-MATRIX_CHECKS = frozenset({"tests (windows-latest, 1/1)", "tests (macos-latest, 1/3)",
-                           "tests (macos-latest, 2/3)", "tests (macos-latest, 3/3)"})
+MATRIX_CHECKS = frozenset({"tests (windows-latest, 1/2)", "tests (windows-latest, 2/2)",
+                           "tests (macos-latest, 1/2)", "tests (macos-latest, 2/2)"})
 
 
 def _job(repo: str, job_id) -> dict | None:

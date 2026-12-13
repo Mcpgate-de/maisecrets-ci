@@ -364,7 +364,7 @@ class WaitForChecksTests(unittest.TestCase):
         self.assertEqual(urls[0], "https://api.github.com/repos/o/r/commits/cafe1234beef/check-runs")
         self.assertIn("github 403 (the rate limit of this address); asking again in 60 s", out)
         self.assertIn("no check runs yet", out)
-        self.assertIn("waiting for tests (macos-latest, 1/3)", out)
+        self.assertIn(f"waiting for {min(self.w.MATRIX_CHECKS)}", out)
         self.assertIn("github unreachable (JSONDecodeError)", out)
         self.assertIn("GitHub Actions green for cafe123", out)
         # a 403 without a reset: 60 s; no runs yet: 60 s; a run in progress: PENDING_POLL; no answer: 60 s
