@@ -43,12 +43,21 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
+      - name: diag open
+        shell: bash
+        run: |
+          set +e
+          python diag_open.py
+          python diag_open.py lc_base.py
       - name: diag head
         shell: bash
         run: |
+          set +e
           for n in 1 2 3; do python -m unittest tests.test_remote_layer.RemoteLayerTests.test_a_rate_sample_comes_only_from_a_wait_the_service_used_up 2>&1 | grep -E "DIAG|^OK|FAIL|Error" ; done
       - name: diag base line cache
+        if: always()
         shell: bash
         run: |
+          set +e
           git checkout 28358ee8 -- maisecrets/detection/line_cache.py maisecrets/ner_setup.py maisecrets/ner_view.py
           for n in 1 2 3; do python -m unittest tests.test_remote_layer.RemoteLayerTests.test_a_rate_sample_comes_only_from_a_wait_the_service_used_up 2>&1 | grep -E "DIAG|^OK|FAIL|Error" ; done
