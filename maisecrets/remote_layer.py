@@ -334,6 +334,11 @@ def _prepare(cfg: dict, strings: list, scan, protect=None, use_fallback: bool = 
         # does a long text whose pieces went at once: its time is not the sum of its pieces (#105)
         budget = deadline is not None and deadline - asked_at < ner.timeout
         at_once = long and getattr(ner, "parallel", 1) > 1
+        import sys as _s
+        _s.stderr.write(f"DIAG budget={budget} long={long} at_once={at_once} state={status.state} reason={status.reason} "
+                        f"ms={status.ms:.1f} cached={status.cached} timeout={ner.timeout:.3f} "
+                        f"elapsed={(time.monotonic() - asked_at) * 1000:.1f} deadline_left="
+                        f"{None if deadline is None else round((deadline - asked_at) * 1000, 1)} cache={cache is not None}\n")
         if (status.available and not at_once) or (not long and not budget and status.state == "unavailable"):
             note_rate(len(joined) - status.cached, status)
     source = "gateway" if conf_of(cfg).get("gateway") else ("local" if remote.is_local(ner.url) else "url")
