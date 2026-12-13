@@ -21,6 +21,7 @@ permissions:
   contents: read
 jobs:
   tests:
+    name: tests (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.shards }})
     # the release commit only bumps manifests and the changelog; its content was tested one
     # commit earlier, and the GitLab release job waits for this matrix on that commit
     if: ${{ !startsWith(github.event.head_commit.message, 'chore(release):') }}
@@ -31,7 +32,11 @@ jobs:
       # keeps the two platforms GitLab does not have.
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        include:
+          - {os: windows-latest, shard: 1, shards: 1}
+          - {os: macos-latest, shard: 1, shards: 3}
+          - {os: macos-latest, shard: 2, shards: 3}
+          - {os: macos-latest, shard: 3, shards: 3}
     runs-on: ${{ matrix.os }}
     # a hung run turned the GitLab job windows_macos into a wait without end (9d7a40fb, 2026-10-19: Windows unit tests
     # past 29 minutes; a normal run takes 12 to 15). Twice the slowest normal run, then red.
@@ -46,6 +51,7 @@ jobs:
           python -m pip install --quiet --disable-pip-version-check pyyaml==6.0.3
           python scripts/lint_plugin.py
       - name: hook launcher through bash (Git Bash on Windows)
+        if: matrix.shard == 1
         shell: bash
         run: |
           echo '{"prompt":"say hi","session_id":"s","transcript_path":""}' | bash hooks/run.sh user-prompt
@@ -68,13 +74,14 @@ jobs:
       # writes each failing test as an annotation: the public API serves annotations without a token, the job log
       # needs one, and the GitLab merge request job prints them (scripts/github_matrix.py)
       - name: unit tests
-        run: python scripts/github_matrix.py unit
+        run: python scripts/github_matrix.py unit --shard ${{ matrix.shard }} --shards ${{ matrix.shards }}
       - name: platform clipboard (a placeholder and non-ASCII text round-trip)
-        if: runner.os != 'Linux'
+        if: matrix.shard == 1
         env:
           MAISECRETS_NATIVE_CLIPBOARD_TEST: "1"
         run: python -m unittest tests.test_platform_clipboard -v
       - name: platform backend
+        if: matrix.shard == 1
         env:
           MAISECRETS_NATIVE_BACKEND_TEST: "1"
         run: python -m unittest tests.test_platform_backend -v

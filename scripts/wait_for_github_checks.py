@@ -32,6 +32,11 @@ def _main_moved(sha: str) -> bool:
 # rerun-no-runner.yml runs it once more, and the wait follows that attempt for at most this long (#122)
 RERUN_GRACE_S = 300
 
+# A successful response may list only the jobs GitHub has created so far. The matrix passes
+# once all four jobs from .github/workflows/ci.yml have run successfully on this commit.
+MATRIX_CHECKS = frozenset({"tests (windows-latest, 1/1)", "tests (macos-latest, 1/3)",
+                           "tests (macos-latest, 2/3)", "tests (macos-latest, 3/3)"})
+
 
 def _job(repo: str, job_id) -> dict | None:
     """The job behind a check run (the same id): its attempt, runner and steps. None when GitHub does not answer now
@@ -145,9 +150,11 @@ def wait(sha: str, repo: str, timeout_min: float, superseded=None, poll: float =
             if c["name"] not in newest or c.get("id", 0) > newest[c["name"]].get("id", 0):
                 newest[c["name"]] = c
         runs = list(newest.values())
-        pending = [c["name"] for c in runs if c["status"] != "completed"]
+        pending = sorted(MATRIX_CHECKS - newest.keys())
+        pending.extend(c["name"] for c in runs if c["status"] != "completed")
         failed = [c["name"] for c in runs
-                  if c["status"] == "completed" and c["conclusion"] not in ("success", "skipped")]
+                  if c["status"] == "completed" and c["conclusion"] != "success"
+                  and (c["name"] in MATRIX_CHECKS or c["conclusion"] != "skipped")]
         if failed:
             bad = [c for c in runs if c["name"] in failed]
             # every failure is a first attempt that got no runner: its run starts again once (rerun-no-runner.yml);

@@ -27,7 +27,8 @@ Subcommands:
                   <sha> (the commit of the release checkout) and a run URL of the CI repository or the
                   mirror; exit 1 otherwise, and the release waits. The mirror job runs the same check
                   before it skips its push, so the release never waits for a commit nobody pushed.
-  unit            GitHub side. Runs the unit suite and writes each failing test as an annotation,
+  unit [--shard N --shards N]
+                  GitHub side. Runs the unit suite and writes each failing test as an annotation,
                   which the public API serves without a token (the job log needs one).
 
 The CI repository is a separate public repository, not the mirror: the merge request job runs on any
@@ -112,7 +113,9 @@ def reusable_run(tree: str, runs: list[dict], jobs_of) -> dict | None:
                 or head.get("tree_id") != tree):
             continue
         jobs = jobs_of(run)
-        if jobs and all(j.get("status") == "completed" and j.get("conclusion") == "success" for j in jobs):
+        names = {j.get("name") for j in jobs}
+        if (wait_for_github_checks.MATRIX_CHECKS <= names
+                and all(j.get("status") == "completed" and j.get("conclusion") == "success" for j in jobs)):
             return run
     return None
 
@@ -370,10 +373,10 @@ def cmd_wait() -> int:
     return rc
 
 
-def cmd_unit() -> int:
+def cmd_unit(args: list[str]) -> int:
     """The unit suite, one test file per process (scripts/run_tests_parallel.py: the same tests and the same -v
     report, about 4x faster), then one annotation per failing test."""
-    cmd = [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "run_tests_parallel.py")]
+    cmd = [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "run_tests_parallel.py"), *args]
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     chunks = []
     assert p.stdout is not None
@@ -399,7 +402,7 @@ def main(argv: list[str]) -> int:
     if len(argv) >= 3 and argv[1] == "reused":
         return cmd_reused(argv[2])
     if len(argv) >= 2 and argv[1] == "unit":
-        return cmd_unit()
+        return cmd_unit(argv[2:])
     print(__doc__)
     return 2
 

@@ -47,6 +47,20 @@ class ParallelRunnerTests(unittest.TestCase):
                 self.assertEqual(p.returncode, 1, p.stdout)
                 self.assertIn("FAILED: " + name[:-3], p.stdout)
 
+    def test_shards_run_every_file_once_including_an_unmeasured_file(self):
+        names = ["test_cli_matrix", "test_sref_client", "test_a_new_file", "test_other"]
+        files = {f"{name}.py": f"import unittest\nclass T(unittest.TestCase):\n"
+                               f"    def test_{name}(self):\n        pass\n" for name in names}
+        outputs = []
+        for shard in (1, 2, 3):
+            p = run_in(files, "--shard", str(shard), "--shards", "3")
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            outputs.append(p.stdout)
+        for name in names:
+            self.assertEqual(sum(f"test_{name} ({name}.T" in output for output in outputs), 1)
+        p = run_in(files, "--shard", "4", "--shards", "3")
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+
     def test_a_file_that_hangs_fails_with_its_stack_and_the_run_ends(self):
         # a unit job hung 50 min without a line on 2026-11-24: the hang now names its file and line
         p = run_in({"test_hang.py": """\

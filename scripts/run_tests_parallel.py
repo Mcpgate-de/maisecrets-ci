@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Run the unit suite one test file per process, side by side, and print one log of all their -v output.
 
-    python scripts/run_tests_parallel.py [-j N] [--log unit.log]
+    python scripts/run_tests_parallel.py [-j N] [--log unit.log] [--shard N --shards N]
 
 Each tests/test_*.py runs as `python -m unittest discover -s tests -p <file> -v` in its own process (the command of a
 serial run, cut to one file: the same import path and the same test names), N at once (default: one per usable CPU), the
-slowest files first. It runs in the current folder, as `unittest discover` does. The log holds every file's -v
+slowest files first. With --shards, each machine runs its share of the files. It runs in the current folder, as
+`unittest discover` does. The log holds every file's -v
 output (its test lines, failures and its own Ran/OK lines) in file order, then one summary for all, so
 scripts/no_unexpected_skips.py and the annotations of scripts/github_matrix.py read it as before. The exit is 1 when
 a file failed or a file found no test.
@@ -37,6 +38,48 @@ import _cpus  # noqa: E402
 SLOW_FIRST = ("test_cli_matrix", "test_vault_refs", "test_label_languages", "test_rules_from_the_catalogs",
               "test_word_values_not_hunted", "test_invariant_model_output", "test_rules_from_other_detectors",
               "test_skill")
+
+
+# Files of at least 30 s on macOS, measured in Actions run 49133735750.
+# Older timings still order the work, and files without a measurement also run.
+MACOS_SECONDS = {
+    "test_allow_list_name_service": 36,
+    "test_bench_ner_load": 43,
+    "test_cli_matrix": 102,
+    "test_codex_vault": 47,
+    "test_cowork": 83,
+    "test_demo": 41,
+    "test_deposit": 115,
+    "test_destinations": 36,
+    "test_gate_pass": 62,
+    "test_keychain_process": 73,
+    "test_keyword_positions": 39,
+    "test_label_number": 71,
+    "test_label_places": 78,
+    "test_label_starts": 101,
+    "test_line_cache": 37,
+    "test_name_spans_that_are_no_person": 36,
+    "test_ner_gateway": 93,
+    "test_ner_health": 39,
+    "test_ner_metrics": 41,
+    "test_ner_service": 108,
+    "test_ner_setup": 51,
+    "test_not_a_secret": 37,
+    "test_promises": 32,
+    "test_remote_detector": 77,
+    "test_remote_layer": 70,
+    "test_rules_from_other_detectors": 34,
+    "test_rules_from_the_catalogs": 92,
+    "test_scan_bounds": 64,
+    "test_scan_timing": 46,
+    "test_sref_client": 223,
+    "test_sref_hooks": 103,
+    "test_vault": 34,
+    "test_vault_config_path": 41,
+    "test_vault_refs": 90,
+    "test_vault_server": 35,
+    "test_vault_states": 57,
+}
 
 
 UNIT_FILE = Path(__file__).resolve().parent / "_unit_file.py"
@@ -71,14 +114,34 @@ def workers(j: int) -> int:
     return j if j > 0 else _cpus.usable()
 
 
+def split_files(names: list[str], count: int) -> list[list[str]]:
+    """Place each file once, longest first, on the shard with the least estimated work."""
+    shards: list[list[str]] = [[] for _ in range(count)]
+    totals = [0] * count
+    for name in sorted(names, key=lambda n: (-MACOS_SECONDS.get(n, 4), n)):
+        index = min(range(count), key=totals.__getitem__)
+        shards[index].append(name)
+        totals[index] += MACOS_SECONDS.get(name, 4)
+    return shards
+
+
 def main(argv: list) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("-j", type=int, default=0)
     ap.add_argument("--log", default="")
     ap.add_argument("--file-timeout", type=float, default=FILE_TIMEOUT)
+    ap.add_argument("--shard", type=int, default=1, help="one-based shard index")
+    ap.add_argument("--shards", type=int, default=1, help="number of shards across all workers")
     a = ap.parse_args(argv)
+    if not 1 <= a.shard <= a.shards:
+        ap.error("expected 1 <= --shard <= --shards")
     names = sorted(p.stem for p in Path("tests").glob("test_*.py"))
     order = sorted(names, key=lambda n: (SLOW_FIRST.index(n) if n in SLOW_FIRST else len(SLOW_FIRST), n))
+    if a.shards > 1:
+        order = split_files(names, a.shards)[a.shard - 1]
+        names = sorted(order)
+        if not names:
+            ap.error("the selected shard has no test files")
     n = workers(a.j)
     t0 = time.monotonic()
     count = []

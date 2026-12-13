@@ -40,8 +40,16 @@ def _run(tree=TREE, event="push", conclusion="success", path=WF, rid=1, head_sha
             "jobs_url": f"https://api.github.invalid/runs/{rid}/jobs", "head_commit": {"tree_id": tree}}
 
 
+CHECK_NAMES = sorted(G.wait_for_github_checks.MATRIX_CHECKS)
+
+
 def _jobs(*conclusions):
-    return [{"status": "completed", "conclusion": c} for c in conclusions]
+    return [{"name": name, "status": "completed", "conclusion": conclusion}
+            for name, conclusion in zip(CHECK_NAMES, conclusions)]
+
+
+def _green_jobs():
+    return _jobs(*["success"] * len(CHECK_NAMES))
 
 
 def _git(cwd, *args, env=None):
@@ -83,7 +91,7 @@ class ReusableRunTests(unittest.TestCase):
 
         def jobs_of(run):
             asked.append(run["id"])
-            return (jobs or {}).get(run["id"], _jobs("success", "success"))
+            return (jobs or {}).get(run["id"], _green_jobs())
         return G.reusable_run(TREE, runs, jobs_of), asked
 
     def test_a_green_push_run_on_the_same_tree_is_reused(self):
@@ -102,7 +110,9 @@ class ReusableRunTests(unittest.TestCase):
 
     def test_skipped_failed_or_missing_jobs_do_not_count(self):
         # the release commit's run concludes success with every job skipped
-        for jobs in (_jobs("skipped", "skipped"), _jobs("success", "failure"), _jobs("success", "cancelled"), []):
+        green = _green_jobs()
+        for jobs in (green[:-1], [], *(green[:-1] + [dict(green[-1], conclusion=c)]
+                                      for c in ("skipped", "failure", "cancelled"))):
             with self.subTest(jobs=jobs):
                 run, _a = self._find([_run(rid=5)], {5: jobs})
                 self.assertIsNone(run)
@@ -143,8 +153,8 @@ class ReusableRunTests(unittest.TestCase):
                 os.chdir(cwd)
         self.assertNotEqual(first, twin)
         runs = [_run(tree=trees["first"], head_sha=first)]
-        self.assertIsNotNone(G.reusable_run(trees["twin"], runs, lambda r: _jobs("success")))
-        self.assertIsNone(G.reusable_run(trees["changed"], runs, lambda r: _jobs("success")))
+        self.assertIsNotNone(G.reusable_run(trees["twin"], runs, lambda r: _green_jobs()))
+        self.assertIsNone(G.reusable_run(trees["changed"], runs, lambda r: _green_jobs()))
 
 
 class ReuseCommandTests(unittest.TestCase):
@@ -179,7 +189,7 @@ class ReuseCommandTests(unittest.TestCase):
             os.chdir(d)
             try:
                 with mock.patch.object(G, "_get", lambda url, tries=3: {"workflow_runs": [run]} if "runs?" in url
-                                       else {"jobs": _jobs("success")}), \
+                                       else {"jobs": _green_jobs()}), \
                         mock.patch.object(G, "tree_of", lambda sha: TREE), redirect_stdout(io.StringIO()), \
                         redirect_stderr(io.StringIO()):
                     self.assertEqual(G.cmd_reuse("4" * 40), 0)
@@ -189,7 +199,7 @@ class ReuseCommandTests(unittest.TestCase):
                 os.chdir(cwd)
 
     def test_a_reused_run_is_written_for_the_release_with_its_commit(self):
-        rc, _o, _e, _u = self._reuse([{"workflow_runs": [_run(rid=9)]}, {"jobs": _jobs("success")}])
+        rc, _o, _e, _u = self._reuse([{"workflow_runs": [_run(rid=9)]}, {"jobs": _green_jobs()}])
         self.assertEqual(rc, 0)
         self.assertEqual(self.written, {"sha": "4" * 40, "reused": "https://github.invalid/runs/9"})
         rc, _o, _e, _u = self._reuse([{"workflow_runs": []}, {"workflow_runs": []}])
@@ -197,7 +207,7 @@ class ReuseCommandTests(unittest.TestCase):
 
     def test_the_ci_repository_then_the_mirror_and_stdout_is_the_run_url(self):
         rc, out, err, urls = self._reuse([{"workflow_runs": [_run(tree="3" * 40)]},
-                                          {"workflow_runs": [_run(rid=9)]}, {"jobs": _jobs("success")}])
+                                          {"workflow_runs": [_run(rid=9)]}, {"jobs": _green_jobs()}])
         self.assertEqual(rc, 0)
         self.assertEqual(out, "https://github.invalid/runs/9\n")
         self.assertIn("same tree 111111111111", err)
@@ -277,6 +287,13 @@ class UnittestReportTests(unittest.TestCase):
 
 
 class SharedWaitTests(unittest.TestCase):
+    def test_the_workflow_and_wait_expect_the_same_jobs(self):
+        import re
+        workflow = (ROOT / WF).read_text(encoding="utf-8")
+        self.assertIn("name: tests (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.shards }})", workflow)
+        rows = re.findall(r"\{os: ([\w-]+), shard: (\d+), shards: (\d+)\}", workflow)
+        self.assertEqual({f"tests ({os_name}, {shard}/{count})" for os_name, shard, count in rows}, set(CHECK_NAMES))
+
     def test_the_wait_returns_the_newest_run_per_name_for_the_report(self):
         w = G.wait_for_github_checks
         answer = {"check_runs": [{"id": 1, "name": "win", "status": "completed", "conclusion": "cancelled"},
@@ -495,13 +512,25 @@ class RunnerMissTests(unittest.TestCase):
         return rc, len(polls), now[0]
 
     def check(self, cid, conclusion="failure", status="completed"):
-        return {"id": cid, "name": "tests (macos-latest)", "status": status, "conclusion": conclusion}
+        return {"id": cid, "name": CHECK_NAMES[0], "status": status, "conclusion": conclusion}
+
+    def other_checks(self):
+        return [dict(self.check(i + 10, "success"), name=name) for i, name in enumerate(CHECK_NAMES[1:])]
+
+    def test_the_wait_requires_all_shards_to_pass(self):
+        red = {1: {"run_attempt": 1, "conclusion": "skipped", "runner_id": 0, "steps": []}}
+        self.assertEqual(self.wait(lambda t: self.other_checks(), {}, timeout_min=1)[0], 1)
+        self.assertEqual(self.wait(lambda t: self.other_checks() + [self.check(1, "skipped")], red)[0], 1)
+        self.assertEqual(self.wait(lambda t: self.other_checks() + [self.check(1, "success")], {})[:2], (0, 1))
 
     def test_the_wait_follows_the_second_attempt_of_a_miss(self):
         jobs = {1: {"run_attempt": 1, "conclusion": "cancelled", "runner_id": 0, "steps": []},
                 2: {"run_attempt": 2, "conclusion": "success", "runner_id": 9, "steps": [{}]}}
-        rc, polls, _t = self.wait(lambda t: [self.check(1, "cancelled")] + ([self.check(2, "success")] if t >= 60
-                                                                         else []), jobs)
+        def checks(t):
+            prior = self.other_checks() + [self.check(1, "cancelled")]
+            return prior + ([self.check(2, "success")] if t >= 60 else [])
+
+        rc, polls, _t = self.wait(checks, jobs)
         self.assertEqual(rc, 0)
         self.assertGreater(polls, 1, "premise: it waited for the second attempt")
 
@@ -541,7 +570,7 @@ class RunnerMissTests(unittest.TestCase):
         jobs = {1: {"run_attempt": 1, "conclusion": "cancelled", "runner_id": 0, "steps": []},
                 2: {"run_attempt": 2, "conclusion": "success", "runner_id": 9, "steps": [{}]}}
         # the miss shows at 30 s of a wait of 60 s, its second attempt is green at 200 s
-        rc, _polls, t = self.wait(lambda t: ([] if t < 30 else [self.check(1, "cancelled")])
+        rc, _polls, t = self.wait(lambda t: ([] if t < 30 else self.other_checks() + [self.check(1, "cancelled")])
                                   + ([self.check(2, "success")] if t >= 200 else []), jobs, timeout_min=1)
         self.assertEqual(rc, 0)
         self.assertGreaterEqual(t, 200)
