@@ -54,9 +54,9 @@ class ReleaseClassificationTests(unittest.TestCase):
 class GitHubWaitTests(unittest.TestCase):
     def test_network_errors_are_waited_out_and_green_checks_end_the_wait(self):
         w = _load("wait_for_github_checks")
-        answers = [urllib.error.URLError("dns"), TimeoutError(), {"check_runs": [
-            {"name": "tests (ubuntu-latest)", "status": "completed", "conclusion": "success"},
-            {"name": "tests (windows-latest)", "status": "completed", "conclusion": "skipped"}]}]
+        checks = [{"name": name, "status": "completed", "conclusion": "success"} for name in w.MATRIX_CHECKS]
+        checks.append({"name": "optional", "status": "completed", "conclusion": "skipped"})
+        answers = [urllib.error.URLError("dns"), TimeoutError(), {"check_runs": checks}]
 
         class _Resp(io.BytesIO):
             def __enter__(self):
@@ -88,7 +88,7 @@ class GitHubWaitTests(unittest.TestCase):
 
             def __exit__(self, *a):
                 return False
-        red = {"check_runs": [{"name": "tests (windows-latest)", "status": "completed", "conclusion": "failure"}]}
+        red = {"check_runs": [{"name": "tests (windows-latest, 1/1)", "status": "completed", "conclusion": "failure"}]}
         with mock.patch.object(w.urllib.request, "urlopen", lambda req, timeout=30: _Resp(json.dumps(red).encode())), \
                 mock.patch.object(w, "_main_moved", lambda sha: False), \
                 mock.patch.object(w.time, "sleep", lambda s: None), \
@@ -109,17 +109,20 @@ class GitHubWaitTests(unittest.TestCase):
                 return False
 
         def runs(newest: str) -> dict:
-            return {"check_runs": [
-                {"id": 1, "name": "tests (windows-latest)", "status": "completed", "conclusion": "cancelled"},
-                {"id": 2, "name": "tests (macos-latest)", "status": "completed", "conclusion": "cancelled"},
-                {"id": 3, "name": "tests (windows-latest)", "status": "completed", "conclusion": newest},
-                {"id": 4, "name": "tests (macos-latest)", "status": "completed", "conclusion": "success"}]}
+            win = "tests (windows-latest, 1/1)"
+            checks = [{"id": 1, "name": win, "status": "completed", "conclusion": "cancelled"},
+                      {"id": 2, "name": win, "status": "completed", "conclusion": newest}]
+            checks.extend({"name": name, "status": "completed", "conclusion": "success"}
+                          for name in sorted(w.MATRIX_CHECKS - {win}))
+            return {"check_runs": checks}
         for newest, want in (("success", 0), ("failure", 1)):
+            now = [0.0]
             with self.subTest(newest), \
                     mock.patch.object(w.urllib.request, "urlopen",
                                       lambda req, timeout=30, n=newest: _Resp(json.dumps(runs(n)).encode())), \
                     mock.patch.object(w, "_main_moved", lambda sha: False), \
-                    mock.patch.object(w.time, "sleep", lambda s: None), \
+                    mock.patch.object(w.time, "time", lambda: now[0]), \
+                    mock.patch.object(w.time, "sleep", lambda delay: now.__setitem__(0, now[0] + delay)), \
                     mock.patch.object(sys, "stdout", io.StringIO()):
                 self.assertEqual(w.main(["wait", "deadbeef"]), want)
 

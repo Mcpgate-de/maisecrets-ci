@@ -335,6 +335,9 @@ class WaitForChecksTests(unittest.TestCase):
     def setUp(self):
         self.w = _load("wait_for_github_checks")
 
+    def _matrix(self, status: str, conclusion: str | None) -> dict:
+        return _runs(*((name, status, conclusion) for name in sorted(self.w.MATRIX_CHECKS)))
+
     def _wait(self, answers: list, argv: list[str] | None = None, moved=lambda sha: False):
         urls, sleeps = [], []
 
@@ -353,8 +356,7 @@ class WaitForChecksTests(unittest.TestCase):
 
     def test_pending_then_green_after_no_runs_and_a_rate_limit(self):
         answers = [urllib.error.HTTPError("u", 403, "rate", {}, None), {"check_runs": []},
-                   _runs(("win", "in_progress", None), ("mac", "completed", "success")),
-                   b"{half", _runs(("win", "completed", "success"), ("mac", "completed", "success"))]
+                   self._matrix("in_progress", None), b"{half", self._matrix("completed", "success")]
         with mock.patch("random.uniform", lambda a, b: 0.0):
             rc, out, urls, sleeps = self._wait(answers, ["wait", "cafe1234beef", "--repo", "o/r",
                                                          "--timeout-min", "60"])
@@ -362,9 +364,9 @@ class WaitForChecksTests(unittest.TestCase):
         self.assertEqual(urls[0], "https://api.github.com/repos/o/r/commits/cafe1234beef/check-runs")
         self.assertIn("github 403 (the rate limit of this address); asking again in 60 s", out)
         self.assertIn("no check runs yet", out)
-        self.assertIn("waiting for win", out)
+        self.assertIn("waiting for tests (macos-latest, 1/3)", out)
         self.assertIn("github unreachable (JSONDecodeError)", out)
-        self.assertIn("GitHub Actions green for cafe123 : win, mac", out)
+        self.assertIn("GitHub Actions green for cafe123", out)
         # a 403 without a reset: 60 s; no runs yet: 60 s; a run in progress: PENDING_POLL; no answer: 60 s
         self.assertEqual(sleeps, [60, 60, self.w.PENDING_POLL, 60])
 
@@ -394,7 +396,7 @@ class WaitForChecksTests(unittest.TestCase):
         def fake_urlopen(req, timeout=30):
             asked.append(now[0])
             state = ("completed", "success") if now[0] >= 13 * 60 else ("in_progress", None)
-            return _Resp(json.dumps(_runs(("win",) + state, ("mac",) + state)).encode())
+            return _Resp(json.dumps(self._matrix(*state)).encode())
         with mock.patch.object(w.urllib.request, "urlopen", fake_urlopen), \
                 mock.patch.object(w.time, "time", lambda: now[0]), \
                 mock.patch.object(w.time, "sleep", lambda t: now.__setitem__(0, now[0] + t)), \
@@ -407,7 +409,7 @@ class WaitForChecksTests(unittest.TestCase):
         # a 403 with a reset 900 s ahead: one request, then the next one after the reset, not one a minute
         now[0], asked[:] = 0.0, []
         answers = [urllib.error.HTTPError("u", 403, "rate", {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "900"},
-                                          None), _runs(("win", "completed", "success"))]
+                                          None), self._matrix("completed", "success")]
 
         def limited(req, timeout=30):
             asked.append(now[0])
@@ -444,7 +446,7 @@ class WaitForChecksTests(unittest.TestCase):
             def urlopen(req, timeout=30):
                 asked.append(now[0])
                 st = ("completed", "success") if now[0] >= t_green else ("in_progress", None)
-                return _Resp(json.dumps(_runs(("win",) + st)).encode())
+                return _Resp(json.dumps(self._matrix(*st)).encode())
             return urlopen
         # the matrix turns green 50 s before the deadline of 600 s: the look at 599 s sees it
         with mock.patch.object(w.urllib.request, "urlopen", pending_until(550)), \
