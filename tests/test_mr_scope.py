@@ -284,6 +284,12 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(self.mr([".gitlab-ci.yml"], target="main", source="fix/x"), self.LONG)
         self.assertEqual(self.mr([RESULT], target="main", source="fix/x"), self.SUITES | {"windows_macos"})
 
+    def test_dispatch_is_declared_before_the_long_test_jobs(self):
+        jobs = list(self.doc)
+        self.assertEqual(self._get("windows_macos", "needs"), [])
+        for name in self.LONG - {"windows_macos"}:
+            self.assertLess(jobs.index("windows_macos"), jobs.index(name))
+
     def test_the_wait_of_the_matrix_has_the_rules_of_the_push_each_one_delayed(self):
         # windows_macos_wait (#122) must run in exactly the pipelines of windows_macos, or a merge request merges
         # without the matrix, or the wait fails for a push that never happened
