@@ -1,7 +1,10 @@
 // The line to star maisecrets (claude-mod/maisecrets-mod.mjs, maisecrets/star.py, #163), run by `claude plugin test`
 // with $.process.run stubbed: dispatch.py mod-values answers whether the line may show, mod-star answers the click.
 // Synthetic values only; the placeholders are built from their parts (see show-values.test.ts).
-import { expect, mock, test } from 'claude-code/testing'
+import { expect, mock } from 'claude-code/testing'
+import { testFor } from './_mod_test_selection.ts'
+
+const test = testFor('tests/star.test.ts')
 
 const P = (k: string) => '⟦' + k + '⟧'
 const STORE: Record<string, string> = { EMAIL_c2: 'max@example.com', EMAIL_c3: 'eva@example.com' }

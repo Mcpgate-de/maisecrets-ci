@@ -60,6 +60,35 @@ class ParallelRunnerTests(unittest.TestCase):
             self.assertEqual(sum(f"test_{name} ({name}.T" in output for output in outputs), 1)
         p = run_in(files, "--shard", "4", "--shards", "3")
         self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+    def test_the_serial_file_finishes_before_the_others_and_counts_once(self):
+        p = run_in({"test_z_measure.py": """\
+            import unittest
+            from pathlib import Path
+            class T(unittest.TestCase):
+                def test_measure(self):
+                    marker = Path("measure-done")
+                    self.assertFalse(marker.exists())
+                    marker.touch()
+            """, "test_a_other.py": """\
+            import unittest
+            from pathlib import Path
+            class T(unittest.TestCase):
+                def test_starts_after_measure(self):
+                    self.assertTrue(Path("measure-done").exists())
+            """}, "--serial-first", "test_z_measure")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("Ran 2 tests\nOK", p.stdout)
+
+    def test_only_the_shard_with_the_serial_file_runs_it_alone(self):
+        files = {f"{name}.py": "import unittest\nclass T(unittest.TestCase):\n    def test_ok(self): pass\n"
+                 for name in ("test_a", "test_b")}
+        outputs = [run_in(files, "--shard", str(shard), "--shards", "2", "--serial-first", "test_a")
+                   for shard in (1, 2)]
+        for p in outputs:
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            self.assertIn("Ran 1 tests\nOK", p.stdout)
+        self.assertIn("running test_a alone", outputs[0].stderr)
+        self.assertNotIn("running test_a alone", outputs[1].stderr)
 
     def test_a_file_that_hangs_fails_with_its_stack_and_the_run_ends(self):
         # a unit job hung 50 min without a line on 2026-11-24: the hang now names its file and line

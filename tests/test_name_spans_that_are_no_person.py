@@ -19,7 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _isolate  # noqa: E402,F401  first: a temp vault home, never the real one
 
 from maisecrets.detection import remote as rm  # noqa: E402
-from test_remote_detector import Service  # noqa: E402
+from test_remote_detector import PATIENT, Service  # noqa: E402
 
 
 class SpanRuleTests(unittest.TestCase):
@@ -146,8 +146,9 @@ class RemotePathTests(unittest.TestCase):
             return out
         svc = Service(answer=answer)
         self.addCleanup(svc.close)
-        spans, status = rm.RemoteDetector(svc.url).ask(text, [])
-        self.assertEqual(status.state, "ok")
+        # These tests cover the handling of an answer. The transport tests cover its deadline.
+        spans, status = rm.RemoteDetector(svc.url, timeout=PATIENT).ask(text, [])
+        self.assertEqual(status.state, "ok", status.reason)
         return [text[s:e] for s, e, _t, _sc in spans]
 
     def test_the_texts_without_a_person_stay_clear(self):

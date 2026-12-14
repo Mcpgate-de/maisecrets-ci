@@ -74,7 +74,10 @@ jobs:
       # writes each failing test as an annotation: the public API serves annotations without a token, the job log
       # needs one, and the GitLab merge request job prints them (scripts/github_matrix.py)
       - name: unit tests
-        run: python scripts/github_matrix.py unit --shard ${{ matrix.shard }} --shards ${{ matrix.shards }}
+        # Run the watchdog performance gate alone on the Windows shard that contains it.
+        run: >-
+          python scripts/github_matrix.py unit --shard ${{ matrix.shard }} --shards ${{ matrix.shards }}
+          ${{ runner.os == 'Windows' && '--serial-first test_operations' || '' }}
       - name: platform clipboard (a placeholder and non-ASCII text round-trip)
         if: matrix.shard == 1
         env:

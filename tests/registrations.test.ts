@@ -3,8 +3,11 @@
 // person on /plugin and the model at the session start ("its session.append hook was skipped"), which reads as "the
 // protection is off" (#112). The mod registers none of them. The list is the one of Claude Code 2.1.332
 // (scripts/passed_over_events.py reads it from the newest local binary and fails when it changed)
-import { expect, test } from 'claude-code/testing'
+import { expect } from 'claude-code/testing'
 import { register } from '../claude-mod/maisecrets-mod.mjs'
+import { testFor } from './_mod_test_selection.ts'
+
+const test = testFor('tests/registrations.test.ts')
 
 export const PASSED_OVER = ['prompt.section', 'prompt.context', 'prompt.attachment', 'prompt.compose', 'skill.prompt',
   'attribution.text', 'session.compact', 'settings.read', 'session.info', 'session.redact', 'telemetry.log',
