@@ -68,7 +68,8 @@ jobs:
       # writes each failing test as an annotation: the public API serves annotations without a token, the job log
       # needs one, and the GitLab merge request job prints them (scripts/github_matrix.py)
       - name: unit tests
-        run: python scripts/github_matrix.py unit
+        # Keep the 1 MB performance gate away from other test processes on the Windows runner.
+        run: python scripts/github_matrix.py unit ${{ runner.os == 'Windows' && '--serial-first test_operations' || '' }}
       - name: platform clipboard (a placeholder and non-ASCII text round-trip)
         if: runner.os != 'Linux'
         env:

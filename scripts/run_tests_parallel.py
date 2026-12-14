@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run the unit suite one test file per process, side by side, and print one log of all their -v output.
 
-    python scripts/run_tests_parallel.py [-j N] [--log unit.log]
+    python scripts/run_tests_parallel.py [-j N] [--log unit.log] [--serial-first TEST_FILE_STEM]
 
 Each tests/test_*.py runs as `python -m unittest discover -s tests -p <file> -v` in its own process (the command of a
 serial run, cut to one file: the same import path and the same test names), N at once (default: one per usable CPU), the
@@ -76,9 +76,12 @@ def main(argv: list) -> int:
     ap.add_argument("-j", type=int, default=0)
     ap.add_argument("--log", default="")
     ap.add_argument("--file-timeout", type=float, default=FILE_TIMEOUT)
+    ap.add_argument("--serial-first", help="run this file alone before starting the parallel suite")
     a = ap.parse_args(argv)
     names = sorted(p.stem for p in Path("tests").glob("test_*.py"))
     order = sorted(names, key=lambda n: (SLOW_FIRST.index(n) if n in SLOW_FIRST else len(SLOW_FIRST), n))
+    if a.serial_first and a.serial_first not in names:
+        ap.error(f"test file not found: {a.serial_first}")
     n = workers(a.j)
     t0 = time.monotonic()
     count = []
@@ -90,8 +93,14 @@ def main(argv: list) -> int:
               file=sys.stderr, flush=True)
         return r
 
+    done = {}
+    if a.serial_first:
+        print(f"running {a.serial_first} alone before the parallel suite", file=sys.stderr, flush=True)
+        name, rc, out, sec, ran = one(a.serial_first)
+        done[name] = (rc, out, sec, ran)
     with ThreadPoolExecutor(max_workers=n) as pool:
-        done = {name: (rc, out, sec, ran) for name, rc, out, sec, ran in pool.map(one, order)}
+        remaining = [name for name in order if name != a.serial_first]
+        done.update((name, (rc, out, sec, ran)) for name, rc, out, sec, ran in pool.map(one, remaining))
     total, bad, lines = 0, [], []
     for name in names:
         rc, out, sec, ran = done[name]

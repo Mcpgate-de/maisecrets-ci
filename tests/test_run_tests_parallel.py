@@ -47,6 +47,25 @@ class ParallelRunnerTests(unittest.TestCase):
                 self.assertEqual(p.returncode, 1, p.stdout)
                 self.assertIn("FAILED: " + name[:-3], p.stdout)
 
+    def test_the_serial_file_finishes_before_the_others_and_counts_once(self):
+        p = run_in({"test_z_measure.py": """\
+            import unittest
+            from pathlib import Path
+            class T(unittest.TestCase):
+                def test_measure(self):
+                    marker = Path("measure-done")
+                    self.assertFalse(marker.exists())
+                    marker.touch()
+            """, "test_a_other.py": """\
+            import unittest
+            from pathlib import Path
+            class T(unittest.TestCase):
+                def test_starts_after_measure(self):
+                    self.assertTrue(Path("measure-done").exists())
+            """}, "--serial-first", "test_z_measure")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("Ran 2 tests\nOK", p.stdout)
+
     def test_a_file_that_hangs_fails_with_its_stack_and_the_run_ends(self):
         # a unit job hung 50 min without a line on 2026-11-24: the hang now names its file and line
         p = run_in({"test_hang.py": """\

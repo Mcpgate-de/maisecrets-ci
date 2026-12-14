@@ -201,6 +201,7 @@ class CostTests(unittest.TestCase):
         # 2.0 to 2.8 s (Windows) and 2.2 to 3.2 s (macOS); in the parallel suite the wall clock reached 16.1 and
         # 18.3 s on Windows while the other test files held the cores
         watchdog = hooks.WATCHDOG_SECONDS["post-tool"]
+        print(f"post-tool 1 MB: {work:.2f} s CPU, {took:.2f} s wall, {watchdog / 2:.1f} s CPU limit")
         self.assertLess(work, watchdog / 2, f"post-tool worked {work:.1f}s (wall {took:.1f}s) on 1 MB; the "
                                             f"watchdog fires at {watchdog} s")
         redacted = out["hookSpecificOutput"]["updatedToolOutput"]["stdout"]

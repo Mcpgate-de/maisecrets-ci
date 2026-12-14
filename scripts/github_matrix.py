@@ -370,10 +370,10 @@ def cmd_wait() -> int:
     return rc
 
 
-def cmd_unit() -> int:
+def cmd_unit(args: list[str]) -> int:
     """The unit suite, one test file per process (scripts/run_tests_parallel.py: the same tests and the same -v
     report, about 4x faster), then one annotation per failing test."""
-    cmd = [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "run_tests_parallel.py")]
+    cmd = [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "run_tests_parallel.py"), *args]
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     chunks = []
     assert p.stdout is not None
@@ -399,7 +399,7 @@ def main(argv: list[str]) -> int:
     if len(argv) >= 3 and argv[1] == "reused":
         return cmd_reused(argv[2])
     if len(argv) >= 2 and argv[1] == "unit":
-        return cmd_unit()
+        return cmd_unit(argv[2:])
     print(__doc__)
     return 2
 
