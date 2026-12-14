@@ -2,7 +2,10 @@
 // Python: $.process.run is stubbed. The rule under test: only a well-formed answer from the
 // plugin's launcher changes the prompt; every other outcome passes it on unchanged, so the
 // settings hook decides it (harness: prompt_secret_rewrite_off shows that hook blocks it).
-import { expect, test } from 'claude-code/testing'
+import { expect } from 'claude-code/testing'
+import { testFor } from './_mod_test_selection.ts'
+
+const test = testFor('tests/mod.test.ts')
 
 const TYPED = 'check TOKENWORD in CI'
 const REWRITTEN = 'check ⟦SECRET_c1⟧ in CI'

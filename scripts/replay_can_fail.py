@@ -19,7 +19,7 @@ harness_claude job runs (its image has the binary), and says how many it left.
 Each belief: the owning tests run once unmutated and must pass (a red baseline is not
 evidence about the mutation; the mod's suite runs every *.test.ts at once, so when two or more beliefs of the
 mod replay, one run of the unmutated tree before the first mutation serves the baseline of each of them), then the
-file is mutated, the tests run again and must fail,
+file is mutated, the owning tests run again and must fail,
 and the file is restored on every exit, signals included. With --jobs 1 the replay owns this
 working tree for its length; with more (the default: one per CPU, up to 8, or
 MAISECRETS_REPLAY_JOBS) each worker replays in a private copy and this tree is never mutated.
@@ -376,16 +376,38 @@ def _green_suite(root: Path = ROOT) -> dict[str, str] | None:
     return seen
 
 
-def mod_suite(root: Path = ROOT) -> dict[str, str] | None:
-    """One run of the mod's tests (`claude plugin test`, every *.test.ts of the tree: 229 tests in about 40 s on the
-    CI runner, 2026-11-30) and each test's outcome by its runner id, read from its line under its file's heading.
-    None without the claude binary."""
+_MOD_SELECTION = Path("tests/_mod_test_selection.ts")
+_SELECTION_LINE = "const selection: string[] | null = null"
+_NO_OWNER = "replay: no owning tests in this file"
+
+
+@contextmanager
+def _select_mod_tests(root: Path, ids: list[str] | None):
+    """Select owning tests for one run if this checkout has the test helper."""
+    if not ids or not (root / _MOD_SELECTION).is_file():
+        yield False
+        return
+    import json
+    path = root / _MOD_SELECTION
+    original = _text(path)
+    if anchor_count(original, _SELECTION_LINE) != 1:
+        yield False
+        return
+    with restored_on_any_exit(path, original):
+        selected = _SELECTION_LINE.removesuffix("null") + json.dumps(ids)
+        _write_stamped(path, original.replace(_SELECTION_LINE, selected, 1).encode("utf-8"))
+        yield True
+
+
+def mod_suite(root: Path = ROOT, ids: list[str] | None = None) -> dict[str, str] | None:
+    """Run the mod suite, or the named owning tests, and read each outcome from Claude's report."""
     import shutil as _sh
     claude = _sh.which("claude")
     if claude is None:
         return None
     _LAST_RUN.pop(str(root), None)
-    out, err, rc, timed_out = _run_bounded([claude, "plugin", "test", str(root)], root)
+    with _select_mod_tests(root, ids) as selected:
+        out, err, rc, timed_out = _run_bounded([claude, "plugin", "test", str(root)], root)
     lines = (out + "\n" + err).splitlines()
     _LAST_RUN[str(root)] = {"rc": rc, "timeout": timed_out, "limit": RUN_TIMEOUT, "what": "claude plugin test",
                             "lines": sum(bool(_MOD_LINE.match(x.rstrip())) for x in lines),
@@ -400,8 +422,10 @@ def mod_suite(root: Path = ROOT) -> dict[str, str] | None:
             current = line[:-1].strip()
             continue
         m = _MOD_LINE.match(line)
-        if m and current:
+        if m and current and (m.group(1), m.group(2)) != ("pass", _NO_OWNER):
             seen[f"{current}::{m.group(2)}"] = {"pass": "pass", "fail": "fail"}.get(m.group(1), "skip")
+    if selected and (seen.keys() != set(ids or ()) or rc != int("fail" in seen.values())):
+        return {}     # incomplete or inconsistent output is not evidence
     return seen
 
 
@@ -409,7 +433,7 @@ def run_mod_tests(ids: list[str], root: Path = ROOT, suite: dict[str, str] | Non
     """The outcome of each owning test of the mod: from `suite`, the outcomes of a run of the unmutated tree, or else
     from a run of its own (mod_suite). A test whose line is missing (renamed, or a file that did not load) is broken,
     not green."""
-    seen = suite if suite is not None else mod_suite(root)
+    seen = suite if suite is not None else mod_suite(root, ids)
     if seen is None:
         return BROKEN, {t: "broken" for t in ids}
     outcomes = {t: seen.get(t, "broken") for t in ids}
@@ -574,8 +598,9 @@ def _green_run(belief: dict, root: Path, green: dict[str, str] | None) -> int:
     """The exit code of the owning tests on the unmutated tree. The mod's suite runs every *.test.ts at once, so one
     run of the unmutated tree (`green`) answers the baseline of every belief of the mod: each belief ran the same 229
     tests again, 36 runs of about 40 s in the harness_claude job (#122)."""
-    if green is not None and any(is_mod_test(t) for t in belief["runner"]):
-        return run_mod_tests(belief["runner"], root, suite=green)[0]
+    if is_mod_belief(belief):
+        suite = green if green is not None else mod_suite(root) or {}
+        return run_mod_tests(belief["runner"], root, suite=suite)[0]
     return run_tests(belief["runner"], root, belief["belief"])[0]
 
 
@@ -665,7 +690,7 @@ def replay_all(beliefs: list[dict], jobs: int) -> list[tuple[dict, bool, str]]:
 
     With more than one job the work is split finer than a belief: first every belief's green run, then every
     mutation on its own, the costliest first (by the time of its green run; a belief of the mod whose baseline the
-    shared run answered shows about 0 s, and its mutations, each a run of the whole suite, keep their order). One
+    shared run answered shows about 0 s, and its mutations keep their order). One
     belief with 17 mutations held a
     worker for 612 s while the others waited (2026-11-01). The answer is replay()'s: the same checks, and the first
     mutation in proof order that failed decides."""

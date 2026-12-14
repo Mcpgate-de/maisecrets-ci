@@ -549,6 +549,34 @@ class ModBrokenNoteTests(unittest.TestCase):
                 mock.patch("shutil.which", lambda name: "claude"):
             return R._replay_one(belief, R.proofs_of(belief)[0], root)
 
+    def test_the_mutated_run_selects_owners_and_restores_the_selection(self):
+        import json
+        from unittest import mock
+        import replay_can_fail as R
+
+        owner = "tests/a.test.ts::the guard holds"
+        outcome = "tests/a.test.ts:\n(fail) the guard holds\n"
+        marker = f"tests/b.test.ts:\n(pass) {R._NO_OWNER}\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            selector = root / R._MOD_SELECTION
+            selector.parent.mkdir()
+            original = R._SELECTION_LINE + "\n"
+            selector.write_text(original, encoding="utf-8")
+
+            def run(_cmd, cwd):
+                self.assertEqual(cwd, root)
+                self.assertIn(json.dumps([owner]), selector.read_text(encoding="utf-8"))
+                return outcome + marker, "", 1, False
+
+            with mock.patch.object(R, "_run_bounded", side_effect=run), \
+                    mock.patch("shutil.which", return_value="claude"):
+                self.assertEqual(R.run_mod_tests([owner], root), (1, {owner: "fail"}))
+            with mock.patch.object(R, "_run_bounded", return_value=(outcome + "(pass) extra test\n", "", 1, False)), \
+                    mock.patch("shutil.which", return_value="claude"):
+                self.assertEqual(R.run_mod_tests([owner], root), (R.BROKEN, {owner: "broken"}))
+            self.assertEqual(selector.read_text(encoding="utf-8"), original)
+
     def test_a_missing_line_names_the_exit_code_and_the_end_of_the_output(self):
         out = "tests/a.test.ts:\nerror: an uncaught rejection in a test\n"
         ok, why, _red = self.verdict(lambda sp, cmd, kw: sp.CompletedProcess(cmd, 3, out, "bun: killed"))

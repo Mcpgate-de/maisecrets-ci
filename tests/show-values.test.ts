@@ -1,7 +1,10 @@
 // The values on the person's screen (claude-mod/maisecrets-mod.mjs), run by `claude plugin test` with $.process.run
 // stubbed: dispatch.py mod-values answers from STORE. Synthetic values only. The placeholders are built from their
 // code points: written as text in this file, the plugin's own hook would read them as placeholders of the store.
-import { expect, mock, test } from 'claude-code/testing'
+import { expect, mock } from 'claude-code/testing'
+import { testFor } from './_mod_test_selection.ts'
+
+const test = testFor('tests/show-values.test.ts')
 
 const P = (k: string) => '⟦' + k + '⟧'
 const STORE: Record<string, string> = { NAME_c1: 'Max Mustermann', EMAIL_c2: 'max@example.com', SECRET_c3: 'my-test-token' }

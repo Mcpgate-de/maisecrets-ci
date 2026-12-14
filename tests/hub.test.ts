@@ -1,6 +1,9 @@
 // The settings pane of the mod (proto): /maisecrets:settings typed by the person opens the pane and drops the
 // command (no model turn); the pane lists the settings; a press sends the change through dispatch.py's pane entry.
-import { expect, test } from 'claude-code/testing'
+import { expect } from 'claude-code/testing'
+import { testFor } from './_mod_test_selection.ts'
+
+const test = testFor('tests/hub.test.ts')
 
 const ENTRY = 'mod-' + 'settings'
 const PANE = {
