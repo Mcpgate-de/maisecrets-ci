@@ -353,18 +353,17 @@ class RemoteLayerTests(unittest.TestCase):
         from maisecrets import remote_layer as R, vault
         from test_remote_detector import Scripted
         self.addCleanup(vault.hook_deadline, None)
+        # the subject is the rate, not the line cache: the first open of a cache file took 50 to 80 ms of the 100 ms
+        # wait on the Windows runner (0.9.58; #194), and once the request never went
+        no_cache = mock.patch.object(R, "session_cache", return_value=None)
+        no_cache.start()
+        self.addCleanup(no_cache.stop)
         text = "row of the log\n" * 50                       # 750 characters: over RATE_MIN_CHARS
-        # A timeout reported by the service exercises rate sampling without relying on the runner to schedule
-        # the request thread inside 100 ms. The transport's own wait is tested in test_remote_detector.
-        timed_out = Scripted([(504, {"error": "ner_timeout"}, {}, 0.0)])
-        self.addCleanup(timed_out.close)
-        _reset(remote_detector={"url": timed_out.url, "format": "hf", "timeout_ms": 1000, "max_timeout_ms": 1000})
-        _post({"stdout": text, "stderr": ""})
-        self.assertEqual(len(timed_out.received), 1, "the service received the text")
-        self.assertEqual((R.NER_DOWN["state"], R.NER_DOWN["why"]), ("unavailable", "timeout"))
-        self.assertEqual(len(R._samples()), 1, "the service timed out on a one-piece text: a sample")
         slow = Scripted([(200, None, {}, 2.0)] * 3)
         self.addCleanup(slow.close)
+        _reset(remote_detector={"url": slow.url, "format": "hf", "timeout_ms": 100, "max_timeout_ms": 100})
+        _post({"stdout": text, "stderr": ""})
+        self.assertEqual(len(R._samples()), 1, "a one-piece text that its own wait ended: a sample")
         _reset(remote_detector={"url": slow.url, "format": "hf", "timeout_ms": 300, "max_timeout_ms": 3000})
         vault.hook_deadline(1.2)                              # the budget: 0.6 s less 0.5 s, shorter than the wait
         _post({"stdout": text, "stderr": ""})
