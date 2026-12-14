@@ -370,13 +370,14 @@ class WaitForChecksTests(unittest.TestCase):
         # a 403 without a reset: 60 s; no runs yet: 60 s; a run in progress: PENDING_POLL; no answer: 60 s
         self.assertEqual(sleeps, [60, 60, self.w.PENDING_POLL, 60])
 
-    def test_mr_can_check_once_early_with_api_budget_and_jobs_running(self):
+    def test_mr_can_check_early_with_api_budget_and_jobs_running(self):
         w = self.w
         for budget, first_state, green_at, expected in (
-                ("40", "in_progress", 130, [0, 150]),
-                ("40", "in_progress", 450, [0, 150, 300, 600]),
-                ("23", "in_progress", 130, [0, 300]),
-                ("40", "queued", 130, [0, 300])):
+                ("40", "in_progress", 50, [0, 60]),
+                ("40", "in_progress", 320, [0, 60, 300, 360]),
+                ("40", "in_progress", 1300, [0, 60, 300, 360, 600, 660, 900, 960, 1200, 1500]),
+                ("35", "in_progress", 50, [0, 300]),
+                ("40", "queued", 50, [0, 300])):
             now, asked = [0.0], []
 
             def fake_urlopen(req, timeout=30):

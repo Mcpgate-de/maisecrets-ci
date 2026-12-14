@@ -64,9 +64,11 @@ def runner_miss(job: dict) -> bool:
 # (If-None-Match) does not help here: an unauthenticated 304 still counts (X-RateLimit-Remaining 59, 58, 57 for one 200
 # and two 304 of `curl -H "If-None-Match: <etag>" https://api.github.com/repos/<repo>/commits/<sha>/check-runs`).
 PENDING_POLL = 300
-# Permit one extra check for a merge request once GitHub has started all of its unfinished jobs.
-# Leave spare requests for other waits and their retry checks on the same runner address.
-EARLY_CHECK_RESERVE = 24
+# When all unfinished jobs are running, a merge request can check after a minute inside
+# each regular interval. Cap the extra calls and leave budget for concurrent waits and retries.
+EARLY_CHECK_INTERVAL = 60
+EARLY_CHECK_RESERVE = 36
+MAX_EARLY_CHECKS = 4
 LIMIT_JITTER = 30
 
 
@@ -115,6 +117,7 @@ def wait(sha: str, repo: str, timeout_min: float, superseded=None, poll: float =
     confirmed: dict = {}   # check-run id -> whether its job is a first attempt without a runner (once GitHub said)
     regular_poll = max(poll, PENDING_POLL)
     resume_at = None
+    extra_checks = MAX_EARLY_CHECKS if early_check else 0
     while time.time() < deadline:
         if superseded is not None and superseded(sha):
             print(superseded_note)
@@ -196,13 +199,13 @@ def wait(sha: str, repo: str, timeout_min: float, superseded=None, poll: float =
             resume_at = None
             if pause <= 0:
                 pause = regular_poll
-        elif (early_check and isinstance(remaining, str) and remaining.isdecimal()
+        elif (extra_checks and isinstance(remaining, str) and remaining.isdecimal()
               and int(remaining) >= EARLY_CHECK_RESERVE
               and all(newest.get(name, {}).get("status") == "in_progress" for name in pending)):
-            early_check = False
-            pause = regular_poll / 2
+            extra_checks -= 1
+            pause = EARLY_CHECK_INTERVAL
             resume_at = time.time() + regular_poll
-            print(f"one early matrix check in {pause:.0f} s (GitHub rate budget available)")
+            print(f"early matrix check in {pause} s (GitHub rate budget available)")
         else:
             pause = regular_poll
         _nap(pause, deadline)
