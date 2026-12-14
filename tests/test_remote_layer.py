@@ -452,13 +452,19 @@ class RemoteLayerTests(unittest.TestCase):
         self.assertTrue(result.wasSuccessful(), result.failures)
 
     def test_a_result_checked_in_part_names_the_share_to_the_model_and_the_person(self):
-        # #105, B11: the first piece answered, the second did not in time. Both go at once, so the fake knows the
-        # second one by its text: rows of the log without the first line
+        # #105, B11: the first piece is checked and the second times out. The fake returns the timeout
+        # explicitly so the result notes do not depend on the request threads racing the runner's clock.
         from test_remote_detector import Scripted
-        svc = Scripted(by_text=lambda t: (200, None, {}, 3.0 if "row of the log" in t and "first" not in t else 0.0))
+
+        def reply(text):
+            if "row of the log" in text and "first" not in text:
+                return 504, {"error": "ner_timeout"}, {}, 0.0
+            return 200, None, {}, 0.0
+
+        svc = Scripted(by_text=reply)
         self.addCleanup(svc.close)
-        _reset(remote_detector={"url": svc.url, "format": "hf", "max_chars": 1000, "timeout_ms": 1000,
-                                "timeout_scales": False})
+        _reset(remote_detector={"url": svc.url, "format": "hf", "max_chars": 1000, "timeout_ms": 3000,
+                                "timeout_scales": False, "line_cache": False})
         text = f"ask {NAME} first\n" + "row of the log\n" * 100
 
         def guarded(out: str) -> dict:          # the path that adds the notes (tool_withhold.with_unchecked_names)
