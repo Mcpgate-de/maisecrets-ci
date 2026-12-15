@@ -10,7 +10,7 @@ on:
     # has its own concurrency group and no push needs force
     # Not main: the mirror pushes main after the merge request ran this matrix (on a merge without a release
     # nothing waited for that run), and the release commit skips its jobs anyway
-    branches: [ci, ci-check, "ci-mr/**"]
+    branches: [ci, ci-check, "ci-mr/**", "!ci-mr/probe-894-macos15-arm-20261215"]
   pull_request:
 # a newer push to the same ref makes the older run worthless: it is cancelled, not finished
 concurrency:
