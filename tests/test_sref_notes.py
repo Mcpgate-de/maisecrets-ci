@@ -65,7 +65,11 @@ class SrefNoteTests(unittest.TestCase):
         # #201: a lost sent list lets a reference the model planted count as seen
         sref_notes.note_result(result("found " + ref(rid="y" * 24), sent=ref()))
         real = Path.read_text
-        for path in (sref_notes.SENT, sref_notes.NOTES):
+        sref_notes.first_hint("https://gw.example", "S1")
+        for path, change in ((sref_notes.SENT, None), (sref_notes.NOTES, None),
+                             (sref_notes.HINTS, lambda: sref_notes.first_hint("https://gw.example", "S2"))):
+            change = change or (lambda: sref_notes.note_result(
+                result("found " + ref(rid="x" * 24), sent=ref(rid="w" * 24))))
             def read_text(p, *a, **kw):
                 if p == path:
                     raise PermissionError(13, "held by another process")
@@ -73,7 +77,7 @@ class SrefNoteTests(unittest.TestCase):
             with self.subTest(path.name):
                 before = path.read_bytes()
                 with mock.patch.object(Path, "read_text", read_text), self.assertRaises(PermissionError):
-                    sref_notes.note_result(result("found " + ref(rid="x" * 24), sent=ref(rid="w" * 24)))
+                    change()
                 self.assertEqual(path.read_bytes(), before)
 
     def test_only_a_server_of_the_user_configuration_counts(self):

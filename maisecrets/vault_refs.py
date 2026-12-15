@@ -193,25 +193,23 @@ def _read_json(path: Path) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
-def _read_to_change(path: Path) -> dict:
-    """The file's data for a read, change and write under its lock: {} only for a file that is absent (or damaged: the
-    data is gone). A file that cannot be read now still holds its data, and {} would overwrite it: a lost first
-    sighting let an old token get another person's value (#201). It is read again for half a second (Windows refuses
-    a file that another process holds), then the error goes to the caller and the file stays."""
-    for attempt in range(10):
+def _read_or_raise(path: Path, deadline: float | None = None) -> dict:
+    """The file's data, {} only for a file that is absent (or damaged: the data is gone). A file that cannot be read
+    now still holds its data: {} before a write would overwrite it (a lost first sighting let an old token get
+    another person's value, #201), and {} for the values to mask would show them. It is read again for 0.2 s, never
+    past the deadline (Windows refuses a file that another process holds); then the error goes to the caller."""
+    last = time.monotonic() + 0.2
+    last = last if deadline is None else min(last, deadline)
+    while True:
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            return {}
-        except ValueError:
+            return data if isinstance(data, dict) else {}
+        except (FileNotFoundError, ValueError):
             return {}
         except OSError:
-            if attempt == 9:
+            if time.monotonic() + 0.02 > last:
                 raise
-            time.sleep(0.05)
-        else:
-            return data if isinstance(data, dict) else {}
-    raise AssertionError("unreachable")
+            time.sleep(0.02)
 
 
 def user_servers(config: dict | None = None) -> dict[str, str]:
@@ -327,7 +325,7 @@ def _write_connectors(change) -> object:
     path = _connectors_file()
     path.parent.mkdir(parents=True, exist_ok=True)
     with _lock_for(path.parent / ".connectors.lock"):
-        data = _read_json(path) or {}
+        data = _read_or_raise(path)
         mine = data.get(profile())
         mine = mine if isinstance(mine, dict) else {}
         for part in ("bound", "pending"):
@@ -592,7 +590,7 @@ def _is_enabled(name: str, url: str) -> bool:
 
 def _remember_key(origin: str, kid: str, entry: tuple[str, str] | None = None, deadline: float | None = None) -> None:
     with _own_lock(deadline):
-        data = _read_to_change(KEYS)
+        data = _read_or_raise(KEYS, deadline)
         mine = data.setdefault(profile(), {})
         rec = mine.get(origin)
         changed = False
@@ -963,7 +961,7 @@ def note_result(payload: dict, cfg: dict, backend=None, deadline: float | None =
         # later: a server that stores text and shows it again ("notes: ⟦EMAIL_9⟧") would give a planted key a new
         # sighting (Gate B review, round 2). Recorded for every user-scope entry, also one that is not enabled yet:
         # local state only, no request (Gate B review of the trigger). A key noted before stays noted
-        sent_all = _read_to_change(SENT)
+        sent_all = _read_or_raise(SENT, deadline)
         sent = sent_all.setdefault(profile(), {}).setdefault(origin, {})
         stale = [k for k, t in sent.items() if not (isinstance(t, (int, float)) and t > now - NOTE_TTL)]
         for k in stale:
@@ -989,7 +987,7 @@ def note_result(payload: dict, cfg: dict, backend=None, deadline: float | None =
         if not _is_enabled(server["name"], url):
             return count, notice
     with _own_lock(deadline):
-        data = _read_to_change(NOTES)
+        data = _read_or_raise(NOTES, deadline)
         mine = data.setdefault(profile(), {}).setdefault(origin, {})
         for key, (type_, displays) in found.items():
             old = mine.pop(key, None)           # re-inserted last: the oldest notes are first
@@ -1091,7 +1089,7 @@ def noted_elsewhere(text: str, cfg: dict | None, session: str | None) -> list[st
 def forget(keys: list[str], origin: str, url: str, deadline: float | None = None) -> None:
     """The notes of these keys from this server URL go: the server said they are older than its data."""
     with _own_lock(deadline):
-        data = _read_to_change(NOTES)
+        data = _read_or_raise(NOTES, deadline)
         mine = (data.get(profile()) or {}).get(origin)
         if not isinstance(mine, dict):
             return
@@ -1494,7 +1492,7 @@ def _set_state(origin: str, answer: str, activates_at: str | None = None, told: 
         with _own_lock(deadline):
             if _kid_now(origin) != asked:
                 return state_of(origin) or rec      # a new key came while the answer was on its way
-            data = _read_json(STATES) or {}
+            data = _read_or_raise(STATES, deadline)
             mine = data.get(profile())
             if not isinstance(mine, dict):
                 mine = data[profile()] = {}         # a damaged part is written new, not a reason to fail
@@ -1626,7 +1624,7 @@ def _settle_rotation(backend, origin: str) -> None:
     failed or timed out after the add) is named in keys.json as `rotating`, beside the kid of the old key. Here the
     store decides: the kid of the key it holds becomes the kid of keys.json, and `rotating` goes. A store that does
     not answer raises, and both kids stay until a later call can read it (Gate A round 3, #75)."""
-    data = _read_json(KEYS) or {}
+    data = _read_or_raise(KEYS)
     mine = data.get(profile())
     rec = mine.get(origin) if isinstance(mine, dict) else None
     new = rec.get("rotating") if isinstance(rec, dict) else None
@@ -1644,7 +1642,7 @@ def _settle_rotation(backend, origin: str) -> None:
 
 def _mark_rotating(origin: str, new: str) -> None:
     """keys.json names the kid of the new key before the store changes (under the own lock)."""
-    data = _read_json(KEYS) or {}
+    data = _read_or_raise(KEYS)
     data[profile()][origin]["rotating"] = new
     atomic_write(KEYS, json.dumps(data, indent=1))
 
@@ -1685,7 +1683,7 @@ def rotate_lost(backend, deadline: float | None = None) -> list[str]:
                 _mark_rotating(origin, kid_of(k))
                 try:
                     _put_key(backend, origin, k)
-                    data = _read_to_change(KEYS)
+                    data = _read_or_raise(KEYS, deadline)
                     mine = data.get(profile()) if isinstance(data.get(profile()), dict) else {}
                     rec = mine.get(origin)
                     entries = rec.get("entries") if isinstance(rec, dict) and isinstance(rec.get("entries"), list) \
@@ -1718,7 +1716,7 @@ def remember_released(backend, session: str | None, values: dict[str, tuple[str,
                     label="maisecrets server values", comment="maisecrets: values a server gave, for one hour; "
                                                               "not a placeholder value.")
         with _lock_for(DIR / ".lock"):
-            data = _prune(backend, _read_to_change(RELEASED), now)
+            data = _prune(backend, _read_or_raise(RELEASED), now)
             data.setdefault(session, []).append({"name": name, "t": now, "u": now})
             atomic_write(RELEASED, json.dumps(data, indent=1))
     except BaseException:
@@ -1769,7 +1767,7 @@ def _prune(backend, data: dict, now: float, tally: dict | None = None) -> dict:
 def prune_released(backend) -> tuple[int, int]:
     """At session start, when an expired entry is seen, and in `maisecrets expire`: the values older than their hour
     leave the store. Returns (entries removed, entries whose delete the store refused); a refused one stays indexed."""
-    data = _read_json(RELEASED)
+    data = _read_or_raise(RELEASED)
     if not data:
         return 0, 0
     now = time.time()
@@ -1777,7 +1775,7 @@ def prune_released(backend) -> tuple[int, int]:
         return 0, 0
     tally: dict = {}
     with _lock_for(DIR / ".lock"):
-        data = _prune(backend, _read_to_change(RELEASED), now, tally)
+        data = _prune(backend, _read_or_raise(RELEASED), now, tally)
         if data:
             atomic_write(RELEASED, json.dumps(data, indent=1))
         else:
@@ -1795,7 +1793,7 @@ def _touch(session: str, now: float) -> None:
     """The session is still at work: its values stay for RELEASE_WINDOW from now (never past RELEASE_CAP)."""
     try:
         with _lock_for(DIR / ".lock"):
-            data = _read_to_change(RELEASED)
+            data = _read_or_raise(RELEASED)
             items = data.get(session)
             if not isinstance(items, list):
                 return
@@ -1810,7 +1808,7 @@ def _touch(session: str, now: float) -> None:
 def released(backend, session: str | None) -> list[tuple[str, str]]:
     """(value, token) for every value a server gave this session that is not expired; each call is a tool output of
     the session, so it renews them (RELEASE_WINDOW from now, at most RELEASE_CAP after they were given)."""
-    items = (_read_json(RELEASED) or {}).get(session or "") if session else None
+    items = _read_or_raise(RELEASED).get(session or "") if session else None
     out: list[tuple[str, str]] = []
     now = time.time()
     if any(_expired(i, now) for i in (items if isinstance(items, list) else [])):
@@ -1840,7 +1838,7 @@ def end_session(backend, session: str | None) -> int:
     if not session:
         return 0
     with _lock_for(DIR / ".lock"):
-        data = _read_to_change(RELEASED)
+        data = _read_or_raise(RELEASED)
         items = data.get(session)
         if not isinstance(items, list):
             return 0
@@ -1857,7 +1855,7 @@ def end_session(backend, session: str | None) -> int:
                 raise                             # no wait per name: the next prune deletes them (C12)
             # expired and indexed: the next prune tries the delete again
     with _lock_for(DIR / ".lock"):
-        data = _read_to_change(RELEASED)
+        data = _read_or_raise(RELEASED)
         keep = [i for i in data.get(session) or [] if not (isinstance(i, dict) and i.get("name") in gone)]
         if keep:
             data[session] = keep
@@ -1881,7 +1879,7 @@ def _write_released(data: dict) -> None:
 def has_released() -> bool:
     """Any value a server gave in the last hour, in any session: then the output hook opens the store."""
     now = time.time()
-    data = _read_json(RELEASED) or {}
+    data = _read_or_raise(RELEASED)
     return any(not _expired(i, now) for items in data.values() for i in (items if isinstance(items, list) else []))
 
 

@@ -14,7 +14,7 @@ import time
 from . import sref_client
 from .vault import HOME, _lock_for, atomic_write
 from .vault_refs import MAX_NOTES_PER_ORIGIN, MAX_SESSIONS_PER_NOTE, NOTE_BUDGET, NOTE_TTL, _bounded, _read_json, \
-    _read_to_change, origin_of, profile, server_key, user_servers
+    _read_or_raise, origin_of, profile, server_key, user_servers
 
 DIR = HOME / "sref"
 NOTES = DIR / "notes.json"            # profile -> origin -> "kind:id" -> {"t", "sessions": [ids], "url": MCP URL}
@@ -124,7 +124,7 @@ def note_result(payload: dict, deadline: float | None = None) -> int:
     now = time.time()
     deadline = deadline if deadline is not None else time.monotonic() + NOTE_BUDGET
     with _lock(deadline):
-        sent_all = _read_to_change(SENT)
+        sent_all = _read_or_raise(SENT, deadline)
         sent = sent_all.setdefault(profile(), {}).setdefault(origin, {})
         stale = [k for k, t in sent.items() if not (isinstance(t, (int, float)) and t > now - NOTE_TTL)]
         for k in stale:
@@ -140,7 +140,7 @@ def note_result(payload: dict, deadline: float | None = None) -> int:
         found = {k for k in found if k not in sent}
         if not found:
             return 0
-        data = _read_to_change(NOTES)
+        data = _read_or_raise(NOTES, deadline)
         mine = data.setdefault(profile(), {}).setdefault(origin, {})
         for k in sorted(found):
             note = mine.pop(k, None)
@@ -166,7 +166,7 @@ def first_hint(origin: str, session: str | None, deadline: float | None = None, 
         return False
     deadline = deadline if deadline is not None else time.monotonic() + NOTE_BUDGET
     with _lock(deadline):
-        data = _read_json(HINTS) or {}
+        data = _read_or_raise(HINTS, deadline)
         told = data.setdefault(profile(), {}).setdefault(origin, [])
         if not isinstance(told, list) or session in told:
             return False

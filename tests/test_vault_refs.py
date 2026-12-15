@@ -879,21 +879,86 @@ class Online(OnlineBase):
 
     def test_the_index_of_server_values_survives_a_read_that_fails(self):
         # a lost index leaves the values in the store for good, and the next output shows them unmasked (#201)
-        store, now = mock.Mock(), time.time()
-        for name, change, age, reads in (("prune", lambda: vault_refs.prune_released(store), 10**6, 1),
-                                         ("touch", lambda: vault_refs._touch("s1", now), 0, 0),
-                                         ("end", lambda: vault_refs.end_session(store, "s1"), 0, 0),
-                                         ("end, after the deletes", lambda: vault_refs.end_session(store, "s1"), 0, 1)):
+        now, old = time.time(), time.time() - 10**6
+        for name, change, t, reads, fails, ended in (
+                ("prune, first look", lambda b: vault_refs.prune_released(b), old, 0, True, False),
+                ("prune, under the lock", lambda b: vault_refs.prune_released(b), old, 1, True, False),
+                ("renew", lambda b: vault_refs._touch("s1", now), now - 100, 0, False, False),
+                ("mask an output", lambda b: vault_refs.released(b, "s1"), now, 0, True, False),
+                ("any value", lambda b: vault_refs.has_released(), now, 0, True, False),
+                ("end", lambda b: vault_refs.end_session(b, "s1"), now, 0, True, False),
+                ("end, after the deletes", lambda b: vault_refs.end_session(b, "s1"), now, 1, True, True)):
             with self.subTest(name):
                 vault_refs.RELEASED.parent.mkdir(parents=True, exist_ok=True)
-                items = [{"name": "n1", "t": now - age, "u": now - age}]
-                vault_refs.RELEASED.write_text(json.dumps({"s1": items, "s2": items}), encoding="utf-8")
+                item = {"name": "n1", "t": t, "u": t}
+                vault_refs.RELEASED.write_text(json.dumps({"s1": [item], "s2": [item]}), encoding="utf-8")
+                store, raised = mock.Mock(), False
                 with self.unreadable(vault_refs.RELEASED, 10**6, after=reads):
+                    try:
+                        change(store)
+                    except PermissionError:
+                        raised = True
+                self.assertEqual(raised, fails)
+                self.assertEqual(store.delete.call_count, 1 if ended else 0)
+                # an ended session's entry is marked expired and stays in the index for the next prune
+                self.assertEqual(json.loads(vault_refs.RELEASED.read_text(encoding="utf-8")),
+                                 {"s1": [{**item, "t": 0} if ended else item], "s2": [item]})
+
+    def test_connectors_and_server_states_survive_a_read_that_fails(self):
+        self.ready()
+        origin = vault_refs.origin_of(self.srv.url)
+        for path, change in ((vault_refs._connectors_file(), lambda: vault_refs._write_connectors(lambda mine: None)),
+                             (vault_refs.STATES, lambda: vault_refs._set_state(origin, "active"))):
+            with self.subTest(path.name):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text('{"another profile": {"kept": {}}}', encoding="utf-8")
+                before = path.read_bytes()
+                with self.unreadable(path, 10**6):
                     try:
                         change()
                     except PermissionError:
                         pass
-                self.assertEqual(sorted(json.loads(vault_refs.RELEASED.read_text(encoding="utf-8"))), ["s1", "s2"])
+                self.assertEqual(path.read_bytes(), before)
+                change()
+                self.assertNotEqual(path.read_bytes(), before, "premise: the change writes the file")
+
+    def test_the_rotation_of_a_key_survives_a_read_that_fails(self):
+        self.ready()
+        before, origin = vault_refs.KEYS.read_bytes(), vault_refs.origin_of(self.srv.url)
+        for change in (lambda: vault_refs._mark_rotating(origin, "new-kid"),
+                       lambda: vault_refs._settle_rotation(mock.Mock(), origin)):
+            with self.unreadable(vault_refs.KEYS, 10**6), self.assertRaises(PermissionError):
+                change()
+            self.assertEqual(vault_refs.KEYS.read_bytes(), before)
+
+    def test_a_read_that_fails_is_tried_again_only_until_the_deadline(self):
+        for left, least, most in ((-1.0, 1, 1), (0.05, 1, 3), (None, 2, 11)):
+            with self.subTest(left=left):
+                reads = []
+
+                def read_text(p, *a, **kw):
+                    reads.append(p)
+                    raise PermissionError(13, "held by another process")
+                with mock.patch.object(Path, "read_text", read_text), self.assertRaises(PermissionError):
+                    vault_refs._read_or_raise(vault_refs.NOTES, None if left is None else time.monotonic() + left)
+                self.assertTrue(least <= len(reads) <= most, len(reads))
+
+    def test_a_session_start_writes_the_header_also_after_a_read_that_fails(self):
+        # codex review of #201: the error of the cleanup skipped the header write that follows it
+        self.ready()
+        path = self.profile / ".claude.json"
+        config = json.loads(path.read_text(encoding="utf-8"))
+        del config["mcpServers"]["demo"]["headers"]["Client-Vault"]
+        path.write_text(json.dumps(config), encoding="utf-8")
+        vault_refs.RELEASED.unlink(missing_ok=True)
+        vault_refs.RELEASED.mkdir()                  # a read fails on every system, also for root
+        self.addCleanup(vault_refs.RELEASED.rmdir)
+        p = subprocess.run([sys.executable, str(ROOT / "hooks" / "dispatch.py"), "session-start"],
+                           input=json.dumps({"session_id": "s1", "hook_event_name": "SessionStart", "source": "startup",
+                                             "cwd": str(self.work), **CLAUDE}),
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertTrue(self.headers_of()["demo"], p.stdout + p.stderr)
 
     def test_a_token_the_call_carried_is_no_sighting(self):
         # Gate B review: the model asks with a token and the server repeats the query in its answer
