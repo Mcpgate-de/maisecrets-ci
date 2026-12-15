@@ -61,6 +61,21 @@ class SrefNoteTests(unittest.TestCase):
         self.assertEqual(sref_notes.note_result(result("notes: " + ref())), 0, "a gateway that shows it again")
         self.assertEqual(sref_notes.noted([ref()], "S1"), {})
 
+    def test_a_file_that_cannot_be_read_is_not_overwritten(self):
+        # #201: a lost sent list lets a reference the model planted count as seen
+        sref_notes.note_result(result("found " + ref(rid="y" * 24), sent=ref()))
+        real = Path.read_text
+        for path in (sref_notes.SENT, sref_notes.NOTES):
+            def read_text(p, *a, **kw):
+                if p == path:
+                    raise PermissionError(13, "held by another process")
+                return real(p, *a, **kw)
+            with self.subTest(path.name):
+                before = path.read_bytes()
+                with mock.patch.object(Path, "read_text", read_text), self.assertRaises(PermissionError):
+                    sref_notes.note_result(result("found " + ref(rid="x" * 24), sent=ref(rid="w" * 24)))
+                self.assertEqual(path.read_bytes(), before)
+
     def test_only_a_server_of_the_user_configuration_counts(self):
         for source in ("project", "plugin", ""):
             with self.subTest(source=source):

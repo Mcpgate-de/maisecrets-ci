@@ -824,6 +824,77 @@ class Online(OnlineBase):
         out = self.write(tok("EMAIL_1"))
         self.assertEqual(out["hookSpecificOutput"]["updatedInput"]["content"], "another-person@example.org")
 
+    def unreadable(self, path, times, after=0):
+        """The reads of path fail after the first `after`, `times` of them, as Windows refuses a file that another
+        process holds."""
+        real, left, good = Path.read_text, [times], [after]
+
+        def read_text(p, *a, **kw):
+            if p == path and good[0] > 0:
+                good[0] -= 1
+            elif p == path and left[0] > 0:
+                left[0] -= 1
+                raise PermissionError(13, "held by another process")
+            return real(p, *a, **kw)
+        return mock.patch.object(Path, "read_text", read_text)
+
+    def test_a_note_file_that_cannot_be_read_keeps_the_first_sighting(self):
+        # #201: the failed read counted as "no notes yet", the write lost every first sighting, and the old token got
+        # the value of the person the server minted it for later
+        self.ready()
+        # a read that works at the third try, and one that never does
+        for key, times in (("NAME_7", 2), ("NAME_8", 10**6)):
+            with self.subTest(times=times):
+                before = vault_refs.NOTES.read_text(encoding="utf-8")
+                with self.unreadable(vault_refs.NOTES, times):
+                    self.result("demo", tok(key))
+                self.assertEqual(key in vault_refs.NOTES.read_text(encoding="utf-8"), times == 2)
+                first = json.loads(before)[vault_refs.profile()]
+                now = json.loads(vault_refs.NOTES.read_text(encoding="utf-8"))[vault_refs.profile()]
+                for origin, notes in first.items():
+                    for k in notes:
+                        self.assertEqual(now[origin][k]["seen"], notes[k]["seen"])
+        self.srv.mint("EMAIL_1", "another-person@example.org", minted_at=time.time() + 5)
+        self.assertIn("older than", self.denied(self.write(tok("EMAIL_1"))))
+
+    def test_files_that_cannot_be_read_are_never_overwritten(self):
+        self.ready()
+        self.write(tok("EMAIL_1"))                   # a value of this session: RELEASED exists
+        hooks._post_tool_guarded({"tool_name": "mcp__demo__customers", "mcp_server": {"name": "demo", "source": "user"},
+                                  "session_id": "s1", **CLAUDE, "tool_input": {"query": tok("EMAIL_9")},
+                                  "tool_response": [{"type": "text", "text": "none"}]})
+        origin = vault_refs.origin_of(self.srv.url)
+        for path, change in ((vault_refs.SENT, lambda: vault_refs.note_result(
+                                  {"tool_name": "mcp__demo__x", "mcp_server": {"name": "demo", "source": "user"},
+                                   "session_id": "s1", "tool_input": {"q": tok("EMAIL_8")}}, {})),
+                             (vault_refs.KEYS, lambda: vault_refs._remember_key(origin, "another-kid")),
+                             (vault_refs.NOTES, lambda: vault_refs.forget(["EMAIL_1"], origin, self.srv.url + "/mcp")),
+                             (vault_refs.RELEASED, lambda: vault_refs.remember_released(
+                                 mock.Mock(), "s2", {"EMAIL_1": ("x@example.org", origin)}))):
+            with self.subTest(path=path.name):
+                before = path.read_bytes()
+                with self.unreadable(path, 10**6), self.assertRaises(PermissionError):
+                    change()
+                self.assertEqual(path.read_bytes(), before)
+
+    def test_the_index_of_server_values_survives_a_read_that_fails(self):
+        # a lost index leaves the values in the store for good, and the next output shows them unmasked (#201)
+        store, now = mock.Mock(), time.time()
+        for name, change, age, reads in (("prune", lambda: vault_refs.prune_released(store), 10**6, 1),
+                                         ("touch", lambda: vault_refs._touch("s1", now), 0, 0),
+                                         ("end", lambda: vault_refs.end_session(store, "s1"), 0, 0),
+                                         ("end, after the deletes", lambda: vault_refs.end_session(store, "s1"), 0, 1)):
+            with self.subTest(name):
+                vault_refs.RELEASED.parent.mkdir(parents=True, exist_ok=True)
+                items = [{"name": "n1", "t": now - age, "u": now - age}]
+                vault_refs.RELEASED.write_text(json.dumps({"s1": items, "s2": items}), encoding="utf-8")
+                with self.unreadable(vault_refs.RELEASED, 10**6, after=reads):
+                    try:
+                        change()
+                    except PermissionError:
+                        pass
+                self.assertEqual(sorted(json.loads(vault_refs.RELEASED.read_text(encoding="utf-8"))), ["s1", "s2"])
+
     def test_a_token_the_call_carried_is_no_sighting(self):
         # Gate B review: the model asks with a token and the server repeats the query in its answer
         self.ready()
