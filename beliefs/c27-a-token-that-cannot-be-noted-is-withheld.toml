@@ -6,6 +6,10 @@ statement = "A tool result whose server token cannot be noted (a note file that 
 runner = ["tests/test_vault_refs.py::Online::test_a_token_that_could_not_be_noted_never_reaches_the_model_after_a_read_that_fails"]
 
 [proof]
-file = "maisecrets/hooks.py"
-find = '''if vault_mod.stops_a_hook(exc) or isinstance(exc, OSError):'''
-replace = '''if vault_mod.is_store_timeout(exc):'''
+file = "maisecrets/vault_refs.py"
+find = '''        if found:
+            raise
+'''
+replace = '''        if False:
+            raise
+'''

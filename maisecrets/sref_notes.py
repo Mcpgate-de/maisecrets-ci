@@ -14,7 +14,7 @@ import time
 from . import sref_client
 from .vault import HOME, _lock_for, atomic_write
 from .vault_refs import MAX_NOTES_PER_ORIGIN, MAX_SESSIONS_PER_NOTE, NOTE_BUDGET, NOTE_TTL, SENT_BUDGET, _bounded, \
-    _read_json, _read_or_raise, _servers_or_raise, origin_of, profile, server_key, user_servers
+    _part, _plain_brackets, _read_json, _read_or_raise, _servers_or_raise, origin_of, profile, server_key, user_servers
 
 DIR = HOME / "sref"
 NOTES = DIR / "notes.json"            # profile -> origin -> "kind:id" -> {"t", "sessions": [ids], "url": MCP URL}
@@ -37,13 +37,13 @@ def ref_key(ref: str) -> str | None:
 def _keys(node, into: set) -> None:
     if isinstance(node, str):
         if "sref:" in node:
-            for m in sref_client.SREF_RE.finditer(node):
+            for m in sref_client.SREF_RE.finditer(_plain_brackets(node)):
                 into.add(f"{m.group('kind')}:{m.group('id')}")
     elif isinstance(node, list):
         for x in node:
             _keys(x, into)
     elif isinstance(node, dict):
-        for x in node.values():
+        for x in [*node, *node.values()]:
             _keys(x, into)
 
 
@@ -110,7 +110,8 @@ def note_sent(payload: dict, deadline: float | None = None) -> None:
     if not asked:
         return
     deadline = deadline if deadline is not None else time.monotonic() + SENT_BUDGET
-    servers = _servers_or_raise(deadline)
+    source = (payload.get("mcp_server") or {}).get("source") if isinstance(payload.get("mcp_server"), dict) else None
+    servers = _servers_or_raise(deadline, with_connectors=source == "claudeai")
     origin = origin_of(servers.get(server_key(payload, servers)))
     if origin:
         with _lock(deadline):
@@ -120,7 +121,7 @@ def note_sent(payload: dict, deadline: float | None = None) -> None:
 def _mark_sent(origin: str, asked: set, now: float, deadline: float | None) -> dict:
     """As vault_refs._mark_sent, for the references. Under the lock."""
     sent_all = _read_or_raise(SENT, deadline)
-    sent = sent_all.setdefault(profile(), {}).setdefault(origin, {})
+    sent = _part(_part(sent_all, profile()), origin)
     stale = [k for k, t in sent.items() if not (isinstance(t, (int, float)) and t > now - NOTE_TTL)]
     for k in stale:
         del sent[k]

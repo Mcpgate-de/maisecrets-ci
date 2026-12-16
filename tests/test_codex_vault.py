@@ -645,6 +645,19 @@ class CodexHooks(Base):
     def metadata_requests(self) -> int:
         return len([e for e in self.srv.log if e["path"].startswith("/.well-known/")])
 
+    def test_a_config_that_cannot_be_read_withholds_a_token_and_stops_a_call_with_one(self) -> None:
+        # Opus review of #201: mcp_server_of answered "no server", and the hooks let both pass
+        sent = self.payload(tool_name="mcp__demo__store", tool_use_id="u9", tool_input={"q": "\u27e6EMAIL_9\u27e7"})
+        with mock.patch.object(codex_helper, "load", return_value=None), \
+                mock.patch.object(Path, "read_bytes", side_effect=PermissionError(13, "held")):
+            with self.assertRaises(PermissionError):
+                self.call("customers: \u27e6EMAIL_1\u27e7")
+            with self.assertRaises(PermissionError):
+                self.hooks.pre_tool(sent)
+        self.assertEqual(self.hooks.pre_tool(sent), {})
+        self.call("notes: \u27e6EMAIL_9\u27e7 \u27e6EMAIL_1\u27e7")
+        self.assertEqual(list(self.vault_refs.noted(["EMAIL_1", "EMAIL_9"], "s1")), ["EMAIL_1"])
+
     def test_the_first_token_writes_one_helper_line_and_a_notice(self) -> None:
         before = self.cfg.read_bytes()
         out = self.call("customers: ⟦EMAIL_1:va•••⟧")

@@ -927,7 +927,7 @@ class Online(OnlineBase):
                    **CLAUDE, "tool_input": {}, "tool_response": [{"type": "text", "text": text}]}
         try:
             out = hooks._post_tool_guarded(payload)
-        except (OSError, vault_refs.LockTimeout) as exc:
+        except Exception as exc:  # noqa: BLE001 - as the dispatcher does
             out = hooks._failure("post-tool", payload, exc)
             self.assertIn("withheld", json.dumps(out))
             return json.dumps(out)
@@ -960,19 +960,59 @@ class Online(OnlineBase):
         self.ready()
         path = vault_refs.claude_json()
         whole = path.read_text(encoding="utf-8")
-        for half in (whole[:40], "[]"):
+        for half in (whole[:40], "[]", ""):
             path.write_text(half, encoding="utf-8")
-            self.assertNotIn("NAME_8", self.shown(tok("NAME_8")))
-        path.write_text(whole, encoding="utf-8")
+            answer = self.shown(tok("NAME_8"))
+            self.assertNotIn("NAME_8", answer)
+            self.assertIn(path.name, answer, "the person can find the file")
+        real = vault_refs._read_again
+        with mock.patch.object(vault_refs, "_read_again", side_effect=[whole[:40], whole] + [real(path, 0)] * 9):
+            self.assertIn("demo", vault_refs._servers_or_raise(), "the client finished its write")
+        path.write_text("\ufeff" + whole, encoding="utf-8")       # an editor on Windows
         self.assertIn("NAME_8", self.shown(tok("NAME_8")))
+
+    def test_a_store_that_fails_for_a_new_server_withholds_the_token_as_a_read_that_fails(self):
+        # Opus review of #201: "keychain read failed" was no OSError, and the token went on without a note
+        self.ready()
+        vault_refs.KEYS.unlink()
+        with mock.patch.object(vault_refs, "_key", side_effect=RuntimeError("keychain read failed")):
+            self.assertNotIn("NAME_8", self.shown(tok("NAME_8")))
+            self.assertIn("plain words", self.shown("plain words"))
+
+    def test_a_planted_token_in_a_key_or_escaped_is_recorded_before_the_call(self):
+        self.ready()
+        escaped = json.dumps({"q": tok("EMAIL_7")})
+        self.assertNotIn(tok("EMAIL_7"), escaped, "premise")
+        for key, planted in (("EMAIL_7", escaped), ("EMAIL_8", {tok("EMAIL_8"): 1}),
+                             ("EMAIL_9", escaped.upper().replace("\\U", "\\u").replace("EMAIL_7", "EMAIL_9"))):
+            with self.subTest(key):
+                self.assertEqual(self.before_the_call(planted), {})
+                self.shown("notes: " + tok(key))
+                self.assertEqual(vault_refs.noted([key], "s1"), {})
+
+    def test_nothing_is_recorded_before_the_call_when_off_or_for_a_project_server(self):
+        self.ready()
+        self.before_the_call(tok("EMAIL_9"), source="project")
+        self.config({"client_vault_cafile": self.srv.cert, "client_header": False})
+        self.before_the_call(tok("EMAIL_9"))
+        self.assertNotIn("EMAIL_9", vault_refs.SENT.read_text() if vault_refs.SENT.exists() else "")
+
+    def test_a_damaged_list_of_sent_tokens_is_written_new_before_the_call(self):
+        self.ready()
+        for damaged in ({vault_refs.profile(): 5}, {vault_refs.profile(): {vault_refs.origin_of(self.srv.url): []}}):
+            vault_refs.SENT.write_text(json.dumps(damaged), encoding="utf-8")
+            self.assertEqual(self.before_the_call(tok("EMAIL_9")), {})
+            self.assertIn("EMAIL_9", vault_refs.SENT.read_text(encoding="utf-8"))
 
     def test_a_connector_list_after_a_read_that_fails_is_not_an_empty_one(self):
         path = vault_refs._connectors_file()
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("{}", encoding="utf-8")
         with self.unreadable(path, 10**6), self.assertRaises(PermissionError):
-            vault_refs._servers_or_raise()
-        self.assertEqual(vault_refs._servers_or_raise(), vault_refs.user_servers())
+            vault_refs._servers_or_raise(with_connectors=True)
+        self.assertEqual(vault_refs._servers_or_raise(with_connectors=True), vault_refs.user_servers())
+        with self.unreadable(path, 10**6):
+            self.assertIn("demo", vault_refs._servers_or_raise(), "a server of the person needs no connector list")
 
     def test_a_client_config_that_cannot_be_written_costs_the_header_only_not_a_read_that_fails(self):
         self.ready()
@@ -1014,12 +1054,12 @@ class Online(OnlineBase):
                     self.assertEqual(list(vault_refs.noted(["NAME_4"], "s1")), ["NAME_4"])
         self.assertTrue(0 < withheld < 12, withheld)
 
-    def before_the_call(self, text: str) -> dict:
+    def before_the_call(self, text, source: str = "user") -> dict:
         payload = {"hook_event_name": "PreToolUse", "tool_name": "mcp__demo__store", "session_id": "s1", **CLAUDE,
-                   "mcp_server": {"name": "demo", "source": "user"}, "cwd": str(self.work), "tool_input": {"q": text}}
+                   "mcp_server": {"name": "demo", "source": source}, "cwd": str(self.work), "tool_input": {"q": text}}
         try:
             return hooks.pre_tool(payload)
-        except (OSError, vault_refs.LockTimeout) as exc:
+        except Exception as exc:  # noqa: BLE001 - as the dispatcher does
             return hooks._failure("pre-tool", payload, exc)
 
     def test_a_call_whose_tokens_cannot_be_recorded_does_not_run_after_a_read_that_fails(self):

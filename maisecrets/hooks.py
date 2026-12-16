@@ -2568,6 +2568,8 @@ def _failure(event: str, payload: dict, exc: BaseException) -> dict:
             f"no write access to {where}. Another program may hold it open (an antivirus scan, a second copy of "
             "maisecrets), or it belongs to another user. maisecrets blocks until it can write; to work without its "
             "protection meanwhile, switch its hooks off in the client's hook settings."), hint=False)
+    if isinstance(exc, OSError) and exc.errno and exc.filename:
+        return _fail_closed(event, payload, f"cannot use {exc.filename} ({os.strerror(exc.errno)}).")
     if vault_mod.stops_a_hook(exc):
         return _fail_closed(event, payload, vault_mod.timeout_reason(exc))
     return _fail_closed(event, payload, f"an internal error ({type(exc).__name__}).")
@@ -2640,22 +2642,8 @@ def _post_tool_guarded(payload: dict) -> dict:
     notice = deposit_line(payload)
     if notice:
         return notice
-    try:
-        if str(payload.get("tool_name") or "").startswith("mcp__"):     # no config read for any other tool
-            from . import vault_refs
-            cfg = load_config()
-            noted_payload = payload
-            if client_of(payload) == "codex":
-                # Codex names the tool only: the user entry comes from its name rule, and only when no project layer
-                # of the session folder can give that name another server (codex_vault.mcp_server_of)
-                from . import codex_vault
-                noted_payload = {**payload, "mcp_server": codex_vault.mcp_server_of(payload) or {}}
-            # before the redaction, from the result as the server sent it; the result itself does not change
-            _count, notice = vault_refs.note_result(noted_payload, cfg, Vault(cfg).backend)
-    except Exception as exc:  # noqa: BLE001 - a fault of the code leaves the token as text and the output as it is
-        if vault_mod.stops_a_hook(exc) or isinstance(exc, OSError):
-            raise                       # no answer of the store (C12), or a token shown and not noted (#201): withheld
-        _debug(f"post-tool vault-refs: {type(exc).__name__}")
+    if str(payload.get("tool_name") or "").startswith("mcp__"):     # no config read for any other tool
+        notice = _note_shown(payload)       # raises: a token shown and not noted (#201), the result is withheld
     try:
         # a Sensitive Reference of the gateway, noted for this session; a hint once when there is no login (sref_hooks)
         hint = _sref_note(payload)
@@ -2673,6 +2661,21 @@ def _post_tool_guarded(payload: dict) -> dict:
         except Exception as exc:  # noqa: BLE001 - a notice that fails must not change the output
             _debug(f"post-tool notice: {type(exc).__name__}")
     return result
+
+
+def _note_shown(payload: dict) -> str | None:
+    """The server tokens of this MCP result go into the notes; returns a notice for the person, or None."""
+    from . import vault_refs
+    if not vault_refs._tokens([payload.get("tool_response"), payload.get("tool_input")], {}):
+        return None
+    cfg = load_config()
+    if client_of(payload) == "codex":
+        # Codex names the tool only: the user entry comes from its name rule, and only when no project layer of the
+        # session folder can give that name another server (codex_vault.mcp_server_of)
+        from . import codex_vault
+        payload = {**payload, "mcp_server": codex_vault.mcp_server_of(payload) or {}}
+    # before the redaction, from the result as the server sent it; the result itself does not change
+    return vault_refs.note_result(payload, cfg, Vault(cfg).backend)[1]
 
 
 def _selftest():

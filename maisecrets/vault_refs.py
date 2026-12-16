@@ -21,6 +21,7 @@ import base64
 import contextlib
 import copy
 import hashlib
+import errno
 import json
 import os
 import re
@@ -240,24 +241,28 @@ def user_servers(config: dict | None = None) -> dict[str, str]:
     return {**(connectors() if config is None else {}), **own}
 
 
-def _servers_or_raise(deadline: float | None = None) -> dict[str, str]:
+def _servers_or_raise(deadline: float | None = None, with_connectors: bool = False) -> dict[str, str]:
     """user_servers(), but a config that is there and cannot be read raises OSError: "no such server" for it would
-    drop what a result showed without a word (#201)."""
+    drop what a result showed without a word (#201). The connectors only when the caller asks for one."""
     if is_codex():
         from . import codex_vault
-        servers = codex_vault.user_servers()
-        path = Path(codex_vault.profile())
-        if not servers and codex_vault.available() and path.exists():
-            path.read_bytes()
-        return servers
+        return codex_vault.user_servers(codex_vault.config_or_raise())
     own = {}
     if os.environ.get("CLAUDE_CONFIG_DIR") != "":
-        try:
-            own = user_servers(json.loads(_read_again(claude_json(), 0.5, deadline)))
-        except FileNotFoundError:
-            pass
-        except (ValueError, AttributeError) as exc:
-            raise OSError("the client config is not complete") from exc
+        path, last = claude_json(), time.monotonic() + 0.5
+        last = last if deadline is None else min(last, deadline)
+        while True:
+            try:
+                own = user_servers(json.loads(_read_again(path, last - time.monotonic()).lstrip("\ufeff")))
+                break
+            except FileNotFoundError:
+                break
+            except (ValueError, AttributeError) as exc:     # the client may be in the middle of a write
+                if time.monotonic() + 0.02 > last:
+                    raise OSError(errno.EIO, "not complete", str(path)) from exc
+                time.sleep(0.02)
+    if not with_connectors:
+        return own
     _read_or_raise(_connectors_file(), deadline)
     return {**connectors(), **own}
 
@@ -949,23 +954,36 @@ def _off(cfg: dict | None) -> bool:
     return cfg is not None and cfg.get("client_header", True) is False
 
 
+def _plain_brackets(s: str) -> str:
+    """s with the JSON escapes of the two brackets read: a server that parses JSON text gets the token. Other
+    encodings (base64, a split token) are not read."""
+    return re.sub(r"\\u27e([67])", lambda m: OPEN if m[1] == "6" else CLOSE, s, flags=re.I) if "\\u27" in s else s
+
+
 def _tokens(node, found: dict) -> dict:
     """key -> (type, the display parts) of each server-range token in the strings of node, added to found."""
     if isinstance(node, str):
-        for m in SERVER_REF_RE.finditer(node):
+        for m in SERVER_REF_RE.finditer(_plain_brackets(node)):
             found.setdefault(f"{m.group('type')}_{m.group('n')}", (m.group("type"), set()))[1].add(
                 m.group("display") or "")
     elif isinstance(node, (list, dict)):
-        for x in node.values() if isinstance(node, dict) else node:
+        for x in [*node, *node.values()] if isinstance(node, dict) else node:
             _tokens(x, found)
     return found
+
+
+def _part(data: dict, key: str) -> dict:
+    """data[key], a new dict when it is absent or damaged."""
+    if not isinstance(data.get(key), dict):
+        data[key] = {}
+    return data[key]
 
 
 def _mark_sent(origin: str, asked, now: float, deadline: float | None) -> dict:
     """Records the keys the model sent to this origin; returns every key it sent there in the last NOTE_TTL. Under
     the lock."""
     sent_all = _read_or_raise(SENT, deadline)
-    sent = sent_all.setdefault(profile(), {}).setdefault(origin, {})
+    sent = _part(_part(sent_all, profile()), origin)
     stale = [k for k, t in sent.items() if not (isinstance(t, (int, float)) and t > now - NOTE_TTL)]
     for k in stale:
         del sent[k]
@@ -1000,8 +1018,8 @@ def note_result(payload: dict, cfg: dict, backend=None, deadline: float | None =
     """PostToolUse: note each server-range token of an MCP result from a user-scope server. The first token of a server
     that is not enabled yet is the only trigger for a network request: one metadata request to that server, and the
     header on its entry when it names a vault endpoint (enable). The result stays as it is. Returns (the number of
-    tokens noted, a notice for the person or None). Raises OSError or LockTimeout when a token of the result could not
-    be noted: the hook withholds the result then, because a later sighting would count as the first one (#201)."""
+    tokens noted, a notice for the person or None). Raises when a token of the result could not be noted, whatever the
+    cause: the hook withholds the result then, because a later sighting would count as the first one (#201)."""
     count, notice = 0, None
     if cfg.get("client_header", True) is False:
         return count, notice
@@ -1023,7 +1041,7 @@ def note_result(payload: dict, cfg: dict, backend=None, deadline: float | None =
     deadline = deadline if deadline is not None else time.monotonic() + NOTE_BUDGET
     try:
         return _note_tokens(cfg, backend, server["name"], session, found, asked, deadline)
-    except (OSError, LockTimeout):
+    except Exception:  # noqa: BLE001 - a result without a token of its own needs no note
         if found:
             raise
         return count, notice            # only sent, and recorded before the call (note_sent)
