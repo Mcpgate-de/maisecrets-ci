@@ -52,6 +52,7 @@ LOCK_STALE = 10.0                     # the client's own lock rule for its confi
 
 DIR = HOME / "vault-refs"
 NOTES = DIR / "notes.json"            # profile -> origin -> key -> {"type", "seen", "display", "sessions": by MCP URL}
+UNNOTED = DIR / "unnoted"             # one file per result whose note could not be written (_keep_unnoted)
 SENT = DIR / "sent.json"              # profile -> origin -> key -> time: server keys the model sent in a call
 RELEASED = DIR / "released.json"      # session -> [{"name", "t"}]: the values a server gave, kept in the store 1 h
 NOTE_TTL = 24 * 3600                  # a token seen longer ago than this stays text
@@ -186,30 +187,40 @@ def origin_of(url: object) -> str | None:
 
 
 def _read_json(path: Path) -> dict | None:
+    """For a look only. None: absent, damaged, or not readable for 0.1 s."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(_read_again(path, 0.1))
     except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) else None
 
 
-def _read_or_raise(path: Path, deadline: float | None = None) -> dict:
-    """The file's data, {} only for a file that is absent (or damaged: the data is gone). A file that cannot be read
-    now still holds its data: {} before a write would overwrite it (a lost first sighting let an old token get
-    another person's value, #201), and {} for the values to mask would show them. It is read again for 0.2 s, never
-    past the deadline (Windows refuses a file that another process holds); then the error goes to the caller."""
-    last = time.monotonic() + 0.2
+def _read_again(path: Path, seconds: float, deadline: float | None = None) -> str:
+    """The text of a file; a file that is there and cannot be read (Windows refuses a file that another process
+    holds) is tried again for these seconds, never past the deadline."""
+    last = time.monotonic() + seconds
     last = last if deadline is None else min(last, deadline)
     while True:
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            return data if isinstance(data, dict) else {}
-        except (FileNotFoundError, ValueError):
-            return {}
+            return path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            raise
         except OSError:
             if time.monotonic() + 0.02 > last:
                 raise
             time.sleep(0.02)
+
+
+def _read_or_raise(path: Path, deadline: float | None = None) -> dict:
+    """The file's data, {} only for a file that is absent (or damaged: the data is gone). A file that cannot be read
+    now still holds its data: {} before a write would overwrite it (a lost first sighting let an old token get
+    another person's value, #201), and {} for the values to mask would show them. After 0.5 s of tries, or at the
+    deadline, the error goes to the caller."""
+    try:
+        data = json.loads(_read_again(path, 0.5, deadline))
+    except (FileNotFoundError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def user_servers(config: dict | None = None) -> dict[str, str]:
@@ -573,11 +584,17 @@ def _known_keys() -> dict:
     return _mine(KEYS)
 
 
-def _enabled() -> dict[str, list[tuple[str, str]]]:
+def _known_keys_or_raise(deadline: float | None = None) -> dict:
+    """For a change of the client's config: no keys there means that each header of ours goes."""
+    mine = _read_or_raise(KEYS, deadline).get(profile())
+    return mine if isinstance(mine, dict) else {}
+
+
+def _enabled(known: dict | None = None) -> dict[str, list[tuple[str, str]]]:
     """origin -> the entries (name, URL) of this profile whose server sent a token and named a vault endpoint: only
     they get the header. A renamed entry, or one with another URL, is another entry (Gate A review of the trigger)."""
     out: dict[str, list[tuple[str, str]]] = {}
-    for origin, rec in _known_keys().items():
+    for origin, rec in (_known_keys() if known is None else known).items():
         if isinstance(rec, dict) and isinstance(rec.get("entries"), list):
             out[origin] = [(e[0], e[1]) for e in rec["entries"]
                            if isinstance(e, list) and len(e) == 2 and all(isinstance(x, str) for x in e)]
@@ -764,12 +781,13 @@ def _apply_config(cfg: dict, backend, lock_wait: float = 5.0,
     if first is None:
         return [], [], path, backup
     keys: dict[str, bytes] = {}
-    urls = _enabled() if cfg.get("client_header", True) is not False else {}
+    known = _known_keys_or_raise(deadline)
+    urls = _enabled(known) if cfg.get("client_header", True) is not False else {}
     for origin in urls:
         k = _key(backend, origin, create=False, deadline=deadline)
         if k is not None:
             keys[origin] = k
-    ours = {v.get("kid") for v in _known_keys().values() if isinstance(v, dict)} | {kid_of(k) for k in keys.values()}
+    ours = {v.get("kid") for v in known.values() if isinstance(v, dict)} | {kid_of(k) for k in keys.values()}
     if _apply_headers(copy.deepcopy(first), keys, urls, ours) == ([], []):
         # nothing to change: no lock, and the backup of the last change goes (it holds every server's credentials).
         # A backup that 0.6.29 or 0.6.30 left beside a link's target or beside a global file the client does not use
@@ -803,7 +821,7 @@ def _apply_codex_config(cfg: dict, backend, lock_wait: float,
     from . import codex_vault
     wanted: dict[str, tuple[str, str]] = {}
     if cfg.get("client_header", True) is not False:
-        for origin, entries in _enabled().items():
+        for origin, entries in _enabled(_known_keys_or_raise(deadline)).items():
             k = _key(backend, origin, create=False, deadline=deadline)
             if k is None:
                 continue
@@ -909,6 +927,84 @@ def _off(cfg: dict | None) -> bool:
     return cfg is not None and cfg.get("client_header", True) is False
 
 
+def _keep_unnoted(folder: Path, entry: dict) -> None:
+    """What a result showed and its call sent, when the notes could not be read or written: a file of its own, which
+    needs no other file and no lock. The next result puts it into the notes with its own time, before its own tokens.
+    Without it a later sighting counts as the first one, and a token the model planted as seen (#201)."""
+    try:
+        atomic_write(folder / f"{time.time_ns()}-{os.getpid()}.json", json.dumps(entry))
+    except OSError:
+        pass                            # the caller raises the first error
+
+
+def _unnoted(folder: Path, now: float) -> list[tuple[Path, dict]]:
+    """The entries of _keep_unnoted, oldest first; one older than NOTE_TTL goes. One that cannot be read raises: the
+    notes must not go on without it. Under the lock of the notes."""
+    out = []
+    for path in sorted(folder.glob("*.json")) if folder.is_dir() else []:
+        entry = _read_or_raise(path)
+        if isinstance(entry.get("t"), (int, float)) and entry["t"] > now - NOTE_TTL:
+            out.append((path, entry))
+        else:
+            path.unlink(missing_ok=True)
+    return out
+
+
+def _mark_sent(sent_all: dict, entry: dict, now: float) -> dict:
+    """Puts the keys that the call of this entry sent into the sent list; returns the list of its origin."""
+    sent = sent_all.setdefault(entry["profile"], {}).setdefault(entry["origin"], {})
+    for k in [k for k, t in sent.items() if not (isinstance(t, (int, float)) and t > now - NOTE_TTL)]:
+        del sent[k]
+    for k in entry["asked"]:
+        sent[k] = max(sent.pop(k, 0), entry["t"])
+    while len(sent) > MAX_NOTES_PER_ORIGIN:
+        del sent[next(iter(sent))]
+    return sent
+
+
+def _mark_seen(data: dict, entry: dict, sent: dict) -> None:
+    """Notes the tokens of this entry that the model did not send, at the time of the entry."""
+    url, session, now = entry["url"], entry["session"], entry["t"]
+    mine = data.setdefault(entry["profile"], {}).setdefault(entry["origin"], {})
+    for key, (type_, displays) in entry["found"].items():
+        if key in sent:
+            continue
+        old = mine.pop(key, None)           # re-inserted last: the oldest notes are first
+        old = old if isinstance(old, dict) else {}
+        where = dict(old.get("seen")) if isinstance(old.get("seen"), dict) else {}
+        shown = dict(old.get("display")) if isinstance(old.get("display"), dict) else {}
+        conflict = [u for u in (old.get("conflict") or []) if isinstance(u, str)]
+        by_url = old.get("sessions") if isinstance(old.get("sessions"), dict) else {}
+        sessions = {u: [x for x in v if isinstance(x, str)] for u, v in by_url.items()
+                    if isinstance(u, str) and isinstance(v, list)}
+        if url in where and not (_seen_time(where[url]) or 0) > now - NOTE_TTL:
+            # the sighting of this URL is older than NOTE_TTL: a new sighting starts it again, with this session
+            # only. Kept, the old first sighting refused the key for good, also after the tool was called again
+            where.pop(url)
+            shown.pop(url, None)
+            sessions.pop(url, None)
+            conflict = [u for u in conflict if u != url]
+        # one entry per server URL: two servers on one origin can both send EMAIL_1, for two people. The time is
+        # the FIRST sighting: the server compares it with the time it minted the key, and a later sighting of a
+        # key minted again for another person would pass that check with the other person's value (contract;
+        # peer review H1). The sessions are per URL too: a session that saw the key from one URL must not get
+        # the value of another URL on the same origin (Gate A review)
+        named = sorted(d for d in displays if d)
+        if url not in where:
+            where[url], shown[url] = _now_iso(now), (named[0] if named else "")
+        elif now < (_seen_time(where[url]) or 0):
+            where[url] = _now_iso(now)      # a sighting noted late (_keep_unnoted) is still the first one
+        if url not in conflict and (len(named) > 1 or (named and shown.get(url) and named[0] != shown[url])):
+            conflict.append(url)            # the same key with another display: the server's mapping changed
+        if not shown.get(url) and named:
+            shown[url] = named[0]
+        here = [x for x in sessions.get(url, []) if x != session]
+        sessions[url] = (here + [session])[-MAX_SESSIONS_PER_NOTE:]
+        mine[key] = {"type": type_, "seen": where, "display": shown, "conflict": conflict, "sessions": sessions}
+    while len(mine) > MAX_NOTES_PER_ORIGIN:
+        del mine[next(iter(mine))]
+
+
 def note_result(payload: dict, cfg: dict, backend=None, deadline: float | None = None) -> tuple[int, str | None]:
     """PostToolUse: note each server-range token of an MCP result from a user-scope server. The first token of a server
     that is not enabled yet is the only trigger for a network request: one metadata request to that server, and the
@@ -952,32 +1048,43 @@ def note_result(payload: dict, cfg: dict, backend=None, deadline: float | None =
     if not origin or not isinstance(session, str) or not session:
         return count, notice
     now = time.time()
-    seen = _now_iso(now)
     # every wait from here on ends at this deadline: a busy lock raises LockTimeout, and the post-tool hook then
     # leaves the token as text and redacts the output as it does without vault references
     deadline = deadline if deadline is not None else time.monotonic() + NOTE_BUDGET
-    with _own_lock(deadline):
-        # a key that the model sent to this origin, in any call of any session in the last NOTE_TTL, is never noted
-        # later: a server that stores text and shows it again ("notes: ⟦EMAIL_9⟧") would give a planted key a new
-        # sighting (Gate B review, round 2). Recorded for every user-scope entry, also one that is not enabled yet:
-        # local state only, no request (Gate B review of the trigger). A key noted before stays noted
-        sent_all = _read_or_raise(SENT, deadline)
-        sent = sent_all.setdefault(profile(), {}).setdefault(origin, {})
-        stale = [k for k, t in sent.items() if not (isinstance(t, (int, float)) and t > now - NOTE_TTL)]
-        for k in stale:
-            del sent[k]
-        for k in asked:
-            sent.pop(k, None)
-            sent[k] = now
-        while len(sent) > MAX_NOTES_PER_ORIGIN:
-            del sent[next(iter(sent))]
-        if asked or stale:
-            atomic_write(SENT, json.dumps(sent_all, indent=1))
-        for k in [k for k in found if k in sent]:
-            found.pop(k)
+    entry = {"profile": profile(), "origin": origin, "url": url, "session": session, "t": now, "asked": sorted(asked),
+             "found": {k: [t, sorted(d)] for k, (t, d) in found.items()}}
+    try:
+        with _own_lock(deadline):
+            waiting = _unnoted(UNNOTED, now)
+            # a key that the model sent to this origin, in any call of any session in the last NOTE_TTL, is never
+            # noted later: a server that stores text and shows it again ("notes: ⟦EMAIL_9⟧") would give a planted key
+            # a new sighting (Gate B review, round 2). Recorded for every user-scope entry, also one that is not
+            # enabled yet: local state only, no request (Gate B review of the trigger). A key noted before stays noted
+            sent_all = _read_or_raise(SENT, deadline)
+            before = json.dumps(sent_all)
+            data = _read_or_raise(NOTES, deadline) if waiting else {}
+            for _path, old in waiting:
+                _mark_seen(data, old, _mark_sent(sent_all, old, now))
+            sent = _mark_sent(sent_all, entry, now)
+            if json.dumps(sent_all) != before:
+                atomic_write(SENT, json.dumps(sent_all, indent=1))
+            if waiting:
+                atomic_write(NOTES, json.dumps(data, indent=1))
+                for path, _old in waiting:
+                    path.unlink(missing_ok=True)
+            for k in [k for k in found if k in sent]:
+                found.pop(k)
+    except (OSError, LockTimeout):
+        _keep_unnoted(UNNOTED, entry)
+        raise
     if not found:
         return count, notice
-    if not _is_enabled(server["name"], url):
+    try:
+        enabled = (server["name"], url) in _enabled(_known_keys_or_raise(deadline)).get(origin, [])
+    except OSError:
+        _keep_unnoted(UNNOTED, entry)
+        raise
+    if not enabled:
         # not enabled: a token of this result that the model did not send is the trigger
         if backend is None or not _may_change_config():
             return count, notice
@@ -986,43 +1093,14 @@ def note_result(payload: dict, cfg: dict, backend=None, deadline: float | None =
         notice = enable(cfg, backend, server["name"], url, deadline)
         if not _is_enabled(server["name"], url):
             return count, notice
-    with _own_lock(deadline):
-        data = _read_or_raise(NOTES, deadline)
-        mine = data.setdefault(profile(), {}).setdefault(origin, {})
-        for key, (type_, displays) in found.items():
-            old = mine.pop(key, None)           # re-inserted last: the oldest notes are first
-            old = old if isinstance(old, dict) else {}
-            where = dict(old.get("seen")) if isinstance(old.get("seen"), dict) else {}
-            shown = dict(old.get("display")) if isinstance(old.get("display"), dict) else {}
-            conflict = [u for u in (old.get("conflict") or []) if isinstance(u, str)]
-            by_url = old.get("sessions") if isinstance(old.get("sessions"), dict) else {}
-            sessions = {u: [x for x in v if isinstance(x, str)] for u, v in by_url.items()
-                        if isinstance(u, str) and isinstance(v, list)}
-            if url in where and not (_seen_time(where[url]) or 0) > now - NOTE_TTL:
-                # the sighting of this URL is older than NOTE_TTL: a new sighting starts it again, with this session
-                # only. Kept, the old first sighting refused the key for good, also after the tool was called again
-                where.pop(url)
-                shown.pop(url, None)
-                sessions.pop(url, None)
-                conflict = [u for u in conflict if u != url]
-            # one entry per server URL: two servers on one origin can both send EMAIL_1, for two people. The time is
-            # the FIRST sighting: the server compares it with the time it minted the key, and a later sighting of a
-            # key minted again for another person would pass that check with the other person's value (contract;
-            # peer review H1). The sessions are per URL too: a session that saw the key from one URL must not get
-            # the value of another URL on the same origin (Gate A review)
-            named = sorted(d for d in displays if d)
-            if url not in where:
-                where[url], shown[url] = seen, (named[0] if named else "")
-            if url not in conflict and (len(named) > 1 or (named and shown.get(url) and named[0] != shown[url])):
-                conflict.append(url)            # the same key with another display: the server's mapping changed
-            if not shown.get(url) and named:
-                shown[url] = named[0]
-            here = [x for x in sessions.get(url, []) if x != session]
-            sessions[url] = (here + [session])[-MAX_SESSIONS_PER_NOTE:]
-            mine[key] = {"type": type_, "seen": where, "display": shown, "conflict": conflict, "sessions": sessions}
-        while len(mine) > MAX_NOTES_PER_ORIGIN:
-            del mine[next(iter(mine))]
-        atomic_write(NOTES, json.dumps(data, indent=1))
+    try:
+        with _own_lock(deadline):
+            data = _read_or_raise(NOTES, deadline)
+            _mark_seen(data, entry, sent)
+            atomic_write(NOTES, json.dumps(data, indent=1))
+    except (OSError, LockTimeout):
+        _keep_unnoted(UNNOTED, entry)
+        raise
     return len(found), notice
 
 
@@ -1805,10 +1883,21 @@ def _touch(session: str, now: float) -> None:
         pass               # the values keep their hour; a missed renewal never stops a tool result
 
 
+def _read_released() -> dict:
+    """The index for a look. One that cannot be read raises, unless nobody wrote it for RELEASE_CAP: no value in it is
+    live then, and a file of another user must not stop the tool outputs for good."""
+    try:
+        return _read_or_raise(RELEASED)
+    except OSError:
+        if time.time() - RELEASED.stat().st_mtime > RELEASE_CAP:
+            return {}
+        raise
+
+
 def released(backend, session: str | None) -> list[tuple[str, str]]:
     """(value, token) for every value a server gave this session that is not expired; each call is a tool output of
     the session, so it renews them (RELEASE_WINDOW from now, at most RELEASE_CAP after they were given)."""
-    items = _read_or_raise(RELEASED).get(session or "") if session else None
+    items = _read_released().get(session or "") if session else None
     out: list[tuple[str, str]] = []
     now = time.time()
     if any(_expired(i, now) for i in (items if isinstance(items, list) else [])):
@@ -1879,7 +1968,10 @@ def _write_released(data: dict) -> None:
 def has_released() -> bool:
     """Any value a server gave in the last hour, in any session: then the output hook opens the store."""
     now = time.time()
-    data = _read_or_raise(RELEASED)
+    try:
+        data = _read_released()
+    except OSError:
+        return True                     # not known: the output hook opens the store, and released() withholds
     return any(not _expired(i, now) for items in data.values() for i in (items if isinstance(items, list) else []))
 
 

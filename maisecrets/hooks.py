@@ -2529,10 +2529,11 @@ def _has_live(cfg: dict) -> bool:
         try:
             idx = json.loads(INDEX.read_text(encoding="utf-8"))
             _live_cache["v"] = any(not m.get("purged") for m in idx.get("entries", {}).values())
-        except OSError:
+        except FileNotFoundError:
             _live_cache["v"] = False
-        except ValueError:
-            # a damaged index is not an empty one: the vault opens and fails, the output is withheld
+        except (OSError, ValueError):
+            # an index that is damaged or cannot be read is not an empty one: the vault opens and fails, the output
+            # is withheld
             _live_cache["v"] = True
         if not _live_cache["v"]:
             from . import vault_refs
@@ -2542,7 +2543,7 @@ def _has_live(cfg: dict) -> bool:
 
 def _failure(event: str, payload: dict, exc: BaseException) -> dict:
     """The fail-closed answer for an exception, with a cause the user can act on where one is known."""
-    if isinstance(exc, PermissionError):
+    if isinstance(exc, (PermissionError, IsADirectoryError)):
         # "a locked store or a slow disk" sent the person in a circle (Windows, 2026-10-01). The hooks there ran as
         # the person (whoami in a probe); a slash command runs as the Codex sandbox user, which may not write the
         # profile. The path is the store folder, never a value.

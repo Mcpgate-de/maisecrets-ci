@@ -8,17 +8,19 @@ a sighting (the same rule as vault_refs SENT). Only an MCP server of the user's 
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import time
 
 from . import sref_client
-from .vault import HOME, _lock_for, atomic_write
-from .vault_refs import MAX_NOTES_PER_ORIGIN, MAX_SESSIONS_PER_NOTE, NOTE_BUDGET, NOTE_TTL, _bounded, _read_json, \
-    _read_or_raise, origin_of, profile, server_key, user_servers
+from .vault import HOME, LockTimeout, _lock_for, atomic_write
+from .vault_refs import MAX_NOTES_PER_ORIGIN, MAX_SESSIONS_PER_NOTE, NOTE_BUDGET, NOTE_TTL, _bounded, _keep_unnoted, \
+    _mark_sent, _read_json, _read_or_raise, _unnoted, origin_of, profile, server_key, user_servers
 
 DIR = HOME / "sref"
 NOTES = DIR / "notes.json"            # profile -> origin -> "kind:id" -> {"t", "sessions": [ids], "url": MCP URL}
 SENT = DIR / "sent.json"              # profile -> origin -> "kind:id" -> time: references the model sent in a call
+UNNOTED = DIR / "unnoted"             # one file per call whose sent references could not be recorded
 HINTS = DIR / "hints.json"            # profile -> origin -> [session ids]: the sessions told that a login is missing;
 # and "offer:<origin>" -> [session ids] whose input box got the login command (first_offer), and
 # "sender:<origin>" -> {session id: server name} that sent the references (first_hint)
@@ -26,6 +28,19 @@ HINTS = DIR / "hints.json"            # profile -> origin -> [session ids]: the 
 
 def _lock(deadline: float | None):
     return _bounded(_lock_for(DIR / ".lock"), deadline)
+
+
+@contextlib.contextmanager
+def _lock_or_keep(entry: dict, deadline: float | None):
+    """The lock; when it or a file under it fails, the references that the call sent wait for the next result
+    (vault_refs._keep_unnoted). A lost sighting needs no such file: the reference stays text."""
+    try:
+        with _lock(deadline):
+            yield
+    except (OSError, LockTimeout):
+        if entry["asked"]:
+            _keep_unnoted(UNNOTED, entry)
+        raise
 
 
 def ref_key(ref: str) -> str | None:
@@ -123,20 +138,19 @@ def note_result(payload: dict, deadline: float | None = None) -> int:
         return 0
     now = time.time()
     deadline = deadline if deadline is not None else time.monotonic() + NOTE_BUDGET
-    with _lock(deadline):
+    entry = {"profile": profile(), "origin": origin, "t": now, "asked": sorted(asked)}
+    with _lock_or_keep(entry, deadline):
+        waiting = _unnoted(UNNOTED, now)
         sent_all = _read_or_raise(SENT, deadline)
-        sent = sent_all.setdefault(profile(), {}).setdefault(origin, {})
-        stale = [k for k, t in sent.items() if not (isinstance(t, (int, float)) and t > now - NOTE_TTL)]
-        for k in stale:
-            del sent[k]
-        for k in asked:
-            sent.pop(k, None)
-            sent[k] = now
-        while len(sent) > MAX_NOTES_PER_ORIGIN:
-            del sent[next(iter(sent))]
-        if asked or stale:
+        before = json.dumps(sent_all)
+        for _path, old in waiting:
+            _mark_sent(sent_all, old, now)
+        sent = _mark_sent(sent_all, entry, now)
+        if json.dumps(sent_all) != before:
             DIR.mkdir(parents=True, exist_ok=True)
             atomic_write(SENT, json.dumps(sent_all, indent=1))
+        for path, _old in waiting:
+            path.unlink(missing_ok=True)
         found = {k for k in found if k not in sent}
         if not found:
             return 0
