@@ -80,20 +80,20 @@ class SrefNoteTests(unittest.TestCase):
                     change()
                 self.assertEqual(path.read_bytes(), before)
 
-    def test_a_sent_reference_is_never_noted_also_after_a_read_that_fails(self):
-        # Opus review of #201: the failed call left no trace, and the gateway's echo counted as a sighting
+    def test_a_call_whose_reference_cannot_be_recorded_raises_after_a_read_that_fails(self):
+        # Opus review of #201: without the record the gateway's echo of a planted reference counted as a sighting
         real = Path.read_text
 
         def read_text(p, *a, **kw):
             if p == sref_notes.SENT:
                 raise PermissionError(13, "held by another process")
             return real(p, *a, **kw)
-        sref_notes.note_result(result("first " + ref(rid="v" * 24), sent=ref(rid="u" * 24)))
+        sref_notes.note_sent(result("", sent=ref(rid="u" * 24)))
         with mock.patch.object(Path, "read_text", read_text), self.assertRaises(PermissionError):
-            sref_notes.note_result(result("stored", sent=ref()))
+            sref_notes.note_sent(result("", sent=ref()))
+        sref_notes.note_sent(result("", sent=ref()))
         self.assertEqual(sref_notes.note_result(result("notes: " + ref())), 0)
         self.assertEqual(sref_notes.noted([ref()], "S1"), {})
-        self.assertEqual(list(sref_notes.UNNOTED.glob("*.json")), [])
 
     def test_only_a_server_of_the_user_configuration_counts(self):
         for source in ("project", "plugin", ""):

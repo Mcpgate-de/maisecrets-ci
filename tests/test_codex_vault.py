@@ -79,6 +79,20 @@ class Base(unittest.TestCase):
         return codex_helper.load(str(self.cfg))["mcp_servers"][name]
 
 
+class ServerList(Base):
+    def test_a_config_after_a_read_that_fails_is_not_one_without_servers(self) -> None:
+        from maisecrets import vault_refs      # Codex: load() gives None for a file it cannot open (#201)
+        self.write()
+        with mock.patch.object(vault_refs, "is_codex", return_value=True):
+            self.assertIn("demo", vault_refs._servers_or_raise())
+            with mock.patch.object(codex_helper, "load", return_value=None), \
+                    mock.patch.object(Path, "read_bytes", side_effect=PermissionError(13, "held")), \
+                    self.assertRaises(PermissionError):
+                vault_refs._servers_or_raise()
+            self.cfg.unlink()
+            self.assertEqual(vault_refs._servers_or_raise(), {})
+
+
 class LineEdit(Base):
     def test_add_and_remove_leave_every_other_byte(self) -> None:
         """The round trip: add changes one line, remove gives the same bytes back (also with CRLF)."""

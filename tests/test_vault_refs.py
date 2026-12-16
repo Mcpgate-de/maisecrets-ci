@@ -847,7 +847,7 @@ class Online(OnlineBase):
             with self.subTest(times=times):
                 before = vault_refs.NOTES.read_text(encoding="utf-8")
                 with self.unreadable(vault_refs.NOTES, times):
-                    self.result("demo", tok(key))
+                    self.assertEqual(key in self.shown(tok(key)), times == 1)
                 self.assertEqual(key in vault_refs.NOTES.read_text(encoding="utf-8"), times == 1)
                 first = json.loads(before)[vault_refs.profile()]
                 now = json.loads(vault_refs.NOTES.read_text(encoding="utf-8"))[vault_refs.profile()]
@@ -864,7 +864,7 @@ class Online(OnlineBase):
                                   "session_id": "s1", **CLAUDE, "tool_input": {"query": tok("EMAIL_9")},
                                   "tool_response": [{"type": "text", "text": "none"}]})
         origin = vault_refs.origin_of(self.srv.url)
-        for path, change in ((vault_refs.SENT, lambda: vault_refs.note_result(
+        for path, change in ((vault_refs.SENT, lambda: vault_refs.note_sent(
                                   {"tool_name": "mcp__demo__x", "mcp_server": {"name": "demo", "source": "user"},
                                    "session_id": "s1", "tool_input": {"q": tok("EMAIL_8")}}, {})),
                              (vault_refs.KEYS, lambda: vault_refs._remember_key(origin, "another-kid")),
@@ -921,75 +921,124 @@ class Online(OnlineBase):
                 change()
                 self.assertNotEqual(path.read_bytes(), before, "premise: the change writes the file")
 
-    def test_a_first_sighting_that_could_not_be_noted_counts_at_its_own_time_after_a_read_that_fails(self):
-        # Opus review of #201: the sighting was dropped, so the next one counted as the first, after the new mint
-        self.ready()
-        busy = mock.patch.object(vault_refs, "_own_lock", side_effect=vault_refs.LockTimeout("busy"))
+    def shown(self, text: str) -> str:
+        """What the model gets of a result of the server: the client runs this hook fail-closed."""
+        payload = {"tool_name": "mcp__demo__x", "mcp_server": {"name": "demo", "source": "user"}, "session_id": "s1",
+                   **CLAUDE, "tool_input": {}, "tool_response": [{"type": "text", "text": text}]}
+        try:
+            out = hooks._post_tool_guarded(payload)
+        except (OSError, vault_refs.LockTimeout) as exc:
+            out = hooks._failure("post-tool", payload, exc)
+            self.assertIn("withheld", json.dumps(out))
+            return json.dumps(out)
+        return json.dumps(out.get("hookSpecificOutput", {}).get("updatedToolOutput") or payload["tool_response"])
+
+    def broken_ways(self):
         real_write = vault_refs.atomic_write
 
         def full(path, text, *a, **kw):
-            if path == vault_refs.NOTES:
+            if path in (vault_refs.NOTES, vault_refs.SENT):
                 raise OSError(28, "no space")
             return real_write(path, text, *a, **kw)
-        ways = [self.unreadable(p, 10**6) for p in (vault_refs.NOTES, vault_refs.SENT, vault_refs.KEYS)]
-        for n, broken in enumerate((*ways, busy, mock.patch.object(vault_refs, "atomic_write", full))):
-            with self.subTest(n):
-                self.srv.mint(f"NAME_{70 + n}", "first-person@example.org", minted_at=time.time() - 60)
+        for path in (vault_refs.NOTES, vault_refs.SENT, vault_refs.KEYS, vault_refs.claude_json()):
+            yield path.name, self.unreadable(path, 10**6)
+        yield "busy lock", mock.patch.object(vault_refs, "_own_lock", side_effect=vault_refs.LockTimeout("busy"))
+        yield "full disk", mock.patch.object(vault_refs, "atomic_write", full)
+
+    def test_a_token_that_could_not_be_noted_never_reaches_the_model_after_a_read_that_fails(self):
+        # a shown token without a note counted as first seen at its next showing, after the new mint (#201)
+        self.ready()
+        for n, (name, broken) in enumerate(self.broken_ways()):
+            with self.subTest(name):
                 with broken:
-                    self.result("demo", tok(f"NAME_{70 + n}"))
-                self.assertEqual(len(list(vault_refs.UNNOTED.glob("*.json"))), 1)
-                time.sleep(1.1)
-                self.srv.mint(f"NAME_{70 + n}", "another-person@example.org", minted_at=time.time())
-                time.sleep(1.1)
-                self.result("demo", tok(f"NAME_{70 + n}"))
-                self.assertIn("older than", self.denied(self.write(tok(f"NAME_{70 + n}"))))
-                self.assertEqual(list(vault_refs.UNNOTED.glob("*.json")), [])
+                    self.assertNotIn(f"NAME_{70 + n}", self.shown("from " + tok(f"NAME_{70 + n}")))
+                    self.assertIn("plain words", self.shown("plain words"), "a result without a token goes on")
+                self.assertIn(f"NAME_{70 + n}", self.shown("from " + tok(f"NAME_{70 + n}")))
+                self.assertEqual(list(vault_refs.noted([f"NAME_{70 + n}"], "s1")), [f"NAME_{70 + n}"])
 
-    def test_a_token_the_model_sent_is_no_sighting_also_after_a_read_that_fails(self):
+    def test_a_half_written_client_config_withholds_a_token_as_a_read_that_fails(self):
         self.ready()
-        sent = {"tool_name": "mcp__demo__store", "mcp_server": {"name": "demo", "source": "user"}, "session_id": "s1",
-                **CLAUDE, "tool_input": {"q": tok("EMAIL_9")}, "tool_response": [{"type": "text", "text": "ok"}]}
-        with self.unreadable(vault_refs.SENT, 10**6):
-            hooks._post_tool_guarded(sent)
-        self.result("demo", "notes: " + tok("EMAIL_9"))
+        path = vault_refs.claude_json()
+        whole = path.read_text(encoding="utf-8")
+        for half in (whole[:40], "[]"):
+            path.write_text(half, encoding="utf-8")
+            self.assertNotIn("NAME_8", self.shown(tok("NAME_8")))
+        path.write_text(whole, encoding="utf-8")
+        self.assertIn("NAME_8", self.shown(tok("NAME_8")))
+
+    def test_a_connector_list_after_a_read_that_fails_is_not_an_empty_one(self):
+        path = vault_refs._connectors_file()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{}", encoding="utf-8")
+        with self.unreadable(path, 10**6), self.assertRaises(PermissionError):
+            vault_refs._servers_or_raise()
+        self.assertEqual(vault_refs._servers_or_raise(), vault_refs.user_servers())
+
+    def test_a_client_config_that_cannot_be_written_costs_the_header_only_not_a_read_that_fails(self):
+        self.ready()
+        vault_refs.KEYS.unlink()
+        with mock.patch.object(vault_refs, "_apply_config", side_effect=PermissionError(13, "read-only")):
+            self.assertIn("NAME_8", self.shown(tok("NAME_8")))
+        self.assertEqual(list(vault_refs.noted(["NAME_8"], "s1")), ["NAME_8"])
+        vault_refs.KEYS.unlink()
+        with mock.patch.object(vault_refs, "enable", side_effect=vault_refs.LockTimeout("busy")):
+            self.assertNotIn("NAME_9", self.shown(tok("NAME_9")), "no key: the token cannot be noted")
+
+    def test_a_refused_call_records_nothing_before_the_call(self):
+        self.ready()
+        with mock.patch.object(hooks, "_pre_mcp", return_value=hooks._deny("no")):
+            self.before_the_call(tok("EMAIL_9"))
+        self.shown(tok("EMAIL_9"))
+        self.assertEqual(list(vault_refs.noted(["EMAIL_9"], "s1")), ["EMAIL_9"])
+
+    def test_a_reference_is_recorded_before_the_call(self):
+        self.ready()
+        first, second = (tok("X_1").replace("X_1", "sref:person:" + c * 24) for c in "zy")
+        self.before_the_call(first)
+        self.assertIn("z" * 24, (HOME / "sref" / "sent.json").read_text(encoding="utf-8"))
+        with self.unreadable(vault_refs.claude_json(), 10**6):
+            self.assertIn("did NOT run", json.dumps(self.before_the_call(second)))
+
+    def test_a_server_that_is_enabled_by_this_result_after_a_read_that_fails(self):
+        # the first token of a server: the keys are read several times on the way to the note
+        self.ready()
+        withheld = 0
+        for after in range(12):
+            for path in (vault_refs.KEYS, vault_refs.NOTES):
+                path.unlink(missing_ok=True)
+            with self.subTest(after):
+                with self.unreadable(vault_refs.KEYS, 10**6, after=after):
+                    seen = "NAME_4" in self.shown("from " + tok("NAME_4"))
+                withheld += not seen
+                if seen:
+                    self.assertEqual(list(vault_refs.noted(["NAME_4"], "s1")), ["NAME_4"])
+        self.assertTrue(0 < withheld < 12, withheld)
+
+    def before_the_call(self, text: str) -> dict:
+        payload = {"hook_event_name": "PreToolUse", "tool_name": "mcp__demo__store", "session_id": "s1", **CLAUDE,
+                   "mcp_server": {"name": "demo", "source": "user"}, "cwd": str(self.work), "tool_input": {"q": text}}
+        try:
+            return hooks.pre_tool(payload)
+        except (OSError, vault_refs.LockTimeout) as exc:
+            return hooks._failure("pre-tool", payload, exc)
+
+    def test_a_call_whose_tokens_cannot_be_recorded_does_not_run_after_a_read_that_fails(self):
+        # the server could show a token the model planted again, and it counted as seen (Opus review of #201)
+        self.ready()
+        for name, broken in self.broken_ways():
+            if name in (vault_refs.NOTES.name, vault_refs.KEYS.name):
+                continue                        # not read before a call
+            with self.subTest(name):
+                with broken:
+                    self.assertIn("did NOT run", json.dumps(self.before_the_call(tok("EMAIL_9"))))
+                    self.assertEqual(self.before_the_call("plain words"), {})
+        self.assertEqual(self.before_the_call(tok("EMAIL_9")), {})
+        with self.unreadable(vault_refs.SENT, 10**6):       # the call ran; its result needs no note
+            self.assertEqual(hooks._post_tool_guarded({
+                "tool_name": "mcp__demo__store", "mcp_server": {"name": "demo", "source": "user"}, "session_id": "s1",
+                **CLAUDE, "tool_input": {"q": tok("EMAIL_9")}, "tool_response": [{"type": "text", "text": "ok"}]}), {})
+        self.shown("notes: " + tok("EMAIL_9"))
         self.assertEqual(vault_refs.noted(["EMAIL_9"], "s1"), {})
-
-    def test_a_sent_token_beside_a_new_one_is_not_noted_also_after_a_read_that_fails(self):
-        self.ready()
-        call = {"tool_name": "mcp__demo__store", "mcp_server": {"name": "demo", "source": "user"}, "session_id": "s1",
-                **CLAUDE, "tool_input": {"q": tok("EMAIL_9")}, "tool_response": [{"type": "text", "text": "ok"}]}
-        hooks._post_tool_guarded(call)
-        self.result("demo", tok("EMAIL_9") + " " + tok("NAME_7"))
-        with self.unreadable(vault_refs.NOTES, 10**6):
-            self.result("demo", tok("EMAIL_9") + " " + tok("NAME_8"))
-        self.result("demo", tok("NAME_2"))
-        self.assertEqual(sorted(vault_refs.noted(["EMAIL_9", "NAME_7", "NAME_8"], "s1")), ["NAME_7", "NAME_8"])
-
-    def test_a_sighting_noted_late_takes_back_a_later_time_after_a_read_that_fails(self):
-        # two hooks at once: the second result is in the notes before the first one, which waited, gets there
-        self.ready()
-        with self.unreadable(vault_refs.NOTES, 10**6):
-            self.result("demo", tok("NAME_7"))
-        (path,) = vault_refs.UNNOTED.glob("*.json")
-        waits, first = path.read_text(encoding="utf-8"), json.loads(path.read_text(encoding="utf-8"))["t"]
-        path.unlink()
-        time.sleep(1.1)
-        self.result("demo", tok("NAME_7"))
-        path.write_text(waits, encoding="utf-8")
-        self.result("demo", tok("NAME_2"))
-        notes = json.loads(vault_refs.NOTES.read_text(encoding="utf-8"))[vault_refs.profile()]
-        (note,) = [n["NAME_7"] for n in notes.values() if "NAME_7" in n]
-        self.assertEqual(list(note["seen"].values()), [vault_refs._now_iso(first)])
-
-    def test_an_entry_older_than_a_note_is_dropped_before_a_read_that_fails(self):
-        self.ready()
-        with self.unreadable(vault_refs.NOTES, 10**6):
-            self.result("demo", tok("NAME_7"))
-        (path,) = vault_refs.UNNOTED.glob("*.json")
-        path.write_text(json.dumps({**json.loads(path.read_text()), "t": time.time() - 2 * vault_refs.NOTE_TTL}))
-        self.result("demo", tok("NAME_2"))
-        self.assertFalse(path.exists())
-        self.assertEqual(vault_refs.noted(["NAME_7"], "s1"), {})
 
     def test_a_value_of_a_server_is_withheld_after_a_read_that_fails(self):
         # Opus review of #201: with a name service the first failed look left "nothing live" behind, and the value

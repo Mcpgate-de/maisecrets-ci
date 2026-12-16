@@ -2230,8 +2230,24 @@ def _pre_tool(payload: dict) -> dict:
         # Every server, a gateway too: a placeholder that reaches a gateway action unresolved is parsed as
         # text (measured 2026-09-26 with gmail_create_draft: the recipient was split at the colon). A token
         # of the server range stays as it is; it goes back to the server that minted it (PROTOCOL §4).
-        return _pre_mcp(payload, cfg, tool, tool_input)
+        out = _pre_mcp(payload, cfg, tool, tool_input)
+        if (out.get("hookSpecificOutput") or {}).get("permissionDecision") != "deny":
+            _note_sent(payload, cfg)        # raises when it cannot be recorded: the call does not run
+        return out
     return {}
+
+
+def _note_sent(payload: dict, cfg: dict) -> None:
+    """The server tokens and references of this MCP call, recorded before it runs (vault_refs.note_sent)."""
+    from . import sref_notes, vault_refs
+    if not vault_refs._tokens(payload.get("tool_input"), {}) and \
+            "sref:" not in json.dumps(payload.get("tool_input"), ensure_ascii=False):
+        return
+    if client_of(payload) == "codex":
+        from . import codex_vault
+        payload = {**payload, "mcp_server": codex_vault.mcp_server_of(payload) or {}}
+    vault_refs.note_sent(payload, cfg)
+    sref_notes.note_sent(payload)
 
 
 # The text fields of a message to another Claude session: it arrives there as a prompt, and the maisecrets of that
@@ -2636,9 +2652,9 @@ def _post_tool_guarded(payload: dict) -> dict:
                 noted_payload = {**payload, "mcp_server": codex_vault.mcp_server_of(payload) or {}}
             # before the redaction, from the result as the server sent it; the result itself does not change
             _count, notice = vault_refs.note_result(noted_payload, cfg, Vault(cfg).backend)
-    except Exception as exc:  # noqa: BLE001 - a token not noted stays text; the output must not be withheld for it
-        if vault_mod.is_store_timeout(exc):
-            raise                       # a store that does not answer fails the hook closed (C12)
+    except Exception as exc:  # noqa: BLE001 - a fault of the code leaves the token as text and the output as it is
+        if vault_mod.stops_a_hook(exc) or isinstance(exc, OSError):
+            raise                       # no answer of the store (C12), or a token shown and not noted (#201): withheld
         _debug(f"post-tool vault-refs: {type(exc).__name__}")
     try:
         # a Sensitive Reference of the gateway, noted for this session; a hint once when there is no login (sref_hooks)
