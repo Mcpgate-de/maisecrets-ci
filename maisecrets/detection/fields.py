@@ -274,10 +274,17 @@ def _label(name, containers: bool = False) -> str:
     return ""
 
 
-def added(text: str, hits: list, spans: tuple, scan, same_scan: bool = False) -> list:
+def added(text: str, hits: list, spans: tuple, scan, same_scan: bool = False, bounds=()) -> list:
     """`hits` (the scan of the text) with the hits the field labels add; `scan(text)` scans a text with the rules,
     the channel and the rule list of the call. With `same_scan`, `hits` came from `scan(text)` itself: a field over
-    the whole text then reuses them as its bare scan (one scan per field, not two)."""
+    the whole text then reuses them as its bare scan (one scan per field, not two). `bounds`, the (start, end) of
+    every field: a field's value and its labelled form are scanned with the bounds of the fields inside it, as the
+    text is (#232)."""
+    import bisect
+
+    from .text_index import field_spans
+    bounds = sorted(set(bounds))
+    starts = [a for a, _b in bounds]
     taken = _Spans((m.start, m.end) for m in hits)
     whole = _Spans(taken.pairs()) if same_scan else None
     extra = []
@@ -293,9 +300,11 @@ def added(text: str, hits: list, spans: tuple, scan, same_scan: bool = False) ->
                 continue
             lead = len(label) + 2
             bare = whole if whole is not None and (start, end) == (0, len(text)) else None
+            inner = [(a - start, b - start) for a, b in bounds[bisect.bisect_left(starts, start):
+                                                                bisect.bisect_left(starts, end)]
+                     if b <= end and (a, b) != (start, end)]
             labelled = f"{label}: {value}"
-            from .text_index import field_spans
-            with field_spans(labelled, [(lead, len(labelled))]):   # the value starts its line there, as alone (#232)
+            with field_spans(labelled, [(lead, len(labelled))] + [(a + lead, b + lead) for a, b in inner]):
                 got = scan(labelled)
             for m in got:
                 if _deadline.passed():
@@ -307,7 +316,8 @@ def added(text: str, hits: list, spans: tuple, scan, same_scan: bool = False) ->
                 if bare is None:
                     # the bare value is scanned only for a hit the label gave: most fields give none, and the scan of
                     # each value was half the cost of a field (gateway corpus, 2026-11-02)
-                    bare = _Spans((m.start, m.end) for m in scan(value))
+                    with field_spans(value, inner):
+                        bare = _Spans((m.start, m.end) for m in scan(value))
                 if bare.overlaps(a, b):
                     continue   # the bare value has a hit there: the field gives no evidence for it
                 a, b = a + start, b + start

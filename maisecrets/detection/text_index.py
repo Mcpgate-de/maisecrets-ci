@@ -148,6 +148,19 @@ def spans_of(text: str) -> tuple:
     return spans[1] if spans is not None and spans[0] is text else ()
 
 
+def field_cuts(text: str) -> list:
+    """The positions strictly inside `text` where a field starts or ends, ascending: both ends of each `fields=` span
+    and, in a record scan, the start of each field and of its value. A rule that reads each piece between two of them
+    alone reads each field as a scan of its string would, and nothing across a field bound (#232)."""
+    spans = _SPANS.get()
+    cuts = {c for sp in spans[1] for c in sp} if spans is not None and spans[0] is text else set()
+    fields = _FIELDS.get()
+    if fields is not None and fields[0] is text:
+        cuts.update(fields[1])
+        cuts.update(fields[2])
+    return sorted(c for c in cuts if 0 < c < len(text))
+
+
 def line_starts_inside(text: str) -> list:
     """The value starts of a record scan that no line break comes just before, ascending. A table or an export that
     starts a field starts its line there, as a scan of the string alone sees it (#208, ai-gateway #2624)."""

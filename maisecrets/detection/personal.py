@@ -582,20 +582,7 @@ def _cell_ok(v: str, typ: str, col: str = "") -> bool:
     return digits >= 5 and not _placeholder_digits(v)
 
 
-def _table_limit(text: str, pos: int) -> int:
-    """Where the rows of a header at `pos` must end: the end of its field (a record scan, or the smallest fields= span
-    that holds it), else the end of the text. A scan of the field alone ends there too (#232)."""
-    from .text_index import spans_of, table_end
-    end = table_end(text, pos)
-    for a, b in spans_of(text):
-        if a <= pos < b < end:
-            end = b
-    return end
-
-
-def _csv_hits(text: str, first_only: bool = False) -> list:
-    """The cells of each personal-column table of `text`; with `first_only`, of a table whose header is the first line
-    only, and then its end as the last item (an int)."""
+def _csv_hits(text: str) -> list:
     out = []
     lines = text.split("\n")
     pos = 0
@@ -604,25 +591,19 @@ def _csv_hits(text: str, first_only: bool = False) -> list:
         hdr = lines[li]
         sep = max((",", ";", "\t"), key=hdr.count)
         if hdr.count(sep) < 1 or " " in hdr.strip() or len(hdr) > 2000:
-            if first_only:
-                return out
             pos += len(hdr) + 1
             li += 1
             continue
         names = [_md_column(h) for h in hdr.split(sep)]
         strong = {i for i, h in enumerate(names) if h in _STRONG_COLS}
         cols = strong | {i for i, h in enumerate(names) if h in _WEAK_COLS} if strong else set()
-        hdr_pos = pos
         pos += len(hdr) + 1
         li += 1
         if not cols:
-            if first_only:
-                return out
             continue
-        limit = _table_limit(text, hdr_pos)
         rows = 0
-        while li < len(lines) and rows < _CSV_ROWS and pos < limit:
-            line = lines[li][:limit - pos]     # a row ends at the end of its field
+        while li < len(lines) and rows < _CSV_ROWS:
+            line = lines[li]
             if not line.strip() or (line.count(sep) != hdr.count(sep) and '"' not in line):
                 break
             j = 0
@@ -637,11 +618,9 @@ def _csv_hits(text: str, first_only: bool = False) -> list:
             # in a CSV file a birth date also names the person of its row
             out += _grid_hits(text, names, [cells], "csv-personal-column", anchors=(NAME, BIRTH_DATE, ID_NUMBER),
                               accounts_column=False)
-            pos += len(lines[li]) + 1
+            pos += len(line) + 1
             li += 1
             rows += 1
-        if first_only:
-            return out + [min(pos, limit)]
     return out
 
 
@@ -2832,20 +2811,16 @@ def _hits(text: str, channel: str, regions: tuple, company: list | None = None) 
     if _deadline.passed():
         return out
     if "csv-personal-column" in want and "\n" in text:
-        out += _csv_hits(text)
-        from .text_index import line_starts_inside, spans_of, table_end
-        # a header row that starts a field behind its label: a fields= span, or a string of a record scan (#232). The
-        # field alone decides its first table: the cells a scan of the field string gives, in place of the whole text's
-        for a, b in dict.fromkeys(list(spans_of(text)) + [(s, table_end(text, s)) for s in line_starts_inside(text)]):
+        from .text_index import field_cuts
+        # with field bounds each piece between two of them is read alone, as a scan of the field string: a header that
+        # starts a field behind its label is a header, and no table runs into the next field (#232)
+        cuts = [0] + field_cuts(text) + [len(text)]
+        for a, b in zip(cuts, cuts[1:]):
             if _deadline.passed():
                 return out
-            if a and text[a - 1] == "\n" or "\n" not in text[a:b]:
-                continue
-            own = _csv_hits(text[a:b], first_only=True)
-            if own:
-                end = a + own.pop()
-                out = [h for h in out if not (h[2] == "csv-personal-column" and a <= h[0] < end)] + \
-                    [(s + a, e + a, kind, typ) for s, e, kind, typ in own]
+            if text.find("\n", a, b) >= 0:
+                out += [(s + a, e + a, kind, typ) for s, e, kind, typ in _csv_hits(text[a:b])] if (a, b) != (
+                    0, len(text)) else _csv_hits(text)
     if _deadline.passed():
         return out
     if "secret-under-password-column" in want and (

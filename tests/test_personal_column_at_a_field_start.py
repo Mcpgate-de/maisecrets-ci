@@ -70,6 +70,60 @@ class FieldsTests(unittest.TestCase):
         self.assertNotIn("2001-05-05", got, "a line of the next field is no row of this header")
 
 
+class RoundTwoTests(unittest.TestCase):
+    """Gate A, round 2 of #232: a second table in the field, a labelled field around two others, scan() and
+    findings() with a field that has no label."""
+
+    def test_a_later_table_of_the_field_is_read_as_the_field_alone_reads_it(self):
+        d = Detector()
+        for body in ('id,birthdate\n"birthdate",id,z\nid,birthdate,z\nx,1984-03-17,z',
+                     'id,birthdate\n"birthdate",id,z\n1984-03-17,x,z'):
+            want = alone(d, body)
+            text = "notes: " + body
+            for path in (("notes",), (0,)):
+                with self.subTest(body=body[-14:], path=path):
+                    got = sorted((m.start - 7, m.end - 7, m.type) for m in
+                                 d.findings(text, "tool", fields=[(7, len(text), path)]) if m.kind == RULE)
+                    self.assertEqual(got, want)
+            with self.subTest(body=body[-14:], record=True):
+                self.assertEqual(by_leaf(d, {"notes": body}).get(("notes",), []), want)
+
+    def test_a_labelled_field_around_two_fields_takes_no_row_across_them(self):
+        d = Detector()
+        text = "id,birthdate\nx,1984-03-17"
+        cut = text.index("\n")
+        for outer in (("outer",), (0,)):
+            with self.subTest(outer=outer):
+                sp = [(0, len(text), outer), (0, cut, (1,)), (cut + 1, len(text), (2,))]
+                ms = d.findings(text, "tool", fields=sp)
+                self.assertEqual([m for m in ms if m.kind == RULE], [])
+        self.assertTrue(alone(d, text), "premise: the text alone has the table")
+
+    def test_a_field_ends_at_its_span_end_also_inside_a_line(self):
+        # Gate B round 2: a header on line 2 of a span, and a span that ends inside the line of its last row
+        d = Detector()
+        body = "foo\nname,birthdate\nLena Brandtner,1984-03-17"
+        want = alone(d, body)
+        self.assertTrue(want, "premise: the field alone has the table")
+        for tail in ("\nother: x,2001-05-05", "; other: a,b"):
+            with self.subTest(tail=tail):
+                text = "notes: " + body + tail
+                end = 7 + len(body)
+                other = text.index("other: ") + 7
+                got = sorted((m.start - 7, m.end - 7, m.type) for m in
+                             d.findings(text, "tool", fields=[(7, end, ("notes",)), (other, len(text), ("other",))])
+                             if m.kind == RULE)
+                self.assertEqual(got, want)
+
+    def test_scan_and_findings_read_a_field_with_no_label_alike(self):
+        d = Detector()
+        text = "notes: " + table(",")
+        fields = [(7, len(text), (0,))]
+        got = {(m.start, m.end) for m in d.findings(text, "tool", fields=fields) if m.kind == RULE}
+        self.assertTrue(got, "premise: findings reads the table")
+        self.assertEqual({(m.start, m.end) for m in d.scan(text, channel="tool", fields=fields) if m.kind == RULE}, got)
+
+
 class RecordTests(unittest.TestCase):
     def test_each_string_of_a_record_gives_the_cells_of_the_string_alone(self):
         d = Detector()

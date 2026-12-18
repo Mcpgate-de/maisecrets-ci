@@ -2518,11 +2518,13 @@ def scan(text: str, enabled: set[str] | None = None, channel: str = "prompt", pa
     # the channel and the path travel as arguments: a nested scan (is_fixture) or a scan in another thread has its own
     from .text_index import field_spans
     # an export that starts a field starts a line (#208); without fields of its own the caller's spans hold
-    with field_spans(text, [(s, e) for s, e, _n in spans]) if spans else contextlib.nullcontext():
+    bounds = [(f[0], f[1]) for f in fields] if fields else []    # checked() validated them; a field with no label too
+    with field_spans(text, bounds) if bounds else contextlib.nullcontext():
         hits = _scan(text, enabled, rule_list=rule_list, channel="tool" if channel == "tool" else "prompt",
                      path=path or "")
     try:
-        hits = _fields.added(text, hits, spans, lambda t: scan(t, enabled, channel, "", rule_list)) if spans else hits
+        hits = _fields.added(text, hits, spans, lambda t: scan(t, enabled, channel, "", rule_list),
+                             bounds=bounds) if spans else hits
         if channel == "tool" and rule_list is None and "|" in text:
             hits = _fields.md_key_value_hits(text, hits, lambda t: scan(t, enabled, channel, "", rule_list))
         if channel == "tool" and rule_list is None and ("\x1b]" in text or "\x9d" in text):   # titles alone (#213)
@@ -3312,11 +3314,13 @@ def findings(text: str, channel: str = "prompt", path: str = "", *, fields=None,
     cut = None
     try:
         from .text_index import field_spans
-        # an export that starts a field starts a line (#208): each field's bounds, also of one with no label (#232)
-        with field_spans(text, [(f[0], f[1]) for f in fields] if fields else []):   # checked() validated them
+        # an export that starts a field starts a line (#208): the bounds of each field, also of one with no label (#232)
+        bounds = [(f[0], f[1]) for f in fields] if fields else []
+        with field_spans(text, bounds):
             hits = scan(text, channel=channel, path=path)   # the call of before: a caller may wrap detect.scan
         if spans:
-            hits = _fields.added(text, hits, spans, lambda t: scan(t, channel=channel, path=""), same_scan=not path)
+            hits = _fields.added(text, hits, spans, lambda t: scan(t, channel=channel, path=""), same_scan=not path,
+                                 bounds=bounds)
     except ScanIncomplete as e:
         hits, cut = e.findings, e
     finally:
