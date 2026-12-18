@@ -1,0 +1,11 @@
+# c21-a-changed-ssh-config-asks-at-the-next-command: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c21-a-changed-ssh-config-asks-at-the-next-command"
+control = "C21"
+serves = ["M3.4"]
+statement = "With ssh_consent on and a baseline, a change of ~/.ssh/config, an Include file or a user-writable system ssh_config asks at the next Bash command, whatever it runs (git push too), and the question names the file, the directive kinds and the Host patterns, never a value (#231 A, plan review B1)."
+runner = ["tests/test_ssh_files.py::FingerprintTests::test_b1_a_config_change_asks_at_the_next_command_and_names_it"]
+
+[proof]
+file = "maisecrets/hooks.py"
+find = "        return ssh_files.check()\n"
+replace = "        return None\n"

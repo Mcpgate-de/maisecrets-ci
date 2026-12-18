@@ -1,0 +1,11 @@
+# c21-a-declined-ssh-files-question-commits-nothing: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c21-a-declined-ssh-files-question-commits-nothing"
+control = "C21"
+serves = ["M3.4"]
+statement = "A question about changed ssh files that the person declines leaves the baseline as it was, so the next command asks again; only the Post of the asked call commits (#231 A5)."
+runner = ["tests/test_ssh_files.py::FingerprintTests::test_the_post_of_the_asked_call_commits_and_a_declined_one_does_not"]
+
+[proof]
+file = "maisecrets/hooks.py"
+find = "        ssh_files.pend(call, fp)\n"
+replace = "        ssh_files.pend(call, fp)\n        ssh_files.commit(call)\n"

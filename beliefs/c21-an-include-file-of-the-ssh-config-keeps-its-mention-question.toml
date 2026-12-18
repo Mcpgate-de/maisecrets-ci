@@ -1,0 +1,11 @@
+# c21-an-include-file-of-the-ssh-config-keeps-its-mention-question: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c21-an-include-file-of-the-ssh-config-keeps-its-mention-question"
+control = "C21"
+serves = ["M3.4"]
+statement = "A mention of a path below ~/.ssh as text data asks nothing only when it is no config file, no file or folder of the baseline and matches no Include pattern; an Include file keeps the question (#231 A2, field case F5)."
+runner = ["tests/test_ssh_files.py::MentionOfASshPathTests::test_the_config_an_include_file_and_an_include_pattern_keep_asking"]
+
+[proof]
+file = "maisecrets/ssh_files.py"
+find = "        if target == p or p.startswith(target + \"/\") or target.startswith(p + \"/\"):\n            return False"
+replace = "        if False:\n            return False"
