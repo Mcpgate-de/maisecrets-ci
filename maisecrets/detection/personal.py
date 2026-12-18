@@ -2812,6 +2812,15 @@ def _hits(text: str, channel: str, regions: tuple, company: list | None = None) 
         return out
     if "csv-personal-column" in want and "\n" in text:
         out += _csv_hits(text)
+        from .text_index import spans_of
+        have = {h[:2] for h in out}
+        for a, b in spans_of(text):        # a header row that starts a field behind its label (#232, as #208)
+            seg = text[a:b]
+            if "\n" in seg and (a == 0 or text[a - 1] != "\n"):
+                for s, e, kind, typ in _csv_hits(seg):
+                    if (s + a, e + a) not in have:
+                        have.add((s + a, e + a))
+                        out.append((s + a, e + a, kind, typ))
     if _deadline.passed():
         return out
     if "secret-under-password-column" in want and (
