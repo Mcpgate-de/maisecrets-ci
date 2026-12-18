@@ -110,8 +110,9 @@ distribution (Intune, MDM). Not yet measured: whether the sandbox user may start
 Measured on codex-cli 0.158.0 with a real model (2026-09-29): Codex edits files with one tool,
 `apply_patch`. A PreToolUse matcher of `Write` or `Edit` reaches it (aliases), but the payload says
 `tool_name: "apply_patch"` and holds the whole patch in `tool_input.command`. Codex 0.163.0-alpha on Windows maps it
-to no alias (field report, 2026-10-19), so a PreToolUse group of its own names `apply_patch` (0.6.40). Where Codex
-maps the aliases, both groups run on one patch: two equal answers, two audit lines (measured on codex-cli 0.163.0):
+to no alias (field report, 2026-10-19), so the first PreToolUse matcher names `apply_patch` too. From 0.6.40 to 0.9.65
+it had a group of its own, and where Codex maps the aliases both groups ran on one patch: two resolves of a reference,
+two audit lines (#223). One matcher runs the hook once (the hash of the PreToolUse hook changed with it once):
 
 ```
 *** Begin Patch
