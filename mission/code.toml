@@ -161,6 +161,7 @@
 "maisecrets/sref_notes.py" = { controls = ["C31"] }
 "maisecrets/ssh_approval.py" = { controls = ["C18"] }
 "maisecrets/ssh_consent.py" = { controls = ["C21"] }
+"maisecrets/ssh_files.py" = { controls = ["C21"] }
 "maisecrets/status_verdict.py" = { controls = ["C13", "C30a", "C32"] }
 "maisecrets/term_files.py" = { controls = ["C26"] }
 "maisecrets/terms.py" = { controls = ["C26"] }

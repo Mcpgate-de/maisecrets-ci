@@ -1,0 +1,251 @@
+"""#231: ssh_consent checks the files that decide where ssh connects at every Bash command (A), and a PATH change asks
+only when it changes a program that an ssh-family call starts (B).
+
+Field cases (an ordinary agent, plugin 0.9.35; host and paths synthetic): F3 put a venv's bin before $PATH and then
+ran a read over ssh; F5 ran a python heredoc that held a key path below ~/.ssh as text and changed a repository file.
+Each asked. The other tests are the findings of the plan review (B1, B3, H3, H5, M2, M6, M7).
+
+Every test uses a synthetic home (MAISECRETS_SSH_HOME and HOME set to a temp directory with its own ~/.ssh), never
+the real one, and no system ssh_config."""
+from __future__ import annotations
+
+import os
+import shutil
+import stat
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _isolate  # noqa: E402,F401  first: a temp vault home, never the real one
+
+from maisecrets import hooks, ssh_consent, ssh_files  # noqa: E402
+from maisecrets.vault import HOME  # noqa: E402
+from _hygiene import CLAUDE, CODEX  # noqa: E402
+
+ON = {"ssh_consent": True}
+TEST_CONFIG = '{"backend": "jsonfile", "allow_plaintext_store": true}'
+CONFIG = "Host web1\n  HostName 192.0.2.10\n  User deploy\n\nInclude hosts_extra\nInclude ~/.ssh/hosts.d/*\n"
+# F5, as the agent wrote it (the file and the key name are synthetic)
+F5 = ("python3 - <<'EOF'\nfrom pathlib import Path\np = Path('docs/setup.md')\n"
+      "t = p.read_text().replace('KEYFILE', '~/.ssh/id_ed25519')\np.write_text(t)\nEOF")
+
+
+def parse(text: str):
+    ctxs = hooks._shell_contexts(text)
+    return hooks._segments(text, ctxs), ctxs
+
+
+class _Home(unittest.TestCase):
+    """A synthetic home with ~/.ssh/config, an Include file and an Include folder; no system ssh_config."""
+
+    def setUp(self):
+        Path(HOME, "config.json").write_text(TEST_CONFIG)
+        for f in (ssh_files.STORE, "ssh-consent.json"):
+            try:
+                os.unlink(Path(HOME, f))
+            except FileNotFoundError:
+                pass
+        self.home = tempfile.mkdtemp(prefix="ms-sshhome-")
+        self.addCleanup(shutil.rmtree, self.home, True)
+        env = mock.patch.dict(os.environ, {"MAISECRETS_SSH_HOME": self.home, "HOME": self.home})
+        env.start()
+        self.addCleanup(env.stop)
+        sysc = mock.patch.object(ssh_files, "system_configs", return_value=[])
+        sysc.start()
+        self.addCleanup(sysc.stop)
+        self.ssh = Path(self.home, ".ssh")
+        (self.ssh / "hosts.d").mkdir(parents=True)
+        self.write("config", CONFIG)
+        self.write("hosts_extra", "Host db1\n  HostName 192.0.2.20\n")
+        self.write("hosts.d/lab", "Host lab1\n  HostName 192.0.2.30\n")
+        self.write("id_ed25519", "not a key\n")
+
+    def write(self, name: str, text: str) -> None:
+        (self.ssh / name).write_text(text)
+
+    def start(self, **payload) -> bool:
+        with mock.patch("maisecrets.file_reads.nested_client", return_value=False):
+            return ssh_files.note_session_start({"session_id": "S1", "source": "startup", **payload})
+
+    def pre(self, command: str, client: dict = CLAUDE, call: str | None = "tu1", cfg: dict | None = None) -> dict:
+        payload = {"tool_name": "Bash", "tool_input": {"command": command}, "session_id": "S1", **client}
+        if call:
+            payload["tool_use_id"] = call
+        with mock.patch.object(hooks, "load_config", return_value={**hooks.load_config(), **ON, **(cfg or {})}):
+            return hooks.pre_tool(payload)
+
+    def post(self, call: str, failed: bool = False) -> None:
+        payload = {"tool_name": "Bash", "tool_input": {"command": "true"}, "session_id": "S1", "tool_use_id": call,
+                   **CLAUDE}
+        if failed:
+            hooks.HANDLERS["post-tool-failure"]({**payload, "error": "Exit code 1"})
+        else:
+            hooks.HANDLERS["post-tool"]({**payload, "tool_response": {"stdout": "", "stderr": ""}})
+
+    @staticmethod
+    def decision(out: dict) -> str:
+        return out.get("hookSpecificOutput", {}).get("permissionDecision", "none")
+
+    @staticmethod
+    def reason(out: dict) -> str:
+        return out.get("hookSpecificOutput", {}).get("permissionDecisionReason", "")
+
+    def kind(self, command: str) -> str:
+        return ssh_consent.classify(command, parse, quiet_path=ssh_files.quiet_path).kind
+
+
+class MentionOfASshPathTests(_Home):
+    """A2: a key path below ~/.ssh as text data no longer asks, with a baseline; the config, its Include files and a
+    redirect into ~/.ssh keep asking."""
+
+    def test_field_case_f5_asks_nothing_with_a_baseline(self):
+        self.assertTrue(self.start())
+        self.assertEqual(self.kind(F5), "none")
+        self.assertEqual(self.decision(self.pre(F5)), "none")
+
+    def test_without_a_baseline_the_mention_asks_as_before(self):
+        self.assertEqual(self.kind(F5), "unknown")
+        self.assertEqual(self.decision(self.pre(F5)), "ask")
+
+    def test_the_config_an_include_file_and_an_include_pattern_keep_asking(self):
+        self.start()
+        for path in ("~/.ssh/config", "~/.ssh/config.d/x", "~/.ssh/hosts_extra", "~/.ssh/hosts.d/new",
+                     "~/.ssh/hosts.d", "~/.ssh/", "~/.ssh/*", "~/.ssh/../.bashrc", "$HOME/.ssh/$K"):
+            with self.subTest(path):
+                self.assertNotEqual(self.kind(F5.replace("~/.ssh/id_ed25519", path)), "none")
+
+    def test_a_mention_beside_an_ssh_call_or_outside_quotes_keeps_asking(self):
+        self.start()
+        for command in (F5 + "\nssh web1 uptime", "cp /tmp/k ~/.ssh/id_ed25519", "rm ~/.ssh/id_ed25519",
+                        "python3 -c 'print(1)' ~/.ssh/id_ed25519"):
+            with self.subTest(command):
+                self.assertEqual(self.kind(command), "unknown")
+
+    def test_h5_a_redirect_into_authorized_keys_still_asks(self):
+        self.start()
+        for command in ("echo 'ssh-ed25519 AAAA x' >> ~/.ssh/authorized_keys",
+                        "printf '%s' \"$K\" > \"$HOME/.ssh/id_ed25519\""):
+            with self.subTest(command):
+                self.assertEqual(self.kind(command), "unknown")
+
+
+class FingerprintTests(_Home):
+    """A3-A7: a change of the files asks at the next Bash command, whatever it runs; the baseline moves only by a
+    commit of the fingerprint the question named."""
+
+    def test_b1_a_config_change_asks_at_the_next_command_and_names_it(self):
+        self.start()
+        self.write("config", CONFIG + "Host web1\n  ProxyCommand nc 192.0.2.99 22\n")
+        for command in ("git push origin main", "ls", "ssh web1 uptime"):
+            with self.subTest(command):
+                out = self.pre(command)
+                self.assertEqual(self.decision(out), "ask")
+                self.assertIn("~/.ssh/config changed (Host web1: ProxyCommand added)", self.reason(out))
+                self.assertNotIn("192.0.2.99", self.reason(out), "no directive value")
+
+    def test_an_include_file_change_and_a_new_include_match_ask(self):
+        self.start()
+        self.write("hosts_extra", "Host db1\n  HostName 192.0.2.21\n")
+        self.assertIn("~/.ssh/hosts_extra changed (Host db1: HostName changed)", self.reason(self.pre("ls")))
+        self.start()      # the baseline exists: a session start does not move it
+        self.write("hosts.d/new", "Host x\n")
+        self.assertIn("~/.ssh/hosts.d/new is new", self.reason(self.pre("ls")))
+
+    def test_unchanged_files_ask_nothing(self):
+        self.start()
+        os.utime(self.ssh / "config")          # mtime moved, content the same
+        self.assertEqual(self.decision(self.pre("ls")), "none")
+
+    def test_the_post_of_the_asked_call_commits_and_a_declined_one_does_not(self):
+        self.start()
+        self.write("config", CONFIG + "Host new1\n  HostName 192.0.2.40\n")
+        self.assertEqual(self.decision(self.pre("ls", call="tu-declined")), "ask")
+        self.assertEqual(self.decision(self.pre("ls", call="tu-2")), "ask", "a declined question changes nothing")
+        self.post("tu-2")
+        self.assertEqual(self.decision(self.pre("ls", call="tu-3")), "none")
+
+    def test_m2_a_failed_call_commits_too(self):
+        self.start()
+        self.write("config", CONFIG + "Host new1\n  HostName 192.0.2.40\n")
+        self.pre("ls", call="tu-f")
+        self.post("tu-f", failed=True)
+        self.assertEqual(self.decision(self.pre("ls", call="tu-g")), "none")
+
+    def test_h3_a_write_after_the_question_is_not_accepted_at_post(self):
+        self.start()
+        self.write("config", CONFIG + "Host new1\n  HostName 192.0.2.40\n")
+        self.pre("ssh web1 uptime; python3 x.py", call="tu-h")
+        self.write("config", CONFIG + "Host new1\n  HostName 192.0.2.40\n  ProxyJump 192.0.2.66\n")
+        self.post("tu-h")
+        out = self.pre("ls", call="tu-i")
+        self.assertEqual(self.decision(out), "ask")
+        self.assertIn("ProxyJump added", self.reason(out))
+
+    def test_a_post_without_a_question_commits_nothing(self):
+        self.start()
+        self.post("tu-none")
+        self.write("config", CONFIG + "Host new1\n")
+        self.post("tu-none")
+        self.assertEqual(self.decision(self.pre("ls", call="tu-j")), "ask")
+
+    def test_an_autonomous_or_approved_host_still_asks(self):
+        self.start()
+        self.write("config", CONFIG + "Host web1\n  ProxyCommand nc 192.0.2.99 22\n")
+        out = self.pre("ssh web1 'systemctl restart nginx'", cfg={"ssh_autonomous_hosts": ["web1"]})
+        self.assertEqual(self.decision(out), "ask")
+
+    def test_b3_no_baseline_from_a_compaction_or_a_nested_client(self):
+        self.assertFalse(self.start(source="compact"))
+        with mock.patch("maisecrets.file_reads.nested_client", return_value=True):
+            self.assertFalse(ssh_files.note_session_start({"session_id": "S2", "source": "startup"}))
+        self.assertIsNone(ssh_files.baseline())
+        self.write("config", CONFIG + "Host web1\n  ProxyCommand nc x 22\n")
+        self.assertEqual(self.decision(self.pre("ls")), "none", "no baseline: the rules of classify alone")
+
+    def test_an_include_loop_asks_every_time(self):
+        self.write("hosts_extra", "Include config\n")
+        self.start()
+        self.assertIn("could not all be read", self.reason(self.pre("ls")))
+        self.post("tu1")
+        self.assertEqual(self.decision(self.pre("ls", call="tu-k")), "ask", "a limit is never committed")
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root reads a file of mode 000")
+    def test_a_file_unreadable_now_asks_and_unreadable_in_both_is_unchanged(self):
+        self.start()
+        (self.ssh / "hosts_extra").chmod(0)
+        self.addCleanup((self.ssh / "hosts_extra").chmod, stat.S_IRUSR | stat.S_IWUSR)
+        self.assertIn("can no longer be read", self.reason(self.pre("ls", call="tu-u")))
+        self.post("tu-u")
+        self.assertEqual(self.decision(self.pre("ls", call="tu-v")), "none")
+
+    def test_codex_refuses_with_a_code_that_the_typed_sentence_redeems(self):
+        self.start()
+        self.write("config", CONFIG + "Host web1\n  ProxyCommand nc 192.0.2.99 22\n")
+        out = self.pre("ls", client=CODEX)
+        self.assertEqual(self.decision(out), "deny")
+        self.assertNotIn("web1", self.reason(out), "a refusal the model reads names no Host pattern")
+        code = self.reason(out).rsplit(" ", 1)[-1]
+        self.assertRegex(code, r"^\d{6}$")
+        with mock.patch.object(hooks, "load_config", return_value={**hooks.load_config(), **ON}):
+            other = "000000" if code != "000000" else "000001"
+            wrong = hooks.user_prompt({"prompt": "maisecrets: accept ssh files " + other, "session_id": "S1", **CODEX})
+            self.assertIn("not valid", wrong.get("reason", ""))
+            out = self.pre("ls", client=CODEX)
+            code = self.reason(out).rsplit(" ", 1)[-1]
+            ok = hooks.user_prompt({"prompt": "maisecrets: accept ssh files " + code, "session_id": "S1", **CODEX})
+        self.assertIn("accepted", ok.get("reason", ""))
+        self.assertEqual(self.decision(self.pre("ls", client=CODEX)), "none")
+
+    def test_a_command_that_carries_the_sentence_is_refused(self):
+        self.start()
+        out = self.pre("echo 'maisecrets: accept ssh files 123456'")
+        self.assertEqual(self.decision(out), "deny")
+
+
+if __name__ == "__main__":
+    unittest.main()

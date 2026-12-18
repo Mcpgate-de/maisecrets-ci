@@ -2274,7 +2274,32 @@ def _part_change(command: str, sg: dict, ctxs: list[str]) -> str:
     return ""
 
 
-def classify(command: str, parse: Parser) -> Verdict:
+# a path below ~/.ssh as written: `.ssh/` and plain path characters, ended by no glob, variable or escape (#231)
+_SSH_REST = re.compile(r"\.ssh/+([\w.@+%/-]*)(?![*?\[{$`\\\w])", re.I)
+
+
+def _ssh_rest(command: str, pos: int) -> str:
+    """The part of a ~/.ssh path after `.ssh/` at pos, with `//` and `./` folded; "" when it is no such path."""
+    m = _SSH_REST.match(command, pos)
+    if not m:
+        return ""
+    return "/".join(p for p in m.group(1).split("/") if p not in ("", "."))
+
+
+def _data_mention(command: str, ctxs: list[str], pos: int) -> bool:
+    """pos stands in text the shell does not run: a quoted word, or the body of a heredoc whose end is sure (#231)."""
+    cx = ctxs[pos]
+    if cx in ("sq", "dq"):
+        return True
+    if cx in ("hd", "hdq"):
+        from .shell_commands import heredoc_is_sure
+        return heredoc_is_sure(command, ctxs, pos)
+    return False
+
+
+def classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | None" = None) -> Verdict:
+    """quiet_path (#231): whether a path below ~/.ssh decides nothing about where ssh connects (ssh_files.quiet_path);
+    None keeps every mention of ~/.ssh a question."""
     parse = _quoted_newlines_kept(parse, calls_only=True)
     if len(command) <= MAX_READ and _TOKEN_RE.search(command):
         unrolled = _fixed_host_loop(command, parse)
@@ -2460,6 +2485,9 @@ def classify(command: str, parse: Parser) -> Verdict:
         sg = next((x for x in segs if x["start"] <= m.start() < x["end"]), None)
         if sg and sg.get("cmd", "").lower() in ("ssh", "autossh", "mosh") and any(a <= m.start() < b for a, b in spans):
             continue                         # an option value (-i ~/.ssh/key) or a path on the remote side
+        if quiet_path and not calls and not _TOKEN_RE.search(command) and _data_mention(command, ctxs, m.start()) \
+                and quiet_path(_ssh_rest(command, m.start())):
+            continue                         # #231 F5: a key path as text in a heredoc; ssh_files checks the config
         if not sg or sg.get("cmd", "").lower() not in _READ_LOCAL:
             calls.append(Call("ssh", "", "unknown", "a command that can change ~/.ssh, where ssh looks up hosts"))
             break
