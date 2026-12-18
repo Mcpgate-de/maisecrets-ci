@@ -483,9 +483,13 @@ class SrefBashTests(unittest.TestCase):
 
     def test_a_proposal_is_refused_for_a_configured_name_a_held_gateway_a_bad_answer_or_another_url(self):
         from maisecrets import mcp_servers
-        # gw (a server of the config) holds the gateway's origin: no connector may propose it
-        self.assertEqual(mcp_servers.propose_connector("claude_ai_Other", self.answer())[2],
-                         "a server of your configuration or another connector holds that gateway")
+        # gw (a server of the config) holds the gateway's origin: a connector may propose it only for gw's own URL
+        # (#234), never another path or address of that host
+        for url in (self.srv.url + "/other", self.srv.url + "/mcp/", self.srv.url + "/mcp?t=1", self.srv.url):
+            with self.subTest(url=url):
+                self.assertEqual(mcp_servers.propose_connector("claude_ai_Other", self.answer(url))[2],
+                                 "a server of your configuration holds that gateway under another address")
+        self.assertEqual(mcp_servers.connectors(pending=True), {})
         cfg = json.loads((self.profile / ".claude.json").read_text())
         cfg["mcpServers"] = {"claude_ai_Team_GW": {"type": "http", "url": "https://mine.example/mcp"}}
         cfg["projects"] = {"/w": {"mcpServers": {"claude_ai_Local": {"type": "http", "url": "https://l.example/mcp"}}}}
@@ -514,7 +518,7 @@ class SrefBashTests(unittest.TestCase):
                          "this connector is bound to another URL")
         # a second connector cannot take the bound one's gateway
         self.assertEqual(mcp_servers.propose_connector("claude_ai_Y", self.answer())[2],
-                         "a server of your configuration or another connector holds that gateway")
+                         "another connector holds that gateway")
         self.assertFalse(mcp_servers.bind_connector("Y", self.srv.url + "/mcp"))
 
     def test_a_connector_with_the_name_of_a_user_server_never_takes_its_references(self):
@@ -892,14 +896,16 @@ class SrefBashTests(unittest.TestCase):
             with self.subTest(logged_in=logged_in):
                 self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
                 reason = out["hookSpecificOutput"]["permissionDecisionReason"]
-                self.assertIn("did not receive", reason)
+                self.assertIn("has no note that a gateway of yours sent this reference in this session", reason)
                 self.assertIn("/maisecrets sref login", reason)
+                self.assertNotIn(self.ref[1:-1], reason)            # the reference itself is never named (#234)
         self.assertEqual(self.srv.resolved, [])
 
     def test_a_file_with_a_reference_no_session_received_is_not_written(self):
         out = self.write(str(self.profile / "x.txt"), "author: " + self.shown)
         self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
-        self.assertIn("did not receive", out["hookSpecificOutput"]["permissionDecisionReason"])
+        self.assertIn("has no note that a gateway of yours sent this reference",
+                      out["hookSpecificOutput"]["permissionDecisionReason"])
 
     def write(self, path: str, content: str) -> dict:
         hooks._live_cache.clear()

@@ -921,10 +921,17 @@ resolve, output that prints the value shows the reference instead.
    account the gateway does not enable, no pairing key set up) gets its
    own line, and nothing binds. Before the binding, its
    references do not count; ask for them again after the login. A binding is
-   never re-pointed, never takes a gateway that a server of your
-   configuration or another connector holds, and never a name of your own
-   configuration (also `claude_ai_…` names); `/maisecrets sref logout NAME`
-   undoes it. A reference that two gateways showed in a session resolves at
+   never re-pointed, never takes a gateway that another connector holds,
+   and never a name of your own configuration (also `claude_ai_…` names).
+   A gateway that a server of your configuration holds takes a connector
+   only for that server's exact MCP URL, and only with a pairing proof:
+   its `/maisecrets sref login NAME` opens no browser, uses the login of
+   that server (log in with the server's name first), and changes nothing
+   when the gateway names no pairing endpoint. maisecrets keeps one login
+   for each gateway, so a second login would replace the server's.
+   `/maisecrets sref logout NAME` of the connector undoes the binding and
+   keeps the server's login; a logout of the server ends the binding too.
+   A reference that two gateways showed in a session resolves at
    neither. The connector's name in commands is its tool-name spelling
    without `claude_ai_` (`claude.ai Team GW` is `Team_GW`). Codex has no
    claude.ai connectors in its hooks, so this applies to Claude Code only. A

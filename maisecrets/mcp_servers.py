@@ -182,8 +182,9 @@ def configured_names(cwd: object = None) -> set:
 # login for it succeeds (bind_connector, from `/maisecrets:sref login NAME`, whose line names the host); for a gateway
 # that names a pairing endpoint, only once the connector answered a nonce with the person's proof after that login
 # (#91, mark_login, sref_hooks.pair_connector). A binding is
-# never re-pointed, never takes an origin that a server of the config or another binding holds, never a configured
-# name; `/maisecrets:sref logout NAME` undoes it
+# never re-pointed, never takes an origin that another binding holds, never a configured name. An origin that a
+# server of the config holds only for the same MCP URL (#234), and only by a pairing proof with that server's login;
+# `/maisecrets:sref logout NAME` undoes it
 CONNECTOR_TOOL = "sensitive_references_resource"
 _CONNECTOR_KEY = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
@@ -238,10 +239,37 @@ def connectors(pending: bool = False) -> dict[str, str]:
     return out
 
 
-def _held_origins(skip: str) -> set:
-    """The origins that a server of the config or another bound connector holds."""
-    own = {origin_of(u) for n, u in user_servers().items() if n not in connectors()}
-    return own | {origin_of(u) for k, u in connectors().items() if k != skip}
+def same_mcp_url(a: object, b: object) -> bool:
+    """Two MCP URLs name one server as the discovery reads them (sref_client.discover): the same origin, the same
+    path ("/" is none) and the same query."""
+    if not origin_of(a) or origin_of(a) != origin_of(b):
+        return False
+    pa, pb = urlsplit(a.strip()), urlsplit(b.strip())
+    return (pa.path if pa.path != "/" else "", pa.query) == (pb.path if pb.path != "/" else "", pb.query)
+
+
+def config_servers_at(origin: object) -> dict[str, str]:
+    """name -> URL of each server of the client's config (no connector) on this origin."""
+    bound = connectors()
+    return {n: u for n, u in user_servers().items() if n not in bound and origin and origin_of(u) == origin}
+
+
+def config_server_of(url: object) -> str | None:
+    """The name of the server of the client's config with this very MCP URL (same_mcp_url): a connector of the same
+    gateway uses its login (#234). None when there is none."""
+    return next((n for n, u in sorted(config_servers_at(origin_of(url)).items()) if same_mcp_url(u, url)), None)
+
+
+def held_reason(key: str, url: str) -> str | None:
+    """Why the connector `key` may not take the origin of `url`: another bound connector holds it, or a server of
+    the config holds it under another MCP URL. None when the origin is free or a server of the config has this very
+    URL: then the connector pairs with that server's login and never logs in itself (#234)."""
+    origin = origin_of(url)
+    if any(origin_of(u) == origin for k, u in connectors().items() if k != key):
+        return "another connector holds that gateway"
+    if config_servers_at(origin) and not config_server_of(url):
+        return "a server of your configuration holds that gateway under another address"
+    return None
 
 
 def _write_connectors(change) -> object:
@@ -277,8 +305,9 @@ def propose_connector(server: object, answer: object, cwd: object = None) -> tup
     bound = connectors().get(key)
     if bound:
         return key, bound, None if bound == url else "this connector is bound to another URL"
-    if origin_of(url) in _held_origins(key):
-        return key, None, "a server of your configuration or another connector holds that gateway"
+    held = held_reason(key, url)
+    if held:
+        return key, None, held
 
     def change(mine):
         mine["pending"][key] = {"url": url, "t": time.time()}
@@ -288,9 +317,10 @@ def propose_connector(server: object, answer: object, cwd: object = None) -> tup
 
 def bind_connector(key: str, url: str, mac: str | None = None) -> bool:
     """The person's login for a proposed connector succeeded: bind it. False when the proposal changed or another
-    binding or server now holds the origin. `mac`: the seal of a binding that a pairing proof made (deposit.seal, D7);
-    only such a binding takes a deposit (#100)."""
-    if connectors(pending=True).get(key) != url or origin_of(url) in _held_origins(key):
+    binding or a server of another URL now holds the origin (held_reason); a server of the config with this URL
+    lets only a binding with a pairing proof through (#234). `mac`: the seal of a binding that a pairing proof made
+    (deposit.seal, D7); only such a binding takes a deposit (#100)."""
+    if connectors(pending=True).get(key) != url or held_reason(key, url) or (config_server_of(url) and not mac):
         return False
 
     def change(mine):
@@ -399,6 +429,21 @@ def forget_connector(key: str) -> bool:
         mine["pending"].pop(key, None)
     _write_connectors(change)
     return True
+
+
+def forget_connectors_at(origin: str) -> list:
+    """The login of this origin was deleted: every binding and proposal on it goes, so a later login with another
+    account keeps no binding that the old one proved (#234). Returns the keys that went."""
+    gone = sorted(k for k, u in {**connectors(pending=True), **connectors()}.items() if origin_of(u) == origin)
+    if not gone:
+        return []
+
+    def change(mine):
+        for k in gone:
+            mine["bound"].pop(k, None)
+            mine["pending"].pop(k, None)
+    _write_connectors(change)
+    return gone
 
 
 def server_key(payload: dict, servers: dict | None = None) -> str | None:

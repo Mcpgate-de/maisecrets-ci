@@ -150,13 +150,21 @@ def connector_answer(session: str | None, server: str, answer: str, cwd: str | N
     from urllib.parse import urlsplit
 
     from . import sref_notes
-    from .mcp_servers import connectors, propose_connector
+    from .mcp_servers import config_server_of, connectors, propose_connector
     key, url, why = propose_connector(server, answer, cwd)
     origin = sref_notes.origin_of(url)
     if why or not key or not origin or key in connectors() or sref_notes.offered(origin, session) or \
             not _SERVER_NAME_RE.fullmatch(key):
         return {"fill": None, "note": None}
     host = urlsplit(origin).hostname
+    conf = config_server_of(url)
+    if conf:
+        # #234: the gateway of a server of the config; its login serves the connector, no browser opens
+        return {"fill": LOGIN_FILL + key,
+                "note": f"maisecrets: your claude.ai connector {key} names {host}, the gateway of your server {conf}, "
+                        "for Sensitive References. Only if this connector is that gateway, press Enter on the command "
+                        f"in your input box: it uses your login of {conf} (no browser opens), and the connector must "
+                        "prove that it reaches the gateway with that account."}
     return {"fill": LOGIN_FILL + key,
             "note": f"maisecrets: your claude.ai connector {key} names {host} as its gateway for Sensitive References: "
                     "values that a command or a file of yours can use. Only if this connector is your gateway at "
@@ -268,7 +276,8 @@ def pair_connector(key: str, nonce: str, answer: str) -> dict:
                   "another account")
     from . import deposit
     if not mcp_servers.bind_connector(key, url, deposit.seal(make_backend(cfg), key, url)):
-        return no("another server or connector holds that gateway now")
+        return no("another connector holds that gateway now, or a server of your configuration under another "
+                  "address")
     return {"bound": True, "note": f"maisecrets: the claude.ai connector {key} is bound to {host}: it proved that it "
                                    "reaches that gateway with your account."}
 
@@ -312,14 +321,40 @@ def refs(text: str, session: str | None, ctxs=None) -> tuple[list, list, list]:
     return [(r[1:-1], a, b) for r, a, b in found if r in here], elsewhere, never
 
 
-def never_reason(refs: list) -> str:
+def client_name(payload: dict | None = None) -> str:
+    """"cowork", "codex" or "claude": the client whose commands a reason names."""
+    from . import cowork
+    from .hooks import client_of
+    if cowork.active():
+        return "cowork"
+    return client_of(payload or {})
+
+
+def not_noted(client: str) -> str:
+    """What is true of a reference that no note of this session holds (sref_notes.noted), and the command that tells
+    more, in the client's own form. The reference itself is never named: its text came from the screen or the AI."""
+    head = "maisecrets has no note that a gateway of yours sent this reference in this session"
+    if client == "codex":
+        # Codex has no claude.ai connectors in its hooks and no mod to pair one
+        return (head + "; a claude.ai connector cannot be bound to your gateway in Codex. run.sh sref status names "
+                "the gateways maisecrets knows here.")
+    if client == "cowork":
+        return head + ". maisecrets: sref names the gateways maisecrets knows here."
+    return (head + ". If a claude.ai connector showed it, /maisecrets sref status says whether that connector waits "
+            "for its login.")
+
+
+def never_reason(refs: list, client: str = "claude") -> str:
     """The refusal for references no session received: maisecrets cannot put their values in, and the call would work
-    with the reference's text (a gateway pilot, 2026-11-05: a command ran with the token and found nothing)."""
-    names = ", ".join(refs)
-    return (f"maisecrets: {names} is a Sensitive Reference that this session did not receive in a tool result, so "
-            "maisecrets cannot put its value in; the call would work with the reference's text instead. If maisecrets "
-            "has no login to the gateway yet, the user runs /maisecrets sref login once. Then call the tool that "
-            "showed the reference again in this session and use the reference it returns.")
+    with the reference's text (a gateway pilot, 2026-11-05: a command ran with the token and found nothing). `refs`
+    is never echoed (#234): only their number."""
+    what = "a Sensitive Reference" if len(refs) == 1 else f"{len(refs)} Sensitive References"
+    login = "run.sh sref login" if client == "codex" else "maisecrets: sref login URL" if client == "cowork" else \
+        "/maisecrets sref login"
+    return (f"maisecrets: this call holds {what} that maisecrets cannot put a value in: {not_noted(client)} The call "
+            f"would work with the reference's text instead. If maisecrets has no login to the gateway yet, the user "
+            f"runs {login} once. Then call the tool that showed the reference again in this session and use the "
+            "reference it returns.")
 
 
 def audit_name(key: str) -> str:

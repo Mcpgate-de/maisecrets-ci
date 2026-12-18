@@ -1,0 +1,13 @@
+# c31-a-connector-of-a-configured-server-s-gateway-runs-no-second-login: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c31-a-connector-of-a-configured-server-s-gateway-runs-no-second-login"
+control = "C31"
+serves = ["M3.3"]
+statement = "Since #234, the typed login of a claude.ai connector with the MCP URL of a server of the person's configuration runs no login of its own: maisecrets keeps one login for each gateway, and a second one would replace that server's. It only lets the connector's pairing proof follow, with the server's login; the server's login record stays unchanged."
+runner = ["tests/test_sref_shared_gateway.py::SharedGatewayTests::test_the_typed_login_runs_no_login_keeps_the_server_s_login_and_lets_the_proof_bind"]
+
+[proof]
+file = "maisecrets/cli.py"
+find = '''        if conf:
+            return _sref_pair_by_config(backend, conf, server, proposed[server], f)
+'''
+replace = ''''''
