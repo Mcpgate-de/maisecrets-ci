@@ -3019,13 +3019,13 @@ def _personal_hits(text: str, enabled, found: list, taken_starts: list, taken_en
     if not run:
         return
     every = personal.hits(text, channel, _pii_regions_cached(), company)
-    span_only = personal.span_cells()
+    span_only = personal.span_cells()   # read before the steps below call hits() again
     if bank and ":" in text and "\n" in text and not _deadline.passed():   # each part checks the deadline (#203)
         every += [(s, e, "name-after-label", personal.NAME) for s, e in names_above_bank(text)]
     if kv and not _deadline.passed():   # a name, a password or an id number after a key in structured data (#43, #45)
         old = {h[:2] for h in every}
         every += [h for h in key_values.hits(text) if h[:2] not in old]
-    every = sorted(every)
+    every = sorted(every, key=lambda h: (h[:2] in span_only, h))   # span-only cells last: none blocks a hit (#232)
     # the decision belongs to an address rule that runs: a rule that `enabled` or the allow list turns off decides
     # nothing (Gate B of this change)
     company = [c for c in company if (enabled is None or c[4] in enabled or "personal:" + c[4] in enabled)

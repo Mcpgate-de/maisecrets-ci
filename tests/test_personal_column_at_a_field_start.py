@@ -140,6 +140,16 @@ class FieldsTests(unittest.TestCase):
                 got = {(m.start, m.end, m.type) for m in d.findings(text, "tool", fields=[(7, len(text), ("notes",))])}
                 self.assertLessEqual(whole, got)
 
+    def test_the_span_cells_of_one_text_never_reach_the_next(self):
+        # Gate B round 7 L1: hits() resets the span cells; a text without a line break never reaches the CSV block
+        from maisecrets.detection import core, personal, text_index
+        text = "notes: id,birthdate\nx,2001-05-05"
+        with text_index.field_spans(text, [(7, len(text))]):
+            personal.hits(text, "tool", core._pii_regions_cached())
+        self.assertTrue(personal.span_cells(), "premise: the span read gave a cell")
+        personal.hits("a b", "tool", core._pii_regions_cached())
+        self.assertEqual(set(personal.span_cells()), set())
+
     def test_a_header_at_a_line_start_that_the_text_read_as_a_row(self):
         # Gate A round 5 H1: the earlier table of the text took the span's header for a data row
         d = Detector()
