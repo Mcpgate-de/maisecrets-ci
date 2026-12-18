@@ -57,6 +57,7 @@
       "followup_task": {"class": "no-path", "why": "a follow-up task"},
       "interrupt_agent": {"class": "no-path", "why": "stops an agent"},
       "list_agents": {"class": "no-path", "why": "lists agents"},
+      "list_agent_models": {"class": "no-path", "why": "lists the models a subagent can use, no arguments"},
       "wait": {"class": "no-path", "why": "waits"},
       "wait_agent": {"class": "no-path", "why": "waits for an agent"},
       "request_user_input": {"class": "no-path", "why": "asks the user"},
