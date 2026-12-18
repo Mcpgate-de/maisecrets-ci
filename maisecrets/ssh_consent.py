@@ -1293,9 +1293,11 @@ def _copy_call(cmd: str, words: list[str]) -> "tuple[list[str], str]":
 # are known to start nothing.
 _PROGRAM_WORDS = SSH_CMDS | {"sshpass", "pssh", "parallel-ssh", "pscp", "tsh", "kitten"}
 _CONFIG_WORD_RE = re.compile(r"GIT_SSH|sshCommand|RSYNC_RSH|DOCKER_HOST", re.I)
-# an assignment of DOCKER_HOST whose scheme is written out and reaches no other host: a socket, a named pipe, or tcp to
-# this machine (field case #230: export DOCKER_HOST=unix://$HOME/.orbstack/run/docker.sock). A variable after the
-# scheme names a path or a port, never a scheme; anything else (ssh://, a variable as the value) still asks
+# an assignment of DOCKER_HOST whose written value starts with a scheme that is no ssh: a socket, a named pipe, or tcp
+# to this machine (field case #230: export DOCKER_HOST=unix://$HOME/.orbstack/run/docker.sock). This reads the visible
+# assignment only. A set DOCKER_HOST wins over DOCKER_CONTEXT and the current context in the docker CLI; a later
+# assignment, docker -H or a context of its own is another word of the command and is read on its own. A variable after
+# the scheme names a path or a port, never a scheme; anything else (ssh://, a variable as the value) still asks
 _LOCAL_DOCKER_HOST = re.compile(r"=[\"']?(?:unix|npipe)://"
                                 r"|=[\"']?tcp://(?:localhost|127\.0\.0\.1|\[::1\])(?=[:/\"'\s;&|)]|$)", re.I)
 _SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "fish", "ash", "mksh"}

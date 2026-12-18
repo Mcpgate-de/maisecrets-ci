@@ -1895,10 +1895,14 @@ class VisibleIntentTests(unittest.TestCase):
         for command in ("DOCKER_HOST=ssh://web1 docker rm -f c", "export DOCKER_HOST=$H; docker ps",
                         "DOCKER_HOST=tcp://web1:2375 docker ps", "DOCKER_HOST=tcp://localhost.evil.example docker ps",
                         "DOCKER_HOST=tcp://127.0.0.1.evil.example:2375 docker ps", "DOCKER_HOST= docker ps",
-                        "export DOCKER_HOST=unix:///s; DOCKER_HOST=ssh://web1 docker ps",
-                        "export DOCKER_HOST=unix:///s; ssh web1 reboot"):
+                        "export DOCKER_HOST=unix:///s; DOCKER_HOST=ssh://web1 docker ps"):
             with self.subTest(command):
-                self.assertNotEqual(kind(command), "none")
+                verdict = ssh_consent.classify(command, parse)
+                self.assertEqual((verdict.kind, verdict.why), ("unknown", "'DOCKER_HOST' sets the command that ssh or "
+                                                                          "git runs"))
+        verdict = ssh_consent.classify("export DOCKER_HOST=unix:///s; ssh web1 reboot", parse)
+        self.assertEqual((verdict.kind, verdict.why), ("write", "not on the read list: reboot"),
+                         "a local DOCKER_HOST lets no ssh call of the same command through")
 
     def test_each_start_form_asks(self):
         self.assertEqual(len(self.STARTS), 123, "the premise: every start form is here")
