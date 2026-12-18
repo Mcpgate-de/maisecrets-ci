@@ -384,7 +384,8 @@ class DepositHookTests(_Base):
         # #234: the login of the gateway is the configured server's; the connector never logs in itself
         self.login()
         (Path(os.environ["CLAUDE_CONFIG_DIR"]) / ".claude.json").write_text(json.dumps(
-            {"mcpServers": {"gw": {"type": "http", "url": self.url}}}))
+            {"mcpServers": {"aa": {"type": "http", "url": self.srv.url + "/other"},
+                            "gw": {"type": "http", "url": self.url}}}))
         self.bind(login=False)
         self.srv.deposit_answer = (403, {}, {"WWW-Authenticate": 'Bearer error="insufficient_scope"'})
         self.assert_refused(self.pre(), "does not allow deposits; the person types /maisecrets sref login gw again")

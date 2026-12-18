@@ -232,13 +232,57 @@ def connectors(pending: bool = False) -> dict[str, str]:
         return {}
     now = time.time()
     out = {}
+    due = set() if pending else _unbind_due()
     for k, v in part.items():
         url, t = (v.get("url"), v.get("t")) if isinstance(v, dict) else (v, None)
         if pending and not (isinstance(t, (int, float)) and now - PROPOSAL_TTL < t <= now + 60):
             continue
-        if isinstance(k, str) and _CONNECTOR_KEY.fullmatch(k) and origin_of(url):
+        if isinstance(k, str) and _CONNECTOR_KEY.fullmatch(k) and origin_of(url) and origin_of(url) not in due:
             out[k] = url
     return out
+
+
+def _unbind_dir() -> Path:
+    return HOME / "sref" / "unbind-due"
+
+
+def _unbind_marks() -> dict:
+    """mark file -> origin, for each origin whose bindings a deleted login ended while the connectors file was locked
+    (unbind_at): no binding on it counts until the next write of the file removes it."""
+    out = {}
+    try:
+        for p in _unbind_dir().iterdir():
+            try:
+                out[p] = p.read_text(encoding="utf-8").strip()
+            except OSError:
+                continue
+    except OSError:
+        pass
+    return out
+
+
+def _unbind_due() -> set:
+    return set(_unbind_marks().values())
+
+
+def _apply_unbind_due(data: dict) -> list:
+    """Under the lock: the bindings on each origin of _unbind_due go, in every profile; the marks go. Returns the
+    keys that went."""
+    marks = _unbind_marks()
+    due = set(marks.values())
+    gone = []
+    for mine in data.values() if due else []:
+        bound = mine.get("bound") if isinstance(mine, dict) else None
+        for k in [k for k, v in (bound.items() if isinstance(bound, dict) else [])
+                  if origin_of(v.get("url") if isinstance(v, dict) else v) in due]:
+            del bound[k]
+            gone.append(k)
+    for p in marks:                          # only the marks read here: a newer one waits for the next write
+        try:
+            p.unlink()
+        except OSError:
+            pass
+    return gone
 
 
 _URL_ODD = re.compile(r"[\x00-\x20\x7f#]")
@@ -247,8 +291,9 @@ _URL_ODD = re.compile(r"[\x00-\x20\x7f#]")
 def same_mcp_url(a: object, b: object) -> bool:
     """Two MCP URLs name one server: the same origin (origin_of), the same path as sref_client.discover reads it
     ("/" alone is none; "/mcp/" is not "/mcp", discovery asks another metadata document for it) and the same query
-    (discovery ignores it; the client sends it to the server). A URL with a fragment, an empty "?", a space or a
-    control character matches none."""
+    (discovery ignores it; the client sends it to the server). Whitespace around a URL (also a CR or LF at its end)
+    is stripped first, as origin_of strips it; a URL with a fragment, an empty "?", or a space or a control character
+    inside matches none."""
     if not (isinstance(a, str) and isinstance(b, str)) or not origin_of(a) or origin_of(a) != origin_of(b):
         return False
     a, b = a.strip(), b.strip()
@@ -271,8 +316,9 @@ def config_server_of(url: object) -> str | None:
 
 
 def login_holder(url: object) -> str | None:
-    """The server of the client's config whose login serves the gateway of `url` (the first by name), or None."""
-    return next(iter(sorted(config_servers_at(origin_of(url)))), None)
+    """The server of the client's config whose login serves the gateway of `url`: the one with this very MCP URL
+    (config_server_of), else the first by name on its origin; None when there is none."""
+    return config_server_of(url) or next(iter(sorted(config_servers_at(origin_of(url)))), None)
 
 
 def login_name(key: str) -> str:
@@ -315,6 +361,8 @@ def _write_connectors(change) -> object:
         data = _read_or_raise(path)
         mine = data.get(profile())
         mine = mine if isinstance(mine, dict) else {}
+        _apply_unbind_due(data)
+        mine = data.get(profile()) if isinstance(data.get(profile()), dict) else mine
         for part in ("bound", "pending"):
             mine[part] = mine.get(part) if isinstance(mine.get(part), dict) else {}
         out = change(mine)
@@ -348,6 +396,7 @@ def propose_connector(server: object, answer: object, cwd: object = None) -> tup
                 part = mine.get("refused") if isinstance(mine.get("refused"), dict) else {}
                 part[key] = {"url": url, "t": time.time()}
                 mine["refused"] = part
+                mine["pending"].pop(key, None)       # the connector names this address now, not the older one
             _write_connectors(refuse)
         return key, None, held
 
@@ -475,15 +524,20 @@ def forget_connector(key: str) -> bool:
     return True
 
 
-def unbind_at(origin: str) -> None:
+def unbind_at(origin: str) -> list:
     """A login of this origin was deleted or replaced by one of another account: the bindings on it go, in every
-    profile, so no binding that the old login proved stays (#234). Proposals stay. Never raises."""
+    profile, so no binding that the old login proved stays (#234). Proposals stay. Returns the keys of this profile
+    that went. When the file cannot be changed now (its lock is held), a mark for the origin ends the bindings at
+    once (connectors() leaves them out) and the next write of the file removes them; the mark that cannot be written
+    either raises OSError."""
+    path = _connectors_file()
+    if not path.exists():
+        return []
+    mine_before = sorted(k for k, u in connectors().items() if origin_of(u) == origin)
     try:
-        path = _connectors_file()
-        if not path.exists():
-            return
         with _lock_for(path.parent / ".connectors.lock"):
             data = _read_or_raise(path)
+            _apply_unbind_due(data)
             changed = False
             for mine in data.values():
                 bound = mine.get("bound") if isinstance(mine, dict) else None
@@ -496,7 +550,9 @@ def unbind_at(origin: str) -> None:
             if changed:
                 atomic_write(path, json.dumps(data, indent=1))
     except (OSError, RuntimeError, ValueError, AttributeError):
-        pass
+        _unbind_dir().mkdir(parents=True, exist_ok=True)
+        atomic_write(_unbind_dir() / hashlib.sha256(origin.encode()).hexdigest()[:16], origin)
+    return mine_before
 
 
 def forget_connectors_at(origin: str) -> list:

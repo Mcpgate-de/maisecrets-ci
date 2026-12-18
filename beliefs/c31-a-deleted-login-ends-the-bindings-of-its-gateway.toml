@@ -2,8 +2,9 @@
 belief = "c31-a-deleted-login-ends-the-bindings-of-its-gateway"
 control = "C31"
 serves = ["M3.3"]
-statement = "Since #234, a login of a gateway that is deleted (a logout, a refusal of the gateway) or replaced by a login of another account ends every claude.ai connector binding on that gateway, in every profile, so no binding that the old login proved stays for a later login."
-runner = ["tests/test_sref_shared_gateway.py::SharedGatewayTests::test_a_deleted_login_or_one_of_another_account_ends_the_bindings_of_its_gateway"]
+statement = "Since #234, a login of a gateway that is deleted (a logout, a refusal of the gateway) or replaced by a login of another account ends every claude.ai connector binding on that gateway, in every profile, so no binding that the old login proved stays for a later login. While the connectors file is locked, a mark for the gateway ends them at once and the next write of the file removes them."
+runner = ["tests/test_sref_shared_gateway.py::SharedGatewayTests::test_a_deleted_login_or_one_of_another_account_ends_the_bindings_of_its_gateway",
+          "tests/test_sref_shared_gateway.py::SharedGatewayTests::test_a_held_lock_still_ends_the_bindings_of_a_deleted_login"]
 
 [[proof]]
 path = "a forgotten login keeps its bindings"
@@ -19,4 +20,12 @@ file = "maisecrets/sref_client.py"
 find = '''    if not (old and old == rec["account"]):
 '''
 replace = '''    if False:
+'''
+
+[[proof]]
+path = "a binding the lock kept counts again"
+file = "maisecrets/mcp_servers.py"
+find = '''        if isinstance(k, str) and _CONNECTOR_KEY.fullmatch(k) and origin_of(url) and origin_of(url) not in due:
+'''
+replace = '''        if isinstance(k, str) and _CONNECTOR_KEY.fullmatch(k) and origin_of(url):
 '''

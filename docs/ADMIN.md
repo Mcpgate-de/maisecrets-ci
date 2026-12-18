@@ -936,8 +936,10 @@ resolve, output that prints the value shows the reference instead.
    NAME` of the connector undoes the binding and keeps the server's
    login. When the login of a gateway is deleted (a logout, a refusal of
    the gateway) or replaced by a login of another account, every binding
-   on that gateway ends; the connector pairs again after it shows a
-   reference.
+   on that gateway ends, and the login command names each connector that
+   it unbound; the connector pairs again after it shows a reference. With
+   two servers of your configuration on one gateway, the texts name the
+   server with the connector's URL.
    A reference that two gateways showed in a session resolves at
    neither. The connector's name in commands is its tool-name spelling
    without `claude_ai_` (`claude.ai Team GW` is `Team_GW`). Codex has no

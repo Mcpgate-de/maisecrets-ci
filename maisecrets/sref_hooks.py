@@ -155,7 +155,7 @@ def connector_answer(session: str | None, server: str, answer: str, cwd: str | N
     if why and why.startswith("its address is not") and key in refused_connectors() and _SERVER_NAME_RE.fullmatch(key):
         # #234: another address of a configured server's gateway; said once per session, never the address
         near = sref_notes.origin_of(refused_connectors()[key])
-        if near and sref_notes.first_offer(f"{near}#{key}", session):
+        if near and sref_notes.first_offer(f"{near}!refused#{key}", session):
             return {"fill": None, "note": f"maisecrets: your claude.ai connector {key} was not bound to "
                                           f"{urlsplit(near).hostname}: {why}. /maisecrets sref status names it."}
         return {"fill": None, "note": None}
@@ -366,12 +366,14 @@ def never_reason(refs: list, client: str = "claude") -> str:
     with the reference's text (a gateway pilot, 2026-11-05: a command ran with the token and found nothing). `refs`
     is never echoed (#234): only their number."""
     what = "a Sensitive Reference" if len(refs) == 1 else f"{len(refs)} Sensitive References"
-    login = "run.sh sref login" if client == "codex" else "maisecrets: sref login URL" if client == "cowork" else \
-        "/maisecrets sref login"
-    return (f"maisecrets: this call holds {what} that maisecrets cannot put a value in: {not_noted(client)} The call "
-            f"would work with the reference's text instead. If maisecrets has no login to the gateway yet, the user "
-            f"runs {login} once. Then call the tool that showed the reference again in this session and use the "
-            "reference it returns.")
+    head = (f"maisecrets: this call holds {what} that maisecrets cannot put a value in: {not_noted(client)} The call "
+            "would work with the reference's text instead. ")
+    again = "call the tool that showed the reference again in this session and use the reference it returns."
+    if client == "cowork":
+        return head + ("If maisecrets has no login to the gateway yet, wait until the device login of maisecrets: "
+                       "sref login URL says that it is done; only then " + again)
+    login = "run.sh sref login" if client == "codex" else "/maisecrets sref login"
+    return head + f"If maisecrets has no login to the gateway yet, the user runs {login} once. Then " + again
 
 
 def audit_name(key: str) -> str:
