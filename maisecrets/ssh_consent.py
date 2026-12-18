@@ -24,6 +24,7 @@ or a variable that holds "ssh" and is set elsewhere is not seen (docs/THREAT-MOD
 from __future__ import annotations
 
 import functools
+import os
 import re
 import shlex
 from dataclasses import dataclass, field
@@ -2143,14 +2144,128 @@ def _inside_value(command: str, sg: dict, span: "tuple[int, int]") -> bool:
     return span[0] >= sg["start"] and bool(_VALUE_OF_CALL.match(command[sg["start"]:span[0]]))
 
 
+# #231 B: a PATH entry that is a literal directory: absolute, ~/… outside quotes, $HOME/… or ${HOME}/…
+_PATH_DIR = re.compile(r"(?:/|~/|\$HOME/|\$\{HOME\}/)[\w.@+%/-]*\Z")
+_PATH_SELF = ("$PATH", "${PATH}")
+# programs an ssh-family call starts through PATH besides the call's own words: git and rsync start ssh, ssh-copy-id
+# runs shell tools, mosh starts mosh-client
+_PATH_PROGRAMS = {"ssh", "scp", "sftp", "rsync", "git", "mosh", "mosh-client", "autossh", "sshpass", "ssh-copy-id",
+                  "ssh-keygen", "ssh-add", "sh", "bash", "zsh", "sed", "mktemp", "cat", "grep", "env", "timeout",
+                  "nice", "sudo", "doas", "nohup", "setsid", "stdbuf", "xargs"}
+# a command that puts programs into a directory on its own (pip into a venv's bin): with one, a new entry asks
+_INSTALLS = re.compile(r"(?:^|[\s;&|(])(?:\S*/)?(?:pip[0-9.]*|pipx|uv|npm|pnpm|yarn|cargo|brew|virtualenv|gem|"
+                       r"python[0-9.]*\s+-m\s+(?:pip|venv|virtualenv|ensurepip)|go\s+(?:install|get))(?=[\s;&|)]|\Z)")
+
+
+def _path_dirs(tok: str) -> "list[str] | None":
+    """The new directories of PATH=…, PATH+=… or export PATH=… when every new entry is a literal directory and the rest
+    is exactly $PATH (#231 B2); None for any other form."""
+    name, _eq, value = tok.partition("=")
+    if "'" in value or "\\" in value or "`" in value:
+        return None
+    quoted = '"' in value
+    if quoted:
+        if not (len(value) >= 2 and value[0] == value[-1] == '"' and value.count('"') == 2):
+            return None
+        value = value[1:-1]
+    parts = value.split(":")
+    if name.endswith("+"):
+        if parts[:1] != [""] or len(parts) < 2:
+            return None                       # PATH+=:/dir appends to the old value
+        new = parts[1:]
+    else:
+        if len(parts) < 2 or (parts[0] in _PATH_SELF) == (parts[-1] in _PATH_SELF):
+            return None                       # $PATH exactly once, first or last
+        new = parts[1:] if parts[0] in _PATH_SELF else parts[:-1]
+    home = os.environ.get("HOME") or ""
+    out = []
+    for e in new:
+        if not e or not _PATH_DIR.match(e) or ".." in e.split("/") or (quoted and e.startswith("~")) \
+                or any(x in e for x in _PATH_SELF):
+            return None
+        if e.startswith("~/"):
+            e = home + e[1:]
+        elif e.startswith("$HOME/"):
+            e = home + e[5:]
+        elif e.startswith("${HOME}/"):
+            e = home + e[7:]
+        if not e.startswith("/"):
+            return None                       # no HOME to put in
+        out.append(os.path.normpath(e))
+    return out
+
+
+def _path_judge(command: str, segs: list[dict], spans: "list[tuple[int, int]]") -> "Callable[[str], bool]":
+    """A judge of one PATH assignment token (#231 B): True when it changes no program that the line's ssh-family calls
+    start. Every new directory exists and holds no file named like a word of those calls, a program that git, rsync
+    or ssh-copy-id starts, or a first word of a ProxyCommand, LocalCommand, KnownHostsCommand or Match exec
+    (ssh_files); the line names none of them or a parent anywhere else, and runs no installer."""
+    def judge(tok: str) -> bool:
+        dirs = _path_dirs(_dequote_name(tok))
+        if not dirs or _INSTALLS.search(_dequote(command)):
+            return False
+        from . import ssh_files
+        runs = ssh_files.config_programs()
+        if runs is None:
+            return False
+        progs = set(_PATH_PROGRAMS) | {_base(w) for w in runs}
+        for sg in segs:
+            if any(a <= sg["start"] < b for a, b in spans):
+                for w in sg.get("words") or []:
+                    progs.update(_base(x) for x in w.split() if re.fullmatch(r"[\w.+-]+", _base(x)))
+        for d in dirs:
+            if not os.path.isdir(d):
+                return False                  # made by the line itself, then filled
+            for n in progs:
+                f = os.path.join(d, n)
+                if os.path.islink(f) or (os.path.lexists(f) and os.access(f, os.X_OK)):
+                    return False
+        return not _names_dir(command, tok, dirs)
+    return judge
+
+
+def _dequote_name(tok: str) -> str:
+    """NAME=… with the quotes of the value kept and quotes around the whole word removed ("PATH=x" is PATH=x)."""
+    if tok[:1] in "\"'" and tok[-1:] == tok[:1] and tok.count(tok[0]) == 2:
+        return tok[1:-1]
+    return tok
+
+
+def _names_dir(command: str, tok: str, dirs: list[str]) -> bool:
+    """The line names one of dirs, a parent of one, or a path inside one, outside the assignment tok (#231 B4); a
+    relative path counts when its first part is a part of a directory (bin/ssh, .venvs/x)."""
+    home = os.environ.get("HOME") or ""
+    comps = {c for d in dirs for c in d.split("/") if c}
+    skipped = False
+    for w in _SHELL_WORD.findall(command):
+        if w == tok and not skipped:
+            skipped = True
+            continue
+        w = re.sub(r"^\d*[<>&|]+", "", _dequote(w))
+        for piece in re.split(r"[=:,]", w):
+            if not piece or piece in _PATH_SELF:
+                continue
+            piece = re.sub(r"^(?:~|\$HOME|\$\{HOME\})(?=/|\Z)", home, piece)
+            if piece.startswith("/"):
+                q = os.path.normpath(piece)
+                if any(q == d or d.startswith(q.rstrip("/") + "/") or q.startswith(d + "/") for d in dirs):
+                    return True
+            else:
+                first = re.sub(r"^(?:\./)+", "", piece).split("/", 1)[0]
+                if first == ".." or (first in comps and ("/" in piece or first == piece)):
+                    return True
+    return False
+
+
 def _line_change(command: str, segs: list[dict], ctxs: list[str], spans: "list[tuple[int, int]]") -> str:
     """Why another part of the line can change which program an ssh call starts or what it loads: a variable it sets
     (PATH=, export LD_PRELOAD=, read PATH), an alias, a hash, a function, a sourced file; "" when none does."""
     plain = "".join(ch if cx == "" else " " for ch, cx in zip(command, ctxs))
     if _FUNCTION_DEF.search(plain):
         return "a function defined in the same command"
+    judge = _path_judge(command, segs, spans)
     for sg in segs:
-        why = _part_change(command, sg, ctxs)
+        why = _part_change(command, sg, ctxs, judge)
         # a variable set from the output of the call (REMOTE_PATH=$(ssh …)) changes no call inside it
         if why and not all(_inside_value(command, sg, sp) for sp in spans):
             return why
@@ -2212,7 +2327,7 @@ def _set_names(cmd: str, words: list[str]) -> list[str]:
     return names
 
 
-def _part_change(command: str, sg: dict, ctxs: list[str]) -> str:
+def _part_change(command: str, sg: dict, ctxs: list[str], judge: "Callable[[str], bool] | None" = None) -> str:
     """Why the part sg can change a later ssh call: a variable it sets, an alias, a hash, a sourced file."""
     cmd = sg.get("cmd", "").lower()
     if _dynamic_word(command, sg):
@@ -2228,6 +2343,8 @@ def _part_change(command: str, sg: dict, ctxs: list[str]) -> str:
             if _base(w) not in _SPECIAL_BUILTINS:
                 risky = ""                   # IFS=… read, PATH=/x true: set for that command only (Gate B)
             break
+        if m.group(1) == "PATH" and judge and judge(tok):
+            continue                         # #231 F3: a literal directory before $PATH that holds no program
         risky = risky or (m.group(1) if _risky_name(m.group(1)) else "")
     if risky:
         return f"the variable {risky} set in the same command"
@@ -2267,8 +2384,13 @@ def _part_change(command: str, sg: dict, ctxs: list[str]) -> str:
     names = _set_names(cmd, words)
     if any(ch in n.split("=", 1)[0] for n in names for ch in "$`{"):
         return f"{cmd} of a variable whose name is built at run time"     # export {PATH,X}=… (Gate B)
+    exports = cmd == "export" or (cmd in ("declare", "typeset") and any(re.fullmatch(r"-[a-z]*x[a-z]*", w)
+                                                                         for w in words[1:]))
+    raw = [t for t in _SHELL_WORD.findall(text) if _ASSIGN.match(_dequote(t))]
     for n in names:
         m = _ASSIGN.match(n) or re.match(r"^([A-Za-z_]\w*)$", n)
+        if m and m.group(1) == "PATH" and exports and judge and any(_dequote(t) == n and judge(t) for t in raw):
+            continue                         # #231 F3: export PATH=~/.venvs/x/bin:$PATH
         if m and _risky_name(m.group(1)):
             return f"the variable {m.group(1)} set in the same command"
     return ""

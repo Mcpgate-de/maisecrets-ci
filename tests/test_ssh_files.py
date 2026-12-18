@@ -33,6 +33,8 @@ CONFIG = "Host web1\n  HostName 192.0.2.10\n  User deploy\n\nInclude hosts_extra
 # F5, as the agent wrote it (the file and the key name are synthetic)
 F5 = ("python3 - <<'EOF'\nfrom pathlib import Path\np = Path('docs/setup.md')\n"
       "t = p.read_text().replace('KEYFILE', '~/.ssh/id_ed25519')\np.write_text(t)\nEOF")
+# F3, as the agent wrote it (the venv and host are synthetic)
+F3 = "export PATH=~/.venvs/tools/bin:$PATH; python -m pytest -q tests/x; ssh web1 'uptime'"
 
 
 def parse(text: str):
@@ -245,6 +247,72 @@ class FingerprintTests(_Home):
         self.start()
         out = self.pre("echo 'maisecrets: accept ssh files 123456'")
         self.assertEqual(self.decision(out), "deny")
+
+
+class PathChangeTests(_Home):
+    """B: a literal directory before or after $PATH that holds no program of the line's ssh call asks nothing; every
+    other form asks as before."""
+
+    def setUp(self):
+        super().setUp()
+        self.bin = Path(self.home, ".venvs", "tools", "bin")
+        self.bin.mkdir(parents=True)
+        self.exe("python")
+        self.exe("pytest")
+
+    def exe(self, name: str) -> None:
+        f = self.bin / name
+        f.write_text("#!/bin/sh\n")
+        f.chmod(0o755)
+
+    def test_field_case_f3_asks_nothing(self):
+        self.assertEqual(self.kind(F3), "read")
+        self.assertEqual(self.decision(self.pre(F3)), "none")
+
+    def test_the_literal_forms_that_pass(self):
+        for command in ("PATH=~/.venvs/tools/bin:$PATH; ssh web1 uptime",
+                        "PATH=$HOME/.venvs/tools/bin:${PATH}; ssh web1 uptime",
+                        f"export PATH=$PATH:{self.bin}; ssh web1 uptime",
+                        "export PATH=\"$HOME/.venvs/tools/bin:$PATH\"; ssh web1 uptime",
+                        "PATH+=:~/.venvs/tools/bin; ssh web1 uptime",
+                        "declare -x PATH=~/.venvs/tools/bin:$PATH; ssh web1 uptime"):
+            with self.subTest(command):
+                self.assertEqual(self.kind(command), "read")
+
+    def test_a_program_of_the_call_in_the_directory_asks(self):
+        for name in ("ssh", "git", "timeout"):
+            with self.subTest(name):
+                self.exe(name)
+                self.assertEqual(self.kind("export PATH=~/.venvs/tools/bin:$PATH; timeout 5 ssh web1 uptime"),
+                                 "unknown")
+                (self.bin / name).unlink()
+
+    def test_a_proxycommand_program_in_the_directory_asks(self):
+        self.write("config", CONFIG + "Host web1\n  ProxyCommand nc %h %p\n")
+        self.assertEqual(self.kind(F3), "read")
+        self.exe("nc")
+        self.assertEqual(self.kind(F3), "unknown")
+
+    def test_the_line_names_the_directory_or_a_parent_or_installs(self):
+        for extra in ("cp /tmp/x ~/.venvs/tools/bin/", "tar -C ~/.venvs -xf a.tar", "ln -s /tmp/x bin/ssh",
+                      "mkdir -p ~/.venvs/tools/bin", "pip install x", "python -m venv ~/.venvs/other", "cd ~",
+                      "uv sync", "go install example.com/x@latest"):
+            with self.subTest(extra):
+                self.assertEqual(self.kind(f"export PATH=~/.venvs/tools/bin:$PATH; {extra}; ssh web1 uptime"),
+                                 "unknown")
+
+    def test_m6_m7_other_path_forms_ask(self):
+        for value in ("$X:$PATH", "bin:$PATH", "/usr/local/x", "~/.venvs/tools/bin", "~/.venvs/tools/bin::$PATH",
+                      ":~/.venvs/tools/bin:$PATH", "$PATH:~/.venvs/tools/bin:$PATH", "\"~/.venvs/tools/bin:$PATH\"",
+                      "~/.venvs/*/bin:$PATH", "~/.venvs/tools/bin:$PATH:", "'~/.venvs/tools/bin':$PATH",
+                      "~/.venvs/missing/bin:$PATH", "$(pwd)/bin:$PATH"):
+            with self.subTest(value):
+                self.assertEqual(self.kind(f"export PATH={value}; ssh web1 uptime"), "unknown")
+        for command in ("export PATH=~/.venvs/tools/bin:$PATH LD_PRELOAD=/tmp/x.so; ssh web1 uptime",
+                        "PATH=~/.venvs/tools/bin:$PATH ssh web1 uptime",
+                        "local PATH=~/.venvs/tools/bin:$PATH; ssh web1 uptime"):
+            with self.subTest(command):
+                self.assertEqual(self.kind(command), "unknown")
 
 
 if __name__ == "__main__":
