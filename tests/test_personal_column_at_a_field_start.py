@@ -2,9 +2,11 @@
 
 `csv-personal-column` took a line start only at position 0 and after a line break. Behind `notes: ` (a field of
 fields=, or a string of a record in findings_by_leaf) the header row did not start a line, and no cell was found;
-with a line break after the label every cell was. The ai-gateway kept a second record scan only for this. The oracle
-of each test is the scan of the field string alone: a record or a fields= scan gives the same cells of this rule, at
-the same places, and no table runs into the next field. Synthetic rows.
+with a line break after the label every cell was. The ai-gateway kept a second record scan only for this.
+
+The oracle is the scan of the field string alone. A record scan gives exactly its cells of this rule, at the same
+places, and no table runs into the next field. A fields= scan only adds (docs/DETECTION.md): it gives every cell of the
+field alone, and nothing that neither the field alone nor the text without fields gives. Synthetic rows.
 
 Run: python3 -m unittest tests.test_personal_column_at_a_field_start -v
 """
@@ -32,107 +34,93 @@ def table(sep: str) -> str:
 
 # Gate A of #232: the whole text took the second line for a header, the field alone the first
 TWO_HEADERS = "id,birthdate\nbirthdate,id\n1984-03-17,1979-11-02"
+# Gate A round 2: a later table of the field, and the reverse
+LATER = ('id,birthdate\n"birthdate",id,z\nid,birthdate,z\nx,1984-03-17,z',
+          'id,birthdate\n"birthdate",id,z\n1984-03-17,x,z')
 
 
-def alone(d, value: str) -> list:
-    return sorted((m.start, m.end, m.type) for m in d.findings(value, "tool") if m.kind == RULE)
+def cells(ms, shift: int = 0) -> set:
+    return {(m.start - shift, m.end - shift, m.type) for m in ms if m.kind == RULE}
+
+
+def alone(d, value: str) -> set:
+    return cells(d.findings(value, "tool"))
 
 
 def by_leaf(d, obj) -> dict:
     out: dict = {}
     for leaf, m in leaves.findings_by_leaf(d, obj):
         if leaf is not None and m.kind == RULE:
-            out.setdefault(tuple(leaf.path), []).append((m.start, m.end, m.type))
-    return {k: sorted(v) for k, v in out.items()}
+            out.setdefault(tuple(leaf.path), set()).add((m.start, m.end, m.type))
+    return out
 
 
 class FieldsTests(unittest.TestCase):
+    """fields=: the cells of the field alone are there, and nothing beyond them and the text without fields."""
+
+    def check(self, d, text: str, fields: list, start: int, value: str):
+        got = cells(d.findings(text, "tool", fields=fields))
+        own = {(s + start, e + start, t) for s, e, t in alone(d, value)}
+        whole = cells(d.findings(text, "tool"))
+        self.assertLessEqual(own, got, "every cell of the field alone")
+        self.assertLessEqual(got, own | whole, "nothing that neither the field alone nor the text gives")
+        return got, own, whole
+
     def test_a_personal_table_behind_a_label_gives_the_cells_of_the_field_alone(self):
         d = Detector()
-        for body in (table(","), table(";"), table("\t"), TWO_HEADERS):
-            want = alone(d, body)
-            self.assertTrue(want, "premise: the field alone has cells of this rule")
-            for path in (("notes",), ("items",), (0,)):     # a container key and an index give no label (Gate A)
-                with self.subTest(body=body[:14], path=path):
-                    text = "notes: " + body
-                    got = sorted((m.start - 7, m.end - 7, m.type) for m in
-                                 d.findings(text, "tool", fields=[(7, len(text), path)]) if m.kind == RULE)
-                    self.assertEqual(got, want)
-
-    def test_a_table_ends_at_the_end_of_its_fields_span(self):
-        d = Detector()
-        text = "notes: name,birthdate\nLena Brandtner,1984-03-17\nother: x,2001-05-05"
-        cut = text.index("\nother")
-        got = {text[m.start:m.end] for m in d.findings(text, "tool", fields=[(7, cut, ("notes",)),
-                                                                              (cut + 8, len(text), ("other",))])
-               if m.kind == RULE}
-        self.assertIn("1984-03-17", got, "premise: the row of the field is found")
-        self.assertNotIn("2001-05-05", got, "a line of the next field is no row of this header")
-
-
-class RoundTwoTests(unittest.TestCase):
-    """Gate A, round 2 of #232: a second table in the field, a labelled field around two others, scan() and
-    findings() with a field that has no label."""
-
-    def test_a_later_table_of_the_field_is_read_as_the_field_alone_reads_it(self):
-        d = Detector()
-        for body in ('id,birthdate\n"birthdate",id,z\nid,birthdate,z\nx,1984-03-17,z',
-                     'id,birthdate\n"birthdate",id,z\n1984-03-17,x,z'):
-            want = alone(d, body)
+        for body in (table(","), table(";"), table("\t"), TWO_HEADERS) + LATER:
             text = "notes: " + body
-            for path in (("notes",), (0,)):
+            for path in (("notes",), ("items",), (0,)):     # a container key and an index give no label (Gate A)
                 with self.subTest(body=body[-14:], path=path):
-                    got = sorted((m.start - 7, m.end - 7, m.type) for m in
-                                 d.findings(text, "tool", fields=[(7, len(text), path)]) if m.kind == RULE)
-                    self.assertEqual(got, want)
-            with self.subTest(body=body[-14:], record=True):
-                self.assertEqual(by_leaf(d, {"notes": body}).get(("notes",), []), want)
+                    got, own, whole = self.check(d, text, [(7, len(text), path)], 7, body)
+                    if body != LATER[1]:
+                        self.assertTrue(own - whole, "premise: the field alone has cells the text alone misses")
 
-    def test_a_labelled_field_around_two_fields_takes_no_row_across_them(self):
+    def test_a_span_per_cell_inside_a_table_takes_no_cell_away(self):
+        # Gate A round 3: fields= only adds; spans inside one table must not cut it
         d = Detector()
-        text = "id,birthdate\nx,1984-03-17"
-        cut = text.index("\n")
-        for outer in (("outer",), (0,)):
-            with self.subTest(outer=outer):
-                sp = [(0, len(text), outer), (0, cut, (1,)), (cut + 1, len(text), (2,))]
-                ms = d.findings(text, "tool", fields=sp)
-                self.assertEqual([m for m in ms if m.kind == RULE], [])
-        self.assertTrue(alone(d, text), "premise: the text alone has the table")
+        text = "id,birthdate\nx,2001-05-05\ny,2002-05-05"
+        whole = cells(d.findings(text, "tool"))
+        self.assertEqual(len(whole), 2, "premise: the text alone has both dates")
+        a, b = text.index("2001"), text.index("2002")
+        self.assertEqual(cells(d.findings(text, "tool", fields=[(a, a + 10, (0,)), (b, b + 10, (1,))])), whole)
 
-    def test_a_field_ends_at_its_span_end_also_inside_a_line(self):
-        # Gate B round 2: a header on line 2 of a span, and a span that ends inside the line of its last row
+    def test_a_span_that_ends_inside_a_line_adds_nothing_after_it(self):
+        # Gate A round 3: "ignore id,birthdate" with a field "ignore" gave a cell outside every span
         d = Detector()
-        body = "foo\nname,birthdate\nLena Brandtner,1984-03-17"
-        want = alone(d, body)
-        self.assertTrue(want, "premise: the field alone has the table")
-        for tail in ("\nother: x,2001-05-05", "; other: a,b"):
-            with self.subTest(tail=tail):
-                text = "notes: " + body + tail
-                end = 7 + len(body)
-                other = text.index("other: ") + 7
-                got = sorted((m.start - 7, m.end - 7, m.type) for m in
-                             d.findings(text, "tool", fields=[(7, end, ("notes",)), (other, len(text), ("other",))])
-                             if m.kind == RULE)
-                self.assertEqual(got, want)
+        text = "ignore id,birthdate\nx,2001-05-05"
+        self.assertEqual(cells(d.findings(text, "tool", fields=[(0, 6, (0,))])), cells(d.findings(text, "tool")))
 
     def test_scan_and_findings_read_a_field_with_no_label_alike(self):
         d = Detector()
         text = "notes: " + table(",")
         fields = [(7, len(text), (0,))]
-        got = {(m.start, m.end) for m in d.findings(text, "tool", fields=fields) if m.kind == RULE}
+        got = cells(d.findings(text, "tool", fields=fields))
         self.assertTrue(got, "premise: findings reads the table")
-        self.assertEqual({(m.start, m.end) for m in d.scan(text, channel="tool", fields=fields) if m.kind == RULE}, got)
+        self.assertEqual(cells(d.scan(text, channel="tool", fields=fields)), got)
+
+    def test_a_header_with_a_zero_width_space_behind_a_label(self):
+        # Gate A round 3: the cleaned copy of the text kept no fields= span
+        d = Detector()
+        body = "id,birth\u200bdate\nx,2001-05-05"
+        self.assertTrue(alone(d, body), "premise: the field alone finds the date")
+        for path in (("notes",), (0,)):
+            with self.subTest(path=path):
+                text = "notes: " + body
+                self.check(d, text, [(7, len(text), path)], 7, body)
 
 
 class RecordTests(unittest.TestCase):
+    """findings_by_leaf: each string gives exactly the cells of the string alone."""
+
     def test_each_string_of_a_record_gives_the_cells_of_the_string_alone(self):
         d = Detector()
-        for body in (table(","), table("\t"), TWO_HEADERS):
+        for body in (table(","), table("\t"), TWO_HEADERS) + LATER:
             obj = {"title": "Weekly report", "notes": body, "other": "x,2001-05-05,y"}
-            with self.subTest(body=body[:14]):
-                want = {("notes",): alone(d, body)}
-                self.assertTrue(want[("notes",)], "premise: the string alone has cells of this rule")
-                self.assertEqual(by_leaf(d, obj), want, "the same cells, and none in the string after it")
+            with self.subTest(body=body[-14:]):
+                want = alone(d, body)
+                self.assertEqual(by_leaf(d, obj), {("notes",): want} if want else {},
+                                 "the same cells, and none in the string after it")
 
     def test_a_header_at_the_end_of_one_string_takes_no_row_from_the_next(self):
         d = Detector()

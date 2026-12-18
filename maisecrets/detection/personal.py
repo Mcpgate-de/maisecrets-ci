@@ -2811,8 +2811,8 @@ def _hits(text: str, channel: str, regions: tuple, company: list | None = None) 
     if _deadline.passed():
         return out
     if "csv-personal-column" in want and "\n" in text:
-        from .text_index import field_cuts
-        # with field bounds each piece between two of them is read alone, as a scan of the field string: a header that
+        from .text_index import field_cuts, spans_of
+        # a record scan reads each piece between two field starts alone, as a scan of the field string: a header that
         # starts a field behind its label is a header, and no table runs into the next field (#232)
         cuts = [0] + field_cuts(text) + [len(text)]
         for a, b in zip(cuts, cuts[1:]):
@@ -2821,6 +2821,19 @@ def _hits(text: str, channel: str, regions: tuple, company: list | None = None) 
             if text.find("\n", a, b) >= 0:
                 out += [(s + a, e + a, kind, typ) for s, e, kind, typ in _csv_hits(text[a:b])] if (a, b) != (
                     0, len(text)) else _csv_hits(text)
+        # a fields= span only adds: the cells of a span read alone whose header starts the span inside a line (#232)
+        have = {h[:2] for h in out}
+        for a, b in spans_of(text):
+            if _deadline.passed():
+                return out
+            nl = text.find("\n", a, b)
+            first = text[a:nl].strip() if 0 < a < nl and text[a - 1] != "\n" else ""
+            if " " in first or not any(c in first for c in ",;\t"):
+                continue                     # no header at the span's start: the whole text read it already
+            for s, e, kind, typ in _csv_hits(text[a:b]):
+                if (s + a, e + a) not in have:
+                    have.add((s + a, e + a))
+                    out.append((s + a, e + a, kind, typ))
     if _deadline.passed():
         return out
     if "secret-under-password-column" in want and (

@@ -2523,8 +2523,7 @@ def scan(text: str, enabled: set[str] | None = None, channel: str = "prompt", pa
         hits = _scan(text, enabled, rule_list=rule_list, channel="tool" if channel == "tool" else "prompt",
                      path=path or "")
     try:
-        hits = _fields.added(text, hits, spans, lambda t: scan(t, enabled, channel, "", rule_list),
-                             bounds=bounds) if spans else hits
+        hits = _fields.added(text, hits, spans, lambda t: scan(t, enabled, channel, "", rule_list)) if spans else hits
         if channel == "tool" and rule_list is None and "|" in text:
             hits = _fields.md_key_value_hits(text, hits, lambda t: scan(t, enabled, channel, "", rule_list))
         if channel == "tool" and rule_list is None and ("\x1b]" in text or "\x9d" in text):   # titles alone (#213)
@@ -3123,9 +3122,10 @@ def _changed_windows_scan(text: str, norm, enabled, channel: str = "prompt", pat
         a = b + 1
     out = []
     fields = _copy_fields(text, starts)
+    spans = _copy_spans(text, starts)
     for wa, wb in windows:
         w = copy[wa:wb]
-        with _window_fields(w, fields, wa, wb):
+        with _window_fields(w, fields, wa, wb), _window_spans(w, spans, wa, wb):
             found = _scan(w, enabled, _copy=True, channel=channel, path=path)
         for m in found:
             out.append(Match(m.kind, m.type, m.value, m.start + wa, m.end + wa, m.score, m.label))
@@ -3140,6 +3140,23 @@ def _copy_fields(text: str, starts) -> tuple | None:
     if fields is None or fields[0] is not text:
         return None
     return ([bisect.bisect_left(starts, s) for s in fields[1]], [bisect.bisect_left(starts, s) for s in fields[2]])
+
+
+def _copy_spans(text: str, starts) -> list | None:
+    """The fields= spans of `text` (text_index.spans_of) in the offsets of its cleaned copy, or None without any: a
+    header that starts a field in the copy starts it there too (#232)."""
+    from .text_index import spans_of
+    spans = spans_of(text)
+    return [(bisect.bisect_left(starts, a), bisect.bisect_left(starts, b)) for a, b in spans] if spans else None
+
+
+def _window_spans(w: str, spans, wa: int, wb: int):
+    """The fields= spans of one window of the copy, cut to the window, for its scan."""
+    from .text_index import field_spans
+    if not spans:
+        return contextlib.nullcontext()
+    inside = [(max(a, wa) - wa, min(b, wb) - wa) for a, b in spans if a < wb and b > wa]
+    return field_spans(w, [sp for sp in inside if sp[0] < sp[1]]) if inside else contextlib.nullcontext()
 
 
 def _window_fields(w: str, fields, wa: int, wb: int):
@@ -3319,8 +3336,7 @@ def findings(text: str, channel: str = "prompt", path: str = "", *, fields=None,
         with field_spans(text, bounds):
             hits = scan(text, channel=channel, path=path)   # the call of before: a caller may wrap detect.scan
         if spans:
-            hits = _fields.added(text, hits, spans, lambda t: scan(t, channel=channel, path=""), same_scan=not path,
-                                 bounds=bounds)
+            hits = _fields.added(text, hits, spans, lambda t: scan(t, channel=channel, path=""), same_scan=not path)
     except ScanIncomplete as e:
         hits, cut = e.findings, e
     finally:
