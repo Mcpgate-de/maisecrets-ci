@@ -304,6 +304,7 @@ class SharedGatewayTests(unittest.TestCase):
         code, out, _spy = self.cli("status")
         self.assertIn("bound to the gateway of gw, but the login of this host belongs to another MCP server there", out)
         self.backend.delete(S._entry(self.found["origin"]))       # without the login the binding no longer counts
+        S._GEN_MEMO.clear()                                         # as another process sees it
         code, out, _spy = self.cli("status")
         self.assertNotIn("a claude.ai connector bound", out)
 
@@ -351,11 +352,11 @@ class SharedGatewayTests(unittest.TestCase):
         self.assertIn(f"the claude.ai connector {KEY} is no longer bound", out)
 
     def test_a_deleted_login_or_one_of_another_account_ends_the_bindings_of_its_gateway(self):
-        self.login()
-        self.bind()
         found = {**self.found}
         data = {"access_token": "a" * 20, "refresh_token": "r" * 20, "expires_in": 3600,
-                "account_hint": "ope\u2026@example.com"}
+                "account_hint": "operator@example.com"}
+        S._store_login(self.backend, found, "client-1", data)
+        self.bind()
         S._store_login(self.backend, found, "client-1", data)            # the same account: the binding stays
         self.assertEqual(mcp_servers.connectors(), {KEY: self.url})
         S._store_login(self.backend, found, "client-1", {**data, "account_hint": "oth\u2026@example.com"})
@@ -452,6 +453,7 @@ class SharedGatewayTests(unittest.TestCase):
         self.bind()
         before = self.raw()
         self.backend.delete(S._entry(self.found["origin"]))           # no cleanup runs (a crash after the delete)
+        S._GEN_MEMO.clear()                                             # as another process sees it
         self.assertEqual(mcp_servers.connectors(), {})
         self.assertIsNone(mcp_servers.server_key({"tool_name": f"mcp__claude_ai_{KEY}__x"}))
         self.assertEqual(mcp_servers.login_name(KEY), KEY)
@@ -486,6 +488,130 @@ class SharedGatewayTests(unittest.TestCase):
         mcp_servers.propose_connector("claude_ai_Other", json.dumps({"resource": "https://x.example/mcp"}))
         self.assertEqual(mcp_servers.connectors(), {KEY: self.url})
 
+    # ---- review round 4 (#234): the cost and the time of the generation check
+    def counting(self, slow: bool = False):
+        """make_backend patched: a store whose reads of login records are counted (or never end in time)."""
+        from maisecrets import vault
+        real, reads = vault.make_backend, []
+        test = self
+
+        class Counting:
+            def __init__(self, inner):
+                self.inner = inner
+
+            def get(self, key):
+                if key.startswith(S._STORE_PREFIX):
+                    reads.append(key)
+                    if slow:
+                        left = vault.store_time_left()
+                        __import__("time").sleep(min(3.0, max(0.0, left if left is not None else 3.0)))
+                        raise vault.CodedError("the store did not answer", "store.timeout", "timeout")
+                return self.inner.get(key)
+
+            def __getattr__(self, name):
+                return getattr(self.inner, name)
+        test.addCleanup(S._GEN_MEMO.clear)
+        S._GEN_MEMO.clear()
+        return mock.patch.object(vault, "make_backend", lambda cfg: Counting(real(cfg))), reads
+
+    def test_a_connector_result_reads_the_login_store_once(self):
+        self.login()
+        self.bind()
+        patch, reads = self.counting()
+        with patch:
+            self.connector_result()
+        self.assertTrue(sref_notes.noted([self.shown], "s1"))
+        self.assertLessEqual(len(reads), 1, reads)
+
+    def test_a_profile_with_only_bindings_from_before_generations_reads_no_login(self):
+        self.login()
+        mcp_servers._write_connectors(lambda mine: mine["bound"].update({KEY: {"url": self.url, "paired": True,
+                                                                               "mac": "seal"}}))
+        patch, reads = self.counting()
+        with patch:
+            self.assertEqual(mcp_servers.connectors(), {})
+            self.connector_result()
+        self.assertEqual(reads, [])
+
+    def test_the_status_reads_each_login_a_few_times_not_once_per_pair_of_servers(self):
+        n = 6
+        for i in range(n):
+            origin = f"https://g{i}.example"
+            S._keep(self.backend, origin, {"refresh": "r" * 20, "access": "a" * 20, "gen": f"{i}" * 32})
+            mcp_servers._write_connectors(lambda mine, i=i, origin=origin: mine["bound"].update(
+                {f"C{i}": {"url": origin + "/mcp", "gen": f"{i}" * 32}}))
+        patch, reads = self.counting()
+        with patch, mock.patch.object(S, "discover_typed", lambda *a, **k: (None, "")), \
+                mock.patch.object(S, "discovery_failed", lambda: False):
+            self.assertEqual(len(mcp_servers.connectors()), n)
+            self.cli("status")
+        self.assertLessEqual(len(reads), n, reads)
+
+    def test_the_generation_read_keeps_the_recording_deadline(self):
+        self.login()
+        self.bind()
+        patch, reads = self.counting(slow=True)
+        call = {"tool_name": f"mcp__claude_ai_{KEY}__gitlab_read_actions", "session_id": "s1", **CLAUDE,
+                "mcp_server": {"name": "claude.ai Team GW", "source": "claudeai"}, "tool_input": {"q": self.shown}}
+        clock = __import__("time").monotonic
+        with patch:
+            start = clock()
+            sref_notes.note_sent(call, start + 0.3)
+            took = clock() - start
+        self.assertTrue(reads)
+        self.assertLess(took, 1.5)
+        self.assertEqual(S._GEN_MEMO, {})                       # a read that timed out is kept for nothing
+
+    def test_a_real_renewal_keeps_the_binding(self):
+        self.login()
+        self.bind()
+        old = self.record()
+        self.srv.access.clear()                                 # the access token died early: resolve renews it
+        ref = self.srv.mint("email", T.VALUE_MAIL)
+        self.assertEqual(S.resolve(self.cfg, self.backend, self.found, [ref], "process", "mail"), {ref: T.VALUE_MAIL})
+        self.assertNotEqual(self.record()["refresh"], old["refresh"])
+        self.assertEqual(self.record()["gen"], old["gen"])
+        self.assertEqual(mcp_servers.connectors(), {KEY: self.url})
+
+    def test_an_older_login_gets_no_generation_without_the_refresh_lock(self):
+        import contextlib
+        self.login()
+        S._keep(self.backend, self.found["origin"], {k: v for k, v in self.record().items() if k != "gen"})
+        self.assertIsNone(mcp_servers.propose_connector("claude_ai_" + KEY, self.answer())[2])
+        with mock.patch.object(S, "_refresh_lock_held", lambda wait: contextlib.nullcontext(False)):
+            self.assertFalse(mcp_servers.bind_connector(KEY, self.url, "seal"))
+        self.assertNotIn("gen", self.record())
+        self.assertTrue(mcp_servers.bind_connector(KEY, self.url, "seal"))
+
+    def test_a_proof_of_an_earlier_login_binds_nothing(self):
+        self.login()
+        first = self.record()["gen"]
+        self.assertIsNone(mcp_servers.propose_connector("claude_ai_" + KEY, self.answer())[2])
+        self.assertFalse(mcp_servers.bind_connector(KEY, self.url, "seal", "x" * 32))
+        # another process logged in with another account; this process still has the first generation in its memo
+        S._store_login(self.backend, {**self.found}, "client-2", self.hint("other@example.com"))
+        self.assertEqual(mcp_servers.login_gen(self.found["origin"]), self.record()["gen"])
+        memo = next(k for k in S._GEN_MEMO if k[1] == self.found["origin"])
+        S._GEN_MEMO[memo] = first
+        self.assertFalse(mcp_servers.bind_connector(KEY, self.url, "seal", first))      # the bind reads the store
+        self.assertTrue(mcp_servers.bind_connector(KEY, self.url, "seal", self.record()["gen"]))
+
+    def test_a_record_without_a_refresh_token_is_no_login_for_a_binding(self):
+        self.login()
+        self.bind()
+        S._keep(self.backend, self.found["origin"], {k: v for k, v in self.record().items() if k != "refresh"})
+        self.assertEqual(mcp_servers.connectors(), {})
+
+    def test_a_masked_account_hint_names_no_one_account(self):
+        found = {**self.found}
+        for masked in ("ope\u2026@example.com", "o\u2022\u2022\u2022@example.com", "o***@example.com"):
+            with self.subTest(masked=masked):
+                S._store_login(self.backend, found, "client-1", self.hint(masked))
+                mcp_servers._write_connectors(lambda mine: mine["bound"].clear())
+                self.bind()
+                S._store_login(self.backend, found, "client-1", self.hint(masked))
+                self.assertEqual(mcp_servers.connectors(), {})
+
     def test_the_server_s_logout_names_the_bindings_of_every_profile(self):
         self.login()
         self.bind()
@@ -515,12 +641,12 @@ class SharedGatewayTests(unittest.TestCase):
 
     def test_a_renewal_and_a_login_of_the_same_account_keep_the_binding(self):
         found = {**self.found}
-        S._store_login(self.backend, found, "client-1", self.hint("ope\u2026@example.com"))
+        S._store_login(self.backend, found, "client-1", self.hint("operator@example.com"))
         self.bind()
         rec = self.record()
         S._keep(self.backend, found["origin"], {**rec, "access": "b" * 20, "refresh": "s" * 20})     # a renewal
         self.assertEqual(mcp_servers.connectors(), {KEY: self.url})
-        S._store_login(self.backend, found, "client-1", self.hint("ope\u2026@example.com"))
+        S._store_login(self.backend, found, "client-1", self.hint("operator@example.com"))
         self.assertEqual(mcp_servers.connectors(), {KEY: self.url})
         self.assertEqual(self.record()["gen"], rec["gen"])
 

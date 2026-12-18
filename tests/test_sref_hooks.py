@@ -38,6 +38,7 @@ class SrefBashTests(unittest.TestCase):
 
     def setUp(self) -> None:
         _hygiene.watch_children(self)
+        S._GEN_MEMO.clear()                  # a new store per test: no login generation of the last
         HOME.mkdir(parents=True, exist_ok=True)
         for name in ("sref", "vault-refs", "index.json", "vault.json", "audit.log", "sref-pairing.json"):
             p = HOME / name

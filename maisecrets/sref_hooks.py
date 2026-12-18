@@ -99,9 +99,11 @@ def _login_hint(payload: dict) -> str | None:
     key = sref_notes.server_key(payload)
     if not key:
         return None
-    origin = sref_notes.origin_of(sref_notes.user_servers().get(key))
-    if not origin or sref_client.logged_in(Vault(load_config()).backend, origin):
-        return None
+    servers = sref_notes.user_servers()
+    origin = sref_notes.origin_of(servers.get(key))
+    from . import mcp_servers
+    if not origin or key in mcp_servers.connectors() or sref_client.logged_in(Vault(load_config()).backend, origin):
+        return None                 # a counted connector binding has a login by its generation (#234)
     name = key if _SERVER_NAME_RE.fullmatch(key) else ""
     if not sref_notes.first_hint(origin, payload.get("session_id"), sender=name or None):
         return None
@@ -275,6 +277,7 @@ def pair_connector(key: str, nonce: str, answer: str) -> dict:
         return no(f"the discovery at {host} failed")
     if not found.get("pairing"):
         return no(f"{host} gives no pairing proof now")
+    gen = mcp_servers.login_gen(found["origin"], assign=True)    # the login the proof is made with
     try:
         mine = sref_client.pairing_proof(cfg, make_backend(cfg), found, nonce, time.monotonic() + PAIR_REQUEST_S)
     except sref_client.Refused as exc:
@@ -283,9 +286,9 @@ def pair_connector(key: str, nonce: str, answer: str) -> dict:
         return no(f"its proof does not match your login at {host}, so it is not your gateway there or it uses "
                   "another account")
     from . import deposit
-    if not mcp_servers.bind_connector(key, url, deposit.seal(make_backend(cfg), key, url)):
-        return no("another connector holds that gateway now, or a server of your configuration under another "
-                  "address")
+    if not gen or not mcp_servers.bind_connector(key, url, deposit.seal(make_backend(cfg), key, url), gen):
+        return no("another connector holds that gateway now, a server of your configuration under another "
+                  "address, or the login there changed")
     return {"bound": True, "note": f"maisecrets: the claude.ai connector {key} is bound to {host}: it proved that it "
                                    "reaches that gateway with your account."}
 

@@ -464,6 +464,7 @@ def _store_lock(wait: float = STORE_WAIT):
 
 
 def _keep(backend, origin: str, data: dict, wait: float = STORE_WAIT) -> None:
+    _GEN_MEMO.clear()
     with _store_lock(wait):
         backend.put(_entry(origin), json.dumps(data), label=f"maisecrets resolver login {origin}")
 
@@ -509,19 +510,37 @@ def forget(backend, origin: str, wait: float | None = None, store_wait: float = 
                 refused = refused or exc
     from .mcp_servers import unbind_at
     unbind_at(origin)       # #234: cleanup only; without the login no binding of the origin counts
+    _GEN_MEMO.clear()
     if refused is not None:
         raise refused
 
 
-def login_gen(backend, origin: str, assign: bool = False) -> str | None:
+_GEN_MEMO: dict = {}      # (store home, origin) -> generation, for this process; a write of a login clears it
+
+
+def _known_account(hint: object) -> bool:
+    """An account hint that names one account: a masked one ("ope\u2026@example.com", "\u2022", "***") can name
+    two accounts of one gateway, so it counts as unknown (#234)."""
+    return isinstance(hint, str) and bool(hint) and not any(m in hint for m in ("\u2022", "\u2026", "***"))
+
+
+def login_gen(backend, origin: str, assign: bool = False, deadline: float | None = None) -> str | None:
     """The generation of the login of `origin` (#234): a random id that a new login gets, and one of another account
     or of no account hint; a renewal and a login of the same named account keep it. A claude.ai connector's binding
     names the generation it was bound with and counts only while the login has it. None without a login. `assign`:
-    a login from before the field gets one now, under the locks, so that a connector can bind to it."""
-    rec = _load(backend, origin)
+    a login from before the field gets one now, under the locks, so that a connector can bind to it. `deadline`
+    (time.monotonic): the store read ends then and raises the store's timeout. The answer is kept for this process
+    (_GEN_MEMO), and `assign` reads past it; a write or a delete of a login in this process clears it."""
+    from .vault import HOME
+    memo = (str(HOME), origin)
+    if not assign and memo in _GEN_MEMO:
+        return _GEN_MEMO[memo]
+    rec = _load(backend, origin, deadline)
     gen = rec.get("gen") if rec.get("refresh") else None
+    gen = gen if isinstance(gen, str) and gen else None
     if gen or not (assign and rec.get("refresh")):
-        return gen if isinstance(gen, str) and gen else None
+        _GEN_MEMO[memo] = gen
+        return gen
     with _refresh_lock_held(LOCK_WAIT) as entered, _store_lock():
         rec = _load(backend, origin)
         if not entered or not rec.get("refresh"):
@@ -677,7 +696,7 @@ def _store_login(backend, found: dict, client_id: str, data: dict, wait: float |
     with _refresh_lock_held(LOCK_WAIT if wait is None else wait):
         old = _load(backend, found["origin"])
         # #234: the same named account keeps the generation, so its connector bindings stay; else they end
-        same = old.get("refresh") and old.get("account") and old.get("account") == rec["account"]
+        same = old.get("refresh") and _known_account(old.get("account")) and old.get("account") == rec["account"]
         rec["gen"] = old["gen"] if same and isinstance(old.get("gen"), str) and old["gen"] else secrets.token_hex(16)
         _keep(backend, found["origin"], rec, store_wait)
         _clear_ended(found["origin"])

@@ -1833,7 +1833,8 @@ def cmd_sref(args: list[str]) -> int:
         # no server with references is a state, not a failure; a login or logout cannot start without one
         return 0 if action == "status" else 1
     # #234: a bound claude.ai connector of a gateway that a server of the config holds uses that server's login
-    shared = {s for s, f in found.items() if s in mcp_servers.connectors() and s not in mcp_servers.own_servers()
+    bound_now, own_now = mcp_servers.connectors(), mcp_servers.own_servers()
+    shared = {s for s, f in found.items() if s in bound_now and s not in own_now
               and mcp_servers.config_servers_at(f["origin"])}
     if action == "status":
         for server, f in found.items():
@@ -1843,9 +1844,7 @@ def cmd_sref(args: list[str]) -> int:
                     state = ("bound to another address on the host of a server of your configuration; maisecrets "
                              f"keeps one login for each host: /maisecrets sref logout {shlex.quote(server)} ends this "
                              "binding")
-                elif not sref_client.logged_in(backend, f["origin"]):
-                    state = f"bound to the gateway of {conf}, which has no login now (/maisecrets sref login {conf})"
-                elif not sref_client.serves(backend, f):
+                elif not sref_client.serves(backend, f):    # a counted binding has a login (its generation)
                     state = (f"bound to the gateway of {conf}, but the login of this host belongs to another MCP "
                              f"server there (/maisecrets sref login {conf})")
                 else:

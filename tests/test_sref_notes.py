@@ -114,7 +114,7 @@ class SrefNoteTests(unittest.TestCase):
         # #234: the binding counts while the gateway's login has its generation
         from maisecrets import mcp_servers
         gen = mock.patch.object(mcp_servers, "login_gen",
-                                lambda origin, assign=False: "g" * 32)
+                                lambda origin, assign=False, deadline=None: "g" * 32)
         gen.start()
         self.addCleanup(gen.stop)
         call = {**result("", sent=ref()), "mcp_server": {"name": "claude.ai Team GW", "source": "claudeai"}}

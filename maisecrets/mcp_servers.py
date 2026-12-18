@@ -151,7 +151,7 @@ def _servers_or_raise(deadline: float | None = None, with_connectors: bool = Fal
     if not with_connectors:
         return own
     _read_or_raise(_connectors_file(), deadline)
-    return {**connectors(), **own}
+    return {**connectors(deadline=deadline), **own}
 
 
 def own_servers() -> set:
@@ -224,11 +224,12 @@ def _connector_data() -> dict:
 PROPOSAL_TTL = 3600       # a proposal that no login took within an hour is gone
 
 
-def connectors(pending: bool = False) -> dict[str, str]:
+def connectors(pending: bool = False, deadline: float | None = None) -> dict[str, str]:
     """key -> MCP URL of each claude.ai connector bound in this profile; with `pending`, of each one proposed in the
     last PROPOSAL_TTL and not yet bound (a typed login for it binds it). A binding counts only while the login of its
     origin is the one it was bound with (its generation, sref_client.login_gen, #234): a deleted login, or one of
-    another account, ends it here, with no write of the file."""
+    another account, ends it here, with no write of the file. `deadline` (time.monotonic): the store read for the
+    generation ends then; a read that does not end in time counts no binding."""
     part = _connector_data().get("pending" if pending else "bound")
     if not isinstance(part, dict):
         return {}
@@ -243,23 +244,26 @@ def connectors(pending: bool = False) -> dict[str, str]:
             continue
         if not pending:
             gen = v.get("gen") if isinstance(v, dict) else None
+            if not (isinstance(gen, str) and gen):
+                continue                    # a binding from before generations: no store read for it
             if origin_of(url) not in gens:
-                gens[origin_of(url)] = login_gen(origin_of(url))
-            if not (isinstance(gen, str) and gen and gen == gens[origin_of(url)]):
+                gens[origin_of(url)] = login_gen(origin_of(url), deadline=deadline)
+            if gen != gens[origin_of(url)]:
                 continue
         out[k] = url
     return out
 
 
-def login_gen(origin: str | None, assign: bool = False) -> str | None:
+def login_gen(origin: str | None, assign: bool = False, deadline: float | None = None) -> str | None:
     """The generation of the login of `origin` in this computer's store, or None (no login, or a store that does not
-    answer: then no binding counts). `assign`: a login from before generations gets one now."""
+    answer: then no binding counts). `assign`: read the store, not the memo of this process, and give a login from
+    before generations one now."""
     if not origin:
         return None
     try:
         from .vault import load_config, make_backend
         from . import sref_client
-        return sref_client.login_gen(make_backend(load_config()), origin, assign)
+        return sref_client.login_gen(make_backend(load_config()), origin, assign, deadline)
     except (OSError, RuntimeError, ValueError, KeyError, AttributeError, ImportError):
         return None
 
@@ -414,16 +418,18 @@ def propose_connector(server: object, answer: object, cwd: object = None) -> tup
     return key, url, None
 
 
-def bind_connector(key: str, url: str, mac: str | None = None) -> bool:
+def bind_connector(key: str, url: str, mac: str | None = None, gen: str | None = None) -> bool:
     """The person's login for a proposed connector succeeded: bind it. False when the proposal changed or another
     binding or a server of another URL now holds the origin (held_reason); a server of the config with this URL
     lets only a binding with a pairing proof through (#234). `mac`: the seal of a binding that a pairing proof made
-    (deposit.seal, D7); only such a binding takes a deposit (#100)."""
+    (deposit.seal, D7); only such a binding takes a deposit (#100). `gen`: the generation of the login that the
+    proof was made with (read before it); a login that changed since then binds nothing (#234)."""
     if connectors(pending=True).get(key) != url or held_reason(key, url) or (config_server_of(url) and not mac):
         return False
-    gen = login_gen(origin_of(url), assign=True)
-    if not gen:
-        return False            # no login of the origin: nothing to bind to
+    now = login_gen(origin_of(url), assign=True)
+    if not now or (gen is not None and gen != now):
+        return False            # no login of the origin, or another one than the proof's: nothing to bind to
+    gen = now
 
     def change(mine):
         mine["bound"][key] = {"url": url, "gen": gen, **({"paired": True, "mac": mac} if mac else {})}

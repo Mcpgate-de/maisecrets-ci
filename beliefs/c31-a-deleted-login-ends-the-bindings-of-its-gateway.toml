@@ -10,7 +10,7 @@ runner = ["tests/test_sref_shared_gateway.py::SharedGatewayTests::test_a_deleted
 [[proof]]
 path = "a binding counts without its login's generation"
 file = "maisecrets/mcp_servers.py"
-find = '''            if not (isinstance(gen, str) and gen and gen == gens[origin_of(url)]):
+find = '''            if gen != gens[origin_of(url)]:
 '''
 replace = '''            if False:
 '''
@@ -18,7 +18,7 @@ replace = '''            if False:
 [[proof]]
 path = "a login of another account keeps the generation"
 file = "maisecrets/sref_client.py"
-find = '''        same = old.get("refresh") and old.get("account") and old.get("account") == rec["account"]
+find = '''        same = old.get("refresh") and _known_account(old.get("account")) and old.get("account") == rec["account"]
 '''
 replace = '''        same = old.get("refresh")
 '''
@@ -26,7 +26,7 @@ replace = '''        same = old.get("refresh")
 [[proof]]
 path = "a login of the same account gets a new generation"
 file = "maisecrets/sref_client.py"
-find = '''        same = old.get("refresh") and old.get("account") and old.get("account") == rec["account"]
+find = '''        same = old.get("refresh") and _known_account(old.get("account")) and old.get("account") == rec["account"]
 '''
 replace = '''        same = False
 '''

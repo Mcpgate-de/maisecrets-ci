@@ -924,8 +924,9 @@ resolve, output that prints the value shows the reference instead.
    never re-pointed, never takes a gateway that another connector holds,
    and never a name of your own configuration (also `claude_ai_…` names).
    A gateway that a server of your configuration holds takes a connector
-   only for that server's exact MCP URL (the same path and query; a
-   trailing `/` on the path is another address), and only with a pairing
+   only for that server's exact MCP URL (the same path and query; an
+   empty path and `/` are the same, but `/mcp` and `/mcp/` are two
+   addresses), and only with a pairing
    proof: its `/maisecrets sref login NAME` opens no browser, uses the
    login of that server (log in with the server's name first), and
    changes nothing when the gateway names no pairing endpoint. maisecrets
@@ -939,7 +940,9 @@ resolve, output that prints the value shows the reference instead.
    replaced by a login of another account or of no account name, every
    binding on that gateway ends at once, in every client profile, and the
    login or logout command names each connector that it unbound. A
-   renewal and a new login of the same account keep the bindings. The
+   renewal keeps the bindings, and so does a new login of the same
+   account when the gateway names it unmasked (a masked name such as
+   `ope…@example.com` can stand for two accounts). The
    connector pairs again after it shows a reference. A binding from a
    version before 0.9.66 has no such link and counts as not bound: the
    connector pairs again. With
