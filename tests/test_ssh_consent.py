@@ -1881,21 +1881,22 @@ class VisibleIntentTests(unittest.TestCase):
                 self.assertEqual(kind(command), "none")
 
     def test_a_docker_host_on_this_machine_asks_nothing(self):
-        # #230, field case: docker starts ssh only for an ssh:// DOCKER_HOST; a socket, a named pipe or tcp to this
-        # machine reaches no other host
+        # #230, field case: docker starts ssh only for an ssh:// DOCKER_HOST; a socket, a named pipe or tcp starts none
         field = ("export DOCKER_HOST=unix://$HOME/.orbstack/run/docker.sock; docker run --rm -i --network none "
                  "--entrypoint python img - < script.py")
         for command in (field, "DOCKER_HOST=unix:///var/run/docker.sock docker ps",
                         "export DOCKER_HOST='unix:///run/user/1000/docker.sock' && docker info",
                         'DOCKER_HOST="tcp://127.0.0.1:2375" docker ps', "DOCKER_HOST=tcp://localhost:2375 docker ps",
-                        "DOCKER_HOST=tcp://[::1]:2375 docker ps",
+                        "DOCKER_HOST=tcp://[::1]:2375 docker ps", "DOCKER_HOST=tcp://web1:2376 docker ps",
                         "DOCKER_HOST=npipe:////./pipe/docker_engine docker ps"):
             with self.subTest(command):
                 self.assertEqual(kind(command), "none")
         for command in ("DOCKER_HOST=ssh://web1 docker rm -f c", "export DOCKER_HOST=$H; docker ps",
-                        "DOCKER_HOST=tcp://web1:2375 docker ps", "DOCKER_HOST=tcp://localhost.evil.example docker ps",
-                        "DOCKER_HOST=tcp://127.0.0.1.evil.example:2375 docker ps", "DOCKER_HOST= docker ps",
-                        "export DOCKER_HOST=unix:///s; DOCKER_HOST=ssh://web1 docker ps"):
+                        "DOCKER_HOST= docker ps", "export DOCKER_HOST=unix:///s; DOCKER_HOST=ssh://web1 docker ps",
+                        # Gate B: printf -v sets it again (bash keeps it exported); ${…=…} keeps a value set before
+                        "export DOCKER_HOST=unix:///s; printf -v DOCKER_HOST %s://web1 ssh; docker ps",
+                        "export DOCKER_HOST=unix:///s; printf -vDOCKER_HOST '%s://%s' ssh web1; docker ps",
+                        ": ${DOCKER_HOST=unix:///s}; docker ps"):
             with self.subTest(command):
                 verdict = ssh_consent.classify(command, parse)
                 self.assertEqual((verdict.kind, verdict.why), ("unknown", "'DOCKER_HOST' sets the command that ssh or "

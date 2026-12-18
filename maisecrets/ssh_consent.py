@@ -1293,13 +1293,12 @@ def _copy_call(cmd: str, words: list[str]) -> "tuple[list[str], str]":
 # are known to start nothing.
 _PROGRAM_WORDS = SSH_CMDS | {"sshpass", "pssh", "parallel-ssh", "pscp", "tsh", "kitten"}
 _CONFIG_WORD_RE = re.compile(r"GIT_SSH|sshCommand|RSYNC_RSH|DOCKER_HOST", re.I)
-# an assignment of DOCKER_HOST whose written value starts with a scheme that is no ssh: a socket, a named pipe, or tcp
-# to this machine (field case #230: export DOCKER_HOST=unix://$HOME/.orbstack/run/docker.sock). This reads the visible
+# an assignment of DOCKER_HOST whose written value starts with a scheme that starts no ssh: a socket, a named pipe or
+# tcp (field case #230: export DOCKER_HOST=unix://$HOME/.orbstack/run/docker.sock). This reads the visible
 # assignment only. A set DOCKER_HOST wins over DOCKER_CONTEXT and the current context in the docker CLI; a later
 # assignment, docker -H or a context of its own is another word of the command and is read on its own. A variable after
 # the scheme names a path or a port, never a scheme; anything else (ssh://, a variable as the value) still asks
-_LOCAL_DOCKER_HOST = re.compile(r"=[\"']?(?:unix|npipe)://"
-                                r"|=[\"']?tcp://(?:localhost|127\.0\.0\.1|\[::1\])(?=[:/\"'\s;&|)]|$)", re.I)
+_LOCAL_DOCKER_HOST = re.compile(r"=[\"']?(?:unix|npipe|tcp)://", re.I)
 _SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "fish", "ash", "mksh"}
 # a program that starts the program named in its arguments (sudo and doas the parser strips itself)
 _LAUNCHERS = {"env", "xargs", "timeout", "nohup", "exec", "nice", "ionice", "chrt", "setsid", "stdbuf", "command",
@@ -1749,15 +1748,16 @@ def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match",
     cmd = _base(re.split(r"[<>]", seg.get("cmd", ""), 1)[0]) if seg else ""     # bash<<<'…' (Opus, round 9)
     words = (seg.get("words") or []) if seg else []
     if _CONFIG_WORD_RE.match(raw):
-        if seg and data_only(seg) and cmd in _TEXT_SAFE_CMDS and ctx != "hd":
-            return ""                        # grep sshCommand docs: a search, not a setting
+        if seg and data_only(seg) and cmd in _TEXT_SAFE_CMDS and ctx != "hd" and not (
+                cmd == "printf" and any(w.startswith("-v") for w in words[1:])):
+            return ""                        # grep sshCommand docs: a search, not a setting; printf -v sets (#230)
         writes = {"--unset", "--unset-all", "--add", "--replace-all", "--rename-section", "--remove-section", "--edit",
                   "-e", "set", "unset"}
         if cmd == "git" and "config" in words[1:3] and not writes & set(words) and (
                 {"--get", "--get-all", "--get-regexp", "--list", "-l", "--show-origin"} & set(words)
                 or len([w for w in words[words.index("config") + 1:] if not w.startswith("-")]) == 1):
             return ""                        # git config --get core.sshCommand: a read (codex, review round 4)
-        if word == "docker_host" and _LOCAL_DOCKER_HOST.match(command, m.end()):
+        if word == "docker_host" and _LOCAL_DOCKER_HOST.match(command, m.end()) and command[pos - 1:pos] != "{":
             return ""                        # DOCKER_HOST=unix://…: docker starts ssh only for ssh:// (#230)
         return f"'{raw}' sets the command that ssh or git runs"
     if ctx in ("hd", "hdq", "hdx"):
