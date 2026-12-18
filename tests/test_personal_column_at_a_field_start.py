@@ -63,6 +63,7 @@ class FieldsTests(unittest.TestCase):
         own = {(s + start, e + start, t) for s, e, t in alone(d, value)}
         whole = cells(d.findings(text, "tool"))
         self.assertLessEqual(own, got, "every cell of the field alone")
+        self.assertLessEqual(whole, got, "fields= takes no hit of the text away")
         self.assertLessEqual(got, own | whole, "nothing that neither the field alone nor the text gives")
         return got, own, whole
 
@@ -83,13 +84,13 @@ class FieldsTests(unittest.TestCase):
         whole = cells(d.findings(text, "tool"))
         self.assertEqual(len(whole), 2, "premise: the text alone has both dates")
         a, b = text.index("2001"), text.index("2002")
-        self.assertEqual(cells(d.findings(text, "tool", fields=[(a, a + 10, (0,)), (b, b + 10, (1,))])), whole)
+        self.assertEqual(cells(d.findings(text, "tool", fields=[(a, a + 10, ("x",)), (b, b + 10, ("y",))])), whole)
 
     def test_a_span_that_ends_inside_a_line_adds_nothing_after_it(self):
         # Gate A round 3: "ignore id,birthdate" with a field "ignore" gave a cell outside every span
         d = Detector()
         text = "ignore id,birthdate\nx,2001-05-05"
-        self.assertEqual(cells(d.findings(text, "tool", fields=[(0, 6, (0,))])), cells(d.findings(text, "tool")))
+        self.assertEqual(cells(d.findings(text, "tool", fields=[(0, 6, ("x",))])), cells(d.findings(text, "tool")))
 
     def test_a_tab_header_with_an_empty_first_column(self):
         # Gate A round 4: the header test before a span's read stripped the leading tab
@@ -110,13 +111,30 @@ class FieldsTests(unittest.TestCase):
         self.assertTrue(want, "premise: the outer span gives the cells")
         self.assertLessEqual(want, cells(d.findings(text, "tool", fields=outer + [inner])))
 
-    def test_scan_and_findings_read_a_field_with_no_label_alike(self):
+    def test_scan_and_findings_read_a_labelled_field_alike(self):
         d = Detector()
         text = "notes: " + table(",")
         fields = [(7, len(text), ("notes",))]
         got = cells(d.findings(text, "tool", fields=fields))
         self.assertTrue(got, "premise: findings reads the table")
         self.assertEqual(cells(d.scan(text, channel="tool", fields=fields)), got)
+
+    def test_a_span_cell_never_replaces_a_hit_of_the_text(self):
+        # Gate A round 5 B1: the span read ';', the text ','; the span's address held the text's date
+        d = Detector()
+        prefix = "id,birthdate,id,"
+        text = prefix + "address;birthdate\nx,2001-05-05, Main Road 22,x;2002-05-05"
+        whole = {m[:2] for m in cells(d.findings(text, "tool"))}
+        self.assertTrue(whole, "premise: the text alone has a date")
+        got = d.findings(text, "tool", fields=[(len(prefix), len(text), ("notes",))])
+        self.assertLessEqual(whole, {(m.start, m.end) for m in got})
+
+    def test_a_header_at_a_line_start_that_the_text_read_as_a_row(self):
+        # Gate A round 5 H1: the earlier table of the text took the span's header for a data row
+        d = Detector()
+        prefix, body = "birthdate,id\n", "id,birthdate\nx,2001-05-05"
+        self.assertTrue(alone(d, body), "premise: the field alone finds the date")
+        self.check(d, prefix + body, [(len(prefix), len(prefix + body), ("notes",))], len(prefix), body)
 
     def test_a_header_with_a_zero_width_space_behind_a_label(self):
         # Gate A round 3: the cleaned copy of the text kept no fields= span

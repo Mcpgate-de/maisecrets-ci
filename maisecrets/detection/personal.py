@@ -2821,19 +2821,26 @@ def _hits(text: str, channel: str, regions: tuple, company: list | None = None) 
             if text.find("\n", a, b) >= 0:
                 out += [(s + a, e + a, kind, typ) for s, e, kind, typ in _csv_hits(text[a:b])] if (a, b) != (
                     0, len(text)) else _csv_hits(text)
-        # a fields= span only adds: the cells of a span read alone whose header starts the span inside a line (#232)
-        have = {h[:2] for h in out}
+        # a fields= span only adds (#232): the cells of a span read alone whose first line can be a header. A cell that
+        # overlaps a hit of the whole text is left out, so no span replaces a hit (Gate A round 5)
+        import bisect
+        taken = sorted(h[:2] for h in out)
+        starts = [t[0] for t in taken]
         for a, b in spans_of(text):
             if _deadline.passed():
                 return out
             nl = text.find("\n", a, b)
-            first = text[a:nl] if 0 < a < nl and text[a - 1] != "\n" else ""
+            first = text[a:nl] if nl > a and (a, b) != (0, len(text)) else ""
             if " " in first.strip() or not any(c in first for c in ",;\t"):   # as _csv_hits: a tab may lead (Gate A)
-                continue                     # no header at the span's start: the whole text read it already
+                continue
             for s, e, kind, typ in _csv_hits(text[a:b]):
-                if (s + a, e + a) not in have:
-                    have.add((s + a, e + a))
-                    out.append((s + a, e + a, kind, typ))
+                s, e = s + a, e + a
+                i = bisect.bisect_left(starts, s)
+                if (i < len(taken) and taken[i][0] < e) or (i > 0 and taken[i - 1][1] > s):
+                    continue
+                taken.insert(i, (s, e))
+                starts.insert(i, s)
+                out.append((s, e, kind, typ))
     if _deadline.passed():
         return out
     if "secret-under-password-column" in want and (
