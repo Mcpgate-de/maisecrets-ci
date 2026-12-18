@@ -293,7 +293,11 @@ def added(text: str, hits: list, spans: tuple, scan, same_scan: bool = False) ->
                 continue
             lead = len(label) + 2
             bare = whole if whole is not None and (start, end) == (0, len(text)) else None
-            for m in scan(f"{label}: {value}"):
+            labelled = f"{label}: {value}"
+            from .text_index import field_spans
+            with field_spans(labelled, [(lead, len(labelled))]):   # the value starts its line there, as alone (#232)
+                got = scan(labelled)
+            for m in got:
                 if _deadline.passed():
                     raise _deadline.ScanIncomplete(so_far())   # many hits: this loop ran seconds unchecked (#203)
                 a, b = m.start - lead, m.end - lead

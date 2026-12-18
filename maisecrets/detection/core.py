@@ -3312,7 +3312,8 @@ def findings(text: str, channel: str = "prompt", path: str = "", *, fields=None,
     cut = None
     try:
         from .text_index import field_spans
-        with field_spans(text, [(sp[0], sp[1]) for sp in spans]):   # an export that starts a field starts a line (#208)
+        # an export that starts a field starts a line (#208): each field's bounds, also of one with no label (#232)
+        with field_spans(text, [(f[0], f[1]) for f in fields] if fields else []):   # checked() validated them
             hits = scan(text, channel=channel, path=path)   # the call of before: a caller may wrap detect.scan
         if spans:
             hits = _fields.added(text, hits, spans, lambda t: scan(t, channel=channel, path=""), same_scan=not path)
