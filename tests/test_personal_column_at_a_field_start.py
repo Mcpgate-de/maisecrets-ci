@@ -129,6 +129,17 @@ class FieldsTests(unittest.TestCase):
         got = d.findings(text, "tool", fields=[(len(prefix), len(text), ("notes",))])
         self.assertLessEqual(whole, {(m.start, m.end) for m in got})
 
+    def test_a_span_address_never_replaces_a_phone_or_iban_of_the_text(self):
+        # Gate B round 6 H1: the guard in personal saw only personal hits; core's address widening took the phone
+        d = Detector()
+        for value in ("+49 151 " + "2384" + "7716", "DE44 5001 0517 " + "5407 3249 31"):
+            with self.subTest(value=value[:4]):
+                text = "notes: address;birthdate\nx," + value + ", Main Road 22,x;2002-05-05"
+                whole = {(m.start, m.end, m.type) for m in d.findings(text, "tool")}
+                self.assertTrue(whole, "premise: the text alone has the phone or the IBAN")
+                got = {(m.start, m.end, m.type) for m in d.findings(text, "tool", fields=[(7, len(text), ("notes",))])}
+                self.assertLessEqual(whole, got)
+
     def test_a_header_at_a_line_start_that_the_text_read_as_a_row(self):
         # Gate A round 5 H1: the earlier table of the text took the span's header for a data row
         d = Detector()

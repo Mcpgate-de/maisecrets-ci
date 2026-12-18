@@ -3019,6 +3019,7 @@ def _personal_hits(text: str, enabled, found: list, taken_starts: list, taken_en
     if not run:
         return
     every = personal.hits(text, channel, _pii_regions_cached(), company)
+    span_only = personal.span_cells()
     if bank and ":" in text and "\n" in text and not _deadline.passed():   # each part checks the deadline (#203)
         every += [(s, e, "name-after-label", personal.NAME) for s, e in names_above_bank(text)]
     if kv and not _deadline.passed():   # a name, a password or an id number after a key in structured data (#43, #45)
@@ -3035,6 +3036,8 @@ def _personal_hits(text: str, enabled, found: list, taken_starts: list, taken_en
     for start, end, kind, typ in every:   # no deadline check: it adds what the step found, also after a cut
         if enabled is not None and kind not in enabled and "personal:" + kind not in enabled:
             continue
+        if (start, end) in span_only and overlaps(start, end):
+            continue   # a cell of a fields= span read only adds: it never widens over a hit of the text (#232)
         if typ == personal.PHONE:
             ext = _PHONE_EXTENSION_RE.match(text, end)
             if ext:

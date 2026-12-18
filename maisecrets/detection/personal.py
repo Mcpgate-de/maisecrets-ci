@@ -19,6 +19,7 @@ Every check is bounded: each regex has bounded repeats, and a CSV header is read
 from __future__ import annotations
 
 import bisect
+import contextvars
 import functools
 import itertools
 import re
@@ -2527,9 +2528,19 @@ def _host():
     return core._det().host
 
 
+# the cells that only a fields= span read gave in the last hits() of this context (#232): core drops one that overlaps
+# a hit of any rule, so a span never replaces a hit of the text without fields
+_SPAN_CELLS: contextvars.ContextVar = contextvars.ContextVar("maisecrets_span_cells", default=frozenset())
+
+
+def span_cells() -> frozenset | set:
+    return _SPAN_CELLS.get()
+
+
 def hits(text: str, channel: str, regions: tuple, company: list | None = None) -> list:
     """(start, end, rule id, type) of each hit. The caller drops a span another rule took and a placeholder. A list
     `company` gets each address that a legal form left as text (_company_window)."""
+    _SPAN_CELLS.set(frozenset())
     try:
         return _hits(text, channel, regions, company)
     finally:
@@ -2824,8 +2835,15 @@ def _hits(text: str, channel: str, regions: tuple, company: list | None = None) 
         # a fields= span only adds (#232): the cells of a span read alone whose first line can be a header. A cell that
         # overlaps a hit of the whole text is left out, so no span replaces a hit (Gate A round 5)
         import bisect
-        taken = sorted(h[:2] for h in out)
+        taken: list = []                     # the hits so far as ranges that do not overlap (Gate B round 6 M1)
+        for s0, e0 in sorted(h[:2] for h in out):
+            if taken and s0 < taken[-1][1]:
+                taken[-1] = (taken[-1][0], max(taken[-1][1], e0))
+            else:
+                taken.append((s0, e0))
         starts = [t[0] for t in taken]
+        added: set = set()
+        _SPAN_CELLS.set(added)
         for a, b in spans_of(text):
             if _deadline.passed():
                 return out
@@ -2840,6 +2858,7 @@ def _hits(text: str, channel: str, regions: tuple, company: list | None = None) 
                     continue
                 taken.insert(i, (s, e))
                 starts.insert(i, s)
+                added.add((s, e))
                 out.append((s, e, kind, typ))
     if _deadline.passed():
         return out
