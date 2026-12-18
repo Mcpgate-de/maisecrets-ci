@@ -1,0 +1,22 @@
+# c31-a-deleted-login-ends-the-bindings-of-its-gateway: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c31-a-deleted-login-ends-the-bindings-of-its-gateway"
+control = "C31"
+serves = ["M3.3"]
+statement = "Since #234, a login of a gateway that is deleted (a logout, a refusal of the gateway) or replaced by a login of another account ends every claude.ai connector binding on that gateway, in every profile, so no binding that the old login proved stays for a later login."
+runner = ["tests/test_sref_shared_gateway.py::SharedGatewayTests::test_a_deleted_login_or_one_of_another_account_ends_the_bindings_of_its_gateway"]
+
+[[proof]]
+path = "a forgotten login keeps its bindings"
+file = "maisecrets/sref_client.py"
+find = '''    unbind_at(origin)       # #234: a binding proved with this login goes with it
+'''
+replace = '''    pass
+'''
+
+[[proof]]
+path = "a login of another account keeps the bindings"
+file = "maisecrets/sref_client.py"
+find = '''    if not (old and old == rec["account"]):
+'''
+replace = '''    if False:
+'''

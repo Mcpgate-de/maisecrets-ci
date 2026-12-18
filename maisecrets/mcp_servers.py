@@ -103,7 +103,9 @@ def origin_of(url: object) -> str | None:
         return None
     if port == 0:
         return None
-    host = parts.hostname.lower()
+    host = parts.hostname.lower().rstrip(".")      # "gw.example." is the host "gw.example" (#234)
+    if not host:
+        return None
     if ":" in host:
         host = f"[{host}]"
     return f"https://{host}" + (f":{port}" if port and port != 443 else "")
@@ -239,12 +241,20 @@ def connectors(pending: bool = False) -> dict[str, str]:
     return out
 
 
+_URL_ODD = re.compile(r"[\x00-\x20\x7f#]")
+
+
 def same_mcp_url(a: object, b: object) -> bool:
-    """Two MCP URLs name one server as the discovery reads them (sref_client.discover): the same origin, the same
-    path ("/" is none) and the same query."""
-    if not origin_of(a) or origin_of(a) != origin_of(b):
+    """Two MCP URLs name one server: the same origin (origin_of), the same path as sref_client.discover reads it
+    ("/" alone is none; "/mcp/" is not "/mcp", discovery asks another metadata document for it) and the same query
+    (discovery ignores it; the client sends it to the server). A URL with a fragment, an empty "?", a space or a
+    control character matches none."""
+    if not (isinstance(a, str) and isinstance(b, str)) or not origin_of(a) or origin_of(a) != origin_of(b):
         return False
-    pa, pb = urlsplit(a.strip()), urlsplit(b.strip())
+    a, b = a.strip(), b.strip()
+    pa, pb = urlsplit(a), urlsplit(b)
+    if any(_URL_ODD.search(x) or ("?" in x and not p.query) for x, p in ((a, pa), (b, pb))):
+        return False
     return (pa.path if pa.path != "/" else "", pa.query) == (pb.path if pb.path != "/" else "", pb.query)
 
 
@@ -260,6 +270,17 @@ def config_server_of(url: object) -> str | None:
     return next((n for n, u in sorted(config_servers_at(origin_of(url)).items()) if same_mcp_url(u, url)), None)
 
 
+def login_holder(url: object) -> str | None:
+    """The server of the client's config whose login serves the gateway of `url` (the first by name), or None."""
+    return next(iter(sorted(config_servers_at(origin_of(url)))), None)
+
+
+def login_name(key: str) -> str:
+    """The name a login command takes for the bound connector `key`: the server of the config that holds its
+    gateway (#234, its login serves the connector), else the key itself."""
+    return login_holder(connectors().get(key)) or key
+
+
 def held_reason(key: str, url: str) -> str | None:
     """Why the connector `key` may not take the origin of `url`: another bound connector holds it, or a server of
     the config holds it under another MCP URL. None when the origin is free or a server of the config has this very
@@ -267,9 +288,24 @@ def held_reason(key: str, url: str) -> str | None:
     origin = origin_of(url)
     if any(origin_of(u) == origin for k, u in connectors().items() if k != key):
         return "another connector holds that gateway"
-    if config_servers_at(origin) and not config_server_of(url):
-        return "a server of your configuration holds that gateway under another address"
+    holder = login_holder(url)
+    if holder and not config_server_of(url):
+        return (f"its address is not the one of {holder}, the server of your configuration at that gateway, and "
+                "maisecrets keeps one login for each gateway")
     return None
+
+
+def refused_connectors() -> dict[str, str]:
+    """key -> MCP URL of each connector that named, in the last PROPOSAL_TTL, another address of a gateway that a
+    server of the config holds (#234): `sref status` names it."""
+    part = _connector_data().get("refused")
+    now = time.time()
+    out = {}
+    for k, v in (part.items() if isinstance(part, dict) else []):
+        if isinstance(v, dict) and isinstance(v.get("t"), (int, float)) and now - PROPOSAL_TTL < v["t"] <= now + 60 \
+                and isinstance(k, str) and _CONNECTOR_KEY.fullmatch(k) and origin_of(v.get("url")):
+            out[k] = v["url"]
+    return out
 
 
 def _write_connectors(change) -> object:
@@ -307,10 +343,18 @@ def propose_connector(server: object, answer: object, cwd: object = None) -> tup
         return key, bound, None if bound == url else "this connector is bound to another URL"
     held = held_reason(key, url)
     if held:
+        if login_holder(url) and held != "another connector holds that gateway":
+            def refuse(mine):
+                part = mine.get("refused") if isinstance(mine.get("refused"), dict) else {}
+                part[key] = {"url": url, "t": time.time()}
+                mine["refused"] = part
+            _write_connectors(refuse)
         return key, None, held
 
     def change(mine):
         mine["pending"][key] = {"url": url, "t": time.time()}
+        if isinstance(mine.get("refused"), dict):
+            mine["refused"].pop(key, None)
     _write_connectors(change)
     return key, url, None
 
@@ -429,6 +473,30 @@ def forget_connector(key: str) -> bool:
         mine["pending"].pop(key, None)
     _write_connectors(change)
     return True
+
+
+def unbind_at(origin: str) -> None:
+    """A login of this origin was deleted or replaced by one of another account: the bindings on it go, in every
+    profile, so no binding that the old login proved stays (#234). Proposals stay. Never raises."""
+    try:
+        path = _connectors_file()
+        if not path.exists():
+            return
+        with _lock_for(path.parent / ".connectors.lock"):
+            data = _read_or_raise(path)
+            changed = False
+            for mine in data.values():
+                bound = mine.get("bound") if isinstance(mine, dict) else None
+                if not isinstance(bound, dict):
+                    continue
+                for k in [k for k, v in bound.items()
+                          if origin_of(v.get("url") if isinstance(v, dict) else v) == origin]:
+                    del bound[k]
+                    changed = True
+            if changed:
+                atomic_write(path, json.dumps(data, indent=1))
+    except (OSError, RuntimeError, ValueError, AttributeError):
+        pass
 
 
 def forget_connectors_at(origin: str) -> list:

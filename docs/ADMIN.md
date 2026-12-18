@@ -924,13 +924,20 @@ resolve, output that prints the value shows the reference instead.
    never re-pointed, never takes a gateway that another connector holds,
    and never a name of your own configuration (also `claude_ai_…` names).
    A gateway that a server of your configuration holds takes a connector
-   only for that server's exact MCP URL, and only with a pairing proof:
-   its `/maisecrets sref login NAME` opens no browser, uses the login of
-   that server (log in with the server's name first), and changes nothing
-   when the gateway names no pairing endpoint. maisecrets keeps one login
-   for each gateway, so a second login would replace the server's.
-   `/maisecrets sref logout NAME` of the connector undoes the binding and
-   keeps the server's login; a logout of the server ends the binding too.
+   only for that server's exact MCP URL (the same path and query; a
+   trailing `/` on the path is another address), and only with a pairing
+   proof: its `/maisecrets sref login NAME` opens no browser, uses the
+   login of that server (log in with the server's name first), and
+   changes nothing when the gateway names no pairing endpoint. maisecrets
+   keeps one login for each gateway, so a second login would replace the
+   server's; a bound connector's login is refused for the same reason.
+   A connector that names another address of that gateway is not bound;
+   a note and `/maisecrets sref status` say so. `/maisecrets sref logout
+   NAME` of the connector undoes the binding and keeps the server's
+   login. When the login of a gateway is deleted (a logout, a refusal of
+   the gateway) or replaced by a login of another account, every binding
+   on that gateway ends; the connector pairs again after it shows a
+   reference.
    A reference that two gateways showed in a session resolves at
    neither. The connector's name in commands is its tool-name spelling
    without `claude_ai_` (`claude.ai Team GW` is `Team_GW`). Codex has no

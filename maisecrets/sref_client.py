@@ -509,6 +509,8 @@ def forget(backend, origin: str, wait: float | None = None, store_wait: float = 
                 refused = refused or exc
     if refused is not None:
         raise refused
+    from .mcp_servers import unbind_at
+    unbind_at(origin)       # #234: a binding proved with this login goes with it
 
 
 def logged_in(backend, origin: str) -> bool:
@@ -654,8 +656,12 @@ def _store_login(backend, found: dict, client_id: str, data: dict, wait: float |
     if device_code is not None:
         rec["device"] = _code_digest(device_code)
     with _refresh_lock_held(LOCK_WAIT if wait is None else wait):
+        old = _load(backend, found["origin"]).get("account")
         _keep(backend, found["origin"], rec, store_wait)
         _clear_ended(found["origin"])
+    if not (old and old == rec["account"]):
+        from .mcp_servers import unbind_at
+        unbind_at(found["origin"])      # #234: a binding that another account's login proved does not stay
 
 
 def _server_of(found: dict) -> list:

@@ -8,6 +8,8 @@ from __future__ import annotations
 import io
 import json
 import os
+import shutil
+import subprocess
 import sys
 import unittest
 from unittest import mock
@@ -52,17 +54,16 @@ class SharedGatewayTests(unittest.TestCase):
 
     def record(self) -> dict:
         """gw's login record: what a second login of the origin would replace."""
-        rec = S._load(self.backend, self.found["origin"])
-        return {k: rec.get(k) for k in ("client_id", "server", "account", "refresh")}
+        return dict(S._load(self.backend, self.found["origin"]))
 
-    def cli(self, *args: str, typed: bool = True) -> tuple:
+    def cli(self, *args: str, typed: bool = True, route: str = "slash command") -> tuple:
         """cli sref as the person's typed command runs it, with the browser login replaced by a spy: (code, out,
         spy)."""
         if typed and args[:1] == ("login",) and len(args) > 1:
             events.note_typed_login(f"/maisecrets:sref login {args[1]}", {"session_id": "s1"}, True)
         spy = mock.Mock(return_value=None)
         with mock.patch.object(S, "login", spy), mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "s1"}), \
-                mock.patch.object(cli, "_ROUTE", {"v": "slash command"}), \
+                mock.patch.object(cli, "_ROUTE", {"v": route}), \
                 mock.patch("sys.stdout", new_callable=io.StringIO) as out:
             code = cli.cmd_sref(list(args))
         return code, out.getvalue(), spy
@@ -78,8 +79,8 @@ class SharedGatewayTests(unittest.TestCase):
         self.assertEqual(mcp_servers.connectors(pending=True), {KEY: self.url})
         for url in (self.srv.url + "/other", self.srv.url + "/mcp/x", self.srv.url):
             with self.subTest(url=url):
-                self.assertEqual(mcp_servers.propose_connector("claude_ai_Other", self.answer(url))[2],
-                                 "a server of your configuration holds that gateway under another address")
+                self.assertIn("its address is not the one of gw, the server of your configuration",
+                              mcp_servers.propose_connector("claude_ai_Other", self.answer(url))[2])
         self.assertEqual(set(mcp_servers.connectors(pending=True)), {KEY})
         # the bind checks again: only a pairing proof (its seal) binds it, a typed login alone never
         self.assertFalse(mcp_servers.bind_connector(KEY, self.url))
@@ -102,7 +103,8 @@ class SharedGatewayTests(unittest.TestCase):
         (self.profile / ".claude.json").write_text(json.dumps(cfg))
         code, out, spy = self.cli("login", KEY)
         self.assertEqual(code, 1, out)
-        self.assertIn("holds that gateway under another address. Nothing logged in.", out)
+        self.assertIn("its address is not the one of gw, the server of your configuration at that gateway, and "
+                      "maisecrets keeps one login for each gateway. Nothing logged in.", out)
         spy.assert_not_called()
         self.assertFalse(S.logged_in(self.backend, self.found["origin"]))
         self.assertFalse(mcp_servers.login_mark_due(KEY))
@@ -176,11 +178,17 @@ class SharedGatewayTests(unittest.TestCase):
         self.connector_result("s3")                                # both in one session
         notes = json.loads(sref_notes.NOTES.read_text())[sref_notes.profile()]
         self.assertEqual(list(notes), [self.found["origin"]])
-        for session in ("s1", "s2", "s3"):
+        for n, session in enumerate(("s1", "s2", "s3"), 1):
             with self.subTest(session=session):
                 self.assertEqual(sref_notes.noted([self.ref], session), {self.ref: (self.found["origin"], self.url)})
-                res = self.bash(f"printf %s {self.shown}", session=session)
-                self.assertNotEqual(res.get("hookSpecificOutput", {}).get("permissionDecision"), "deny", res)
+                command = self.bash(f"printf 'got:%s' {self.shown}", session=session)["hookSpecificOutput"][
+                    "updatedInput"]["command"]
+                self.assertNotIn(H.VALUE, command)
+                run = subprocess.run([shutil.which("bash"), "-c", command], capture_output=True, text=True,
+                                     timeout=60)
+                self.assertEqual(run.stdout, "got:" + H.VALUE)
+                self.assertEqual([(r["sink_type"], r["destination"], r["count"]) for r in self.srv.resolved],
+                                 [("process", "printf", 1)] * n)
 
     # ---- the logout
     def test_the_connector_s_logout_keeps_the_login_and_the_server_s_logout_ends_the_binding(self):
@@ -221,6 +229,7 @@ class SharedGatewayTests(unittest.TestCase):
         code, out, spy = self.cli("login")
         self.assertEqual(code, 0, out)
         self.assertNotIn("Pick one", out)
+        self.assertNotIn("uses the login of gw", out)               # not the connector: its login is refused (M1)
         self.assertEqual(spy.call_count, 1)
         self.assertEqual(spy.call_args[0][2]["path"], "/mcp")        # gw's own login, never the connector's
 
@@ -253,7 +262,174 @@ class SharedGatewayTests(unittest.TestCase):
         self.assertNotIn(self.ref[1:-1].split(":")[-1], reason)
         self.assertEqual(self.srv.resolved, [])
 
-    # ---- the AI's pairing call
+    # ---- review round 1 (#234)
+    def test_a_bound_connector_s_own_login_runs_no_login_and_names_the_server(self):
+        self.login()
+        self.bind()
+        before = self.record()
+        code, out, spy = self.cli("login", KEY)
+        self.assertEqual(code, 1, out)
+        spy.assert_not_called()
+        self.assertIn(f"the claude.ai connector {KEY} uses the login of gw", out)
+        self.assertIn("/maisecrets sref login gw. Nothing logged in.", out)
+        self.assertEqual(self.record(), before)
+        self.assertEqual(mcp_servers.login_name(KEY), "gw")
+
+    def test_a_lone_bound_connector_still_logs_in_and_logs_out_itself(self):
+        cfg = json.loads((self.profile / ".claude.json").read_text())
+        cfg["mcpServers"] = {"gw": {"type": "http", "url": "https://other.example/mcp"}}
+        (self.profile / ".claude.json").write_text(json.dumps(cfg))
+        self.login()
+        self.bind()
+        self.assertEqual(mcp_servers.login_name(KEY), KEY)
+        code, out, spy = self.cli("login", KEY)
+        self.assertEqual(spy.call_count, 1, out)
+        with mock.patch.object(S, "discover_typed", lambda cfg, url, **k: (S.discover(cfg, url), "")
+                               if url == self.url else (None, "")):
+            code, out, _spy = self.cli("status")
+            self.assertIn(f"{KEY} (127.0.0.1): logged in", out)
+            self.assertNotIn("a claude.ai connector bound", out)
+            code, out, _spy = self.cli("logout", KEY)
+        self.assertEqual(code, 0, out)
+        self.assertIn("logged out of 127.0.0.1", out)
+        self.assertNotIn("stays", out)
+        self.assertFalse(S.logged_in(self.backend, self.found["origin"]))
+
+    def test_the_status_of_a_bound_connector_checks_the_server_s_login(self):
+        self.bind()
+        code, out, _spy = self.cli("status")
+        self.assertIn(f"{KEY} (127.0.0.1): a claude.ai connector bound to the gateway of gw, which has no login now "
+                      "(/maisecrets sref login gw)", out)
+        self.assertNotIn("it uses the login of gw", out)
+        self.login()
+        rec = dict(S._load(self.backend, self.found["origin"]))
+        S._keep(self.backend, self.found["origin"], {**rec, "server": ["/other", "0" * 16]})
+        self.bind_again()                                           # a first login ends a binding of no login
+        code, out, _spy = self.cli("status")
+        self.assertIn("bound to the gateway of gw, but the login of this host belongs to another MCP server there", out)
+
+    def bind_again(self) -> None:
+        if KEY not in mcp_servers.connectors():
+            self.bind()
+
+    def test_a_login_of_the_server_for_another_server_of_the_host_marks_nothing(self):
+        self.login()
+        rec = dict(S._load(self.backend, self.found["origin"]))
+        S._keep(self.backend, self.found["origin"], {**rec, "server": ["/other", "0" * 16]})
+        self.assertIsNone(mcp_servers.propose_connector("claude_ai_" + KEY, self.answer())[2])
+        code, out, spy = self.cli("login", KEY)
+        self.assertEqual(code, 1, out)
+        spy.assert_not_called()
+        self.assertIn("belongs to another MCP server of that host", out)
+        self.assertFalse(mcp_servers.login_mark_due(KEY))
+
+    def test_a_new_login_of_the_connector_clears_the_nonce_of_an_earlier_one(self):
+        self.login()
+        self.assertIsNone(mcp_servers.propose_connector("claude_ai_" + KEY, self.answer())[2])
+        self.assertEqual(self.cli("login", KEY)[0], 0)
+        with mock.patch("secrets.token_urlsafe", lambda n: NONCE):
+            sref_hooks.pair_due(KEY)
+        self.assertEqual(self.cli("login", KEY)[0], 0)
+        got = hub.mod_answer({"action": "pair", "key": KEY, "nonce": NONCE,
+                              "answer": json.dumps({"resource": self.url, "proof": self.srv.proof(NONCE)})})
+        self.assertFalse(got["bound"], got)
+        self.assertIn("not one that maisecrets made for your login", got["note"])
+
+    def test_a_typed_note_without_the_slash_route_marks_nothing(self):
+        self.login()
+        self.assertIsNone(mcp_servers.propose_connector("claude_ai_" + KEY, self.answer())[2])
+        code, out, spy = self.cli("login", KEY, route="run.sh")
+        self.assertEqual(code, 1, out)
+        self.assertIn("because you did not type this login", out)
+        self.assertFalse(mcp_servers.login_mark_due(KEY))
+
+    def test_the_server_s_logout_drops_a_pending_proposal_too(self):
+        self.login()
+        self.assertIsNone(mcp_servers.propose_connector("claude_ai_" + KEY, self.answer())[2])
+        code, out, _spy = self.cli("logout", "gw")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(mcp_servers.connectors(pending=True), {})
+        self.assertIn(f"the claude.ai connector {KEY} is no longer bound", out)
+
+    def test_a_deleted_login_or_one_of_another_account_ends_the_bindings_of_its_gateway(self):
+        self.login()
+        self.bind()
+        found = {**self.found}
+        data = {"access_token": "a" * 20, "refresh_token": "r" * 20, "expires_in": 3600,
+                "account_hint": "ope\u2026@example.com"}
+        S._store_login(self.backend, found, "client-1", data)            # the same account: the binding stays
+        self.assertEqual(mcp_servers.connectors(), {KEY: self.url})
+        S._store_login(self.backend, found, "client-1", {**data, "account_hint": "oth\u2026@example.com"})
+        self.assertEqual(mcp_servers.connectors(), {})
+        self.bind()
+        S.forget(self.backend, self.found["origin"])                     # a revocation forgets the login
+        self.assertEqual(mcp_servers.connectors(), {})
+        self.assertEqual(mcp_servers.connectors(pending=True), {})
+
+    def test_a_near_address_gets_a_note_and_a_status_line(self):
+        self.login()
+        for url in (self.url + "/", self.url + "?x=1"):
+            with self.subTest(url=url):
+                out = sref_hooks.connector_answer("s-" + url[-2:], "claude_ai_" + KEY, self.answer(url))
+                self.assertIsNone(out["fill"])
+                self.assertIn(f"your claude.ai connector {KEY} was not bound to 127.0.0.1: its address is not the "
+                              "one of gw", out["note"])
+                self.assertNotIn(url, out["note"])
+                code, text, _spy = self.cli("status")
+                self.assertIn(f"{KEY} (127.0.0.1): a claude.ai connector that names another address than gw at "
+                              "this gateway; not bound", text)
+                self.assertNotIn(url, text)
+        # the same URL afterwards: proposed, and the line goes
+        self.assertIsNone(mcp_servers.propose_connector("claude_ai_" + KEY, self.answer())[2])
+        self.assertEqual(mcp_servers.refused_connectors(), {})
+
+    def test_the_offer_of_a_shared_connector_comes_after_the_server_s_login_offer(self):
+        self.result("s1")                                               # gw sent references, no login: gw's offer
+        self.assertEqual(sref_hooks.login_offer("s1"), sref_hooks.LOGIN_FILL + "gw")
+        self.assertTrue(sref_hooks.login_offered("s1", sref_hooks.LOGIN_FILL + "gw"))
+        out = sref_hooks.connector_answer("s1", "claude_ai_" + KEY, self.answer())
+        self.assertEqual(out["fill"], sref_hooks.LOGIN_FILL + KEY)
+        self.assertTrue(sref_hooks.login_offered("s1", out["fill"]))
+        self.assertEqual(sref_hooks.connector_answer("s1", "claude_ai_" + KEY, self.answer())["fill"], None)
+
+    def test_one_mcp_url_as_discovery_reads_it(self):
+        u = self.srv.url
+        for a, b, same in [
+                (u, u + "/", True), (u + "/mcp", u + "/mcp", True), (u + "/mcp", u + "/mcp/", False),
+                (u + "/mcp?x=1", u + "/mcp?x=1", True), (u + "/mcp?x=1", u + "/mcp", False),
+                (u + "/mcp#f", u + "/mcp", False), (u + "/mcp?", u + "/mcp", False),
+                (u + "/mcp\r\n", u + "/mcp", True), (u + "/m\ncp", u + "/mcp", False),
+                (u + "/m cp", u + "/m cp", False)]:
+            with self.subTest(a=a, b=b):
+                self.assertIs(mcp_servers.same_mcp_url(a, b), same)
+                self.assertIs(mcp_servers.same_mcp_url(b, a), same)
+
+    def test_a_trailing_dot_in_the_host_is_the_same_gateway(self):
+        dotted = self.url.replace("127.0.0.1", "127.0.0.1.")
+        self.assertEqual(mcp_servers.origin_of(dotted), self.found["origin"])
+        self.assertEqual(mcp_servers.origin_of("https://gw.example./mcp"), "https://gw.example")
+        self.assertIsNone(mcp_servers.origin_of("https://./mcp"))
+        self.assertIn("its address is not the one of gw",
+                      mcp_servers.propose_connector("claude_ai_Dot", self.answer(dotted.replace("/mcp", "/x")))[2])
+
+    def test_the_codex_refusal_of_a_file_write_names_codex_s_command(self):
+        hooks._live_cache.clear()
+        out = hooks.pre_tool({"tool_name": "Write", "session_id": "s1", **CODEX, "cwd": str(self.profile),
+                              "tool_input": {"file_path": str(self.profile / "x.txt"), "content": "a " + self.shown}})
+        reason = json.dumps(out)
+        self.assertIn("run.sh sref status", reason)
+        self.assertNotIn("/maisecrets sref status", reason)
+
+    def test_a_stray_codex_variable_does_not_make_claude_code_codex(self):
+        with mock.patch.dict(os.environ, {"CODEX_HOME": "/nonexistent"}):
+            self.assertEqual(sref_hooks.client_name({"ref": "x", "session_id": "s1"}), "claude")
+            self.assertEqual(sref_hooks.client_name({**CLAUDE}), "claude")
+            self.assertEqual(sref_hooks.client_name({**CODEX}), "codex")
+        cowork = sref_hooks.not_noted("cowork")
+        self.assertIn("maisecrets: sref status URL", cowork)
+        self.assertIn("follows its steps until it says that the login is done", cowork)
+
+    # ---- the AI's pairing call (old code; kept, not a test of #234)
     def test_the_ai_s_call_of_the_server_s_pairing_tool_with_a_nonce_is_refused(self):
         call = {"tool_name": "mcp__gw__sensitive_references_resource", "tool_input": {"nonce": NONCE},
                 "tool_use_id": "toolu_01abc"}

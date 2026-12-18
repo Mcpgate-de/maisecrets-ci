@@ -150,14 +150,22 @@ def connector_answer(session: str | None, server: str, answer: str, cwd: str | N
     from urllib.parse import urlsplit
 
     from . import sref_notes
-    from .mcp_servers import config_server_of, connectors, propose_connector
+    from .mcp_servers import config_server_of, connectors, propose_connector, refused_connectors
     key, url, why = propose_connector(server, answer, cwd)
+    if why and why.startswith("its address is not") and key in refused_connectors() and _SERVER_NAME_RE.fullmatch(key):
+        # #234: another address of a configured server's gateway; said once per session, never the address
+        near = sref_notes.origin_of(refused_connectors()[key])
+        if near and sref_notes.first_offer(f"{near}#{key}", session):
+            return {"fill": None, "note": f"maisecrets: your claude.ai connector {key} was not bound to "
+                                          f"{urlsplit(near).hostname}: {why}. /maisecrets sref status names it."}
+        return {"fill": None, "note": None}
     origin = sref_notes.origin_of(url)
-    if why or not key or not origin or key in connectors() or sref_notes.offered(origin, session) or \
-            not _SERVER_NAME_RE.fullmatch(key):
+    conf = config_server_of(url) if origin else None
+    # a shared connector's offer has its own mark: the login offer of the server of that gateway is another command
+    seen = sref_notes.offered(f"{origin}#{key}" if conf else origin, session) if origin else True
+    if why or not key or not origin or key in connectors() or seen or not _SERVER_NAME_RE.fullmatch(key):
         return {"fill": None, "note": None}
     host = urlsplit(origin).hostname
-    conf = config_server_of(url)
     if conf:
         # #234: the gateway of a server of the config; its login serves the connector, no browser opens
         return {"fill": LOGIN_FILL + key,
@@ -285,8 +293,14 @@ def pair_connector(key: str, nonce: str, answer: str) -> dict:
 def login_offered(session: str | None, command: str) -> bool:
     """The mod put this login command into the input box: no second offer of that gateway in this session."""
     from . import sref_notes
+    from .mcp_servers import config_server_of, connectors
     name = command[len(LOGIN_FILL):] if command.startswith(LOGIN_FILL) else ""
-    origin = sref_notes.origin_of(sref_notes.user_servers().get(name)) if _SERVER_NAME_RE.fullmatch(name) else None
+    if not _SERVER_NAME_RE.fullmatch(name):
+        return False
+    proposed = connectors(pending=True).get(name)
+    if proposed and name not in sref_notes.user_servers() and config_server_of(proposed):
+        return sref_notes.first_offer(f"{sref_notes.origin_of(proposed)}#{name}", session)     # #234
+    origin = sref_notes.origin_of(sref_notes.user_servers().get(name))
     return bool(origin) and sref_notes.first_offer(origin, session)
 
 
@@ -322,12 +336,13 @@ def refs(text: str, session: str | None, ctxs=None) -> tuple[list, list, list]:
 
 
 def client_name(payload: dict | None = None) -> str:
-    """"cowork", "codex" or "claude": the client whose commands a reason names."""
+    """"cowork", "codex" or "claude": the client whose commands a reason names. From the payload's own fields only
+    (hooks.client_of without its CODEX_* fallback): a Claude Code started from a Codex shell stays Claude Code."""
     from . import cowork
-    from .hooks import client_of
     if cowork.active():
         return "cowork"
-    return client_of(payload or {})
+    payload = payload or {}
+    return "codex" if "prompt_id" not in payload and ("turn_id" in payload or "model" in payload) else "claude"
 
 
 def not_noted(client: str) -> str:
@@ -339,7 +354,9 @@ def not_noted(client: str) -> str:
         return (head + "; a claude.ai connector cannot be bound to your gateway in Codex. run.sh sref status names "
                 "the gateways maisecrets knows here.")
     if client == "cowork":
-        return head + ". maisecrets: sref names the gateways maisecrets knows here."
+        return (head + ". maisecrets: sref status URL (the address of the gateway's MCP server) says whether "
+                "maisecrets has a login there; maisecrets: sref login URL starts a device login, and the person "
+                "follows its steps until it says that the login is done.")
     return (head + ". If a claude.ai connector showed it, /maisecrets sref status says whether that connector waits "
             "for its login.")
 

@@ -487,8 +487,8 @@ class SrefBashTests(unittest.TestCase):
         # (#234), never another path or address of that host
         for url in (self.srv.url + "/other", self.srv.url + "/mcp/", self.srv.url + "/mcp?t=1", self.srv.url):
             with self.subTest(url=url):
-                self.assertEqual(mcp_servers.propose_connector("claude_ai_Other", self.answer(url))[2],
-                                 "a server of your configuration holds that gateway under another address")
+                self.assertIn("its address is not the one of gw, the server of your configuration",
+                              mcp_servers.propose_connector("claude_ai_Other", self.answer(url))[2])
         self.assertEqual(mcp_servers.connectors(pending=True), {})
         cfg = json.loads((self.profile / ".claude.json").read_text())
         cfg["mcpServers"] = {"claude_ai_Team_GW": {"type": "http", "url": "https://mine.example/mcp"}}

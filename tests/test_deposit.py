@@ -351,7 +351,11 @@ class DepositHookTests(_Base):
 
     def test_without_a_login_there_is_no_deposit(self):
         self.bind()
-        S.forget(self.backend, S.discover(self.cfg, self.url)["origin"])
+        origin = S.discover(self.cfg, self.url)["origin"]
+        S.forget(self.backend, origin)                   # #234: a logout ends the binding with the login
+        self.assert_refused(self.pre(), "this connector is not bound to a gateway of yours")
+        self.bind()
+        self.backend.delete(S._entry(origin))            # a login that went without a logout
         self.assert_refused(self.pre(), "maisecrets has no login at 127.0.0.1")
 
     def test_the_login_asks_for_the_deposit_scope_only_where_the_gateway_names_it(self):
@@ -375,6 +379,15 @@ class DepositHookTests(_Base):
         self.srv.deposit_answer = (403, {}, {"WWW-Authenticate": 'Bearer error="insufficient_scope"'})
         self.assert_refused(self.pre(), "does not allow deposits; the person types /maisecrets sref login "
                                         "Team_GW again")
+
+    def test_a_connector_of_a_configured_server_s_gateway_names_that_server_s_login(self):
+        # #234: the login of the gateway is the configured server's; the connector never logs in itself
+        self.login()
+        (Path(os.environ["CLAUDE_CONFIG_DIR"]) / ".claude.json").write_text(json.dumps(
+            {"mcpServers": {"gw": {"type": "http", "url": self.url}}}))
+        self.bind(login=False)
+        self.srv.deposit_answer = (403, {}, {"WWW-Authenticate": 'Bearer error="insufficient_scope"'})
+        self.assert_refused(self.pre(), "does not allow deposits; the person types /maisecrets sref login gw again")
 
     def test_without_deposit_fields_there_is_no_deposit(self):
         self.bind()
