@@ -822,8 +822,8 @@ class SyncedInstallTests(_Env):
         managed = cli.managed_guard_settings()["hooks"]
         plugin = json.loads((ROOT / "hooks" / "hooks.json").read_text())["hooks"]
         for event in ("UserPromptSubmit", "PreToolUse", "PostToolUse"):
-            # the plugin's groups, without those of a Codex-only tool (Claude Code has no apply_patch) and those the
-            # guard leaves alone (SendMessage)
+            # the plugin's groups, without those of a Codex-only tool (none since #223) and those the guard leaves
+            # alone (SendMessage)
             self.assertEqual([e.get("matcher") for e in managed[event]],
                              [e.get("matcher") for e in plugin[event]
                               if e.get("matcher") not in cli.CODEX_ONLY_MATCHERS | cli.UNGUARDED_MATCHERS])
