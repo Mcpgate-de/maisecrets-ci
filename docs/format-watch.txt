@@ -138,6 +138,7 @@ docker-swarm-join-token
 docker-swarm-unlock-key
 dockerhub-organization-access-token
 dockerhub-personal-access-token
+dockerhub-personal-access-token-identifier
 doppler-api-token
 droneci-access-token
 dropbox-api-token
@@ -317,6 +318,7 @@ nx-cloud-access-token-nx-json
 nylas-api-key.1
 nytimes-access-token
 octopus-deploy-api-key
+octopus-deploy-api-key-identifier
 okta-access-token
 ollama-api-key
 onesignal-rich-authentication-token
@@ -388,6 +390,7 @@ samsara-api-token.1
 scaleway-secret-key
 scalingo-api-token
 scalr-api-access-token.1
+searchapi-api-key
 segment-public-api-token.1
 sendbird-access-id
 sendbird-access-token
