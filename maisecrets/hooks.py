@@ -1314,7 +1314,7 @@ def _commit_ssh_files(payload: dict) -> None:
         if isinstance(call, str) and call:
             from . import ssh_files
             ssh_files.commit(call)
-    except Exception as exc:  # noqa: BLE001 - a record that fails never changes what the tool's answer does
+    except Exception as exc:  # noqa: BLE001 - a baseline that cannot move leaves the answer as it is
         _debug(f"ssh files commit: {type(exc).__name__}")
 
 
