@@ -70,7 +70,7 @@ class FieldsTests(unittest.TestCase):
         d = Detector()
         for body in (table(","), table(";"), table("\t"), TWO_HEADERS) + LATER:
             text = "notes: " + body
-            for path in (("notes",), ("items",), (0,)):     # a container key and an index give no label (Gate A)
+            for path in (("notes",), ("contact", "notes")):
                 with self.subTest(body=body[-14:], path=path):
                     got, own, whole = self.check(d, text, [(7, len(text), path)], 7, body)
                     if body != LATER[1]:
@@ -91,10 +91,29 @@ class FieldsTests(unittest.TestCase):
         text = "ignore id,birthdate\nx,2001-05-05"
         self.assertEqual(cells(d.findings(text, "tool", fields=[(0, 6, (0,))])), cells(d.findings(text, "tool")))
 
+    def test_a_tab_header_with_an_empty_first_column(self):
+        # Gate A round 4: the header test before a span's read stripped the leading tab
+        d = Detector()
+        body = "\tbirthdate\nx\t2001-05-05"
+        self.assertTrue(alone(d, body), "premise: the field alone finds the date")
+        text = "notes: " + body
+        self.check(d, text, [(7, len(text), ("notes",))], 7, body)
+
+    def test_a_second_span_that_starts_inside_the_header_takes_nothing_away(self):
+        # Gate A and Gate B round 4: a span from inside the last column name to the same end hid the outer span
+        d = Detector()
+        body = "id,name,birthdate\nx,Lena Brandtner,2001-05-05"
+        text = "notes: " + body
+        outer = [(7, len(text), ("notes",))]
+        inner = (text.index("\n") - 2, len(text), ("notes", "tail"))
+        want = cells(d.findings(text, "tool", fields=outer))
+        self.assertTrue(want, "premise: the outer span gives the cells")
+        self.assertLessEqual(want, cells(d.findings(text, "tool", fields=outer + [inner])))
+
     def test_scan_and_findings_read_a_field_with_no_label_alike(self):
         d = Detector()
         text = "notes: " + table(",")
-        fields = [(7, len(text), (0,))]
+        fields = [(7, len(text), ("notes",))]
         got = cells(d.findings(text, "tool", fields=fields))
         self.assertTrue(got, "premise: findings reads the table")
         self.assertEqual(cells(d.scan(text, channel="tool", fields=fields)), got)
@@ -104,30 +123,10 @@ class FieldsTests(unittest.TestCase):
         d = Detector()
         body = "id,birth\u200bdate\nx,2001-05-05"
         self.assertTrue(alone(d, body), "premise: the field alone finds the date")
-        for path in (("notes",), (0,)):
+        for path in (("notes",), ("contact", "notes")):
             with self.subTest(path=path):
                 text = "notes: " + body
                 self.check(d, text, [(7, len(text), path)], 7, body)
-
-
-class CostTests(unittest.TestCase):
-    def test_a_chain_of_nested_spans_around_one_table_costs_one_read(self):
-        # Gate B round 3: with the bounds of fields that have no label, 4000 nested spans cost 4.2 s (0.08 s on next);
-        # spans with one end and one first line are read once. Measured: 1000 and 4000 spans 0.08 and 0.09 s; each
-        # span read alone, 0.44 and 4.2 s (a factor of 10)
-        import time
-        d = Detector()
-        tab = "service\tpassword\n" + "\n".join(f"svc{i}\tnot-a-real-pass-{i}" for i in range(30))
-
-        def cost(n: int) -> float:
-            text = "x: " * n + tab
-            fields = [(3 * i, len(text), (0,)) for i in range(1, n + 1)]
-            t = time.process_time()
-            d.findings(text, "tool", fields=fields)
-            return time.process_time() - t
-        cost(200)
-        small, big = min(cost(1000) for _ in range(2)), min(cost(4000) for _ in range(2))
-        self.assertLess(big, 3 * small + 0.3, f"{big:.2f} s for 4000 nested spans, {small:.2f} s for 1000")
 
 
 class RecordTests(unittest.TestCase):

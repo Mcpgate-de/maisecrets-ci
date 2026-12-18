@@ -2518,8 +2518,7 @@ def scan(text: str, enabled: set[str] | None = None, channel: str = "prompt", pa
     # the channel and the path travel as arguments: a nested scan (is_fixture) or a scan in another thread has its own
     from .text_index import field_spans
     # an export that starts a field starts a line (#208); without fields of its own the caller's spans hold
-    bounds = [(f[0], f[1]) for f in fields] if fields else []    # checked() validated them; a field with no label too
-    with field_spans(text, bounds) if bounds else contextlib.nullcontext():
+    with field_spans(text, [(s, e) for s, e, _n in spans]) if spans else contextlib.nullcontext():
         hits = _scan(text, enabled, rule_list=rule_list, channel="tool" if channel == "tool" else "prompt",
                      path=path or "")
     try:
@@ -2628,8 +2627,8 @@ def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: 
             lap("export", time.monotonic())
         for m in _export_hits(text, low, path, extra):
             take(m)
-        from .text_index import spans_read_alone
-        for a, b in spans_read_alone(text):        # each fields= span alone, as a scan of its string (#208)
+        from .text_index import spans_of
+        for a, b in spans_of(text):        # each fields= span alone, as a scan of its string (#208)
             seg = text[a:b]
             more: list = []
             for m in _export_hits(seg, seg.lower(), "", more):    # a field is no file: no path, as _fields.added
@@ -3331,9 +3330,7 @@ def findings(text: str, channel: str = "prompt", path: str = "", *, fields=None,
     cut = None
     try:
         from .text_index import field_spans
-        # an export that starts a field starts a line (#208): the bounds of each field, also of one with no label (#232)
-        bounds = [(f[0], f[1]) for f in fields] if fields else []
-        with field_spans(text, bounds):
+        with field_spans(text, [(sp[0], sp[1]) for sp in spans]):   # an export that starts a field starts a line (#208)
             hits = scan(text, channel=channel, path=path)   # the call of before: a caller may wrap detect.scan
         if spans:
             hits = _fields.added(text, hits, spans, lambda t: scan(t, channel=channel, path=""), same_scan=not path)
