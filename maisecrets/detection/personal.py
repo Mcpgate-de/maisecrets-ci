@@ -2811,7 +2811,7 @@ def _hits(text: str, channel: str, regions: tuple, company: list | None = None) 
     if _deadline.passed():
         return out
     if "csv-personal-column" in want and "\n" in text:
-        from .text_index import field_cuts, spans_of
+        from .text_index import field_cuts, spans_read_alone
         # a record scan reads each piece between two field starts alone, as a scan of the field string: a header that
         # starts a field behind its label is a header, and no table runs into the next field (#232)
         cuts = [0] + field_cuts(text) + [len(text)]
@@ -2823,7 +2823,7 @@ def _hits(text: str, channel: str, regions: tuple, company: list | None = None) 
                     0, len(text)) else _csv_hits(text)
         # a fields= span only adds: the cells of a span read alone whose header starts the span inside a line (#232)
         have = {h[:2] for h in out}
-        for a, b in spans_of(text):
+        for a, b in spans_read_alone(text):
             if _deadline.passed():
                 return out
             nl = text.find("\n", a, b)
@@ -2839,10 +2839,10 @@ def _hits(text: str, channel: str, regions: tuple, company: list | None = None) 
     if "secret-under-password-column" in want and (
             "\t" in text or ("|" in text and ("\n" in text or "\r" in text))):
         from .secret_table import secret_table_hits
-        from .text_index import spans_of
+        from .text_index import spans_read_alone
         out += secret_table_hits(text)
         have = {h[:2] for h in out}
-        for a, b in spans_of(text):        # each fields= span alone, as a scan of its string (#208)
+        for a, b in spans_read_alone(text):        # each fields= span alone, as a scan of its string (#208)
             seg = text[a:b]
             if "\n" in seg and ("|" in seg or "\t" in seg):
                 for s, e, kind, typ in secret_table_hits(seg):

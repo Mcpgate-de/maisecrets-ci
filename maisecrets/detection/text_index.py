@@ -159,6 +159,22 @@ def field_cuts(text: str) -> list:
     return sorted(c for c in set(fields[1]) | set(fields[2]) if 0 < c < len(text))
 
 
+def spans_read_alone(text: str) -> list:
+    """spans_of(text) for a rule that reads each span alone from its start: of spans that end at the same place and
+    whose first line ends at the same line break, only the one that starts last. A chain of nested spans around one
+    table then costs one read, not one per span (Gate B of #232: 4000 nested spans, 0.08 s on next, 4.2 s without)."""
+    spans = spans_of(text)
+    if len(spans) < 2:
+        return list(spans)
+    last: dict = {}
+    for a, b in spans:
+        nl = text.find("\n", a, b)
+        key = (b, nl if nl >= 0 else b)
+        if last.get(key, -1) < a:
+            last[key] = a
+    return sorted((a, k[0]) for k, a in last.items())
+
+
 def line_starts_inside(text: str) -> list:
     """The value starts of a record scan that no line break comes just before, ascending. A table or an export that
     starts a field starts its line there, as a scan of the string alone sees it (#208, ai-gateway #2624)."""

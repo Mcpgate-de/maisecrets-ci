@@ -2628,8 +2628,8 @@ def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: 
             lap("export", time.monotonic())
         for m in _export_hits(text, low, path, extra):
             take(m)
-        from .text_index import spans_of
-        for a, b in spans_of(text):        # each fields= span alone, as a scan of its string (#208)
+        from .text_index import spans_read_alone
+        for a, b in spans_read_alone(text):        # each fields= span alone, as a scan of its string (#208)
             seg = text[a:b]
             more: list = []
             for m in _export_hits(seg, seg.lower(), "", more):    # a field is no file: no path, as _fields.added

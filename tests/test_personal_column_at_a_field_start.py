@@ -110,6 +110,26 @@ class FieldsTests(unittest.TestCase):
                 self.check(d, text, [(7, len(text), path)], 7, body)
 
 
+class CostTests(unittest.TestCase):
+    def test_a_chain_of_nested_spans_around_one_table_costs_one_read(self):
+        # Gate B round 3: with the bounds of fields that have no label, 4000 nested spans cost 4.2 s (0.08 s on next);
+        # spans with one end and one first line are read once. Measured: 1000 and 4000 spans 0.08 and 0.09 s; each
+        # span read alone, 0.44 and 4.2 s (a factor of 10)
+        import time
+        d = Detector()
+        tab = "service\tpassword\n" + "\n".join(f"svc{i}\tnot-a-real-pass-{i}" for i in range(30))
+
+        def cost(n: int) -> float:
+            text = "x: " * n + tab
+            fields = [(3 * i, len(text), (0,)) for i in range(1, n + 1)]
+            t = time.process_time()
+            d.findings(text, "tool", fields=fields)
+            return time.process_time() - t
+        cost(200)
+        small, big = min(cost(1000) for _ in range(2)), min(cost(4000) for _ in range(2))
+        self.assertLess(big, 3 * small + 0.3, f"{big:.2f} s for 4000 nested spans, {small:.2f} s for 1000")
+
+
 class RecordTests(unittest.TestCase):
     """findings_by_leaf: each string gives exactly the cells of the string alone."""
 
