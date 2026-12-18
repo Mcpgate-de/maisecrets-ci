@@ -934,10 +934,15 @@ resolve, output that prints the value shows the reference instead.
    A connector that names another address of that gateway is not bound;
    a note and `/maisecrets sref status` say so. `/maisecrets sref logout
    NAME` of the connector undoes the binding and keeps the server's
-   login. When the login of a gateway is deleted (a logout, a refusal of
-   the gateway) or replaced by a login of another account, every binding
-   on that gateway ends, and the login command names each connector that
-   it unbound; the connector pairs again after it shows a reference. With
+   login. A binding belongs to the login it was made with. When the login
+   of a gateway is deleted (a logout, a refusal of the gateway) or
+   replaced by a login of another account or of no account name, every
+   binding on that gateway ends at once, in every client profile, and the
+   login or logout command names each connector that it unbound. A
+   renewal and a new login of the same account keep the bindings. The
+   connector pairs again after it shows a reference. A binding from a
+   version before 0.9.66 has no such link and counts as not bound: the
+   connector pairs again. With
    two servers of your configuration on one gateway, the texts name the
    server with the connector's URL.
    A reference that two gateways showed in a session resolves at

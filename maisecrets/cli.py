@@ -1719,11 +1719,11 @@ def cmd_sref(args: list[str]) -> int:
     gone_url = {**mcp_servers.connectors(pending=True), **mcp_servers.connectors()}.get(name) if name else None
     if action == "logout" and name is not None and mcp_servers.forget_connector(name):
         print(f"maisecrets: the claude.ai connector {name} is no longer bound to a gateway.")
-        holders = sorted(mcp_servers.config_servers_at(mcp_servers.origin_of(gone_url)))
-        if holders:
+        holder = mcp_servers.login_holder(gone_url)
+        if holder:
             # #234: the login of the origin is that server's: the connector's logout leaves it
-            print(f"maisecrets: the login of {holders[0]} at {urlsplit(gone_url).hostname} stays; "
-                  f"/maisecrets sref logout {shlex.quote(holders[0])} ends it.")
+            print(f"maisecrets: the login of {holder} at {urlsplit(gone_url).hostname} stays; "
+                  f"/maisecrets sref logout {shlex.quote(holder)} ends it.")
             return 0
         servers = {k: v for k, v in servers.items() if k == name}
         if not servers:
@@ -1892,8 +1892,10 @@ def cmd_sref(args: list[str]) -> int:
     host = urlsplit(f["origin"]).hostname
     if action == "logout":
         from .vault import LockTimeout
-        on_origin = sorted(k for k, u in {**mcp_servers.connectors(pending=True), **mcp_servers.connectors()}.items()
-                           if mcp_servers.origin_of(u) == f["origin"])
+        ended = mcp_servers.live_bindings_at(f["origin"], mcp_servers.login_gen(f["origin"]))
+        on_origin = sorted({k for k, u in mcp_servers.connectors(pending=True).items()
+                            if mcp_servers.origin_of(u) == f["origin"]}
+                           | {k for p, k in ended if p == mcp_servers.profile()})
         try:
             if quick:
                 # a step in Cowork has a few seconds: short lock waits, and a busy store says so (#134)
@@ -1918,6 +1920,10 @@ def cmd_sref(args: list[str]) -> int:
         mcp_servers.forget_connectors_at(f["origin"])
         for key in on_origin:
             print(f"maisecrets: the claude.ai connector {key} is no longer bound to a gateway.")
+        for p, key in ended:
+            if p != mcp_servers.profile():
+                print(f"maisecrets: the claude.ai connector {key} of the client profile {p} is no longer bound to a "
+                      "gateway.")
         return 0
     holder = mcp_servers.login_holder(mcp_servers.connectors().get(server)) if server in mcp_servers.connectors() \
         and server not in mcp_servers.own_servers() else None
@@ -1949,7 +1955,8 @@ def cmd_sref(args: list[str]) -> int:
             pass
     if server in proposed:
         mcp_servers.clear_login_mark(server)       # a mark of an earlier login is never used by this one (#91)
-    bound_before = {k for k, u in mcp_servers.connectors().items() if mcp_servers.origin_of(u) == f["origin"]}
+    gen_before = mcp_servers.login_gen(f["origin"])
+    bound_before = mcp_servers.live_bindings_at(f["origin"], gen_before)
     try:
         # the browser gets up to 110 s, less the time of a slow discovery and registration
         note = sref_client.login(cfg, backend, f, open_browser, wait=110.0, budget=SREF_LOGIN_REQUEST_S,
@@ -1959,10 +1966,11 @@ def cmd_sref(args: list[str]) -> int:
         return 1
     if note:
         print(note)
-    for key in sorted(bound_before - set(mcp_servers.connectors())):
-        # #234: a login of another account (or of no account hint) ends a binding that the old login proved
-        print(f"maisecrets: the claude.ai connector {key} is no longer bound: this login may be of another account. "
-              f"It is proposed again after it shows a reference.")
+    for p, key in (bound_before if mcp_servers.login_gen(f["origin"]) != gen_before else []):
+        # #234: a login of another account (or of no account hint) ends every binding that the old login held
+        where = "" if p == mcp_servers.profile() else f" of the client profile {p}"
+        print(f"maisecrets: the claude.ai connector {key}{where} is no longer bound: this login may be of another "
+              "account. It is proposed again after it shows a reference.")
     if server in proposed:
         from . import events
         from .selftest import sessions_of_this_command

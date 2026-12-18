@@ -355,8 +355,8 @@ class DepositHookTests(_Base):
         S.forget(self.backend, origin)                   # #234: a logout ends the binding with the login
         self.assert_refused(self.pre(), "this connector is not bound to a gateway of yours")
         self.bind()
-        self.backend.delete(S._entry(origin))            # a login that went without a logout
-        self.assert_refused(self.pre(), "maisecrets has no login at 127.0.0.1")
+        self.backend.delete(S._entry(origin))            # a login that went without a logout: no cleanup ran,
+        self.assert_refused(self.pre(), "this connector is not bound to a gateway of yours")     # it ends all the same
 
     def test_the_login_asks_for_the_deposit_scope_only_where_the_gateway_names_it(self):
         self.assertIn("sensitive-references.deposit", S.discover(self.cfg, self.url)["scope"].split())

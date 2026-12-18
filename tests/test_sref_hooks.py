@@ -509,6 +509,7 @@ class SrefBashTests(unittest.TestCase):
         self.assertEqual(mcp_servers.propose_connector("claude_ai_Proj", self.answer(), str(proj))[2],
                          "a server of your own configuration has that name")
         # two proposals of one gateway: the first login binds, the second never
+        self.login()                                     # #234: a binding belongs to a login of its gateway
         self.assertIsNone(mcp_servers.propose_connector("claude_ai_X", self.answer())[2])
         self.assertIsNone(mcp_servers.propose_connector("claude_ai_Z", self.answer())[2])
         self.assertTrue(mcp_servers.bind_connector("X", self.srv.url + "/mcp"))
@@ -531,6 +532,7 @@ class SrefBashTests(unittest.TestCase):
 
     def test_a_user_server_added_later_with_the_name_of_a_bound_connector_takes_the_name_back(self):
         from maisecrets import mcp_servers
+        self.login()
         self.connector_result()
         mcp_servers.propose_connector("claude_ai_Team_GW", self.answer())
         mcp_servers.bind_connector("Team_GW", self.srv.url + "/mcp")

@@ -226,63 +226,58 @@ PROPOSAL_TTL = 3600       # a proposal that no login took within an hour is gone
 
 def connectors(pending: bool = False) -> dict[str, str]:
     """key -> MCP URL of each claude.ai connector bound in this profile; with `pending`, of each one proposed in the
-    last PROPOSAL_TTL and not yet bound (a typed login for it binds it)."""
+    last PROPOSAL_TTL and not yet bound (a typed login for it binds it). A binding counts only while the login of its
+    origin is the one it was bound with (its generation, sref_client.login_gen, #234): a deleted login, or one of
+    another account, ends it here, with no write of the file."""
     part = _connector_data().get("pending" if pending else "bound")
     if not isinstance(part, dict):
         return {}
     now = time.time()
     out = {}
-    due = set() if pending else _unbind_due()
+    gens: dict = {}
     for k, v in part.items():
         url, t = (v.get("url"), v.get("t")) if isinstance(v, dict) else (v, None)
         if pending and not (isinstance(t, (int, float)) and now - PROPOSAL_TTL < t <= now + 60):
             continue
-        if isinstance(k, str) and _CONNECTOR_KEY.fullmatch(k) and origin_of(url) and origin_of(url) not in due:
-            out[k] = url
-    return out
-
-
-def _unbind_dir() -> Path:
-    return HOME / "sref" / "unbind-due"
-
-
-def _unbind_marks() -> dict:
-    """mark file -> origin, for each origin whose bindings a deleted login ended while the connectors file was locked
-    (unbind_at): no binding on it counts until the next write of the file removes it."""
-    out = {}
-    try:
-        for p in _unbind_dir().iterdir():
-            try:
-                out[p] = p.read_text(encoding="utf-8").strip()
-            except OSError:
+        if not (isinstance(k, str) and _CONNECTOR_KEY.fullmatch(k) and origin_of(url)):
+            continue
+        if not pending:
+            gen = v.get("gen") if isinstance(v, dict) else None
+            if origin_of(url) not in gens:
+                gens[origin_of(url)] = login_gen(origin_of(url))
+            if not (isinstance(gen, str) and gen and gen == gens[origin_of(url)]):
                 continue
-    except OSError:
-        pass
+        out[k] = url
     return out
 
 
-def _unbind_due() -> set:
-    return set(_unbind_marks().values())
+def login_gen(origin: str | None, assign: bool = False) -> str | None:
+    """The generation of the login of `origin` in this computer's store, or None (no login, or a store that does not
+    answer: then no binding counts). `assign`: a login from before generations gets one now."""
+    if not origin:
+        return None
+    try:
+        from .vault import load_config, make_backend
+        from . import sref_client
+        return sref_client.login_gen(make_backend(load_config()), origin, assign)
+    except (OSError, RuntimeError, ValueError, KeyError, AttributeError, ImportError):
+        return None
 
 
-def _apply_unbind_due(data: dict) -> list:
-    """Under the lock: the bindings on each origin of _unbind_due go, in every profile; the marks go. Returns the
-    keys that went."""
-    marks = _unbind_marks()
-    due = set(marks.values())
-    gone = []
-    for mine in data.values() if due else []:
+def _bindings(data: dict, origin: str):
+    """(profile, key, generation) of each binding on `origin` in the connectors data, in every profile."""
+    for prof, mine in data.items():
         bound = mine.get("bound") if isinstance(mine, dict) else None
-        for k in [k for k, v in (bound.items() if isinstance(bound, dict) else [])
-                  if origin_of(v.get("url") if isinstance(v, dict) else v) in due]:
-            del bound[k]
-            gone.append(k)
-    for p in marks:                          # only the marks read here: a newer one waits for the next write
-        try:
-            p.unlink()
-        except OSError:
-            pass
-    return gone
+        for k, v in (bound.items() if isinstance(bound, dict) else []):
+            if origin_of(v.get("url") if isinstance(v, dict) else v) == origin:
+                yield prof, k, (v.get("gen") if isinstance(v, dict) else None)
+
+
+def live_bindings_at(origin: str, gen: str | None) -> list:
+    """(profile, key) of each binding on `origin`, in every profile, that the login of generation `gen` holds."""
+    if not gen:
+        return []
+    return sorted((p, k) for p, k, g in _bindings(_read_json(_connectors_file()) or {}, origin) if g == gen)
 
 
 _URL_ODD = re.compile(r"[\x00-\x20\x7f#]")
@@ -354,6 +349,18 @@ def refused_connectors() -> dict[str, str]:
     return out
 
 
+def _prune_refused(data: dict) -> None:
+    """Under the lock: a refusal older than PROPOSAL_TTL goes, in every profile (refused_connectors no longer reads
+    it)."""
+    now = time.time()
+    for mine in data.values():
+        part = mine.get("refused") if isinstance(mine, dict) else None
+        if isinstance(part, dict):
+            for k in [k for k, v in part.items() if not (isinstance(v, dict) and isinstance(v.get("t"), (int, float))
+                                                         and now - PROPOSAL_TTL < v["t"] <= now + 60)]:
+                del part[k]
+
+
 def _write_connectors(change) -> object:
     path = _connectors_file()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -361,8 +368,7 @@ def _write_connectors(change) -> object:
         data = _read_or_raise(path)
         mine = data.get(profile())
         mine = mine if isinstance(mine, dict) else {}
-        _apply_unbind_due(data)
-        mine = data.get(profile()) if isinstance(data.get(profile()), dict) else mine
+        _prune_refused(data)
         for part in ("bound", "pending"):
             mine[part] = mine.get(part) if isinstance(mine.get(part), dict) else {}
         out = change(mine)
@@ -415,9 +421,12 @@ def bind_connector(key: str, url: str, mac: str | None = None) -> bool:
     (deposit.seal, D7); only such a binding takes a deposit (#100)."""
     if connectors(pending=True).get(key) != url or held_reason(key, url) or (config_server_of(url) and not mac):
         return False
+    gen = login_gen(origin_of(url), assign=True)
+    if not gen:
+        return False            # no login of the origin: nothing to bind to
 
     def change(mine):
-        mine["bound"][key] = {"url": url, "paired": True, "mac": mac} if mac else url
+        mine["bound"][key] = {"url": url, "gen": gen, **({"paired": True, "mac": mac} if mac else {})}
         mine["pending"].pop(key, None)
     _write_connectors(change)
     return True
@@ -513,8 +522,9 @@ def take_login_mark(key: str, nonce: str = "") -> tuple:
 
 
 def forget_connector(key: str) -> bool:
-    """`/maisecrets sref logout NAME` of a connector: its binding and its proposal go."""
-    if key not in connectors() and key not in connectors(pending=True):
+    """`/maisecrets sref logout NAME` of a connector: its binding (also one that no longer counts) and its proposal
+    go."""
+    if key not in (_connector_data().get("bound") or {}) and key not in connectors(pending=True):
         return False
 
     def change(mine):
@@ -524,49 +534,39 @@ def forget_connector(key: str) -> bool:
     return True
 
 
-def unbind_at(origin: str) -> list:
-    """A login of this origin was deleted or replaced by one of another account: the bindings on it go, in every
-    profile, so no binding that the old login proved stays (#234). Proposals stay. Returns the keys of this profile
-    that went. When the file cannot be changed now (its lock is held), a mark for the origin ends the bindings at
-    once (connectors() leaves them out) and the next write of the file removes them; the mark that cannot be written
-    either raises OSError."""
+def unbind_at(origin: str, gen: str | None = None) -> list:
+    """Cleanup only, never needed for safety (connectors() already ends them): the bindings on `origin` that the login
+    of generation `gen` does not hold go, in every profile (all of them when `gen` is None). Proposals stay. Returns
+    (profile, key) of the ones that went; a file that cannot be changed now changes nothing (#234)."""
     path = _connectors_file()
-    if not path.exists():
-        return []
-    mine_before = sorted(k for k, u in connectors().items() if origin_of(u) == origin)
     try:
+        if not path.exists():
+            return []
         with _lock_for(path.parent / ".connectors.lock"):
             data = _read_or_raise(path)
-            _apply_unbind_due(data)
-            changed = False
-            for mine in data.values():
-                bound = mine.get("bound") if isinstance(mine, dict) else None
-                if not isinstance(bound, dict):
-                    continue
-                for k in [k for k, v in bound.items()
-                          if origin_of(v.get("url") if isinstance(v, dict) else v) == origin]:
-                    del bound[k]
-                    changed = True
-            if changed:
+            gone = sorted((p, k) for p, k, g in _bindings(data, origin) if not gen or g != gen)
+            for p, k in gone:
+                del data[p]["bound"][k]
+            if gone:
                 atomic_write(path, json.dumps(data, indent=1))
-    except (OSError, RuntimeError, ValueError, AttributeError):
-        _unbind_dir().mkdir(parents=True, exist_ok=True)
-        atomic_write(_unbind_dir() / hashlib.sha256(origin.encode()).hexdigest()[:16], origin)
-    return mine_before
+        return gone
+    except (OSError, RuntimeError, ValueError, KeyError, AttributeError, TypeError):
+        return []
 
 
 def forget_connectors_at(origin: str) -> list:
-    """The login of this origin was deleted: every binding and proposal on it goes, so a later login with another
-    account keeps no binding that the old one proved (#234). Returns the keys that went."""
-    gone = sorted(k for k, u in {**connectors(pending=True), **connectors()}.items() if origin_of(u) == origin)
-    if not gone:
-        return []
-
-    def change(mine):
-        for k in gone:
-            mine["bound"].pop(k, None)
-            mine["pending"].pop(k, None)
-    _write_connectors(change)
+    """Cleanup after a logout of `origin`: the proposals of this profile on it, and every binding on it, go. Returns
+    the keys of this profile that went; errors change nothing (the bindings no longer count anyway, #234)."""
+    gone = sorted(k for k, u in connectors(pending=True).items() if origin_of(u) == origin)
+    try:
+        if gone:
+            def change(mine):
+                for k in gone:
+                    mine["pending"].pop(k, None)
+            _write_connectors(change)
+    except (OSError, RuntimeError, ValueError, AttributeError):
+        pass
+    unbind_at(origin)
     return gone
 
 

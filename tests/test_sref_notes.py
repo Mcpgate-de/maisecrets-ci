@@ -109,7 +109,14 @@ class SrefNoteTests(unittest.TestCase):
     def test_a_call_of_a_connector_is_recorded_also_after_a_read_that_fails(self):
         path = sref_notes.DIR / "connectors.json"
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({sref_notes.profile(): {"bound": {"Team_GW": "https://team.example/mcp"}}}))
+        path.write_text(json.dumps({sref_notes.profile(): {"bound": {"Team_GW": {"url": "https://team.example/mcp",
+                                                                                   "gen": "g" * 32}}}}))
+        # #234: the binding counts while the gateway's login has its generation
+        from maisecrets import mcp_servers
+        gen = mock.patch.object(mcp_servers, "login_gen",
+                                lambda origin, assign=False: "g" * 32)
+        gen.start()
+        self.addCleanup(gen.stop)
         call = {**result("", sent=ref()), "mcp_server": {"name": "claude.ai Team GW", "source": "claudeai"}}
         real = Path.read_text
 

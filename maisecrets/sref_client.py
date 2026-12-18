@@ -507,10 +507,29 @@ def forget(backend, origin: str, wait: float | None = None, store_wait: float = 
                 if is_store_timeout(exc):
                     raise                   # a store that does not answer is no refusal: no second wait
                 refused = refused or exc
+    from .mcp_servers import unbind_at
+    unbind_at(origin)       # #234: cleanup only; without the login no binding of the origin counts
     if refused is not None:
         raise refused
-    from .mcp_servers import unbind_at
-    unbind_at(origin)       # #234: a binding proved with this login goes with it
+
+
+def login_gen(backend, origin: str, assign: bool = False) -> str | None:
+    """The generation of the login of `origin` (#234): a random id that a new login gets, and one of another account
+    or of no account hint; a renewal and a login of the same named account keep it. A claude.ai connector's binding
+    names the generation it was bound with and counts only while the login has it. None without a login. `assign`:
+    a login from before the field gets one now, under the locks, so that a connector can bind to it."""
+    rec = _load(backend, origin)
+    gen = rec.get("gen") if rec.get("refresh") else None
+    if gen or not (assign and rec.get("refresh")):
+        return gen if isinstance(gen, str) and gen else None
+    with _refresh_lock_held(LOCK_WAIT) as entered, _store_lock():
+        rec = _load(backend, origin)
+        if not entered or not rec.get("refresh"):
+            return None
+        if not (isinstance(rec.get("gen"), str) and rec["gen"]):
+            rec["gen"] = secrets.token_hex(16)
+            _keep(backend, origin, rec)
+        return rec["gen"]
 
 
 def logged_in(backend, origin: str) -> bool:
@@ -656,12 +675,14 @@ def _store_login(backend, found: dict, client_id: str, data: dict, wait: float |
     if device_code is not None:
         rec["device"] = _code_digest(device_code)
     with _refresh_lock_held(LOCK_WAIT if wait is None else wait):
-        old = _load(backend, found["origin"]).get("account")
+        old = _load(backend, found["origin"])
+        # #234: the same named account keeps the generation, so its connector bindings stay; else they end
+        same = old.get("refresh") and old.get("account") and old.get("account") == rec["account"]
+        rec["gen"] = old["gen"] if same and isinstance(old.get("gen"), str) and old["gen"] else secrets.token_hex(16)
         _keep(backend, found["origin"], rec, store_wait)
         _clear_ended(found["origin"])
-    if not (old and old == rec["account"]):
-        from .mcp_servers import unbind_at
-        unbind_at(found["origin"])      # #234: a binding that another account's login proved does not stay
+    from .mcp_servers import unbind_at
+    unbind_at(found["origin"], rec["gen"])      # cleanup only: connectors() counts no binding of another generation
 
 
 def _server_of(found: dict) -> list:
