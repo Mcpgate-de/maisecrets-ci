@@ -957,8 +957,9 @@ def _without_guard(hooks: dict) -> dict:
     return out
 
 
-# hook groups only Codex has a tool for: the guard watches Claude Code, which has no apply_patch
-CODEX_ONLY_MATCHERS = {"apply_patch"}
+# hook groups only Codex has a tool for: the guard watches Claude Code. apply_patch had one until #223; it is in the
+# first matcher now, and the guard copies it there harmlessly (Claude Code has no tool of that name)
+CODEX_ONLY_MATCHERS: set = set()      # apply_patch joined the first matcher (#223)
 # hook groups the guard leaves alone: with maisecrets gone, a message to another session with a value is blocked by
 # the receiving session's own prompt hook, and a guard that blocked every message would stop the sessions talking; a
 # scheduled prompt fires into the guarded prompt hook of the same session (#123)

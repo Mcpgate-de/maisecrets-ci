@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Codex users: open `/hooks` once after this update and trust the maisecrets hooks again. The tool-call hook now runs once
+  on each file edit (#223), and its three groups changed. From Codex 0.164 Codex asks after every update anyway.
+
 ## [0.9.65] - 2026-12-18
 
 ### Features

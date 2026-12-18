@@ -34,21 +34,23 @@ ROOT = Path(__file__).resolve().parent.parent
 # harness/codex.py passed with it in hooks.json), so they carry no trust
 NOT_IN_CODEX = {"PostToolUseFailure"}
 
-# the hashes Codex stored when people trusted the hooks of 0.5.16 to 0.5.23 (posix) and 0.5.15 to 0.5.23 (windows);
-# pre_tool_use changed once in 0.9.66 (#223, maintainer decision 2026-12-18): apply_patch joined the first matcher, so
-# Codex runs the tool-call hook once per patch. On Codex 0.163 and older that trust ends once; from 0.164 every
-# release ends it anyway (openai/codex#54619)
+# the hashes of the trusted hooks, without statusMessage and onFailure (see codex_hashes): a change detector. They were
+# the hashes Codex stored for 0.5.16 to 0.5.23 (posix) and 0.5.15 to 0.5.23 (windows); pre_tool_use changed in 0.9.66
+# (#223, maintainer decision 2026-12-18): apply_patch joined the first matcher, so Codex runs the tool-call hook once
+# per patch. Its own group went, so SendMessage and CronCreate|ScheduleWakeup moved up one index and their trust ends
+# too (Codex keys a trust by the group index). On Codex 0.163 and older that is one more /hooks visit; from 0.164 every
+# release ends the trust anyway (openai/codex#54619). The CHANGELOG says so.
 TRUSTED = {
     "posix": {
         "session_start": "sha256:192782bd8413e5789b44fe8980e1170ce3bc76606dd1163ad8db243154c22447",
         "user_prompt_submit": "sha256:db3cb30fdc83870f43e5452b1abca1ddd76833eb0637c3ee44ee3cea6baf0626",
-        "pre_tool_use": "sha256:e7d41c43e18d44d538359244154edc81b9c03124baea7f98c92cdf7d78537850",
+        "pre_tool_use": "sha256:472757192314306f8a65e7aaeab0580f6976944ef2f78359cd43a530c65ce1a7",
         "post_tool_use": "sha256:da89673d4eba379ff9959005f328f139f446bc5ce2af4b1aada695bae906bc3d",
     },
     "windows": {
         "session_start": "sha256:5c887c5fb89ef7438e8c3b8b8aa61ad7f6a58d474d59e0aacfba6d01e16229e7",
         "user_prompt_submit": "sha256:0ce6f3cc3c1893e7ef41d95931a6fbad9ef960afdef7f8647a71316ed02e689e",
-        "pre_tool_use": "sha256:66d3728ff2433db6ddaa94fe58129c10ee891e48d5d7a3c370e5aaddaea8891f",
+        "pre_tool_use": "sha256:c0bd0f96d6d691c0028256d5e43a992e19c812633fe8a8a381d57cab392611d6",
         "post_tool_use": "sha256:752908c82411d878240a3044702b5508118d7e9cb29028632a18ed8693031505",
     },
 }
@@ -87,9 +89,9 @@ FIXTURE_DECLARATION_WITH_ON_FAILURE = "sha256:0d818bcbd1310b425c2e47a88101d1a295
 BLOCK_ON_FAILURE = {"UserPromptSubmit", "PreToolUse", "PostToolUse"}
 
 # hook groups added after the trust above: Codex treats each as a new hook that needs its own trust, while the groups
-# above keep theirs (an added group changes no hash of another). apply_patch had a group of its own from 0.6.40 to
-# 0.9.65; where Codex maps it to Write or Edit both groups ran on one patch (two resolves, two audit lines, #223), so it
-# is in the first matcher now (see TRUSTED).
+# above keep theirs (a group added at the end changes no hash and no index of another; a group removed before them
+# moves their index, see TRUSTED). apply_patch had a group of its own from 0.6.40 to 0.9.65; where Codex maps it to
+# Write or Edit both groups ran on one patch (two resolves, two audit lines, #223), so it is in the first matcher now.
 ADDED_GROUPS = {("PreToolUse", "SendMessage"), ("PreToolUse", "CronCreate|ScheduleWakeup")}
 
 
@@ -106,6 +108,8 @@ def codex_hashes(platform: str) -> dict:
             # without the statusMessage and onFailure (Codex 0.172 and older ignore it): the commands, matchers and
             # timeouts stay the ones people trusted
             handler = {k: v for k, v in g["hooks"][0].items() if k not in ("statusMessage", "onFailure")}
+            # one pinned group per event: a second one would hide behind the pin (Gate A on #223)
+            assert codex_trust.EVENTS[event] not in out, f"a second {event} group outside ADDED_GROUPS"
             out[codex_trust.EVENTS[event]] = codex_trust.declaration_hash(event, g, handler, platform == "windows")
     return out
 
@@ -123,6 +127,16 @@ class CodexTrustTests(unittest.TestCase):
         hooks = json.loads((ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]
         groups = {(e, g.get("matcher")) for e, gs in hooks.items() for g in gs}
         self.assertLessEqual(ADDED_GROUPS, groups, "an added group named here is gone from hooks.json")
+
+    def test_one_tool_call_group_reaches_a_patch_by_its_name_and_by_its_aliases(self):
+        # #223: Codex maps apply_patch to Write and Edit; two groups that reach it ran the hook twice on one patch
+        import re
+        groups = json.loads((ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
+        for tool in ("apply_patch", "Write", "Edit"):
+            with self.subTest(tool):
+                self.assertEqual([i for i, g in enumerate(groups) if re.search(g["matcher"], tool)], [0])
+        self.assertEqual([g["matcher"] for g in groups if re.search(g["matcher"], "apply_patch_x")], [],
+                         "the name is anchored: another tool that starts with it is not a patch")
 
     def test_the_hook_commands_keep_the_trust_codex_users_gave(self):
         for platform, want in TRUSTED.items():
