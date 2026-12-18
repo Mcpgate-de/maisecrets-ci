@@ -1293,6 +1293,11 @@ def _copy_call(cmd: str, words: list[str]) -> "tuple[list[str], str]":
 # are known to start nothing.
 _PROGRAM_WORDS = SSH_CMDS | {"sshpass", "pssh", "parallel-ssh", "pscp", "tsh", "kitten"}
 _CONFIG_WORD_RE = re.compile(r"GIT_SSH|sshCommand|RSYNC_RSH|DOCKER_HOST", re.I)
+# an assignment of DOCKER_HOST whose scheme is written out and reaches no other host: a socket, a named pipe, or tcp to
+# this machine (field case #230: export DOCKER_HOST=unix://$HOME/.orbstack/run/docker.sock). A variable after the
+# scheme names a path or a port, never a scheme; anything else (ssh://, a variable as the value) still asks
+_LOCAL_DOCKER_HOST = re.compile(r"=[\"']?(?:unix|npipe)://"
+                                r"|=[\"']?tcp://(?:localhost|127\.0\.0\.1|\[::1\])(?=[:/\"'\s;&|)]|$)", re.I)
 _SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "fish", "ash", "mksh"}
 # a program that starts the program named in its arguments (sudo and doas the parser strips itself)
 _LAUNCHERS = {"env", "xargs", "timeout", "nohup", "exec", "nice", "ionice", "chrt", "setsid", "stdbuf", "command",
@@ -1750,6 +1755,8 @@ def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match",
                 {"--get", "--get-all", "--get-regexp", "--list", "-l", "--show-origin"} & set(words)
                 or len([w for w in words[words.index("config") + 1:] if not w.startswith("-")]) == 1):
             return ""                        # git config --get core.sshCommand: a read (codex, review round 4)
+        if word == "docker_host" and _LOCAL_DOCKER_HOST.match(command, m.end()):
+            return ""                        # DOCKER_HOST=unix://…: docker starts ssh only for ssh:// (#230)
         return f"'{raw}' sets the command that ssh or git runs"
     if ctx in ("hd", "hdq", "hdx"):
         if not _hooks().heredoc_is_sure(command, ctxs, pos):
