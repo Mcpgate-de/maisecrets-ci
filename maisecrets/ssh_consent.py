@@ -91,7 +91,7 @@ _DENY = [
 # read, ...) are in _words_read below (#117); a process list stays off. Each command: its allowed options, and how its
 # other words are checked ("none", "paths", "systemctl").
 _READ: dict[str, tuple[set[str], str]] = {
-    "uptime": ({"-s", "-p"}, "none"),     # #231 (field data): -s prints the boot time, -p the time up
+    "uptime": ({"-s"}, "none"),           # #231 (field data): -s prints the boot time
     "whoami": (set(), "none"),
     "id": (set(), "none"),
     "nproc": (set(), "none"),
