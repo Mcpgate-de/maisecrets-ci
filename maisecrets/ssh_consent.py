@@ -785,6 +785,16 @@ _IMAGE_FIELDS = {"ID", "Repository", "Tag", "Digest", "CreatedSince", "CreatedAt
                  "VirtualSize", "Containers"}
 _STATS_FIELDS = {"Container", "Name", "ID", "CPUPerc", "MemUsage", "MemPerc", "NetIO", "BlockIO", "PIDs"}
 _DOCKER_EXEC = ({"-i", "-t", "-it", "-ti", "-T", "--interactive", "--tty", "--no-TTY"}, {"-w", "--workdir"})
+# #231 (field data): `docker volume ls` and `docker network ls` (-f is a filter there), `docker version` and `docker
+# info` (-f is the format there), each with a template of named fields only
+_DOCKER_LS = ({"-q", "--quiet"}, {"-f", "--filter", "--format"})
+_DOCKER_ABOUT = (set(), {"-f", "--format"})
+_DOCKER_FIELDS = {"volume": {"Name", "Driver", "Scope", "Mountpoint", "Size"},
+                  "network": {"ID", "Name", "Driver", "Scope", "IPv6", "Internal", "CreatedAt"},
+                  "version": {"Client", "Server"},
+                  "info": {"ServerVersion", "Containers", "ContainersRunning", "ContainersStopped", "Images", "Driver",
+                           "OperatingSystem", "OSType", "Architecture", "KernelVersion", "NCPU", "MemTotal", "Name",
+                           "DockerRootDir"}}
 # docker inspect prints the environment of a container (Config.Env) unless a template names only these fields
 _INSPECT_ROOTS = {"State", "Name", "Id", "Image", "Created", "RestartCount", "Platform", "NetworkSettings", "Mounts"}
 # docker ps --format: not .Labels (a basic-auth hash sits there) and not .Command (a command line)
@@ -1042,6 +1052,12 @@ def _docker_ok(args: list[str], piped: bool, root: bool = False) -> bool:
         names = all(_NAME_RE.match(n) for n in free) if stats else len(free) <= 1 and all(map(_IMAGE_REF.match, free))
         return names and all(_template_ok(v, _STATS_FIELDS if stats else _IMAGE_FIELDS)
                              for o, v in seen if o == "--format")
+    if not compose and (verb in ("volume", "network") and rest[:1] == ["ls"] or verb in ("version", "info")):
+        listing = verb in ("volume", "network")
+        seen: "list[tuple[str, str | None]]" = []
+        free = _opts_then(rest[1:] if listing else rest, _DOCKER_LS if listing else _DOCKER_ABOUT, seen)
+        return free == [] and all(_template_ok(v, _DOCKER_FIELDS[verb]) for o, v in seen if o in ("--format", "-f")
+                                  and not (listing and o == "-f"))
     if verb == "exec":
         free = _opts_then(rest, _DOCKER_EXEC)
         if not free or len(free) < 2 or not _NAME_RE.match(free[0]) or free[1] in ("docker", "sudo"):

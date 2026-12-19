@@ -2312,7 +2312,7 @@ class VersionOfIssue231Tests(unittest.TestCase):
         _asks(self, ("gitlab-runner --version; rm x", "gitlab-runner --version x",
                      "gitlab-runner --version --config /x",
                      "/tmp/gitlab-runner --version", "./gitlab-runner --version", "gitlab-runner -V", "git -V",
-                     "docker version", "gitlab-runner version", "gitlab-runner --version > /tmp/v", "sort -V", "tar -V",
+                     "git version", "gitlab-runner version", "gitlab-runner --version > /tmp/v", "sort -V", "tar -V",
                      "yarn version", "python3 --version", "node --version", "bash --version", "make --version",
                      "sudo -n gitlab-runner --version", "sudo gitlab-runner --version"), "")
         _asks(self, ("gitlab-runner --version; rm x",), "read list: rm")
@@ -2453,6 +2453,36 @@ class SqliteReadOnlyOfIssue231Tests(unittest.TestCase):
             for form in forms[:4]:
                 with self.subTest(prefix + form[:40]):
                     self.assertEqual(_calls(prefix + shlex_quote(form)), [(host, "write")])
+
+
+class DockerListsOfIssue231Tests(unittest.TestCase):
+    """#231 (field data, a replay of the real commands): `docker volume ls`, `docker network ls`, `docker version` and
+    `docker info` with -q, a filter or a template of named fields are reads, beside `docker ps` and `docker images`. Any
+    other verb, a free word, a template with another field, a function, or a daemon option keeps the ask."""
+
+    FIELD = ("ssh web1 'zgrep -h \"runner\" /var/log/apt/history.log* 2>/dev/null | grep -E \"Upgrade|Start-Date\" | "
+             "tail -3; docker ps --format \"{{.Names}}\" | grep -c runner-; docker volume ls --format \"{{.Name}}\" | "
+             "grep -E \"proj\"'")
+
+    def test_the_field_command_is_a_read(self):
+        self.assertEqual(_calls(self.FIELD), [("web1", "read")])
+
+    def test_the_lists_and_the_version_are_reads(self):
+        _reads(self, ("docker volume ls", "docker volume ls -q", "docker volume ls --filter dangling=true",
+                      "docker volume ls --format '{{.Name}} {{.Driver}}'", "docker network ls",
+                      "docker network ls -q --filter driver=bridge", "docker network ls --format '{{.Name}}'",
+                      "docker version", "docker version --format '{{.Server.Version}}'", "docker info",
+                      "docker info -f '{{.ServerVersion}} {{.Containers}}'", "docker ps -a --format '{{.Names}}'",
+                      "docker images -q", "docker image ls --format '{{.Repository}}'", "sudo -n docker volume ls"))
+
+    def test_another_verb_a_word_or_a_wide_template_keeps_the_ask(self):
+        _asks(self, ("docker volume inspect app", "docker volume ls app", "docker volume rm app", "docker volume prune",
+                     "docker volume create x", "docker network inspect bridge", "docker network rm x",
+                     "docker network ls --format '{{json .}}'", "docker volume ls --format '{{.Labels}}'",
+                     "docker info --format '{{json .}}'", "docker info --format '{{.RegistryConfig}}'",
+                     "docker version extra", "docker info x", "docker -H tcp://192.0.2.1 volume ls",
+                     "docker volume ls --format '{{ .Name | printf \"%s\" }}'", "docker cp web:/etc/x /tmp/x",
+                     "docker run --rm alpine id", "docker system prune -f", "docker compose volume ls"), "")
 
 
 if __name__ == "__main__":
