@@ -1,0 +1,39 @@
+# c21-text-that-can-still-run-or-set-something-keeps-its-question: an invariant belief. Each mutation must turn at least one owning test red, and each owning test must be red under at least one mutation.
+belief = "c21-text-that-can-still-run-or-set-something-keeps-its-question"
+kind = "invariant"
+control = "C21"
+serves = ["M3.4"]
+statement = "Part D of #231 keeps the question where the text can still run or set something: a line that runs text it gets (| sh, $_, eval, a function), a file a later part runs, curl @file, a pipe into another program, a Python program that starts a process, changes the environment or writes below ~/.ssh or into a startup, env, git, build or script file, and a file that is no text file by its name."
+runner = ["tests/test_ssh_data_text.py::FieldCaseTests::test_each_form_that_can_run_or_set_the_text_asks", "tests/test_ssh_data_text.py::PythonEditTests::test_a_program_that_can_run_or_set_something_is_not_an_edit", "tests/test_ssh_data_text.py::PythonEditTests::test_a_text_file_is_known_by_its_name"]
+
+[[proof]]
+path = "a line that runs text releases its data"
+file = "maisecrets/ssh_consent.py"
+find = '''            or _runs_its_input(sg) for sg in segs):
+        return False'''
+replace = '''            or _runs_its_input(sg) for sg in segs):
+        pass'''
+
+[[proof]]
+path = "a file a later part runs is data"
+file = "maisecrets/ssh_consent.py"
+find = '''    return any(os.path.basename(w) in names for sg in segs'''
+replace = '''    return False and any(os.path.basename(w) in names for sg in segs'''
+
+[[proof]]
+path = "a process module is allowed"
+file = "maisecrets/inert_text.py"
+find = '''        if isinstance(node, ast.Import) and any(a.name.split(".")[0] in _DENY_MODULES'''
+replace = '''        if False and any(a.name.split(".")[0] in _DENY_MODULES'''
+
+[[proof]]
+path = "an environment item write is allowed"
+file = "maisecrets/inert_text.py"
+find = '''                if isinstance(t, ast.Subscript) and _dotted(t.value).endswith("environ"):'''
+replace = '''                if False:'''
+
+[[proof]]
+path = "any file is a text file"
+file = "maisecrets/inert_text.py"
+find = '''    return bool(_TEXT_EXT.search(path))'''
+replace = '''    return True'''
