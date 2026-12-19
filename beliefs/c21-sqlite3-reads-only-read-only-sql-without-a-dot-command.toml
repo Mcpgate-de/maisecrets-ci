@@ -3,10 +3,11 @@ belief = "c21-sqlite3-reads-only-read-only-sql-without-a-dot-command"
 kind = "invariant"
 control = "C21"
 serves = ["M3.4"]
-statement = "With ssh_consent on, sqlite3 on a host is a read only on a database opened read-only (-readonly, or a file: URI with mode=ro) with display options and one SQL text as an argument; without the read-only open, without SQL, with -cmd or -init, a dot command, ATTACH, VACUUM, PRAGMA, load_extension, writefile, readfile or edit( it keeps the ask (#231, field case 8)."
+statement = "With ssh_consent on, sqlite3 on a host is a read only on a database opened read-only (-readonly, or a file: URI with mode=ro) with no other option and one SQL text whose statements are each SELECT or WITH … SELECT and call only plain scalar and aggregate functions; a database in a named docker volume (/var/lib/docker/volumes/NAME/_data/….sqlite) passes, every other /var/lib/docker path stays sensitive; a dot command, a comment, a word of a write, ATTACH, VACUUM, PRAGMA, a file table (fsdir, zipfile, sqlar, sqlite_dbpage) or any other function keeps the ask (#231, field case 8; Gate B)."
 runner = [
   "tests/test_ssh_consent.py::SqliteReadOnlyOfIssue231Tests::test_the_field_command_is_a_read",
   "tests/test_ssh_consent.py::SqliteReadOnlyOfIssue231Tests::test_a_query_that_can_write_run_or_read_a_file_keeps_the_ask",
+  "tests/test_ssh_consent.py::SqliteReadOnlyOfIssue231Tests::test_the_gate_b_file_tables_and_writes_keep_the_ask",
 ]
 
 [[proof]]
@@ -18,11 +19,35 @@ replace = "        return False"
 [[proof]]
 path = "a database opened for writes is read"
 file = "maisecrets/ssh_consent.py"
-find = "    if not uri and \"-readonly\" not in opts:"
+find = "    if not uri and not readonly:"
 replace = "    if False:"
 
 [[proof]]
-path = "a dot command or a file function is read"
+path = "any SQL is read"
 file = "maisecrets/ssh_consent.py"
-find = "    return _file_ok(_at(uri.group(1) if uri else db, cwd), root) and not _SQLITE_BAD.search(sql)"
-replace = "    return _file_ok(_at(uri.group(1) if uri else db, cwd), root)"
+find = "    return (_file_ok(path, root) or bool(_DOCKER_VOLUME_DB.fullmatch(path))) and _sql_select_only(sql)"
+replace = "    return _file_ok(path, root) or bool(_DOCKER_VOLUME_DB.fullmatch(path))"
+
+[[proof]]
+path = "a write after WITH is read"
+file = "maisecrets/ssh_consent.py"
+find = "    if _SQLITE_WRITE.search(text):\n        return False"
+replace = "    if False:\n        return False"
+
+[[proof]]
+path = "any function or table-valued function is read"
+file = "maisecrets/ssh_consent.py"
+find = "    return all(name.lower() in _SQLITE_FUNCTIONS | _SQLITE_PAREN_WORDS"
+replace = "    return True or all(name.lower() in _SQLITE_FUNCTIONS | _SQLITE_PAREN_WORDS"
+
+[[proof]]
+path = "any path below /var/lib/docker is read"
+file = "maisecrets/ssh_consent.py"
+find = "_DOCKER_VOLUME_DB = re.compile(r\"/var/lib/docker/volumes/"
+replace = "_DOCKER_VOLUME_DB = re.compile(r\"/var/lib/docker/.*|(?:)/var/lib/docker/volumes/"
+
+[[proof]]
+path = "the docker volume database asks"
+file = "maisecrets/ssh_consent.py"
+find = "    return (_file_ok(path, root) or bool(_DOCKER_VOLUME_DB.fullmatch(path))) and _sql_select_only(sql)"
+replace = "    return _file_ok(path, root) and _sql_select_only(sql)"

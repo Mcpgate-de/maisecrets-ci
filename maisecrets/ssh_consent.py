@@ -647,8 +647,9 @@ _MODE_WHY = {"date": "date with an option or operand outside the display forms (
              # #231
              "awk": "awk with an option other than -F, or a program that runs a command, reads one (getline) or "
                     "writes with print > or |",
-             "sqlite3": "sqlite3 without -readonly or mode=ro, without one SQL text, or with a dot command, ATTACH, "
-                        "VACUUM, PRAGMA or a function that reads or writes a file"}
+             "sqlite3": "sqlite3 with an option other than -readonly, without a read-only open or one SQL text, or "
+                        "with a statement other than SELECT, a comment, or a function or table outside the plain "
+                        "scalar and aggregate functions"}
 
 
 def _args_ok(cmd: str, args: list[str], opts: set[str], mode: str, cwd: "str | None" = None) -> bool:
@@ -1160,32 +1161,68 @@ def _awk_ok(args: list[str], piped: bool, root: bool = False, cwd: "str | None" 
     return all(_file_ok(_at(p, cwd), root) for p in files) if files else piped
 
 
-# #231 (field data): sqlite3 on a database opened read-only (-readonly, or a file: URI with mode=ro) with one SQL text
-# as an argument. No dot command (.shell, .system, .output, .once, .import, .save, .backup, .read, .load), no ATTACH (a
-# second database it could write), no VACUUM (VACUUM INTO writes a file from a read-only database), no PRAGMA, and none
-# of the functions of the shell that read or write a file or load code
-_SQLITE_FLAGS = {"-readonly", "-header", "-noheader", "-csv", "-json", "-line", "-list", "-column", "-box", "-markdown",
-                 "-table", "-batch", "-bail", "-safe"}
+# #231 (field data): sqlite3 on a database opened read-only (-readonly, or a file: URI with mode=ro), with no other
+# option, and one SQL text as an argument. The SQL is an allow-list (Gate B): one or more statements, each SELECT or
+# WITH … SELECT, calling only the scalar and aggregate functions of _SQLITE_FUNCTIONS; no comment, no word of a write
+# or of the shell's file tables (fsdir, zipfile, sqlar, sqlite_dbpage), so no table-valued or file function
 _SQLITE_URI = re.compile(r"file:(/[A-Za-z0-9._/+@-]*)\?mode=ro")
-_SQLITE_BAD = re.compile(r"\battach\b|\bdetach\b|\bvacuum\b|\bpragma\b|load_extension|writefile|readfile|"
-                         r"\bedit\s*\(|fts3_tokenizer|(?:^|;)\s*\.", re.I)
+_SQLITE_FUNCTIONS = {"count", "sum", "avg", "min", "max", "total", "group_concat", "length", "lower", "upper", "substr",
+                     "trim", "ltrim", "rtrim", "coalesce", "ifnull", "nullif", "abs", "round", "date", "time",
+                     "datetime", "julianday", "strftime", "unixepoch", "typeof", "instr", "hex", "cast"}
+_SQLITE_PAREN_WORDS = {"in", "exists", "as", "over", "filter", "and", "or", "not", "on", "from", "select", "when",
+                       "then", "else", "where", "by", "join", "having", "is", "like", "between", "distinct", "all",
+                       "union"}
+_SQLITE_WRITE = re.compile(r"\b(?:create|insert|update|delete|replace|drop|alter|attach|detach|vacuum|pragma|reindex|"
+                           r"analyze|begin|commit|rollback|savepoint|release|fsdir|zipfile|sqlar\w*|sqlite_dbpage|"
+                           r"readfile|writefile|edit|load_extension|shell_\w*|fts3_tokenizer)\b", re.I)
+
+
+# #231 (field data): the database of an app in a named docker volume; the name rule keeps /var/lib/docker sensitive for
+# every other read (a container's config.v2.json holds its environment)
+_DOCKER_VOLUME_DB = re.compile(r"/var/lib/docker/volumes/[A-Za-z0-9][A-Za-z0-9_.-]{0,127}/_data/"
+                               r"(?:[A-Za-z0-9_.-]{1,128}/){0,3}[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}\.(?:sqlite3?|db)")
+
+
+def _sql_select_only(sql: str) -> bool:
+    if "/*" in sql or "--" in sql or "\n" in sql:
+        return False
+    # string literals and quoted names leave the text as a stand-in; an unclosed quote asks
+    plain, k = [], 0
+    while k < len(sql):
+        c = sql[k]
+        if c in "'\"`[":
+            close = "]" if c == "[" else c
+            end = sql.find(close, k + 1)
+            while end >= 0 and close != "]" and sql[end + 1:end + 2] == close:
+                end = sql.find(close, end + 2)
+            if end < 0:
+                return False
+            plain.append(" q ")
+            k = end + 1
+            continue
+        plain.append(c)
+        k += 1
+    text = "".join(plain)
+    if _SQLITE_WRITE.search(text):
+        return False
+    statements = [st.strip() for st in text.split(";") if st.strip()]
+    if not statements or not all(re.match(r"(?i)(?:select|with)\b", st) for st in statements):
+        return False
+    return all(name.lower() in _SQLITE_FUNCTIONS | _SQLITE_PAREN_WORDS
+               for name in re.findall(r"([A-Za-z_]\w*)\s*\(", text))
 
 
 def _sqlite_ok(args: list[str], root: bool = False, cwd: "str | None" = None) -> bool:
-    opts, k = set(), 0
-    while k < len(args) and args[k].startswith("-"):
-        a = args[k][1:] if args[k].startswith("--") else args[k]
-        if a not in _SQLITE_FLAGS:
-            return False
-        opts.add(a)
-        k += 1
-    if len(args) - k != 2:
-        return False                         # no SQL: it reads stdin, the local one ssh forwards
-    db, sql = args[k], args[k + 1]
+    readonly = args[:1] in (["-readonly"], ["--readonly"])
+    rest = args[1:] if readonly else args
+    if len(rest) != 2 or rest[0].startswith("-"):
+        return False                         # no SQL: it reads stdin, the local one ssh forwards; no other option
+    db, sql = rest
     uri = _SQLITE_URI.fullmatch(db)
-    if not uri and "-readonly" not in opts:
+    if not uri and not readonly:
         return False
-    return _file_ok(_at(uri.group(1) if uri else db, cwd), root) and not _SQLITE_BAD.search(sql)
+    path = _at(uri.group(1) if uri else db, cwd)
+    return (_file_ok(path, root) or bool(_DOCKER_VOLUME_DB.fullmatch(path))) and _sql_select_only(sql)
 
 
 def _dpkg_query_ok(args: list[str]) -> bool:

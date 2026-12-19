@@ -2341,21 +2341,26 @@ class AwkProgramOfIssue231Tests(unittest.TestCase):
 
 
 class SqliteReadOnlyOfIssue231Tests(unittest.TestCase):
-    """#231 rule f (field case 8): sqlite3 on a database opened read-only (-readonly, or a file: URI with mode=ro) with
-    one SQL text as an argument is a read. Without the read-only open, without SQL, with a dot command, ATTACH,
-    VACUUM, PRAGMA or a function of the shell that reads or writes a file or loads code, it keeps the ask."""
+    """#231 rule f (field case 8): sqlite3 on a database opened read-only (-readonly, or a file: URI with mode=ro), with
+    no other option and one SQL text as an argument, is a read when each statement is SELECT or WITH … SELECT and calls
+    only plain scalar and aggregate functions. Gate B: the shell's file tables (fsdir, zipfile, sqlar, sqlite_dbpage)
+    read and write files on a read-only database, so any other function, word of a write, comment or option asks."""
 
-    FIELD = ("ssh -p 2323 root@web2 'sqlite3 -readonly /var/lib/app/data.sqlite \"select first_seen, "
-             "count(distinct id) from t group by 1\"'")
+    FIELD = ("ssh -p 2323 root@web2 'sqlite3 -readonly /var/lib/docker/volumes/app_data/_data/app.sqlite "
+             "\"select first_seen, count(distinct instance_id), group_concat(distinct version), sum(dau), max(wau) "
+             "from instance_day where first_seen >= date(\\\"now\\\",\\\"-14 day\\\") group by first_seen "
+             "order by first_seen\"'")
 
     def test_the_field_command_is_a_read(self):
         self.assertEqual(_calls(self.FIELD), [("root@web2:2323", "read")])
 
     def test_a_read_only_query_is_a_read(self):
         _reads(self, ("sqlite3 -readonly /srv/a.db 'select count(*) from t'",
-                      "sqlite3 -readonly -header -csv /srv/a.db 'select * from t limit 5'",
                       "sqlite3 'file:/srv/a.db?mode=ro' 'select 1'", "sqlite3 --readonly /srv/a.db 'select 1'",
-                      "sudo -n sqlite3 -readonly /srv/a.db 'select name from sqlite_master'"))
+                      "sudo -n sqlite3 -readonly /srv/a.db 'select name from sqlite_master'",
+                      "sqlite3 -readonly /var/lib/docker/volumes/app_data/_data/app.sqlite 'select 1'",
+                     "sqlite3 -readonly /srv/a.db \"select a, max(b) from t where c = 'x;y' group by a; select 2\"",
+                      "sqlite3 -readonly /srv/a.db 'with x as (select 1 as n) select n from x'"))
 
     def test_a_query_that_can_write_run_or_read_a_file_keeps_the_ask(self):
         _asks(self, ("sqlite3 /srv/a.db 'select 1'", "sqlite3 -readonly /srv/a.db '.shell id'",
@@ -2369,8 +2374,37 @@ class SqliteReadOnlyOfIssue231Tests(unittest.TestCase):
                      "sqlite3 -readonly /srv/a.db 'pragma journal_mode=wal'", "sqlite3 -readonly /srv/a.db",
                      "sqlite3 -readonly -cmd '.shell id' /srv/a.db 'select 1'", "sqlite3 -readonly /srv/a.db 'a' 'b'",
                      "sqlite3 'file:/srv/a.db?mode=rw' 'select 1'", "sqlite3 -readonly /srv/.env 'select 1'",
-                     "sqlite3 -readonly -init /tmp/x /srv/a.db 'select 1'"), "")
-        _asks(self, ("sqlite3 -readonly /srv/a.db '.shell id'",), "a dot command")
+                     "sqlite3 -readonly -init /tmp/x /srv/a.db 'select 1'",
+                     "sqlite3 -readonly -header -csv /srv/a.db 'select 1'",
+                     "sqlite3 -readonly -safe /srv/a.db 'select 1'",
+                     "sqlite3 -readonly -bail -batch -csv /srv/a.db 'select 1'",
+                     "sqlite3 'file:/srv/a.db?mode=ro' 'select 1' -cmd '.shell id'",
+                     "sqlite3 -readonly 'file:/srv/a.db?mode=ro&vfs=unix-none' 'select 1'",
+                     "sqlite3 -readonly /var/lib/docker/containers/abc/config.v2.json 'select 1'",
+                     "sqlite3 -readonly /var/lib/docker/volumes/app/_data/../../../containers/x.db 'select 1'",
+                     "sqlite3 -readonly /var/lib/docker/volumes/app/_data/.env 'select 1'"), "")
+        _asks(self, ("sqlite3 -readonly /srv/a.db '.shell id'",), "statement other than SELECT")
+
+    def test_the_gate_b_file_tables_and_writes_keep_the_ask(self):
+        forms = ("sqlite3 -readonly /srv/a.db \"select data from fsdir('/etc/shadow')\"",
+                 "sqlite3 -readonly /srv/a.db \"select name from fsdir('/root/.ssh')\"",
+                 "sqlite3 -readonly /srv/a.db \"create virtual table temp.z using zipfile('/tmp/x.zip'); "
+                 "insert into temp.z(name,data) values('a','b')\"",
+                 "sqlite3 -readonly /srv/a.db \"select * from zipfile('/root/x.zip')\"",
+                 "sqlite3 -readonly /srv/a.db \"select sqlar_uncompress(data, 1) from sqlar\"",
+                 "sqlite3 -readonly /srv/a.db \"create temp table t(x); insert into t values(1)\"",
+                 "sqlite3 -readonly /srv/a.db '/*x*/.shell id'", "sqlite3 -readonly /srv/a.db 'select 1 -- x'",
+                 "sqlite3 -readonly /srv/a.db \"select * from sqlite_dbpage\"",
+                 "sqlite3 -readonly /srv/a.db \"select shell_add_schema('a','b','c')\"",
+                 "sqlite3 -readonly /srv/a.db 'SELECT 1; ATTACH \"/tmp/b\" as b'",
+                 "sqlite3 -readonly /srv/a.db \"select * from json_each('[1]')\"",
+                 "sqlite3 -readonly /srv/a.db \"with x as (select 1) insert into t select * from x\"",
+                 "sqlite3 -readonly /srv/a.db \"select * from generate_series(1, 9)\"")
+        _asks(self, forms + tuple("sudo -n " + f for f in forms[:4]), "")
+        for prefix, host in (("ssh root@web2 ", "root@web2"), ("ssh -p 2323 root@web2 ", "root@web2:2323")):
+            for form in forms[:4]:
+                with self.subTest(prefix + form[:40]):
+                    self.assertEqual(_calls(prefix + shlex_quote(form)), [(host, "write")])
 
 
 if __name__ == "__main__":
