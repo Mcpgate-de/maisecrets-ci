@@ -2266,7 +2266,7 @@ class GlobOfIssue231Tests(unittest.TestCase):
     def test_a_pattern_in_the_last_part_of_a_path_of_a_read_is_a_read(self):
         _reads(self, ("ls -l /var/log/syslog*", "cat /var/log/app/*.log", "tail -n 5 /var/log/nginx/access.log.*",
                       "grep -c error /var/log/app/app-*.log", "zgrep -h x /var/log/dpkg.log.*.gz",
-                      "sudo -n head /var/log/kern.log*", "grep x /srv/app/logs/*.log.gz", "cat /srv/app/backup*"))
+                      "grep x /srv/app/logs/*.log.gz", "cat /var/log/apt/history.log*"))
 
     def test_a_pattern_in_a_redirect_target_or_another_place_keeps_the_ask(self):
         _asks(self, ("cat /var/log/x.log > /etc/*.conf", "echo x > /tmp/out*", "cat /var/*/syslog", "cat /*/x.log",
@@ -2291,6 +2291,13 @@ class GlobOfIssue231Tests(unittest.TestCase):
                      "cat /etc/environmen*", "ls /etc/ssl/privat*", "cat /srv/app/privat*", "cat /srv/app/secre*",
                      "cat /srv/app/creden*", "cat /srv/app/conf*", "cat /srv/app/secre*.log",
                      "cat /srv/app/pass*.log.gz"), "")
+
+    def test_a_stem_pattern_outside_var_log_or_any_pattern_as_root_keeps_the_ask(self):
+        # Gate B round 2: a trailing `*` reaches key files (`tls.key`, `site.pem`); a root read sees every file
+        _asks(self, ("cat /srv/app/tls*", "cat /srv/app/backup*", "cat /etc/nginx/ssl/site*", "cat /var/log/app*/*.log",
+                     "sudo -n cat /etc/nginx/ssl/site*", "sudo -n head /var/log/kern.log*",
+                     "sudo -n cat /var/log/app/*.log", "sudo zgrep x /var/log/apt/history.log*",
+                     "su -c 'cat /var/log/syslog*'"), "")
 
 
 class DiskUsageOfIssue231Tests(unittest.TestCase):
@@ -2350,6 +2357,18 @@ class VersionOfIssue231Tests(unittest.TestCase):
                      "sudo -n kill -V", "chattr -V", "su version", "at version", "echo $(rm version)",
                      'echo "$(touch version)"', "echo $(reboot version)"), "")
 
+    def test_each_listed_program_with_its_version_option_reads_and_another_option_asks(self):
+        # Gate A round 2: an independent list of the 16 pairs, so a pair that leaves the code fails here
+        pairs = [("gitlab-runner", "--version"), ("git", "--version"), ("docker", "--version"),
+                 ("containerd", "--version"), ("runc", "--version"), ("nginx", "-V"), ("curl", "--version"),
+                 ("curl", "-V"), ("rsync", "--version"), ("systemctl", "--version"), ("psql", "--version"),
+                 ("psql", "-V"), ("redis-server", "--version"), ("redis-server", "-v"), ("gzip", "--version"),
+                 ("gzip", "-V")]
+        self.assertEqual(len(pairs), 16)
+        _reads(self, [f"{prog} {opt}" for prog, opt in pairs])
+        _asks(self, [f"{prog} {opt}" for prog, opt in (("nginx", "--version"), ("git", "-V"), ("rsync", "-V"),
+                                                        ("systemctl", "-V"), ("docker", "-v"), ("runc", "-V"))], "")
+
 
 class AwkProgramOfIssue231Tests(unittest.TestCase):
     """#231 rule d (field case 4, the real shape): awk, gawk or mawk with a program in single or double quotes that only
@@ -2408,6 +2427,26 @@ class AwkProgramOfIssue231Tests(unittest.TestCase):
     def test_the_question_names_a_sensitive_path_not_awk(self):
         v = ssh_consent.classify("ssh web1 " + shlex_quote('awk "/x/" /etc/redis/redis.conf'), parse)
         self.assertIn("awk of a sensitive path (/etc/redis/redis.conf)", v.calls[0].why)
+
+    def test_a_name_outside_the_allow_list_keeps_the_ask(self):
+        # Gate B round 2: gawk's SYMTAB and FUNCTAB reach ARGV and ENVIRON by a string; only listed names pass
+        _asks(self, ("gawk 'BEGIN{SYMTAB[\"ARG\" \"V\"][1]=\"x\"}1' /etc/hosts",
+                     "gawk 'BEGIN{for (k in SYMTAB[\"ENV\" \"IRON\"]) print k}' /etc/hosts",
+                     "gawk 'BEGIN{print FUNCTAB[\"x\"]}' /etc/hosts", "awk '{ print PROCINFO[1] }' /etc/hosts",
+                     "awk '{ getline line; print line }' /etc/hosts",
+                     "awk 'function f(){ return 1 } { print f() }' /etc/hosts",
+                     "awk '{ print f(1) }' /etc/hosts", "awk '{ print SUBSEP }' /etc/hosts",
+                     "awk '/\"/ { system(\"id\") } /\"/' /etc/hosts", "awk '{ print \"a }' /etc/hosts"), "")
+
+    def test_the_listed_names_read(self):
+        _reads(self, ("awk -F: 'NR == 1' /etc/hosts", "awk 'NR > 1 { n++ } END { print n }' /etc/hosts",
+                      "awk '{ s += length } END { printf \"%d\\n\", s }' /etc/hosts",
+                      "awk '{ gsub(\"a\", \"b\"); print toupper(substr(x, 1, 10)) }' /etc/hosts"))
+
+    def test_a_brace_inside_a_string_does_not_split_a_statement(self):
+        # Gate B round 2: the strings leave the program before it is split into statements
+        _asks(self, ("awk '{ print \"{\" > \"/tmp/x\" }' /etc/hosts", "awk '{ print \"{\" > \"x\" }' /etc/hosts",
+                     "awk '{ print \";\" > \"x\" }' /etc/hosts"), "")
 
 
 class SqliteReadOnlyOfIssue231Tests(unittest.TestCase):
@@ -2476,6 +2515,16 @@ class SqliteReadOnlyOfIssue231Tests(unittest.TestCase):
                 with self.subTest(prefix + form[:40]):
                     self.assertEqual(_calls(prefix + shlex_quote(form)), [(host, "write")])
 
+    def test_a_recursive_query_a_table_valued_function_or_an_unclosed_quote_keeps_the_ask(self):
+        # Gate B round 2: a recursive CTE can run without end; the table-valued functions are refused by name
+        db = "sqlite3 -readonly /srv/app/a.db "
+        _asks(self, (db + '"with recursive c(x) as (select 1 union all select x+1 from c) select x from c"',
+                     db + '"with recursive c as (select 1 union all select 1 from c) select * from c"',
+                     db + '"select * from pragma_table_info"', db + '"select name from pragma_database_list"',
+                     db + '"select * from sqlite_dbdata"', db + '"select value from generate_series"',
+                     db + '"select key from json_each"', db + "\"select 'a\"", db + '"select [a"',
+                     db + '"select randomblob(1000000000)"', db + '"select char(65), random()"'), "")
+
 
 class DockerListsOfIssue231Tests(unittest.TestCase):
     """#231 (field data, a replay of the real commands): `docker volume ls`, `docker network ls`, `docker version` and
@@ -2503,6 +2552,7 @@ class DockerListsOfIssue231Tests(unittest.TestCase):
                      "docker network ls --format '{{json .}}'", "docker volume ls --format '{{.Labels}}'",
                      "docker info --format '{{json .}}'", "docker info --format '{{.RegistryConfig}}'",
                      "docker version extra", "docker info x", "docker -H tcp://192.0.2.1 volume ls",
+                     "docker info --filter name=x", "docker version -q", "docker info -q",
                      "docker volume ls --format '{{ .Name | printf \"%s\" }}'", "docker cp web:/etc/x /tmp/x",
                      "docker run --rm alpine id", "docker system prune -f", "docker compose volume ls"), "")
 

@@ -3,12 +3,15 @@ belief = "c21-awk-reads-only-a-program-that-prints-to-stdout"
 kind = "invariant"
 control = "C21"
 serves = ["M3.4"]
-statement = "With ssh_consent on, awk, gawk or mawk on a host with a program in single or double quotes that only matches and prints to stdout, -F with a value as its only option and literal non-sensitive files (or a pipe) is a read; a program with ARGV, ARGC, ENVIRON, PROCINFO, system, getline, close, fflush, an @ form, `|` or `>>`, a `>` in a statement with print or printf or next to a regex, and any other option keep the ask (#231, field case 4; Gate B)."
+statement = "With ssh_consent on, awk, gawk or mawk on a host with a program in single or double quotes that only matches and prints to stdout, -F with a value as its only option and literal non-sensitive files (or a pipe) is a read. The names of the program are an allow-list: NR, NF, FNR, FS, OFS, RS, ORS, BEGIN, END, lower-case keywords and user variables, and only the functions length, substr, index, split, tolower, toupper, match, sub, gsub, sprintf and int take a `(`; getline, system, close, fflush, a function definition, any other upper-case name (ARGV, ENVIRON, PROCINFO, SYMTAB, FUNCTAB), an @ form, `|`, a `>` in a statement with print or printf or next to a regex, an unclosed string and any other option keep the ask (#231, field case 4; Gate B rounds 1 and 2)."
 runner = [
   "tests/test_ssh_consent.py::AwkProgramOfIssue231Tests::test_the_field_command_is_a_read",
   "tests/test_ssh_consent.py::AwkProgramOfIssue231Tests::test_a_program_that_matches_and_prints_to_stdout_is_a_read",
   "tests/test_ssh_consent.py::AwkProgramOfIssue231Tests::test_a_program_that_runs_reads_a_command_or_writes_keeps_the_ask",
   "tests/test_ssh_consent.py::AwkProgramOfIssue231Tests::test_the_gate_b_forms_keep_the_ask",
+  "tests/test_ssh_consent.py::AwkProgramOfIssue231Tests::test_a_name_outside_the_allow_list_keeps_the_ask",
+  "tests/test_ssh_consent.py::AwkProgramOfIssue231Tests::test_the_listed_names_read",
+  "tests/test_ssh_consent.py::AwkProgramOfIssue231Tests::test_a_brace_inside_a_string_does_not_split_a_statement",
 ]
 
 [[proof]]
@@ -18,28 +21,58 @@ find = "        return _awk_ok(args, piped, root, cwd)"
 replace = "        return False"
 
 [[proof]]
-path = "a program that reads another file or runs a command is read"
+path = "every name is read"
 file = "maisecrets/ssh_consent.py"
-find = "_AWK_WORDS = re.compile(r\"\\b(?:ARGV|ARGC|ENVIRON|PROCINFO|system|getline|close|fflush)\\b|@|\\||>>\")"
-replace = "_AWK_WORDS = re.compile(r\"@|\\||>>\")"
+find = "def _awk_names_ok(text: str) -> bool:\n"
+replace = "def _awk_names_ok(text: str) -> bool:\n    return True\n"
+
+[[proof]]
+path = "an upper-case name outside the list is read"
+file = "maisecrets/ssh_consent.py"
+find = "        if name not in _AWK_NAMES and not re.fullmatch(r\"[a-z][a-z0-9_]*\", name):"
+replace = "        if False:"
+
+[[proof]]
+path = "getline without a parenthesis is read"
+file = "maisecrets/ssh_consent.py"
+find = "        if name in _AWK_REFUSED or call and name not in _AWK_FUNCTIONS:"
+replace = "        if call and name not in _AWK_FUNCTIONS:"
+
+[[proof]]
+path = "a listed function name asks"
+file = "maisecrets/ssh_consent.py"
+find = "        if name in _AWK_REFUSED or call and name not in _AWK_FUNCTIONS:"
+replace = "        if name in _AWK_REFUSED or call:"
 
 [[proof]]
 path = "print into a file is read"
 file = "maisecrets/ssh_consent.py"
-find = "    return not any(\">\" in st and _AWK_OUTPUT.search(st) for st in re.split(r\"[{};\\n]\", \"\".join(plain)))"
+find = "    return not any(\">\" in st and _AWK_OUTPUT.search(st) for st in re.split(r\"[{};\\n]\", plain))"
 replace = "    return True"
 
 [[proof]]
 path = "a comparison in a pattern asks"
 file = "maisecrets/ssh_consent.py"
-find = "    if \">\" not in program:\n        return True"
-replace = "    if \">\" not in program:\n        return True\n    return False"
+find = "    return not any(\">\" in st and _AWK_OUTPUT.search(st) for st in re.split(r\"[{};\\n]\", plain))"
+replace = "    return \">\" not in plain"
+
+[[proof]]
+path = "a string is split like code"
+file = "maisecrets/ssh_consent.py"
+find = "            plain.append(\" s \")"
+replace = "            plain.append(program[k:end + 1])"
 
 [[proof]]
 path = "a regex next to > is read"
 file = "maisecrets/ssh_consent.py"
-find = "    if \"/\" in program:\n        return False"
-replace = "    if False:\n        return False"
+find = "        return \">\" not in program and _awk_names_ok(program)"
+replace = "        return _awk_names_ok(program)"
+
+[[proof]]
+path = "a pipe is read"
+file = "maisecrets/ssh_consent.py"
+find = "_AWK_WORDS = re.compile(r\"@|\\|\")"
+replace = "_AWK_WORDS = re.compile(r\"@\")"
 
 [[proof]]
 path = "any option is read"

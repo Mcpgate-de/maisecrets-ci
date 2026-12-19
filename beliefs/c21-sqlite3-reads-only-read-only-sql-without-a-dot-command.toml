@@ -3,8 +3,9 @@ belief = "c21-sqlite3-reads-only-read-only-sql-without-a-dot-command"
 kind = "invariant"
 control = "C21"
 serves = ["M3.4"]
-statement = "With ssh_consent on, sqlite3 on a host is a read only on a database opened read-only (-readonly, or a file: URI with mode=ro) with no other option and one SQL text whose statements are each SELECT or WITH … SELECT and call only plain scalar and aggregate functions; a database in a named docker volume (/var/lib/docker/volumes/NAME/_data/….sqlite) passes, every other /var/lib/docker path stays sensitive; a dot command, a comment, a word of a write, ATTACH, VACUUM, PRAGMA, a file table (fsdir, zipfile, sqlar, sqlite_dbpage) or any other function keeps the ask (#231, field case 8; Gate B)."
+statement = "With ssh_consent on, sqlite3 on a host is a read only on a database opened read-only (-readonly, or a file: URI with mode=ro) with no other option and one SQL text whose statements are each SELECT or WITH … SELECT and call only plain scalar and aggregate functions; a database in a named docker volume (/var/lib/docker/volumes/NAME/_data/….sqlite) passes, every other /var/lib/docker path stays sensitive; a dot command, a comment, a word of a write, ATTACH, VACUUM, PRAGMA, a file table (fsdir, zipfile, sqlar, sqlite_dbpage), a table-valued function named without a parenthesis (pragma_*, sqlite_dbdata, generate_series, json_each, json_tree), a recursive query, an unclosed quote or any other function keeps the ask (#231, field case 8; Gate B rounds 1 and 2)."
 runner = [
+  "tests/test_ssh_consent.py::SqliteReadOnlyOfIssue231Tests::test_a_recursive_query_a_table_valued_function_or_an_unclosed_quote_keeps_the_ask",
   "tests/test_ssh_consent.py::SqliteReadOnlyOfIssue231Tests::test_the_field_command_is_a_read",
   "tests/test_ssh_consent.py::SqliteReadOnlyOfIssue231Tests::test_a_query_that_can_write_run_or_read_a_file_keeps_the_ask",
   "tests/test_ssh_consent.py::SqliteReadOnlyOfIssue231Tests::test_the_gate_b_file_tables_and_writes_keep_the_ask",
@@ -51,3 +52,21 @@ path = "the docker volume database asks"
 file = "maisecrets/ssh_consent.py"
 find = "    return (_file_ok(path, root) or bool(_DOCKER_VOLUME_DB.fullmatch(path))) and _sql_select_only(sql)"
 replace = "    return _file_ok(path, root) and _sql_select_only(sql)"
+
+[[proof]]
+path = "a recursive query is read"
+file = "maisecrets/ssh_consent.py"
+find = "fts3_tokenizer|recursive|pragma_\\w*|"
+replace = "fts3_tokenizer|pragma_\\w*|"
+
+[[proof]]
+path = "a table-valued function by name is read"
+file = "maisecrets/ssh_consent.py"
+find = "r\"generate_series|json_each|json_tree)\\b\", re.I)"
+replace = "r\"zzz_never)\\b\", re.I)"
+
+[[proof]]
+path = "an unclosed quote is read"
+file = "maisecrets/ssh_consent.py"
+find = "            if end < 0:\n                return False\n            plain.append(\" q \")"
+replace = "            if end < 0:\n                end = len(sql)\n            plain.append(\" q \")"

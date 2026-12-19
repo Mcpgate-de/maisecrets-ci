@@ -220,21 +220,20 @@ def _has_glob(word: str) -> bool:
 
 
 def _glob_ok(p: str) -> bool:
-    """#231: a pattern a read may name: a literal absolute directory the name rule passes, then one last part of a
-    literal stem of at least three characters and a trailing `*`, or a stem (also none) with `*` and a suffix of
-    _GLOB_SUFFIXES. No `?`, no pattern in a directory part, and no sensitive name whose first three or more characters
-    the stem ends with (or whose last three or more the suffix starts with). A pattern that matches no file stays a
-    literal word, which the read does not find. A trailing `*` can still add any ending (`.pem`): the ordinary agent
-    of C21 bounds that."""
+    """#231: a pattern a read may name: a literal absolute directory the name rule passes, then one last part: below
+    /var/log/ a literal stem of at least three characters and a trailing `*`, anywhere a stem (also none) with `*` and
+    a suffix of _GLOB_SUFFIXES. No `?` (the regex has no place for it), no pattern in a directory part, and no
+    sensitive name whose first three or more characters the stem ends with (or whose last three or more the suffix
+    starts with). A pattern that matches no file stays a literal word, which the read does not find."""
     d, _, last = p.rpartition("/")
-    if "\x02" in p or not p.startswith("/") or not d or _has_glob(d) or not _path_ok(d):
+    if not p.startswith("/") or not d or _has_glob(d) or not _path_ok(d):
         return False
     m = _GLOB_LAST.fullmatch(last)
     if not m:
         return False
     stem, suffix = m.group(1) or "", m.group(2)
-    if suffix and suffix not in _GLOB_SUFFIXES or not suffix and len(stem) < 3:
-        return False
+    if suffix and suffix not in _GLOB_SUFFIXES or not suffix and (len(stem) < 3 or not p.startswith("/var/log/")):
+        return False                         # `tls*`, `site*` elsewhere reach key files (Gate B)
     if any(fnmatch.fnmatchcase(name, stem + "*" + suffix) for name in _GLOB_SENSITIVE_NAMES):
         return False
     low_stem, low_suffix = stem.lower(), suffix.lower()
@@ -567,7 +566,8 @@ def _read_only(remote: str, parse: Parser, tty: bool = False, local_dollar: bool
             continue                         # a line that is only a comment
         if not _subst_placed(words):
             return False                     # the output of a substitution would be a command, a path or an option
-        if not all(_glob_ok(w) for w in words if _has_glob(w)):
+        if any(_has_glob(w) for w in words) and (root or words[0] in ("sudo", "su", "doas")
+                                                 or not all(_glob_ok(w) for w in words if _has_glob(w))):
             return False                     # a pattern that can reach a file the name rule does not see
         code = None if root else _su_code(words, tty)      # one level: no su inside the code of su
         if code is None and any("\n" in w for w in words):
@@ -623,9 +623,10 @@ def _why_not_read(remote: str, parse: Parser, tty: bool = False, local_dollar: b
         if not _subst_placed(words):
             return ("it uses $ or a backtick outside the arguments of echo (the output of a substitution would be a "
                     "command, a path or an option)")
-        if not all(_glob_ok(w) for w in words if _has_glob(w)):
-            return ("* or ? outside quotes in another form than STEM* or *.log, *.gz, *.log.gz at the end of a "
-                    "literal absolute path, or where it can reach a sensitive name")
+        if any(_has_glob(w) for w in words) and (root or words[0] in ("sudo", "su", "doas")
+                                                 or not all(_glob_ok(w) for w in words if _has_glob(w))):
+            return ("* or ? outside quotes as root, or in another form than *.log, *.gz, *.log.gz at the end of a "
+                    "literal absolute path or STEM* below /var/log, or where it can reach a sensitive name")
         code = None if root else _su_code(words, tty)
         if code is not None and "\\" in (text or ""):
             return "a backslash in the call of su -c"
@@ -1178,17 +1179,28 @@ _DPKG_PACKAGE = re.compile(r"^[a-z0-9][a-z0-9.+-]{0,127}$")
 # another file or the environment or runs a program (ARGV, ARGC, ENVIRON, PROCINFO, system, getline, close, fflush),
 # no @ form (@load, @include, an indirect call), no `|` and no `>>`. A `>` is a comparison only in a statement without
 # print or printf (`NR > 1 { print }`), and only where the program has no regex, so strings are read for sure
-_AWK_WORDS = re.compile(r"\b(?:ARGV|ARGC|ENVIRON|PROCINFO|system|getline|close|fflush)\b|@|\||>>")
+_AWK_WORDS = re.compile(r"@|\|")
 _AWK_OUTPUT = re.compile(r"\bprintf?\b")
+# Gate B round 2 (gawk `SYMTAB["ARG" "V"]` reaches ARGV): the names a program may use are an allow-list. A name with an
+# upper-case letter is a built-in variable of this list; a lower-case name is a keyword, a function of this list
+# (only these take a `(`), or a user variable; never getline, system, close, fflush or a function definition
+_AWK_NAMES = {"BEGIN", "END", "NR", "NF", "FNR", "FS", "OFS", "RS", "ORS"}
+_AWK_FUNCTIONS = {"length", "substr", "index", "split", "tolower", "toupper", "match", "sub", "gsub", "sprintf", "int"}
+_AWK_REFUSED = {"getline", "system", "close", "fflush", "function", "func"}
 
 
-def _awk_program_ok(program: str) -> bool:
-    if _AWK_WORDS.search(program):
-        return False
-    if ">" not in program:
-        return True
-    if "/" in program:
-        return False                         # a regex can hold a quote, a brace or a `;`: the statements are not sure
+def _awk_names_ok(text: str) -> bool:
+    for m in re.finditer(r"(?<![\w$])([A-Za-z_]\w*)(\s*\()?", text):
+        name, call = m.group(1), m.group(2)
+        if name in _AWK_REFUSED or call and name not in _AWK_FUNCTIONS:
+            return False
+        if name not in _AWK_NAMES and not re.fullmatch(r"[a-z][a-z0-9_]*", name):
+            return False
+    return True
+
+
+def _awk_strings_out(program: str) -> "str | None":
+    """The program with each "..." string as a stand-in; None for an unclosed string."""
     plain, k = [], 0
     while k < len(program):
         if program[k] == '"':
@@ -1196,13 +1208,25 @@ def _awk_program_ok(program: str) -> bool:
             while end < len(program) and program[end] != '"':
                 end += 2 if program[end] == "\\" else 1
             if end >= len(program):
-                return False
+                return None
             plain.append(" s ")
             k = end + 1
             continue
         plain.append(program[k])
         k += 1
-    return not any(">" in st and _AWK_OUTPUT.search(st) for st in re.split(r"[{};\n]", "".join(plain)))
+    return "".join(plain)
+
+
+def _awk_program_ok(program: str) -> bool:
+    if _AWK_WORDS.search(program):
+        return False
+    if "/" in program:
+        # a regex can hold a quote, a brace or a `;`: the strings and statements are not sure, so every name counts
+        return ">" not in program and _awk_names_ok(program)
+    plain = _awk_strings_out(program)
+    if plain is None or not _awk_names_ok(plain):
+        return False
+    return not any(">" in st and _AWK_OUTPUT.search(st) for st in re.split(r"[{};\n]", plain))
 
 
 def _awk_ok(args: list[str], piped: bool, root: bool = False, cwd: "str | None" = None) -> bool:
@@ -1236,7 +1260,8 @@ _SQLITE_PAREN_WORDS = {"in", "exists", "as", "over", "filter", "and", "or", "not
                        "union"}
 _SQLITE_WRITE = re.compile(r"\b(?:create|insert|update|delete|replace|drop|alter|attach|detach|vacuum|pragma|reindex|"
                            r"analyze|begin|commit|rollback|savepoint|release|fsdir|zipfile|sqlar\w*|sqlite_dbpage|"
-                           r"readfile|writefile|edit|load_extension|shell_\w*|fts3_tokenizer)\b", re.I)
+                           r"readfile|writefile|edit|load_extension|shell_\w*|fts3_tokenizer|recursive|pragma_\w*|sqlite_dbdata|"
+                           r"generate_series|json_each|json_tree)\b", re.I)
 
 
 # #231 (field data): the database of an app in a named docker volume; the name rule keeps /var/lib/docker sensitive for

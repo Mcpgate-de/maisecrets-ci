@@ -3,7 +3,7 @@ belief = "c21-docker-volume-network-version-and-info-read-only-with-named-fields
 kind = "invariant"
 control = "C21"
 serves = ["M3.4"]
-statement = "With ssh_consent on, `docker volume ls`, `docker network ls`, `docker version` and `docker info` on a host are reads with -q, a filter or a template of named fields and no free word; another verb, a free word, a template with another field or a function, compose, or a daemon option keeps the ask (#231, field data)."
+statement = "With ssh_consent on, `docker volume ls` and `docker network ls` on a host are reads with -q, a filter (-f, --filter) or a --format template of named fields, and `docker version` and `docker info` with only a template of named fields (-f, --format), each with no free word; another verb, a free word, a template with another field or a function, a filter or -q on version or info, compose, or a daemon option keeps the ask (#231, field data)."
 runner = [
   "tests/test_ssh_consent.py::DockerListsOfIssue231Tests::test_the_field_command_is_a_read",
   "tests/test_ssh_consent.py::DockerListsOfIssue231Tests::test_another_verb_a_word_or_a_wide_template_keeps_the_ask",
@@ -26,3 +26,9 @@ path = "a free word is read"
 file = "maisecrets/ssh_consent.py"
 find = "        return free == [] and all(_template_ok(v, _DOCKER_FIELDS[verb]) for o, v in seen if o in (\"--format\", \"-f\")"
 replace = "        return free is not None and all(_template_ok(v, _DOCKER_FIELDS[verb]) for o, v in seen if o in (\"--format\", \"-f\")"
+
+[[proof]]
+path = "version and info take the options of a list"
+file = "maisecrets/ssh_consent.py"
+find = "_DOCKER_ABOUT = (set(), {\"-f\", \"--format\"})"
+replace = "_DOCKER_ABOUT = _DOCKER_LS"
