@@ -85,7 +85,7 @@ class PythonRound4Tests(unittest.TestCase):
             with self.subTest(mode):
                 self.assertTrue(edits(f"open('a.md', '{mode}').write('x')"))
                 self.assertTrue(edits(f"from pathlib import Path\nPath('a.md').open('{mode}')"))
-        for mode in ("rw", "wq", "bt", "ww", "r++", "", "U"):
+        for mode in ("rw", "wq", "bt", "wbt", "ww", "r++", "", "U"):
             with self.subTest(mode):
                 self.assertFalse(edits(f"open('a.md', '{mode}').write('x')"))
         for mode in ("rb+", "r+b", "w", "bw"):     # a write mode on a file that runs asks in every spelling
