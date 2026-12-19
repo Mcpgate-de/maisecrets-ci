@@ -1,5 +1,4 @@
-"""Password exports at the edges: a SECRET across a cell beside an address (#229), a SECRET of the cleaned copy across
-a SECRET of the text, and the next field (#235).
+"""Password exports at the edges: a SECRET across a cell beside an address (#229), and the next field (#235).
 
 Run: python3 -m unittest tests.test_export_cell_edges_and_line_ends -v
 Every value is built at run time, so no literal sits in the tree and the tree scan stays clean.
@@ -69,6 +68,54 @@ class CrossingSecretTests(unittest.TestCase):
     def test_an_address_that_crosses_the_cell_keeps_its_type(self):
         self.assertEqual(self.run_rows([("x", "SECRET", 11, 12), ("email", "EMAIL", 15, 25)]),
                          [("SECRET", 11, 12), ("EMAIL", 15, 25)])
+
+
+class NextFieldTests(Base):
+    """#235: a header in one string and a line of the table's shape without a password in the next: the record scan
+    reads the next string as that string alone (#220 goes on only where a row shows a password), and fields= adds
+    nothing that neither the field alone nor the text without fields gives."""
+
+    def test_a_record_reads_no_row_from_the_next_string(self):
+        for name, head, nxt in (("export", "see below\n" + export().rsplit("\n", 2)[0], "x,y,z"),
+                                ("table", "see below\n" + table().rsplit("\n", 2)[0], "| svc9 | x |")):
+            for keys in (("a", "b"), ("notes", "description")):
+                with self.subTest(name, keys=keys):
+                    self.assertEqual(self.values(nxt), [], "premise: the string alone")
+                    self.assertEqual(self.in_leaf({keys[0]: head, keys[1]: nxt}, keys[1]), [])
+
+    # the hits of #235's examples, with and without fields=: (label before each field, rule, [(start, end, value)])
+    EXPORT, TABLE = "label-password-export", "secret-under-password-column"
+    REPORTED = {
+        ("export", ""): (EXPORT, [(66, 84, PW), (117, 131, PW2), (136, 137, "z")]),
+        ("export", "a: "): (EXPORT, [(69, 87, PW), (120, 134, PW2), (142, 143, "z")]),
+        ("table", ""): (TABLE, [(52, 70, PW), (82, 96, PW2), (108, 126, PW)]),
+        ("table", "a: "): (TABLE, [(55, 73, PW), (85, 99, PW2)]),
+    }
+
+    def test_fields_add_nothing_beyond_the_field_alone_and_the_text(self):
+        for name, a, b in (("export", "see below\n" + export(), "x,y,z"),
+                           ("table", "see below\n" + table(), "| svc9 | " + PW + " |")):
+            for label in ("", "a: "):
+                with self.subTest(name, label=label):
+                    text = label + a + (label and "b: ") + b
+                    sa = len(label)
+                    sb = sa + len(a) + len(label and "b: ")
+                    fields = [(sa, sa + len(a), ("notes",)), (sb, len(text), ("description",))]
+                    rule, spans = self.REPORTED[(name, label)]
+                    want = [("SECRET", rule, s0, e0, v) for s0, e0, v in spans]
+                    hits = {}
+                    for kw in ({}, {"fields": fields}):
+                        hits[bool(kw)] = [(m.type, m.kind, m.start, m.end, text[m.start:m.end])
+                                          for m in self.d.findings(text, "tool", **kw)]
+                    # premise and pin: the whole text gives these hits, z or the row of field b among them; fields=
+                    # gives the same (#235 stays open: fields= never takes a hit of the text away)
+                    self.assertEqual(hits[False], want)
+                    self.assertEqual(hits[True], want)
+                    own = {(m.start + sa, m.end + sa) for m in self.d.findings(a, "tool")} | {
+                        (m.start + sb, m.end + sb) for m in self.d.findings(b, "tool")}
+                    got = {h[2:4] for h in hits[True]}
+                    self.assertLessEqual({h[2:4] for h in hits[False]}, got)
+                    self.assertLessEqual(got, own | {h[2:4] for h in hits[False]})
 
 
 if __name__ == "__main__":
