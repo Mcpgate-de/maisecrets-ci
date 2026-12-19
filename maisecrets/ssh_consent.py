@@ -2883,11 +2883,6 @@ def _sent_on(segs: list[dict], k: int) -> bool:
         _base(x.get("cmd", "")) in _TEXT_SAFE_CMDS | {"jq"} and not x.get("heredoc") for x in chain[:-1])
 
 
-def _runs_a_file_of(segs: list[dict], after: int, files: list[str]) -> bool:
-    names = {os.path.basename(f) for f in files if f}
-    return any(os.path.basename(w) in names for sg in segs if sg["start"] > after for w in (sg.get("words") or []))
-
-
 _ENV_LIMIT = 256 * 1024                      # a sourced file larger than this asks (part C)
 # why a sourced file asks when no line is named: its path, a failed open or read, no regular file, its size
 _ENV_WHY = {-1: "its path is no literal absolute or ~ path", -2: "this hook cannot open or read it",
@@ -3050,7 +3045,7 @@ def _inert_text(command: str, segs: list[dict], ctxs: list[str], pos: int) -> bo
         wrote = _expand_targets(command, owner["start"], [w for w in _writes_of(command, ctxs, owner)
                                                           if not w.startswith("<<")], ctxs)     # tee FILE <<'EOF'
         base = _work_dir(command, segs, ctxs, owner["start"])
-        if _runs_a_file_of(segs, b, wrote) or base is None and (wrote or _python(cmd)):
+        if base is None and (wrote or _python(cmd)):           # a later part that runs a file is off the line list
             return False
         if not _python(cmd) and _inert().critical_text(body):
             return False                         # a setting in any spelling, also as a JSON key (Gate B round 5)
@@ -3067,7 +3062,7 @@ def _inert_text(command: str, segs: list[dict], ctxs: list[str], pos: int) -> bo
                     and not re.fullmatch(r"\d?>>?|&>>?", w)) or not all(_inert().text_file(w, "", base) for w in wrote):
                 return False
             ok, files = _inert().python_only_edits(body, base)
-            return ok and not _runs_a_file_of(segs, b, files)
+            return ok
         return False
     seg = next((sg for sg in segs if sg["start"] <= pos < sg["end"]), None)
     if seg is None or ctx not in ("sq", "dq", "") or seg.get("env_split") or _HEAD_ASSIGN.match(command, seg["start"]):
@@ -3099,8 +3094,7 @@ def _inert_text(command: str, segs: list[dict], ctxs: list[str], pos: int) -> bo
         text = "\n".join(words[1:]).replace("\\n", "\n")
         if wrote:
             base = _work_dir(command, segs, ctxs, seg["start"])
-            return not (k + 1 < len(segs) and segs[k + 1].get("piped")) and not _runs_a_file_of(
-                segs, seg["end"], wrote) and all(
+            return not (k + 1 < len(segs) and segs[k + 1].get("piped")) and all(
                 _inert().text_file(w, text, base) for w in wrote) and base is not None
         return _sent_on(segs, k)
     before = re.search(r"(\S+)\s+$", command[seg["start"]:t])

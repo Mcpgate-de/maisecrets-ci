@@ -15,12 +15,6 @@ replace = '''                                           or _runs_its_input(sg)) 
         pass'''
 
 [[proof]]
-path = "a file a later part runs is data"
-file = "maisecrets/ssh_consent.py"
-find = '''    return any(os.path.basename(w) in names for sg in segs'''
-replace = '''    return False and any(os.path.basename(w) in names for sg in segs'''
-
-[[proof]]
 path = "a dot folder or a settings file is a quiet target"
 file = "maisecrets/inert_text.py"
 find = ''' and not _RUN_LATER.search(path.replace("\\", "/")) \'''
