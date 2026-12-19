@@ -11,39 +11,67 @@ import itertools
 import os
 import re
 
-# the modules a file edit may import, and the names it may use from them (None: any name that is no dunder)
-_MODULES: dict[str, set[str] | None] = {
+# the modules a file edit may import, and the only names it may use from each. No name is a module except os.path:
+# os.path.os, textwrap.re or json.codecs would reach a module off the list (Gate B round 3, R3-1)
+_MODULES: dict[str, set[str]] = {
     "pathlib": {"Path", "PurePath", "PosixPath", "PurePosixPath"},
     "os": {"path", "getcwd", "listdir", "makedirs", "walk", "sep", "linesep", "fspath"},
-    "os.path": None, "re": None, "json": None, "textwrap": None, "difflib": None, "string": None,
+    "os.path": {"join", "exists", "isfile", "isdir", "dirname", "basename", "splitext", "abspath", "normpath",
+                "relpath", "split", "getsize", "sep"},
+    "re": {"compile", "sub", "subn", "search", "match", "fullmatch", "findall", "finditer", "split", "escape", "error",
+           "I", "M", "S", "X", "A", "IGNORECASE", "MULTILINE", "DOTALL", "VERBOSE", "ASCII"},
+    "json": {"load", "loads", "dump", "dumps", "JSONDecodeError"},
+    "textwrap": {"dedent", "indent", "fill", "wrap", "shorten"},
+    "difflib": {"unified_diff", "context_diff", "ndiff", "SequenceMatcher"},
+    "string": {"ascii_letters", "ascii_lowercase", "ascii_uppercase", "digits", "hexdigits", "octdigits",
+               "punctuation", "printable", "whitespace"},
     "io": {"StringIO", "BytesIO", "open"},
     "sys": {"argv", "stdin", "stdout", "stderr", "exit"},
 }
 _BUILTINS = {"open", "print", "len", "str", "int", "float", "bool", "bytes", "list", "dict", "set", "frozenset",
              "tuple", "sorted", "reversed", "enumerate", "zip", "range", "min", "max", "sum", "any", "all",
              "isinstance", "repr", "abs", "round", "ord", "chr", "hex", "format", "SystemExit", "True", "False",
-             "None", "slice", "divmod", "hash", "id", "type", "object", "NotImplemented", "Ellipsis"}
+             "None", "slice", "divmod", "hash", "NotImplemented", "Ellipsis"}
 _EXCEPTION = re.compile(r"[A-Z]\w*(?:Error|Exception|Warning)\Z")
 # methods that change a file other than by writing text into it
 _FILE_CHANGES = {"chmod", "lchmod", "chown", "symlink_to", "hardlink_to", "link_to", "unlink", "rmdir", "rename"}
 _WRITES = {"write_text", "write_bytes", "touch", "mkdir"}
 # a file that nothing runs: its last part ends in one of these (.py only with a content check, or for an edit)
 _TEXT_EXT = re.compile(r"\.(?:md|markdown|txt|rst|adoc|csv|tsv|log|html?|patch|diff)\Z", re.I)
-# a file that a program runs or reads as settings, also when its name looks like text (Gate B round 2, R2-2)
-_RUN_LATER = re.compile(r"(?:^|/)(?:\.(?!\.?(?:/|\Z))[^/]*|conftest\.py|sitecustomize\.py|usercustomize\.py|"
-                        r"setup\.py|noxfile\.py|[^/]*\.pth|(?:GNU)?[Mm]akefile|[Jj]ustfile|Taskfile[^/]*|"
-                        r"package\.json|[^/]*\.(?:sh|bash|zsh|fish|mk|command)|etc|[^/]*rc|[^/]*profile|"
-                        r"environment|ssh_config(?:\.d)?|ssh)(?:/|\Z)", re.I)
-# text that sets a name which changes what ssh or git run or where they look (R2-2): such text into a file asks
-CRITICAL_NAME = (r"(?:PATH|GIT_SSH\w*|GIT_\w*COMMAND\w*|GIT_CONFIG\w*|GIT_EXEC_PATH|GIT_ASKPASS|DOCKER_HOST|"
-                 r"DOCKER_CONTEXT|SSH_\w+|\w*_SSH\w*|\w*SSH_COMMAND\w*|LD_\w+|DYLD_\w+|BASH_ENV|ENV|HOME|ZDOTDIR|"
-                 r"PROMPT_COMMAND|IFS|PS4|SHELLOPTS|BASHOPTS|CDPATH|PYTHON\w*|NODE_OPTIONS|PERL5\w*|RUBY\w*)")
-_SETS_CRITICAL = re.compile(r"(?:^|[\s;&|'\"(])(?:export\s+|declare\s+-x\s+|setenv\s+)?" + CRITICAL_NAME + r"\s*=",
-                            re.I)
+# a file that a program runs or reads as settings, also when its name looks like text (Gate B round 2, R2-2): a dot
+# folder or dot file, /etc or an ssh folder anywhere in the path; a startup, build or settings file as the last part
+# (by its exact name, so the folder src is no rc file: Gate A round 3, M1)
+_RUN_LATER = re.compile(r"(?:^|/)(?:\.(?!\.?(?:/|\Z))[^/]*|etc|ssh|ssh_config(?:\.d)?)(?:/|\Z)|(?:^|/)(?:"
+                        r"conftest\.py|sitecustomize\.py|usercustomize\.py|setup\.py|noxfile\.py|[^/]*\.pth|"
+                        r"(?:GNU)?[Mm]akefile|[Jj]ustfile|Taskfile[^/]*|package\.json|[^/]*\.(?:sh|bash|zsh|fish|mk|command)|"
+                        r"(?:bash|zsh|ksh|csh|tcsh|mksh|fish|input|npm|yarn|python|wget|curl|net|gem|irb|pry|vim|ex|"
+                        r"screen|lynx|mail)rc|(?:bash_)?profile|zshenv|zlogin|zlogout|bash_login|bash_logout|"
+                        r"environment)\Z", re.I)
+# a name which changes what ssh or git run or where they look (R2-2; more names in Gate B round 3, R3-3)
+CRITICAL_NAME = (r"(?:PATH|GIT_SSH\w*|GIT_\w*COMMAND\w*|GIT_CONFIG\w*|GIT_EXEC_PATH|GIT_ASKPASS|GIT_DIR|"
+                 r"GIT_WORK_TREE|GIT_\w*EDITOR|GIT_EXTERNAL_DIFF|GIT_PAGER|DOCKER_HOST|DOCKER_CONTEXT|DOCKER_CONFIG|"
+                 r"SSH_\w+|\w*_SSH\w*|\w*SSH_COMMAND\w*|sshCommand|RSYNC_RSH|CVS_RSH|LD_\w+|DYLD_\w+|BASH_ENV|ENV|"
+                 r"HOME|ZDOTDIR|XDG_CONFIG_HOME|PROMPT_COMMAND|IFS|PS4|SHELLOPTS|BASHOPTS|CDPATH|PYTHON\w*|"
+                 r"NODE_OPTIONS|PERL5\w*|RUBY\w*|PAGER|EDITOR|VISUAL|KUBECONFIG)")
+_SET_PREFIX = r"(?:export\s+|declare\s+-x\s+|setenv\s+|[\w.-]*\.)?"
+# a line of a text file that sets such a name in shell or git config form (export X=…, X=…, core.sshCommand = …),
+# or that sets any name to an ssh:// or rsync:// address. A name in prose (`PATH=` in backticks) sets nothing there
+_SETS_CRITICAL = re.compile(r"(?:^|[;&|]|&&)[ \t]*" + _SET_PREFIX + CRITICAL_NAME + r"[ \t]*=|"
+                            r"(?:^|[;&|])[ \t]*" + _SET_PREFIX + r"[A-Za-z_][\w.-]*[ \t]*=[ \t]*[\"']?(?:ssh|rsync)://",
+                            re.I | re.M)
+# the same anywhere: a program (Python) can pass such text to a process or into a file in any spelling
+_NAMES_CRITICAL = re.compile(r"(?<![\w.])" + _SET_PREFIX + CRITICAL_NAME + r"[ \t]*=(?!=)|"
+                             r"=[ \t]*[\"']?(?:ssh|rsync)://")  # case kept: a Python name path or home is no PATH
 
 
 def sets_critical(text: str) -> bool:
+    """A line of text that sets a critical name: such text into a file asks (it can be sourced or read as settings)."""
     return bool(_SETS_CRITICAL.search(text))
+
+
+def names_critical(text: str) -> bool:
+    """A program text that sets a critical name in any spelling (Gate B round 3: the whole Python body, R3-1, R3-2)."""
+    return bool(_NAMES_CRITICAL.search(text))
 
 
 def _ssh_reads(path: str) -> bool:
@@ -172,12 +200,24 @@ class _Edit:
                 return f"{inner}.{node.attr}"
         return None
 
-    def _target(self, node: ast.AST | None) -> bool:
+    def _target(self, node: ast.AST | None, content: ast.AST | None) -> bool:
+        """A write into the file node names. A .py file a program writes asks unless the text is a constant that
+        passes this check too: the next python or pytest runs it (Gate B round 3, R3-2)."""
         got = self.values(node)
         if not got:
             return False
+        if any(g.lower().endswith(".py") for g in got) and not (
+                isinstance(content, ast.Constant) and isinstance(content.value, str)
+                and python_only_edits(content.value)[0]):
+            return False
         self.written += got
         return True
+
+    def _written_text(self, opened: ast.AST) -> ast.AST | None:
+        """The one argument of a .write() called straight on an open file: open(p, "w").write(TEXT)."""
+        attr = self.parent.get(opened)
+        call = self.parent.get(attr) if isinstance(attr, ast.Attribute) and attr.attr == "write" else None
+        return call.args[0] if isinstance(call, ast.Call) and call.func is attr and len(call.args) == 1 else None
 
     def check(self) -> bool:
         for node in ast.walk(self.tree):
@@ -192,11 +232,10 @@ class _Edit:
                         return False
                     self.modules[a.asname or a.name.split(".")[0]] = a.name if a.asname else a.name.split(".")[0]
             elif isinstance(node, ast.ImportFrom):
-                allowed = _MODULES.get(node.module or "", set()) if node.module in _MODULES else set()
                 if node.level or node.module not in _MODULES:
                     return False
                 for a in node.names:
-                    if a.name == "*" or a.name.startswith("_") or allowed is not None and a.name not in allowed:
+                    if a.name == "*" or a.name not in _MODULES[node.module]:
                         return False
                     full = f"{node.module}.{a.name}"
                     if full in _MODULES:
@@ -214,10 +253,13 @@ class _Edit:
                 if node.attr.startswith("_"):
                     return False
                 mod = self._module_of(node.value)
-                if mod is not None:
-                    names = _MODULES[mod]
-                    if names is not None and node.attr not in names:
-                        return False
+                if mod is not None and node.attr not in _MODULES[mod]:
+                    return False
+            if isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load) \
+                    and self._module_of(node) is not None:
+                up = self.parent.get(node)                # a module only before a dot: x = os.path; x.os … asks
+                if not (isinstance(up, ast.Attribute) and up.value is node):
+                    return False
             if isinstance(node, ast.Call) and not self._call(node):
                 return False
         return True
@@ -237,31 +279,32 @@ class _Edit:
             if f"{mod}.{f.attr}" in ("io.open",):
                 return self._open(node)
             if f"{mod}.{f.attr}" == "os.makedirs":
-                return self._target(node.args[0] if node.args else None)
+                return self._target(node.args[0] if node.args else None, ast.Constant(""))
             return True                                  # the attribute check allowed it
         if f.attr in _FILE_CHANGES:
             return False
         if f.attr == "replace" and len(node.args) < 2:
             return False                                 # Path.replace(target); str.replace(old, new)
         if f.attr in _WRITES:
-            return self._target(f.value)
+            text = node.args[0] if f.attr in ("write_text", "write_bytes") and node.args else ast.Constant("")
+            return self._target(f.value, text)
         if f.attr == "open":                             # Path(…).open("w")
             mode = node.args[0] if node.args else next((k.value for k in node.keywords if k.arg == "mode"), None)
-            return self._mode(mode, f.value)
+            return self._mode(mode, f.value, node)
         return True
 
     def _open(self, node: ast.Call) -> bool:
         mode = node.args[1] if len(node.args) > 1 else next((k.value for k in node.keywords if k.arg == "mode"), None)
         target = node.args[0] if node.args else next((k.value for k in node.keywords if k.arg == "file"), None)
-        return self._mode(mode, target)
+        return self._mode(mode, target, node)
 
-    def _mode(self, mode: ast.AST | None, target: ast.AST | None) -> bool:
+    def _mode(self, mode: ast.AST | None, target: ast.AST | None, opened: ast.AST) -> bool:
         if mode is None:
             return True
         if not (isinstance(mode, ast.Constant) and isinstance(mode.value, str)
                 and re.fullmatch(r"[rwax][bt]?\+?", mode.value)):
             return False
-        return mode.value.startswith("r") and "+" not in mode.value or self._target(target)
+        return mode.value.startswith("r") and "+" not in mode.value or self._target(target, self._written_text(opened))
 
 
 def python_only_edits(body: str) -> tuple[bool, list[str]]:
@@ -270,6 +313,8 @@ def python_only_edits(body: str) -> tuple[bool, list[str]]:
     return, and each file it writes is a quiet target whose name it builds from constants. (False, []) when it cannot
     tell or the body does not parse (#231 field case d; Gate B round 2, R2-1)."""
     try:
+        if names_critical(body):
+            return False, []                         # GIT_SSH_COMMAND=… in any string: Gate B round 3, R3-1, R3-2
         tree = ast.parse(body)
         edit = _Edit(tree)
         if not edit.check():
