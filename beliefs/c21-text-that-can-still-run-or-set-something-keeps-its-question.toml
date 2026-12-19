@@ -4,7 +4,7 @@ kind = "invariant"
 control = "C21"
 serves = ["M3.4"]
 statement = "Part D of #231 keeps the question where the text can still run or set something: a line that runs text it gets (| sh, $_, eval, a function), a file a later part runs, curl @file, a pipe into another program, a Python program off the closed template list, a write into a dot folder, a startup, env, build, script or settings file, a file that is no text file by its name, and text that sets a name that changes what ssh or git run (Gate B round 2)."
-runner = ["tests/test_ssh_data_text.py::FieldCaseTests::test_each_form_that_can_run_or_set_the_text_asks", "tests/test_ssh_data_text.py::PythonEditTests::test_a_program_that_can_run_or_set_something_is_not_an_edit", "tests/test_ssh_data_text.py::PythonEditTests::test_a_text_file_is_known_by_its_name"]
+runner = ["tests/test_ssh_data_text.py::FieldCaseTests::test_each_form_that_can_run_or_set_the_text_asks", "tests/test_ssh_data_text.py::RouteTests::test_route_glab_body", "tests/test_ssh_data_text.py::PythonEditTests::test_a_program_that_can_run_or_set_something_is_not_an_edit", "tests/test_ssh_data_text.py::PythonEditTests::test_a_text_file_is_known_by_its_name"]
 
 [[proof]]
 path = "a line that runs text releases its data"

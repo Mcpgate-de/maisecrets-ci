@@ -36,6 +36,12 @@ replace = '''        if not arg or arg == "-" or re.search(r"[$`*?\[{\\]", arg):
             continue'''
 
 [[proof]]
+path = "no folder is known"
+file = "maisecrets/ssh_consent.py"
+find = '''    d = _CWD or os.getcwd()'''
+replace = '''    return None'''
+
+[[proof]]
 path = "the folder of the command is ignored"
 file = "maisecrets/ssh_consent.py"
 find = '''    d = _CWD or os.getcwd()'''

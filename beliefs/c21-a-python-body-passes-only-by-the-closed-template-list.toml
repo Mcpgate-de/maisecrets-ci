@@ -25,8 +25,8 @@ replace = '''            elif not self._statement(node, self.module, stores, Non
 [[proof]]
 path = "a store to a builtin, Path or re"
 file = "maisecrets/inert_text.py"
-find = '''            if name in _RESERVED or name in self.helpers or scope.get(name) == "param":'''
-replace = '''            if name in self.helpers or scope.get(name) == "param":'''
+find = '''            if name in _RESERVED or name in self.helpers:'''
+replace = '''            if name in self.helpers:'''
 
 [[proof]]
 path = "open in any mode"
@@ -41,10 +41,10 @@ find = '''        if call.keywords or len(call.args) != 1 or not isinstance(call
 replace = '''        if len(call.args) != 1 or not isinstance(call.func, ast.Attribute):'''
 
 [[proof]]
-path = "a helper used as a value or called with a name"
+path = "a helper called from a helper"
 file = "maisecrets/inert_text.py"
-find = '''            if not calls or not all(self._helper_call(c, func) for c in calls):'''
-replace = '''            if not calls:'''
+find = '''call.func.id in self.helpers and func is None:'''
+replace = '''call.func.id in self.helpers:'''
 
 [[proof]]
 path = "the field forms ask again"

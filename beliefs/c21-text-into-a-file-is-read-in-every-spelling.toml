@@ -7,6 +7,12 @@ statement = "Text that part D lets into a file, a commit message or a request bo
 runner = ["tests/test_ssh_templates.py::CriticalTextTests::test_a_json_env_or_a_setting_in_any_spelling_asks", "tests/test_ssh_data_text.py::FieldCaseTests::test_each_form_that_can_run_or_set_the_text_asks"]
 
 [[proof]]
+path = "text is read only for a line that sets a name"
+file = "maisecrets/inert_text.py"
+find = '''    return names_critical(text) or sets_critical(text)'''
+replace = '''    return sets_critical(text)'''
+
+[[proof]]
 path = "a commit body takes a setting"
 file = "maisecrets/ssh_consent.py"
 find = '''        if not _python(cmd) and _inert().critical_text(body):

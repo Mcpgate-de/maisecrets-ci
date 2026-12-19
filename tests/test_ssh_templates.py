@@ -89,6 +89,7 @@ OUTSIDE = {
     "Path without its import": "Path('a.md').write_text('x')",
     "re.sub without its import": "t = re.sub('a', 'b', 'c')",
     "format with two strings": "s = 'a{}{}'.format('b', 'c')",
+    "a template that writes a setting": "open('a.md', 'w').write('GIT_SSH_COMMAND=x')",
     "a name that joins to .sh": "p = 'deploy' + '.sh'\nopen(p, 'w').write('x')",
 }
 
