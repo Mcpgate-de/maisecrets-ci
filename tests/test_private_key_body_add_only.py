@@ -776,8 +776,9 @@ class LateStepTests(unittest.TestCase):
         det.findings_with(text, "tool", remote=wrapped)
         det.findings_with(text, "tool", remote=plain)
         self.assertTrue(first and second)
-        self.assertIn(one[8:40], first[0])
-        self.assertNotIn(one[8:40], second[0])
+        k = text.index(one)   # the whole key: the first request holds it, the second only filler (codex round 7)
+        self.assertEqual(first[0][k:k + len(one)], one)
+        self.assertEqual(second[0][k:k + len(one)], rm.FILLER * len(one))
 
     def test_the_fallback_service_never_sees_a_key(self):
         """Gate B round 4, L2: the primary service refuses the connection, the fallback gets the text; its request holds
