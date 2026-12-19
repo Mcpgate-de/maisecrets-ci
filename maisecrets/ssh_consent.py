@@ -95,7 +95,7 @@ _READ: dict[str, tuple[set[str], str]] = {
     "nproc": (set(), "none"),
     "hostname": ({"-f", "-s", "-I", "-i"}, "none"),
     "uname": ({"-a", "-r", "-s", "-n", "-m", "-v", "-o"}, "none"),
-    "df": ({"-h", "-H", "-T", "-i", "-l", "-k", "-P"}, "paths"),
+    "df": (set(), "any"),                 # #231 (field data): df prints usage, never content; no option writes
     "free": ({"-h", "-m", "-g", "-k", "-b", "-t", "-w"}, "none"),
     "w": ({"-h", "-s"}, "none"),
     "who": ({"-b", "-r", "-q", "-H"}, "none"),
@@ -624,10 +624,11 @@ def _why_not_read(remote: str, parse: Parser, tty: bool = False, local_dollar: b
         name = "awk" if cmd == _AWK_WORD else cmd if _PLAIN_WORD.fullmatch(cmd) else "a command"
         if cmd == "sudo" or cmd.startswith("-"):
             return "sudo with an option other than -n, or sudo twice"
+        if _words_read(words, bool(sg.get("piped")), root=root, tty=tty, cwd=cwd):
+            continue                         # #231: also a program with only its version option, off _READ_WORDS
         if not words or cmd not in _READ_WORDS:
             return name
-        if not _words_read(words, bool(sg.get("piped")), root=root, tty=tty, cwd=cwd):
-            return _MODE_WHY.get(cmd, f"{name} with this option or path")
+        return _MODE_WHY.get(cmd, f"{name} with this option or path")
     return "the read list does not cover it"
 
 
@@ -648,7 +649,7 @@ _MODE_WHY = {"date": "date with an option or operand outside the display forms (
 def _args_ok(cmd: str, args: list[str], opts: set[str], mode: str, cwd: "str | None" = None) -> bool:
     if mode == "lookup":                     # command -v NAME only: `command NAME` runs NAME
         return args[:1] == ["-v"] and len(args) > 1 and all(_PROGRAM_NAME_RE.fullmatch(a) for a in args[1:])
-    if mode == "text":                       # any text to stdout; a redirect, a pipe, $ or a backtick is judged before
+    if mode in ("text", "any"):              # any text to stdout; a redirect, a pipe, $ or a backtick is judged before
         return True
     if mode == "printf":                     # the same, with a format of text, %s and %% only
         return bool(args) and not args[0].startswith("-") and bool(_PRINTF_FORMAT.fullmatch(args[0]))
@@ -1067,6 +1068,7 @@ _NFT_WORD = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}")      # no option aft
 _READLINK_FLAGS = re.compile(r"^-[femnqsvz]+$")
 # sed -n 'N,Mp': print a range of lines; no other sed script (w, e, s///e write or run)
 _SED_PRINT = re.compile(r"^\d{1,9}(?:,\d{1,9})?p$")
+_SED_DELETE = re.compile(r"^\d{1,9}(?:,\d{1,9})?d$")        # #231 (field data): `sed 1d` drops a header line
 # awk that only prints fields, as a filter right after a pipe: '{print $4}' or "{print \$4}" in the remote text, where
 # the remote shell expands nothing. It stands in the checks as this word, which no host runs
 _AWK_WORD = "__awk_print_fields__"
@@ -1112,6 +1114,8 @@ def _readlink_ok(args: list[str]) -> bool:
 
 
 def _sed_ok(args: list[str], piped: bool, cwd: "str | None" = None) -> bool:
+    if args and _SED_DELETE.fullmatch(args[0]):
+        return all(_file_ok(_at(p, cwd), False) for p in args[1:]) if args[1:] else piped
     if len(args) < 2 or args[0] != "-n" or not _SED_PRINT.fullmatch(args[1]):
         return False
     files = args[2:]

@@ -2255,5 +2255,25 @@ class GlobOfIssue231Tests(unittest.TestCase):
                      "cat /srv/app/conf*.json"), "")
 
 
+class DiskUsageOfIssue231Tests(unittest.TestCase):
+    """#231 rule c (field case 1): df prints the usage of a file system, never content, and no option of it writes; so
+    df with any options and paths is a read, also of a path the name rule keeps from a content read. `sed Nd` after a
+    pipe drops lines and prints the rest."""
+
+    FIELD = ("ssh web1 'df -h / /var/lib/docker 2>/dev/null | sed 1d; free -g | sed -n 2p; dmesg -T 2>/dev/null | "
+             "grep -iE \"error|oom\" | tail -5'")
+
+    def test_the_field_command_is_a_read(self):
+        self.assertEqual(_calls(self.FIELD), [("web1", "read")])
+
+    def test_df_with_any_option_and_path_is_a_read(self):
+        _reads(self, ("df -h /var/lib/docker", "df --output=source,pcent /", "df -x tmpfs -x devtmpfs", "df -BG /srv",
+                      "df -hT | sed 1d", "df -i /var/lib/docker /srv | sed 1,2d", "sed 1d /var/log/syslog"))
+
+    def test_df_with_a_redirect_a_substitution_or_another_sed_keeps_the_ask(self):
+        _asks(self, ("df -h > /tmp/df", "df $(echo /srv)", "df -h | sed 1e", "df -h | sed -i 1d", "sed 1d",
+                     "df -h | sed 1d /etc/shadow", "df -h; rm /tmp/x"), "")
+
+
 if __name__ == "__main__":
     unittest.main()
