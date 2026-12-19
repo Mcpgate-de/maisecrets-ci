@@ -607,7 +607,7 @@ def _der_key_end(text: str, start: int, end: int):
 def _b64_width_end(text: str, end: int, width: int) -> int:
     """The end of a base64 value with no length of its own whose first line (`width` characters) ends at `end`: each
     further line has that width; a shorter last line ends on padding, or has at least 16 characters and a length that
-    keeps the value whole. A last line with text after it (`<body> # k`) is taken when it ends on padding. At most
+    keeps the value whole. A last line with text after it (`<body> # k`) is taken on the same terms. At most
     _NEED_CAP base64 characters: the line that would pass it is not taken."""
     out, have = end, width
     while True:
@@ -615,7 +615,8 @@ def _b64_width_end(text: str, end: int, width: int) -> int:
         if not m:
             r = _B64_RUN_RE.match(text, out)
             n = r.end(2) - r.start(2) if r else 0
-            if r and n <= width and have + n <= _NEED_CAP and (have + n) % 4 == 0 and text[r.end(2) - 1] == "=":
+            if r and n <= width and have + n <= _NEED_CAP and (have + n) % 4 == 0 and (
+                    text[r.end(2) - 1] == "=" or n >= 16):
                 out = r.end(2)
             return out
         n = m.end(2) - m.start(2)

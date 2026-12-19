@@ -671,7 +671,7 @@ class CapTests(unittest.TestCase):
                 return m
         r = random.Random(443)
         rsa = next(ls for ls in (lines_of(seq(V0, seq(oid(RSA), b"\x05\x00"), tlv(0x04, rnd(r, n))), 64)
-                                 for n in range(1180, 1240)) if len(ls[-1]) == 4)
+                                 for n in range(1180, 1240)) if len(ls[-1]) == 4 and not ls[-1].endswith("="))
         glued = "\n".join(rsa) + "".join(r.choice(B64) for _ in range(100000)) + "\nN=1\n"
         ssh = "\n".join(wrap(b"openssh-key-v1\0" + b"\xff" * 4 + rnd(r, 15000), 64)) + "\n"
         for name, text, most in (("glued", glued, 400), ("openssh", ssh, 2000)):
@@ -686,6 +686,22 @@ class CapTests(unittest.TestCase):
                 self.assertLessEqual(max(n for _f, n in decoded), most)
                 self.assertLessEqual(max(read), 16385 + 2 + 2 + 256)
         self.assertEqual([(m.start, m.end) for m in self.key_hits(glued)], [(0, len("\n".join(rsa)))])
+
+    def test_the_width_walk_takes_a_last_line_with_text_after_it_as_it_takes_a_last_line(self):
+        """An OpenSSH head whose length cannot be read: a last line with a comment after it is taken when it ends on
+        padding or has 16 characters and more, and is no wider than the lines before it (Gate A round 2, H2)."""
+        from maisecrets.detection import value_checks
+        r = random.Random(444)
+        lines = next(ls for ls in (wrap(b"openssh-key-v1\0" + b"\xff" * 4 + rnd(r, n), 64) for n in range(700, 800))
+                     if 16 <= len(ls[-1]) < 64 and not ls[-1].endswith("="))
+        self.assertIsNone(value_checks._openssh_total(base64.b64decode("".join(lines))))
+        body = "\n".join(lines)
+        found = self.key_hits(body + " # k\nN=1\n")
+        self.assertEqual(max(m.end for m in found), len(body))
+        extra = "".join(r.choice(B64) for _ in range(80 - len(lines[-1])))
+        wide = "\n".join(lines[:-1] + [lines[-1] + extra])
+        found = self.key_hits(wide + " # k\nN=1\n")
+        self.assertEqual(max(m.end for m in found), len("\n".join(lines[:-1])))
 
     def test_an_openssh_head_with_no_length_holds_at_most_16_kb(self):
         """Fields that claim more than a key has: the line width ends the body."""

@@ -41,7 +41,8 @@ replace = '''    if width > need and width <= 400 and total is not None:
 [[proof]]
 path = "the width walk takes no padded last line with text after it"
 file = "maisecrets/detection/value_checks.py"
-find = '''            if r and n <= width and have + n <= _NEED_CAP and (have + n) % 4 == 0 and text[r.end(2) - 1] == "=":
+find = '''            if r and n <= width and have + n <= _NEED_CAP and (have + n) % 4 == 0 and (
+                    text[r.end(2) - 1] == "=" or n >= 16):
                 out = r.end(2)
 '''
 replace = ""
