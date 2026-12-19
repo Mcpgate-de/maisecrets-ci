@@ -441,7 +441,9 @@ class LateStepTests(unittest.TestCase):
                        host=Host(user="t", year=2026))
         found = det.findings_with(text, "tool", remote=Service()).findings
         self.assertIn((a, a + 6, "remote:fake", "NAME"), tuples(found))
-        self.assertTrue(all_masked(text, text.strip()))
+        covered = {i for m in found for i in range(m.start, m.end)}
+        self.assertEqual({i for i, c in enumerate(text) if not c.isspace()} - covered, set())
+        self.assertTrue([m for m in found if m.kind == RULE])
         self.assertEqual(det.findings_with(text, "tool").findings, det.findings(text, "tool"))
 
     def test_no_late_rule_is_a_label_rule(self):
@@ -455,6 +457,15 @@ class LateStepTests(unittest.TestCase):
         key = [r for r in detect.rules() if r.id == RULE]
         other = [r for r in detect.rules() if r.id == "generic-api-key"]
         self.assertEqual(len(key), 1)
+        real, lists = core._scan, []
+
+        def note(*a, **k):
+            if late_rules.LATE_PASS.get():
+                lists.append([r.id for r in k.get("rule_list") or ()])
+            return real(*a, **k)
+        with mock.patch.object(core, "_scan", note):
+            detect.scan(body, rule_list=key + other, channel="tool")
+        self.assertEqual(lists, [[RULE]])   # the late step runs the late rules of the list, and no other
         found = detect.scan(body, rule_list=key, channel="tool")
         self.assertEqual([(m.start, m.end, m.kind) for m in found], [(0, len(body) - 1, RULE)])
         self.assertEqual([m for m in detect.scan(body, rule_list=other, channel="tool") if m.kind == RULE], [])
@@ -533,6 +544,25 @@ class CapTests(unittest.TestCase):
                 self.assertLessEqual(max(m.end - m.start for m in found), 16384 + 2)
                 self.assertEqual(set(matches), {60})
                 self.assertLessEqual(max(heads), 400)
+
+    def test_an_openssh_head_with_no_length_ends_on_its_padded_last_line(self):
+        """The width walk: a short last line that ends on padding is the end of the key, also under 16 characters,
+        and a full line that ends on padding is the last one."""
+        r = random.Random(435)
+        for n in range(700, 760):
+            raw = b"openssh-key-v1\0" + b"\xff" * 4 + rnd(r, n)
+            lines = wrap(raw, 64)
+            if lines[-1].endswith("==") and 4 <= len(lines[-1]) < 16:
+                break
+        body = "\n".join(lines)
+        text = body + "\n" + "Zm9vYmFy" * 8 + "\nN=1\n"
+        found = self.key_hits(text)
+        self.assertEqual([(m.start, m.end) for m in found], [(0, len(body))])
+        full = wrap(b"openssh-key-v1\0" + b"\xff" * 4 + rnd(r, 76), 64)
+        self.assertEqual([len(ln) for ln in full], [64, 64])
+        self.assertTrue(full[1].endswith("="))
+        text = "\n".join(full) + "\n" + "Zm9vYmFy" * 8 + "\nN=1\n"
+        self.assertEqual([(m.start, m.end) for m in self.key_hits(text)], [(0, 129)])
 
     def test_an_openssh_head_with_no_length_holds_at_most_16_kb(self):
         """Fields that claim more than a key has: the line width ends the body."""
