@@ -336,9 +336,10 @@ unit:
   # python:3.12-slim has no git: the skill's history tests were skipped here and a skip reads as
   # green (2026-09-27, 14 skipped); the job installs git and refuses a skip it does not expect.
   # procps gives ps: the test hygiene lists live value-serving children with it
+  # openssh-client gives ssh-keygen: the key-body tests make real throwaway keys with it
   script:
     - *reused
-    - apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends git procps >/dev/null
+    - apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends git procps openssh-client >/dev/null
     # PyYAML parses the command and skill frontmatter as the directory check does (test_frontmatter)
     - pip install --quiet --disable-pip-version-check pyyaml==6.0.3
     # one test file per process, 4 at once (scripts/run_tests_parallel.py): the same tests and log, about 4x faster
@@ -355,7 +356,7 @@ unit_python39:
   image: python:3.9-slim
   script:
     - *reused
-    - apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends git procps >/dev/null
+    - apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends git procps openssh-client >/dev/null
     # PyYAML parses the command and skill frontmatter as the directory check does (test_frontmatter)
     - pip install --quiet --disable-pip-version-check pyyaml==6.0.3
     # one test file per process, 4 at once (scripts/run_tests_parallel.py): the same tests and log, about 4x faster
