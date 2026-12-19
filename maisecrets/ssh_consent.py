@@ -23,6 +23,7 @@ or a variable that holds "ssh" and is set elsewhere is not seen (docs/THREAT-MOD
 """
 from __future__ import annotations
 
+import fnmatch
 import functools
 import re
 import shlex
@@ -195,7 +196,44 @@ def _deny_hit(text: str) -> str | None:
     return None
 
 
+# #231 (field data, `zgrep … /var/log/apt/history.log*`): a `*` or `?` outside quotes stands in the words as these
+# characters, so only a check that knows them (_glob_ok) passes such a word
+_GLOB_MARK = {"*": "\x01", "?": "\x02"}
+# the names a pattern may reach in a directory the name rule passes; fnmatch against the last part of the pattern
+_GLOB_SENSITIVE_NAMES = ("shadow", "gshadow", "sudoers", "id_rsa", "id_ecdsa", "id_ed25519", "id_dsa",
+                         "authorized_keys", "known_hosts", "credentials", "secrets", "token", "auth.json",
+                         "config.json", "wp-config.php", "master.key", "private.key", "server.key", ".env", ".netrc",
+                         ".pgpass", ".git-credentials")
+
+
+def _has_glob(word: str) -> bool:
+    return "\x01" in word or "\x02" in word
+
+
+def _glob_ok(p: str) -> bool:
+    """#231: a pattern a read may name: a literal absolute directory the name rule passes, then one last part with
+    `*` or `?` and at least three literal characters, that does not start with a dot and that no sensitive name
+    matches. A pattern that matches no file stays a literal word, which the read does not find."""
+    d, _, last = p.rpartition("/")
+    if not p.startswith("/") or not d or _has_glob(d) or not _path_ok(d) or last.startswith("."):
+        return False
+    literal = last.replace("\x01", "").replace("\x02", "")
+    pattern = last.replace("\x01", "*").replace("\x02", "?")
+    if len(literal) < 3 or not re.fullmatch(r"[A-Za-z0-9._+@-]*", literal):
+        return False
+    if any(fnmatch.fnmatchcase(name, pattern) for name in _GLOB_SENSITIVE_NAMES):
+        return False
+    return not any(_SENSITIVE.search(d + "/" + last.replace("\x01", f).replace("\x02", f)) for f in ("", "x"))
+
+
+def _globs_marked(remote: str, unquoted: str) -> str:
+    """The remote text with each `*` and `?` outside quotes as its mark (same length: the offsets hold)."""
+    return "".join(_GLOB_MARK.get(ch, ch) if u in _GLOB_MARK else ch for ch, u in zip(remote, unquoted))
+
+
 def _path_ok(p: str) -> bool:
+    if _has_glob(p):
+        return _glob_ok(p)
     # no empty or "." part either: /etc//shadow and //proc/1/environ are the same files, and the name rule reads text
     # (Gate A of #117)
     parts = p.split("/")[1:]
@@ -492,8 +530,9 @@ def _read_only(remote: str, parse: Parser, tty: bool = False, local_dollar: bool
     remote = _awk_fields(_HARMLESS_REDIRECT.sub("", remote), parse, local_dollar)
     segs, ctxs = _quoted_newlines_kept(parse, calls_only=False)(remote)
     unquoted = _marks(remote, segs, ctxs)
-    if any(c in unquoted for c in "><()&`$*?[]{}~") or "`" in remote or _bare_dollar(remote, ctxs):
+    if any(c in unquoted for c in "><()&`$[]{}~") or "`" in remote or _bare_dollar(remote, ctxs):
         return False
+    remote = _globs_marked(remote, unquoted)
     texts = [_part_text(remote, sg, ctxs) for sg in segs]
     if None in texts:
         return False                         # a comment the shells may read in different ways
@@ -508,6 +547,8 @@ def _read_only(remote: str, parse: Parser, tty: bool = False, local_dollar: bool
             continue                         # a line that is only a comment
         if not _subst_placed(words):
             return False                     # the output of a substitution would be a command, a path or an option
+        if not all(_glob_ok(w) for w in words if _has_glob(w)):
+            return False                     # a pattern that can reach a file the name rule does not see
         code = None if root else _su_code(words, tty)      # one level: no su inside the code of su
         if code is None and any("\n" in w for w in words):
             return False                     # csh and tcsh end a quote at the newline and run the next line (Gate B)
@@ -543,9 +584,10 @@ def _why_not_read(remote: str, parse: Parser, tty: bool = False, local_dollar: b
         return "it uses $ or a backtick (a variable, or a command inside it)"
     if "<<" in unquoted:
         return "a heredoc or here-string (<<) in the remote command"
-    marks = [c for c in "><()&*?[]{}~" if c in unquoted]
+    marks = [c for c in "><()&[]{}~" if c in unquoted]
     if marks:
         return f"{' '.join(marks)} outside quotes (a redirect, a subshell, a pattern or a home path)"
+    remote = _globs_marked(remote, unquoted)
     texts = [_part_text(remote, sg, ctxs) for sg in segs]
     if None in texts:
         return "a comment that does not follow a blank or holds a mark (csh and bash may read it in different ways)"
@@ -561,6 +603,9 @@ def _why_not_read(remote: str, parse: Parser, tty: bool = False, local_dollar: b
         if not _subst_placed(words):
             return ("it uses $ or a backtick outside the arguments of echo (the output of a substitution would be a "
                     "command, a path or an option)")
+        if not all(_glob_ok(w) for w in words if _has_glob(w)):
+            return ("* or ? outside quotes outside the last part of a literal absolute path, with fewer than three "
+                    "literal characters, after a dot, or where a sensitive name matches")
         code = None if root else _su_code(words, tty)
         if code is not None and "\\" in (text or ""):
             return "a backslash in the call of su -c"
@@ -725,7 +770,8 @@ _GIT_EQ = ("--format=", "--pretty=", "--since=", "--until=", "--after=", "--befo
            "--max-count=", "--abbrev=", "--short=", "--date=")
 _GIT_WORD = re.compile(r"^[A-Za-z0-9._/@:^+-]+$")
 # the command words _words_read reads; a word outside it is named in the question as it is
-_READ_WORDS = set(_READ) | set(_FILE_FLAGS) | {"grep", "egrep", "fgrep", "cd", "find", "docker", "git"} | \
+_READ_WORDS = set(_READ) | set(_FILE_FLAGS) | {"grep", "egrep", "fgrep", "zgrep", "zegrep", "zfgrep", "cd", "find",
+                                               "docker", "git"} | \
     set(_FILTERS) | {"ss", "netstat", "iptables", "nft", "readlink", "sed", "__awk_print_fields__", "dpkg-query"}
 
 
@@ -1103,7 +1149,7 @@ def _words_read(words: list[str], piped: bool, root: bool = False, tty: bool = F
         return _args_ok(cmd, args, opts, mode, cwd)
     if cmd in _FILE_FLAGS:
         return _file_reader_ok(cmd, args, piped, root, cwd)
-    if cmd in ("grep", "egrep", "fgrep"):
+    if cmd in ("grep", "egrep", "fgrep", "zgrep", "zegrep", "zfgrep"):     # z: #231 (field data), compressed logs
         return _grep_ok(args, piped, root, cwd)
     if cmd in _FILTERS:
         return piped and all(_FILTERS[cmd].fullmatch(a) for a in args)

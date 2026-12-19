@@ -1389,7 +1389,7 @@ class ClassifierMatrixTests(unittest.TestCase):
             "echo x \\\n# don't\nssh web1 reboot", "echo ${x# y}; ssh web1 reboot",
             "echo x\\ #\nssh web1 sudo reboot",
             "ssh web1 'systemctl restart nginx'", "ssh web1",
-            "ssh web1 'cat /etc/shadow'", "ssh web1 'cat ../../etc/passwd'", "ssh web1 'cat /var/log/*.log'",
+            "ssh web1 'cat /etc/shadow'", "ssh web1 'cat ../../etc/passwd'", "ssh web1 'cat /var/log/*'",
             "ssh web1 'cat ~/notes'", "ssh web1 'cat /proc/1/environ'", "ssh web1 'cat /root/.bashrc'",
             "ssh web1 'cat /srv/app/.env'", "ssh web1 'tail -f /var/log/x'", "ssh web1 'grep -r pass /etc'",
             "ssh web1 'grep -f /etc/shadow /etc/passwd'", "ssh web1 'jq -n env'", "ssh web1 'ps eww'",
@@ -2227,6 +2227,32 @@ class SubstitutionOfIssue231Tests(unittest.TestCase):
         _reads(self, ('dpkg-query -W -f="\\${Version}" linux-image-amd64', 'echo "price \\$5"'))
         _asks(self, ("dpkg-query -W -f='${Version}' linux-image-amd64", "echo \\$HOME",
                      "dpkg-query -W -f=x /etc/passwd", "dpkg-query -L bash", "uptime -p"), "")
+
+
+class GlobOfIssue231Tests(unittest.TestCase):
+    """#231 rule b (field case 2): a `*` or `?` in a path argument of a read expands on the host, and a read stays a
+    read: in the last part of a literal absolute path that the name rule passes, with at least three literal
+    characters, not after a dot, and where no sensitive name matches. A pattern in a redirect target, in another place
+    or that can reach a sensitive name keeps the ask."""
+
+    FIELD = ("ssh web1 'zgrep -h \"runner\" /var/log/apt/history.log* 2>/dev/null | grep -E \"Upgrade|Start-Date\" | "
+             "tail -3'")
+
+    def test_the_field_glob_is_a_read(self):
+        self.assertEqual(_calls(self.FIELD), [("web1", "read")])
+
+    def test_a_pattern_in_the_last_part_of_a_path_of_a_read_is_a_read(self):
+        _reads(self, ("ls -l /var/log/syslog*", "cat /var/log/app/*.log", "tail -n 5 /var/log/nginx/access.log.?",
+                      "grep -c error /var/log/app/app-*.log", "zgrep -h x /var/log/dpkg.log.*.gz", "wc -l /srv/a/*.csv",
+                      "sudo -n head /var/log/kern.log*"))
+
+    def test_a_pattern_in_a_redirect_target_or_another_place_keeps_the_ask(self):
+        _asks(self, ("cat /var/log/x.log > /etc/*.conf", "echo x > /tmp/out*", "cat /var/*/syslog", "cat /*/x.log",
+                     "cat /var/log/*", "cat /var/log/a*", "cat /home/u/.*rc", "cat /home/u/.ss*", "cat /etc/shad*",
+                     "cat /etc/sudo*", "cat /srv/app/*.pem", "cat /srv/app/id_*", "cat /srv/app/.env*",
+                     "cat /srv/app/*.env", "cat /root/*.log", "cat /var/lib/docker/*.json", "grep x* /var/log/syslog",
+                     "cat *.log", "echo *", "cat /var/log/[ab].log", "cat /srv/app/*secret*", "rm /tmp/old*.log",
+                     "cat /srv/app/conf*.json"), "")
 
 
 if __name__ == "__main__":

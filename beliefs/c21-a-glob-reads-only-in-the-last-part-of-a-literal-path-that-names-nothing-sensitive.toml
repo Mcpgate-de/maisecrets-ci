@@ -1,0 +1,28 @@
+# c21-a-glob-reads-only-in-the-last-part-of-a-literal-path-that-names-nothing-sensitive: an invariant belief. One goal, two directions; each mutation removes one and must turn at least one owning test red, and each owning test must be red under at least one mutation.
+belief = "c21-a-glob-reads-only-in-the-last-part-of-a-literal-path-that-names-nothing-sensitive"
+kind = "invariant"
+control = "C21"
+serves = ["M3.4"]
+statement = "With ssh_consent on, a `*` or `?` outside quotes in a path argument of a remote read (also zgrep) runs without a question only in the last part of a literal absolute path that the name rule passes, with at least three literal characters, not after a dot and where no sensitive name matches; a pattern in a redirect target, in a directory part, in a non-path word or that can reach a sensitive name asks (#231, field case 2)."
+runner = [
+  "tests/test_ssh_consent.py::GlobOfIssue231Tests::test_the_field_glob_is_a_read",
+  "tests/test_ssh_consent.py::GlobOfIssue231Tests::test_a_pattern_in_a_redirect_target_or_another_place_keeps_the_ask",
+]
+
+[[proof]]
+path = "no pattern is read"
+file = "maisecrets/ssh_consent.py"
+find = "    remote = _globs_marked(remote, unquoted)\n    texts = [_part_text(remote, sg, ctxs) for sg in segs]\n    if None in texts:\n        return False"
+replace = "    remote = _globs_marked(remote, unquoted).replace(\"\\x01\", \"\\x00\")\n    texts = [_part_text(remote, sg, ctxs) for sg in segs]\n    if None in texts:\n        return False"
+
+[[proof]]
+path = "a pattern may reach a sensitive name"
+file = "maisecrets/ssh_consent.py"
+find = "    if any(fnmatch.fnmatchcase(name, pattern) for name in _GLOB_SENSITIVE_NAMES):\n        return False\n    return not any("
+replace = "    return True or not any("
+
+[[proof]]
+path = "a pattern may stand in a directory part"
+file = "maisecrets/ssh_consent.py"
+find = "    if not p.startswith(\"/\") or not d or _has_glob(d) or not _path_ok(d) or last.startswith(\".\"):"
+replace = "    if not p.startswith(\"/\"):"
