@@ -2297,5 +2297,32 @@ class VersionOfIssue231Tests(unittest.TestCase):
         _asks(self, ("foo --version; rm x",), "read list: rm")
 
 
+class AwkProgramOfIssue231Tests(unittest.TestCase):
+    """#231 rule d (field case 4): awk, gawk or mawk with a quoted program that only matches and prints to stdout is a
+    read. No option but -F; a program with system, getline, an @ form or |&, or with print or printf next to > or |,
+    keeps the ask with its reason."""
+
+    FIELD = ("ssh web1 'awk \"/name = \\\"x\\\"/,/\\\\[runners.docker\\\\]/\" /etc/app/config.toml | grep -v token | "
+             "sed -n \"1,60p\"'")
+
+    def test_the_field_command_is_a_read(self):
+        self.assertEqual(_calls(self.FIELD), [("web1", "read")])
+
+    def test_a_program_that_matches_and_prints_to_stdout_is_a_read(self):
+        _reads(self, ("awk '/error/' /var/log/syslog", "gawk -F: 'NR==1' /etc/hosts", "mawk -F , '/a/,/b/' /srv/x.csv",
+                      "awk 'END { print NR }' /var/log/syslog", "dmesg | awk '/oom/ { print }'",
+                      "awk \"{print \\$2}\" /etc/hosts"))
+
+    def test_a_program_that_runs_reads_a_command_or_writes_keeps_the_ask(self):
+        _asks(self, ("awk '{system(\"id\")}' /etc/hosts", "awk '{print > \"/tmp/x\"}' /etc/hosts",
+                     "awk '{print >> \"/tmp/x\"}' /etc/hosts", "awk '{print | \"sh\"}' /etc/hosts",
+                     "awk '{printf \"%s\", $0 > \"/tmp/x\"}' /etc/hosts", "awk 'BEGIN { \"id\" | getline x }'",
+                     "awk '{ getline line < \"/etc/shadow\" }' /etc/hosts", "awk -i inplace '{print}' /etc/hosts",
+                     "awk -f /tmp/prog.awk /etc/hosts", "awk -v x=1 '/a/' /etc/hosts", "gawk '@load \"x\"' /etc/hosts",
+                     "gawk '{ print |& \"cat\" }' /etc/hosts", "awk '/x/' /etc/shadow", "awk '/x/'", "awk",
+                     "gawk -E /tmp/p /etc/hosts"), "")
+        _asks(self, ("awk '{system(\"id\")}' /etc/hosts",), "a program that runs a command")
+
+
 if __name__ == "__main__":
     unittest.main()

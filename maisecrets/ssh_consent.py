@@ -628,7 +628,7 @@ def _why_not_read(remote: str, parse: Parser, tty: bool = False, local_dollar: b
             continue                         # #231: also a program with only its version option, off _READ_WORDS
         if not words or cmd not in _READ_WORDS:
             return name
-        return _MODE_WHY.get(cmd, f"{name} with this option or path")
+        return _MODE_WHY.get("awk" if cmd in ("gawk", "mawk") else cmd, f"{name} with this option or path")
     return "the read list does not cover it"
 
 
@@ -643,7 +643,10 @@ _MODE_WHY = {"date": "date with an option or operand outside the display forms (
              "printf": "printf with an option or a conversion other than %s (a number is evaluated, -v sets a name)",
              ":": ": with an operand (the shell expands it)",
              "set": "set with another option or an operand (fish lists or erases variables with it)",
-             "[": "[ with more than one file test, a path that is not literal or is sensitive, or ] not last"}
+             "[": "[ with more than one file test, a path that is not literal or is sensitive, or ] not last",
+             # #231
+             "awk": "awk with an option other than -F, or a program that runs a command, reads one (getline) or "
+                    "writes with print > or |"}
 
 
 def _args_ok(cmd: str, args: list[str], opts: set[str], mode: str, cwd: "str | None" = None) -> bool:
@@ -773,7 +776,8 @@ _GIT_WORD = re.compile(r"^[A-Za-z0-9._/@:^+-]+$")
 # the command words _words_read reads; a word outside it is named in the question as it is
 _READ_WORDS = set(_READ) | set(_FILE_FLAGS) | {"grep", "egrep", "fgrep", "zgrep", "zegrep", "zfgrep", "cd", "find",
                                                "docker", "git"} | \
-    set(_FILTERS) | {"ss", "netstat", "iptables", "nft", "readlink", "sed", "__awk_print_fields__", "dpkg-query"}
+    set(_FILTERS) | {"ss", "netstat", "iptables", "nft", "readlink", "sed", "__awk_print_fields__", "dpkg-query",
+                                                "awk", "gawk", "mawk"}
 
 
 def _valued(args: list[str], k: int, opt: str) -> "tuple[str | None, int]":
@@ -1126,6 +1130,34 @@ def _sed_ok(args: list[str], piped: bool, cwd: "str | None" = None) -> bool:
 _DPKG_PACKAGE = re.compile(r"^[a-z0-9][a-z0-9.+-]{0,127}$")
 
 
+# #231 (field data): awk with a program that only matches and prints to stdout. No option but -F (-f reads a program
+# file, -i inplace writes, -v and gawk's -e/-E/-l/--load take code or a library); no system, getline, gawk's @ forms
+# (@load, @include, an indirect call) or |& (a coprocess); print or printf only where the program holds no > and no |
+_AWK_RUNS = re.compile(r"system|getline|@|\|&")
+_AWK_OUTPUT = re.compile(r"\bprintf?\b")
+
+
+def _awk_ok(args: list[str], piped: bool, root: bool = False, cwd: "str | None" = None) -> bool:
+    k = 0
+    while k < len(args) and args[k].startswith("-") and args[k] != "-":
+        a = args[k]
+        if a == "--":
+            k += 1
+            break
+        if a == "-F" and k + 1 < len(args):
+            k += 2
+        elif a.startswith("-F") and len(a) > 2:
+            k += 1
+        else:
+            return False
+    if k >= len(args):
+        return False
+    program, files = args[k], args[k + 1:]
+    if _AWK_RUNS.search(program) or _AWK_OUTPUT.search(program) and re.search(r"[>|]", program):
+        return False
+    return all(_file_ok(_at(p, cwd), root) for p in files) if files else piped
+
+
 def _dpkg_query_ok(args: list[str]) -> bool:
     if not args or args[0] not in ("-W", "--show"):
         return False
@@ -1190,6 +1222,8 @@ def _words_read(words: list[str], piped: bool, root: bool = False, tty: bool = F
         return piped and not args
     if cmd == "dpkg-query":
         return _dpkg_query_ok(args)
+    if cmd in ("awk", "gawk", "mawk"):
+        return _awk_ok(args, piped, root, cwd)
     return False
 
 

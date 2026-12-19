@@ -1,0 +1,34 @@
+# c21-awk-reads-only-a-program-that-prints-to-stdout: an invariant belief. One goal, two directions; each mutation removes one and must turn at least one owning test red, and each owning test must be red under at least one mutation.
+belief = "c21-awk-reads-only-a-program-that-prints-to-stdout"
+kind = "invariant"
+control = "C21"
+serves = ["M3.4"]
+statement = "With ssh_consent on, awk, gawk or mawk on a host with a program that only matches and prints to stdout, -F as its only option and literal non-sensitive files (or a pipe) is a read; -f, -i inplace, -v or another option, a program with system, getline, an @ form or |&, and print or printf next to > or | keep the ask (#231, field case 4)."
+runner = [
+  "tests/test_ssh_consent.py::AwkProgramOfIssue231Tests::test_the_field_command_is_a_read",
+  "tests/test_ssh_consent.py::AwkProgramOfIssue231Tests::test_a_program_that_runs_reads_a_command_or_writes_keeps_the_ask",
+]
+
+[[proof]]
+path = "no awk program is read"
+file = "maisecrets/ssh_consent.py"
+find = "        return _awk_ok(args, piped, root, cwd)"
+replace = "        return False"
+
+[[proof]]
+path = "a program that runs a command is read"
+file = "maisecrets/ssh_consent.py"
+find = "_AWK_RUNS = re.compile(r\"system|getline|@|\\|&\")"
+replace = "_AWK_RUNS = re.compile(r\"(?!)\")"
+
+[[proof]]
+path = "print into a file or a pipe is read"
+file = "maisecrets/ssh_consent.py"
+find = "    if _AWK_RUNS.search(program) or _AWK_OUTPUT.search(program) and re.search(r\"[>|]\", program):"
+replace = "    if _AWK_RUNS.search(program):"
+
+[[proof]]
+path = "any option is read"
+file = "maisecrets/ssh_consent.py"
+find = "        elif a.startswith(\"-F\") and len(a) > 2:\n            k += 1\n        else:\n            return False"
+replace = "        else:\n            k += 1"
