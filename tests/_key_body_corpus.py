@@ -4,26 +4,45 @@ findings() with and without field metadata, Detector.findings_with(), and leaves
 lines and json and with a label function, in both channels.
 
 tests/data/private_key_body_base.json holds the tuples of the base, origin/next at 118622a1, before the rule
-private-key-der-base64. test_private_key_body_add_only.BaseSnapshotTests compares the tree with it: every base tuple
-stays, and each new tuple is a part of a key. Every key is built at run time from parts; the snapshot holds offsets
-and rule ids only, no value.
+private-key-der-base64, with the commit, the SHA-256 of its `git archive` and the SHA-256 of the corpus inputs.
+test_private_key_body_add_only.BaseSnapshotTests compares the tree with it: every base tuple stays, and each new tuple
+is a part of a key. Every key is built at run time from parts; the snapshot holds offsets and rule ids only, no value.
 
-Write the snapshot of a tree (a `git archive` of the base in a temp dir):
-    python3 tests/_key_body_corpus.py <tree> tests/data/private_key_body_base.json
+Write the snapshot: the script makes the `git archive` of 118622a1 itself (in a temp dir), checks the commit, and
+refuses a tree whose rules hold private-key-der-base64:
+    python3 tests/_key_body_corpus.py <repository> tests/data/private_key_body_base.json
 """
 from __future__ import annotations
 
 import base64
+import hashlib
+import io
 import json
 import os
 import random
 import re
+import shutil
+import subprocess
 import sys
+import tarfile
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BASE = "118622a1"
 SNAPSHOT = os.path.join(HERE, "data", "private_key_body_base.json")
 SUFFIX = "!Kx7" + "mQ2vLp9a" + "Zt4"   # 12 characters after a key line inside a password: never a key character
+RULE = "private-key-der-base64"
+TEST_PATH = "tests/test_keys.py"
+
+
+class Wrapper:
+    """A detector of a caller that wraps one: findings() only, no _run (Gate B round 2 of #236)."""
+
+    def __init__(self, inner):
+        self.inner = inner
+
+    def findings(self, *args, **kwargs):
+        return self.inner.findings(*args, **kwargs)
 
 
 def _detectors():
@@ -41,6 +60,11 @@ def _detectors():
     return {"plain": mk([]), "own rule": mk([own])}
 
 
+def _own_pattern() -> str:
+    from test_private_key_body import lines_of, synthetic
+    return "(" + re.escape(lines_of(synthetic(random.Random(405))["rsa-pkcs8"])[2]) + ")"
+
+
 def _parts():
     from test_private_key_body import DASHES, ED25519, V0, lines_of, oid, seq, synthetic, tlv
     r = random.Random(404)
@@ -54,7 +78,7 @@ def _parts():
 
 
 def texts() -> dict:
-    """name -> (text, fields or None)."""
+    """name -> (text, fields or None, path)."""
     r, rsa, ec, one, tok, dashes = _parts()
     body = "\n".join(rsa)
     pw = rsa[0] + SUFFIX
@@ -64,13 +88,19 @@ def texts() -> dict:
               f"Authorization: Bearer {tok}", body, f"password: {pw}", pw, "\n".join(ec) + " # k"]
     out = {}
     for i in range(60):
-        out[f"mixed {i}"] = ("\n".join(r.choice(pieces) for _ in range(r.randint(2, 7))) + "\n", None)
+        out[f"mixed {i}"] = ("\n".join(r.choice(pieces) for _ in range(r.randint(2, 7))) + "\n", None, "")
     for name in (("password",), ("db", "password"), ("users", "0", "pass"), ("data", "key")):
         for k, value in (("pw", pw), ("one", one + SUFFIX), ("one bare", one), ("body", body)):
-            out[f"field {'.'.join(name)} {k}"] = (value, [(0, len(value), name)])
+            out[f"field {'.'.join(name)} {k}"] = (value, [(0, len(value), name)], "")
     text = f"{one}{SUFFIX}\n{body}\n"
-    out["field then key"] = (text, [(0, len(one) + len(SUFFIX), ("password",))])
-    out["json key"] = ('{"k": "' + "\\n".join(rsa) + '", "password": "' + pw + '"}', None)
+    out["field then key"] = (text, [(0, len(one) + len(SUFFIX), ("password",))], "")
+    out["json key"] = ('{"k": "' + "\\n".join(rsa) + '", "password": "' + pw + '"}', None, "")
+    # a label rule in test code is a fixture (core.is_fixture): its value is scanned again on its own (Gate B round 2)
+    for path in (TEST_PATH, "src/app.py"):
+        for k, t in (("pw one", f'password = "{one}"\n'), ("secret line", f'secret = "{rsa[0]}"\n'),
+                     ("pw body", 'password = "' + "\\n".join(rsa) + '"\n'), ("key glued", f'api_key = "{rsa[0]}xyz"\n'),
+                     ("token", f'token = "{tok}"\n')):
+            out[f"path {path} {k}"] = (t, None, path)
     return out
 
 
@@ -92,36 +122,72 @@ def objects() -> dict:
     }
 
 
-def tuples(root: str | None = None) -> dict:
+RUNS = ("findings", "with", "leaf lines", "leaf json", "leaf label", "wrapper leaf lines", "wrapper leaf json")
+
+
+def corpus_digest() -> str:
+    """SHA-256 of the corpus inputs: the texts, their fields and paths, the objects, the rule of your own, the runs."""
+    doc = {"texts": texts(), "objects": objects(), "own": _own_pattern(), "runs": RUNS,
+           "regions": [["generic", "de"], ["en", "de"]]}
+    return hashlib.sha256(json.dumps(doc, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def tuples() -> dict:
     """case -> sorted [string, start, end, rule, type] of the tree on sys.path."""
     from maisecrets.detection.leaves import findings_by_leaf
+
+    def leaf_rows(det, obj, ch, kw):
+        return sorted(["/".join(map(str, leaf.path)) if leaf is not None else "", m.start, m.end, m.kind, m.type]
+                      for leaf, m in findings_by_leaf(det, obj, ch, **kw))
     out = {}
     for dn, det in _detectors().items():
-        for tn, (text, fields) in texts().items():
+        for tn, (text, fields, path) in texts().items():
             for ch in ("tool", "prompt"):
-                runs = {"findings": lambda: det.findings(text, ch, fields=fields)}
+                runs = {"findings": lambda: det.findings(text, ch, path, fields=fields)}
                 if fields is None:
-                    runs["with"] = lambda: det.findings_with(text, ch).findings
+                    runs["with"] = lambda: det.findings_with(text, ch, path).findings
                 for rn, run in runs.items():
                     out[f"{dn}|{tn}|{ch}|{rn}"] = sorted(["", m.start, m.end, m.kind, m.type] for m in run())
         for on, obj in objects().items():
             for ch in ("tool", "prompt"):
                 for lay in ("lines", "json", "label"):
                     kw = {"layout": "lines", "label": lambda p: "secret"} if lay == "label" else {"layout": lay}
-                    out[f"{dn}|{on}|{ch}|leaf {lay}"] = sorted(
-                        ["/".join(map(str, leaf.path)) if leaf is not None else "", m.start, m.end, m.kind, m.type]
-                        for leaf, m in findings_by_leaf(det, obj, ch, **kw))
+                    out[f"{dn}|{on}|{ch}|leaf {lay}"] = leaf_rows(det, obj, ch, kw)
+                if dn == "plain":
+                    for lay in ("lines", "json"):
+                        out[f"{dn}|{on}|{ch}|wrapper leaf {lay}"] = leaf_rows(Wrapper(det), obj, ch, {"layout": lay})
     return out
 
 
+def archive(repo: str, rev: str) -> tuple:
+    """(commit, SHA-256 of `git archive <commit>`, the archive bytes)."""
+    commit = subprocess.run(["git", "-C", repo, "rev-parse", "--verify", rev + "^{commit}"], capture_output=True,
+                            text=True, check=True).stdout.strip()
+    data = subprocess.run(["git", "-C", repo, "archive", commit], capture_output=True, check=True).stdout
+    return commit, hashlib.sha256(data).hexdigest(), data
+
+
 if __name__ == "__main__":
-    tree, dest = os.path.abspath(sys.argv[1]), sys.argv[2]
+    repo, dest = os.path.abspath(sys.argv[1]), sys.argv[2]
+    commit, digest, data = archive(repo, BASE)
+    assert commit.startswith(BASE), commit
     sys.path.insert(0, HERE)
     import _isolate  # noqa: F401  first: a temp vault home, never the real one
-    sys.path.insert(0, tree)
-    import maisecrets
-    assert os.path.dirname(os.path.abspath(maisecrets.__file__)) == os.path.join(tree, "maisecrets"), maisecrets
+    tree = tempfile.mkdtemp(prefix="key-body-base-")
+    try:
+        with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+            tar.extractall(tree)
+        sys.path.insert(0, tree)
+        import maisecrets
+        assert os.path.dirname(os.path.abspath(maisecrets.__file__)) == os.path.join(tree, "maisecrets"), maisecrets
+        from maisecrets.detection import own_rules
+        assert not [d for d in own_rules.OWN_RULES if d["id"] == RULE], "the tree has the new rule: no base"
+        cases = tuples()
+    finally:
+        shutil.rmtree(tree, ignore_errors=True)
+    assert not [t for rows in cases.values() for t in rows if t[3] == RULE], "a base tuple of the new rule"
     with open(dest, "w") as f:
-        json.dump({"base": BASE, "cases": tuples()}, f, sort_keys=True, separators=(",", ":"))
+        json.dump({"base": BASE, "commit": commit, "archive_sha256": digest, "corpus_sha256": corpus_digest(),
+                   "cases": cases}, f, sort_keys=True, separators=(",", ":"))
         f.write("\n")
-    print(dest)
+    print(dest, commit, digest)

@@ -1,8 +1,9 @@
 """The rules marked `late` (#236): the ordinary steps of core._scan_steps skip them, and each public entry point adds
 the parts of their hits that no other hit covers as its last step, against its final findings: core.scan() after the
-titles, core.findings() after the fields and the check of the fixtures, Detector.findings_with() after the service,
-leaves.findings_by_leaf() per string after the copies, the sentences and the spread. So no hit of another rule changes
-its span, rule or type."""
+titles, core.findings() after the fields and the check of the fixtures, leaves.findings_by_leaf() per string after the
+copies, the sentences and the spread. So no hit of another rule changes its span, rule or type. Detector.findings_with()
+takes the findings of findings(), the key parts included, and the name service gets them as filler like every other
+finding: it never sees a key."""
 from __future__ import annotations
 
 import bisect

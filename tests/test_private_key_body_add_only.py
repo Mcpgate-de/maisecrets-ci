@@ -240,8 +240,21 @@ class BaseSnapshotTests(unittest.TestCase):
         cls.head = corpus.tuples()
 
     def test_the_snapshot_is_of_the_base_and_of_this_corpus(self):
+        """Gate A round 2, M2: the commit, the archive and the corpus inputs are checked, not only the case names."""
+        import _key_body_corpus as corpus
+        with open(corpus.SNAPSHOT) as f:
+            snap = json.load(f)
         self.assertEqual(self.base_ref, "118622a1")
+        self.assertTrue(snap["commit"].startswith("118622a1") and len(snap["commit"]) == 40)
+        self.assertEqual(snap["corpus_sha256"], corpus.corpus_digest(), "the corpus changed: write the snapshot again")
         self.assertEqual(sorted(self.base), sorted(self.head))
+        self.assertEqual([t for rows in self.base.values() for t in rows if t[3] == RULE], [],
+                         "a snapshot with the new rule is no base")
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        if not shutil.which("git") or subprocess.run(["git", "-C", root, "cat-file", "-e", snap["commit"]],
+                                                     capture_output=True).returncode:
+            self.skipTest("the base commit is not in this checkout: its archive is not checked")
+        self.assertEqual(corpus.archive(root, snap["commit"])[1], snap["archive_sha256"])
 
     def test_every_base_tuple_stays_and_each_new_tuple_is_a_key_part(self):
         for case, base in self.base.items():
@@ -257,15 +270,16 @@ class BaseSnapshotTests(unittest.TestCase):
         for case, base in self.base.items():
             new = collections.Counter(map(tuple, self.head[case])) - collections.Counter(map(tuple, base))
             added[case.rsplit("|", 1)[1]] += sum(new.values())
-        for entry in ("findings", "with", "leaf lines", "leaf json", "leaf label"):
+        for entry in ("findings", "with", "leaf lines", "leaf json", "leaf label", "wrapper leaf lines",
+                      "wrapper leaf json"):
             with self.subTest(entry=entry):
-                self.assertGreaterEqual(added[entry], 20)
+                self.assertGreaterEqual(added[entry], 10 if entry.startswith("wrapper") else 20)
 
     def test_a_password_repeated_in_a_record_keeps_its_spread(self):
         """B1: the second string of the password keeps the hit of the first, in both channels and layouts."""
         for ch in ("tool", "prompt"):
-            for lay in ("lines", "label"):
-                case = f"plain|repeat pw|{ch}|leaf {lay}"
+            for lay in ("leaf lines", "leaf label", "wrapper leaf lines"):
+                case = f"plain|repeat pw|{ch}|{lay}"
                 with self.subTest(case=case):
                     note = [t for t in self.base[case] if t[0] == "items/0/note"]
                     self.assertTrue(note)
@@ -350,13 +364,25 @@ class StructureEndTests(unittest.TestCase):
 
     def test_a_padded_last_line_with_text_after_it_is_masked_whole(self):
         """Gate A round 4, H1: the run after the last full line took no `=`, so a padded last line followed by a
-        comment or a field stayed clear (EC SEC1, OpenSSH, PKCS#1 at 60, 64 and 76 columns)."""
+        comment or a field stayed clear (EC SEC1, OpenSSH, PKCS#1 at 60, 64 and 76 columns). Gate A round 2: the same
+        for an OpenSSH head whose length cannot be read (the width walk, H2), and PKCS#1 bodies padded on purpose (L1:
+        the synthetic one is a multiple of 3 bytes and fell out)."""
+        from maisecrets.detection import value_checks
+        r = random.Random(439)
         keys = synthetic(random.Random(417))
-        forms = {"ec": keys["ec-sec1"], "rsa-pkcs1": keys["rsa-pkcs1"], "openssh": openssh(random.Random(418), 137),
-                 "openssh 2": openssh(random.Random(419), 138)}
-        padded = {k: der for k, der in forms.items() if len(der) % 3}
-        self.assertGreaterEqual(len(padded), 3)
-        for kind, der in padded.items():
+
+        def pkcs1(left: int) -> bytes:   # a PKCS#1 body of 1,000 bytes and more whose length leaves `left` over 3
+            return next(der for der in (seq(V0, tlv(0x02, b"\x00" + rnd(r, 256)), tlv(0x02, b"\x01\x00\x01"),
+                                            rnd(r, rest)) for rest in range(900, 906)) if len(der) % 3 == left)
+        forms = {"ec": keys["ec-sec1"], "rsa-pkcs1 =": pkcs1(2), "rsa-pkcs1 ==": pkcs1(1),
+                 "openssh": openssh(random.Random(418), 137), "openssh 2": openssh(random.Random(419), 138),
+                 "openssh, no length": keys["openssh"]}
+        self.assertEqual({k: len(der) % 3 > 0 for k, der in forms.items()}, dict.fromkeys(forms, True))
+        self.assertEqual(len(base64.b64encode(forms["rsa-pkcs1 ="]).decode().rstrip("=")) % 4, 3)
+        self.assertEqual(len(base64.b64encode(forms["rsa-pkcs1 =="]).decode().rstrip("=")) % 4, 2)
+        self.assertIsNone(value_checks._openssh_total(forms["openssh, no length"]))
+        self.assertIsNotNone(value_checks._openssh_total(forms["openssh"]))
+        for kind, der in forms.items():
             for width in (60, 64, 76):
                 lines = lines_of(der, width)
                 self.assertTrue(lines[-1].endswith("="))
@@ -422,29 +448,31 @@ class LateStepTests(unittest.TestCase):
             findings_by_leaf(det, {"key": body}, "tool", deadline=until)
         self.assertEqual(seen, [until] * 3)
 
-    def test_findings_with_adds_the_key_parts_after_the_service(self):
-        """The service adds a span only where no finding lies: it must see the findings before the key parts, so its
-        span inside a key line stays, and the key parts fill the rest."""
-        from maisecrets.detection.remote import RemoteStatus
+    def test_the_name_service_never_sees_a_key(self):
+        """Gate A round 2, B1: findings_with() gives the key parts to the service as findings, so the text that goes
+        out holds filler there (docs/DETECTION.md). The test reads the request body itself."""
+        from maisecrets.detection import remote as rm
         rsa = lines_of(synthetic(random.Random(433))["rsa-pkcs8"])
-        text = "\n".join(rsa) + "\n"
-        a = len(rsa[0]) + 1 + 10
-
-        class Service:
-            format = "fake"
-
-            def ask(self, text, occupied, deadline=None):
-                free = not any(s < a + 6 and a < e for s, e in occupied)
-                return ([(a, a + 6, "NAME", 0.9)] if free else []), RemoteStatus(state="ok", checked_to=len(text),
-                                                                                  total=len(text))
+        one = base64.b64encode(ed(random.Random(438))).decode()
         det = Detector(regions=Active(regions=("generic",), languages=("en",), source="t"), references=NO_REFERENCES,
                        host=Host(user="t", year=2026))
-        found = det.findings_with(text, "tool", remote=Service()).findings
-        self.assertIn((a, a + 6, "remote:fake", "NAME"), tuples(found))
-        covered = {i for m in found for i in range(m.start, m.end)}
-        self.assertEqual({i for i, c in enumerate(text) if not c.isspace()} - covered, set())
-        self.assertTrue([m for m in found if m.kind == RULE])
-        self.assertEqual(det.findings_with(text, "tool").findings, det.findings(text, "tool"))
+        for name, text, key in (("body", "\n".join(rsa) + "\n", rsa), ("env", f"X_PRIVATE_KEY_PEM={one}\nN=1\n", [one]),
+                                ("json", '{"k": "' + "\\n".join(rsa) + '"}', rsa)):
+            sent = []
+            svc = rm.RemoteDetector("http://127.0.0.1:9/", timeout=5)
+
+            def request(body, deadline, gate=None, skip=None):
+                sent.append(json.loads(body)["inputs"])
+                return b"[]"
+            svc._request = request
+            with self.subTest(name=name):
+                found = det.findings_with(text, "tool", remote=svc).findings
+                self.assertTrue(sent)
+                out = "".join(sent)
+                self.assertEqual([line for line in key if line[8:40] in out], [])
+                self.assertTrue([m for m in found if m.kind == RULE] or name == "env")
+                if name == "body":
+                    self.assertEqual(sent[0][:len(rsa[0])], rm.FILLER * len(rsa[0]))
 
     def test_no_late_rule_is_a_label_rule(self):
         """So the check of the fixtures, which drops only hits of label rules, never takes a late part."""
@@ -464,6 +492,50 @@ class LateStepTests(unittest.TestCase):
                 self.assertTrue([m for leaf, m in found if leaf.path == ("password",) and m.start == 0])
                 mine = {i for leaf, m in found if leaf.path == ("blob",) for i in range(m.start, m.end)}
                 self.assertEqual({i for i, c in enumerate(body) if not c.isspace()} - mine, set())
+
+    def test_a_record_cut_by_the_deadline_reads_no_string_whose_key_parts_did_not_run(self):
+        """Gate A round 2, H1: the scan of the second record passes the deadline; the first record's key string is
+        not read (its late step did not run), its other string is."""
+        one = base64.b64encode(ed(random.Random(440))).decode()
+        det = Detector(regions=Active(regions=("generic",), languages=("en",), source="t"), references=NO_REFERENCES,
+                       host=Host(user="t", year=2026))
+        real, calls = det.findings, []
+
+        def second_cut(text, *a, **k):
+            calls.append(text)
+            if len(calls) == 2:
+                raise core.ScanIncomplete([])
+            return real(text, *a, **k)
+        obj = [{"text": "X_PRIVATE_KEY_PEM=" + one, "name": "plain words"}, {"text": "the second record"}]
+        with mock.patch.object(det, "findings", second_cut):
+            with self.assertRaises(core.ScanIncomplete) as got:
+                findings_by_leaf(det, obj, "tool")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual([leaf.path for leaf in got.exception.read], [(0, "name")])
+
+    def test_a_detector_that_wraps_one_gets_the_key_parts_last(self):
+        """Gate B round 2, H1: a caller's detector with findings() only. A password in a record keeps its spread."""
+        import _key_body_corpus as corpus
+        one = base64.b64encode(ed(random.Random(441))).decode()
+        pw = one + SUFFIX[:15]
+        det = Detector(regions=Active(regions=("generic",), languages=("en",), source="t"), references=NO_REFERENCES,
+                       host=Host(user="t", year=2026))
+        obj = {"items": [{"password": pw, "note": pw}]}
+        rows = sorted((leaf.path, m.start, m.end, m.kind) for leaf, m in findings_by_leaf(det, obj, "tool"))
+        wrapped = sorted((leaf.path, m.start, m.end, m.kind)
+                         for leaf, m in findings_by_leaf(corpus.Wrapper(det), obj, "tool"))
+        self.assertEqual(wrapped, rows)
+        self.assertEqual([r[1:3] for r in rows if r[0][-1] == "note"], [(0, len(pw))])
+
+    def test_the_fixture_check_scans_with_no_key_parts(self):
+        """Gate B round 2, M1: a label rule's hit in test code is a fixture unless a shape rule finds its value; the
+        key rule is no such shape rule there (core.is_fixture)."""
+        rsa = lines_of(synthetic(random.Random(442))["rsa-pkcs8"])
+        text = f'secret = "{rsa[0]}"\n'
+        with mock.patch.object(late_rules, "added", _no_late):
+            base = tuples(detect.findings(text, channel="tool", path="tests/test_keys.py"))
+        head = tuples(detect.findings(text, channel="tool", path="tests/test_keys.py"))
+        self.assertEqual([t for t in head if t[2] != RULE], base)
 
     def test_a_rule_list_scan_runs_the_key_rule_only_when_the_list_holds_it(self):
         body = "\n".join(lines_of(synthetic(random.Random(431))["rsa-pkcs8"])) + "\n"
@@ -576,6 +648,44 @@ class CapTests(unittest.TestCase):
         self.assertTrue(full[1].endswith("="))
         text = "\n".join(full) + "\n" + "Zm9vYmFy" * 8 + "\nN=1\n"
         self.assertEqual([(m.start, m.end) for m in self.key_hits(text)], [(0, 129)])
+
+    def test_each_further_line_and_each_decode_is_bounded(self):
+        """Gate A round 2, M1: a line after a key is read at most one character past 16,384, also when 4 characters
+        are needed; the structure is decoded from at most 400 characters of a DER head and 2,000 of an OpenSSH head."""
+        from maisecrets.detection import value_checks
+        real_decode, decoded, read = value_checks._b64.b64decode, [], []
+
+        def decode(s, *a, **k):
+            if sys._getframe(1).f_code.co_name in ("_b64_head", "_lines_head"):
+                decoded.append((sys._getframe(1).f_code.co_name, len(s)))
+            return real_decode(s, *a, **k)
+
+        class Seen:
+            def __init__(self, rx):
+                self.rx = rx
+
+            def match(self, text, pos=0):
+                m = self.rx.match(text, pos)
+                if m:
+                    read.append(m.end() - pos)
+                return m
+        r = random.Random(443)
+        rsa = next(ls for ls in (lines_of(seq(V0, seq(oid(RSA), b"\x05\x00"), tlv(0x04, rnd(r, n))), 64)
+                                 for n in range(1180, 1240)) if len(ls[-1]) == 4)
+        glued = "\n".join(rsa) + "".join(r.choice(B64) for _ in range(100000)) + "\nN=1\n"
+        ssh = "\n".join(wrap(b"openssh-key-v1\0" + b"\xff" * 4 + rnd(r, 15000), 64)) + "\n"
+        for name, text, most in (("glued", glued, 400), ("openssh", ssh, 2000)):
+            decoded.clear()
+            read.clear()
+            with mock.patch.object(value_checks._b64, "b64decode", decode), \
+                    mock.patch.object(value_checks, "_KEY_NEXT_RE", Seen(value_checks._KEY_NEXT_RE)), \
+                    mock.patch.object(value_checks, "_B64_RUN_RE", Seen(value_checks._B64_RUN_RE)):
+                found = self.key_hits(text)
+            with self.subTest(name=name):
+                self.assertTrue(found)
+                self.assertLessEqual(max(n for _f, n in decoded), most)
+                self.assertLessEqual(max(read), 16385 + 2 + 2 + 256)
+        self.assertEqual([(m.start, m.end) for m in self.key_hits(glued)], [(0, len("\n".join(rsa)))])
 
     def test_an_openssh_head_with_no_length_holds_at_most_16_kb(self):
         """Fields that claim more than a key has: the line width ends the body."""

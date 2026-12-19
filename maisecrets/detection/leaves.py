@@ -670,11 +670,14 @@ def findings_by_leaf(detector, obj, channel: str = "tool", layout: str = "lines"
         prep.check()
         if numbers:
             obj = _numbers_as_text(obj)
-        from . import core
-        late = isinstance(detector, core.Detector)   # its late rules run last, per string (_late_last)
-        with _late.held() if late else contextlib.nullcontext():
-            found, every = _scan_layout(detector, obj, channel, layout, label, prep, rec, outer, kwargs)
-        return _late_last(detector, found, every, channel, kwargs) if late else found
+        try:
+            with _late.held():   # the late rules run last, per string (_late_last), also for a detector that wraps one
+                found, every = _scan_layout(detector, obj, channel, layout, label, prep, rec, outer, kwargs)
+        except ScanIncomplete as e:
+            if e.read:   # a string is read whole only after its late step: none ran (#236)
+                e.read = [x for x in e.read if not _late.hinted(x.value)]
+            raise
+        return _late_last(detector, found, every, channel, kwargs)
 
 
 def _scan_layout(detector, obj, channel: str, layout: str, label, prep, rec, outer: bool, kwargs: dict) -> tuple:
@@ -707,12 +710,14 @@ def _late_last(detector, found: list, every: list, channel: str, kwargs: dict) -
         if leaf is not None:
             mine.setdefault(id(leaf), []).append(m)
     out = list(found)
+    # under the detector's rules; a detector of the caller that wraps one has no _run: the active detector's rules
+    run = getattr(detector, "_run", None) or (lambda fn, *a: fn(*a))
     for i, leaf in enumerate(every):
         if not _late.hinted(leaf.value):
             continue
         hits = mine.get(id(leaf), [])
         try:
-            got = detector._run(_late.final, leaf.value, hits, channel, kwargs.get("path", ""), kwargs.get("deadline"))
+            got = run(_late.final, leaf.value, hits, channel, kwargs.get("path", ""), kwargs.get("deadline"))
         except ScanIncomplete as e:
             read = every[:i] + [x for x in every[i + 1:] if not _late.hinted(x.value)]
             raise _timing.attach(ScanIncomplete(out, e.reason, read)) from None

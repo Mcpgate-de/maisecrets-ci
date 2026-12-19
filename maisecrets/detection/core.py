@@ -1709,18 +1709,16 @@ class Detector(_LabelNumbers):
         own timeout (one budget for several texts); for a long text the one end of all its pieces, each of which waits
         at most the detector's timeout."""
         from .remote import OFF, Result
-        last = lambda f: self._run(_late.final, text, f, channel, path, deadline)   # noqa: E731 after the service
         with _timing.counted(text) as done:   # where the time went (#114)
-            with _late.held():
-                found = self.findings(text, channel, path, fields=fields, deadline=deadline)
+            found = self.findings(text, channel, path, fields=fields, deadline=deadline)   # the key parts too (#236)
             if remote is None:
-                return Result(last(found), done(len(text)) or OFF)
+                return Result(found, done(len(text)) or OFF)
             spans, status = remote.ask(text, [(m.start, m.end) for m in found], deadline)
             done(getattr(status, "checked_to", 0))   # a remote of the caller may give its own status
         allowed = self.allow_list()[0] if spans else ()   # an exact value of the allow list, as for a rule
         extra = [Match("remote:" + remote.format, t, text[s:e], s, e, score) for s, e, t, score in spans
                  if text[s:e] not in allowed]
-        return Result(last(sorted(found + extra, key=lambda m: (m.start, m.end)) if extra else found), status)
+        return Result(sorted(found + extra, key=lambda m: (m.start, m.end)) if extra else found, status)
 
     def rules(self) -> list[Rule]:
         """The rule list of this detector, sorted by rank (detect.rules)."""
@@ -1817,7 +1815,8 @@ def is_fixture(m: "Match", text: str, path: str = "") -> bool:
     was dropped with the fixtures (review, 2026-09-29). A value that a shape rule finds on its own stays a hit."""
     if not (m.type == "SECRET" and _registry.is_label(m.kind) and in_test_code(text, m.start, path)):
         return False
-    return not scan(m.value, enabled=_shape_rule_ids())
+    with _late.held():   # a check, not an entry point: no key parts (#236)
+        return not scan(m.value, enabled=_shape_rule_ids())
 
 
 def _shape_rule_ids() -> set:

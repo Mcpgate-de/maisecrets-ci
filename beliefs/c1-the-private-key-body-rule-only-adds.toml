@@ -3,8 +3,8 @@ belief = "c1-the-private-key-body-rule-only-adds"
 kind = "invariant"
 control = "C1"
 serves = ["M1.3"]
-statement = "The private key body rule only adds: each public entry point adds the parts of its hits that no finding covers as its very last step, against its final findings. scan() adds them after the titles, findings() after the field names and the check of the fixtures, findings_with() after the service, and findings_by_leaf() per string after the copies, the sentences and the spread of a record. Each other finding keeps its start, end, rule and type, also a password that a field name labels (Gate A round 3 of #236: [0,76) became [0,64)) and a password repeated in a record (Gate A round 4: the key hit in the copy stopped the spread). The comparison is with the findings of the base, origin/next at 118622a1 (tests/data/private_key_body_base.json)."
-runner = ["tests/test_private_key_body_add_only.py::OnlyAddTests::test_a_value_with_password_field_metadata_keeps_its_hit", "tests/test_private_key_body_add_only.py::OnlyAddTests::test_a_key_body_inside_a_longer_password_keeps_the_password_hit", "tests/test_private_key_body_add_only.py::BaseSnapshotTests::test_every_base_tuple_stays_and_each_new_tuple_is_a_key_part", "tests/test_private_key_body_add_only.py::BaseSnapshotTests::test_a_password_repeated_in_a_record_keeps_its_spread", "tests/test_private_key_body_add_only.py::LateStepTests::test_findings_with_adds_the_key_parts_after_the_service"]
+statement = "The private key body rule only adds: each public entry point adds the parts of its hits that no finding covers as its very last step, against its final findings. scan() adds them after the titles, findings() after the field names and the check of the fixtures, and findings_by_leaf() per string after the copies, the sentences and the spread of a record, also for a detector of the caller that wraps one. A scan that is a check (the fixture check) adds none. findings_with() gives the key parts to the name service as findings, so the service gets filler there and never sees a key. Each other finding keeps its start, end, rule and type, also a password that a field name labels (Gate A round 3 of #236: [0,76) became [0,64)) and a password repeated in a record (Gate A round 4: the key hit in the copy stopped the spread). The comparison is with the findings of the base, origin/next at 118622a1 (tests/data/private_key_body_base.json, its commit and archive checked)."
+runner = ["tests/test_private_key_body_add_only.py::OnlyAddTests::test_a_value_with_password_field_metadata_keeps_its_hit", "tests/test_private_key_body_add_only.py::OnlyAddTests::test_a_key_body_inside_a_longer_password_keeps_the_password_hit", "tests/test_private_key_body_add_only.py::BaseSnapshotTests::test_every_base_tuple_stays_and_each_new_tuple_is_a_key_part", "tests/test_private_key_body_add_only.py::BaseSnapshotTests::test_a_password_repeated_in_a_record_keeps_its_spread", "tests/test_private_key_body_add_only.py::LateStepTests::test_the_name_service_never_sees_a_key", "tests/test_private_key_body_add_only.py::LateStepTests::test_a_detector_that_wraps_one_gets_the_key_parts_last", "tests/test_private_key_body_add_only.py::LateStepTests::test_the_fixture_check_scans_with_no_key_parts"]
 
 [[proof]]
 path = "the key rule takes its spans in the ordinary steps"
@@ -31,13 +31,20 @@ replace = '''core.Match(m.kind, m.type, m.value, m.start, m.end) for m in late''
 [[proof]]
 path = "findings_by_leaf adds the key parts inside each segment, before the spread"
 file = "maisecrets/detection/leaves.py"
-find = '''        late = isinstance(detector, core.Detector)   # its late rules run last, per string (_late_last)'''
-replace = '''        late = False'''
+find = '''            with _late.held():   # the late rules run last, per string (_late_last), also for a detector that wraps one'''
+replace = '''            with contextlib.nullcontext():'''
 
 [[proof]]
-path = "findings_with adds the key parts before the service"
+path = "the name service gets the text before the key parts"
 file = "maisecrets/detection/core.py"
-find = '''            with _late.held():
+find = '''            found = self.findings(text, channel, path, fields=fields, deadline=deadline)   # the key parts too (#236)'''
+replace = '''            with _late.held():
                 found = self.findings(text, channel, path, fields=fields, deadline=deadline)'''
-replace = '''            if True:
-                found = self.findings(text, channel, path, fields=fields, deadline=deadline)'''
+
+[[proof]]
+path = "the fixture check counts a key part as a shape rule's hit"
+file = "maisecrets/detection/core.py"
+find = '''    with _late.held():   # a check, not an entry point: no key parts (#236)
+        return not scan(m.value, enabled=_shape_rule_ids())'''
+replace = '''    if True:
+        return not scan(m.value, enabled=_shape_rule_ids())'''

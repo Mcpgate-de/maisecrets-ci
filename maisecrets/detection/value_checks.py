@@ -500,8 +500,11 @@ def _der_key_total(raw) -> int | None:
 
 
 _NEED_CAP = 16384   # base64 characters of one key at most: an RSA key of 8192 bits in PKCS#8 has about 6,500
-# the base64 run at the start of the next line, its padding too, with any text after it
-_B64_RUN_RE = _LazyRx(r"(?:\r?\n|(?:\\r)?\\n)([ \t]*)([A-Za-z0-9+/]+={0,2})")
+# the next line of a key body (_B64_LINE_RE, read at most one character past _NEED_CAP), and the base64 run at the
+# start of the next line, its padding too, with any text after it
+_KEY_NEXT_RE = _LazyRx(r"(?:\r?\n|(?:\\r)?\\n)([ \t]{0,256})([A-Za-z0-9+/]{1,16385}={0,2})"
+                       r"(?=[ \t]{0,256}(?:\r?\n|$)|[\"',;]|\\[rn])")
+_B64_RUN_RE = _LazyRx(r"(?:\r?\n|(?:\\r)?\\n)([ \t]{0,256})([A-Za-z0-9+/]{1,16385}={0,2})")
 # the first line of a key body: one character past _NEED_CAP is enough to know that the line passes it
 _KEY_LINE_RE = _LazyRx(r"[A-Za-z0-9+/]{0,16385}={0,2}")
 
@@ -513,7 +516,7 @@ def _b64_lines_to(text: str, end: int, width: int, have: int, need: int) -> int:
     that holds the rest of the value and more (`<body> # k`, a field after it) gives its first characters up to
     `need`. Any other text ends the value early (a cut output). Never more than `need`."""
     while have < need:
-        m = _B64_LINE_RE.match(text, end)
+        m = _KEY_NEXT_RE.match(text, end)
         n = m.end(2) - m.start(2) if m else 0
         if not m or n > width or have + n > need:
             r = _B64_RUN_RE.match(text, end)
@@ -529,10 +532,12 @@ def _b64_lines_to(text: str, end: int, width: int, have: int, need: int) -> int:
 
 
 def _lines_head(text: str, start: int, end: int, width: int, limit: int = 2000):
-    """The bytes of the first `limit` base64 characters of a value whose first line is text[start:end], or None."""
+    """The bytes of the first `limit` base64 characters of a value whose first line is text[start:end], or None. An
+    OpenSSH key needs more than the 400 characters of a DER head: its fields (cipher, KDF, the public keys) come
+    before the length of the private block."""
     parts, size, pos = [text[start:min(end, start + limit)]], end - start, end
     while size < limit:
-        m = _B64_LINE_RE.match(text, pos)
+        m = _KEY_NEXT_RE.match(text, pos)
         n = m.end(2) - m.start(2) if m else 0
         if not m or n > width:
             break
@@ -582,8 +587,10 @@ def _der_key_end(text: str, start: int, end: int):
     `end`, the end of the rule's match, is not read: the first line is measured here). The decoded DER length, or the
     fields of an OpenSSH key, give the number of base64 characters, and the key ends there, also inside a line: the
     next line of other text, the next key and base64 glued to the key are never taken. An OpenSSH head cut before its
-    fields ends by the line width. Every path reads and holds at most _NEED_CAP base64 characters, the first line too
-    (core skips the matches inside a body found, so a run of many lines scans in linear time)."""
+    fields ends by the line width. Every path holds at most _NEED_CAP base64 characters, the first line too, and reads
+    each line at most one character past it; the structure is decoded from at most 400 characters of a DER head and
+    2,000 of an OpenSSH head (core skips the matches inside a body found, so a run of many lines scans in linear
+    time)."""
     end = _KEY_LINE_RE.match(text, start).end()
     total = _der_key_total(_b64_head(text[start:min(end, start + 400)]))
     if total is None:
@@ -600,11 +607,16 @@ def _der_key_end(text: str, start: int, end: int):
 def _b64_width_end(text: str, end: int, width: int) -> int:
     """The end of a base64 value with no length of its own whose first line (`width` characters) ends at `end`: each
     further line has that width; a shorter last line ends on padding, or has at least 16 characters and a length that
-    keeps the value whole. At most _NEED_CAP base64 characters: the line that would pass it is not taken."""
+    keeps the value whole. A last line with text after it (`<body> # k`) is taken when it ends on padding. At most
+    _NEED_CAP base64 characters: the line that would pass it is not taken."""
     out, have = end, width
     while True:
-        m = _B64_LINE_RE.match(text, out)
+        m = _KEY_NEXT_RE.match(text, out)
         if not m:
+            r = _B64_RUN_RE.match(text, out)
+            n = r.end(2) - r.start(2) if r else 0
+            if r and n <= width and have + n <= _NEED_CAP and (have + n) % 4 == 0 and text[r.end(2) - 1] == "=":
+                out = r.end(2)
             return out
         n = m.end(2) - m.start(2)
         if have + n > _NEED_CAP:

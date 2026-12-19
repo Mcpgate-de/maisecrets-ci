@@ -727,9 +727,10 @@ Four sources, one scanner (`maisecrets/detection/core.py`):
   take only a span no other rule took. The private key body rule is marked `late`: the ordinary
   steps skip it, and each entry point adds the parts of its hits that no other finding covers as
   its very last step: `scan()` after the titles, `findings()` after the field names and the
-  check of the fixtures, `findings_with()` after the name service, and `findings_by_leaf()` per
-  string after the copies and the spread of a value over a record
-  (`maisecrets/detection/late_rules.py`). So every other finding keeps its span, rule and type.
+  check of the fixtures, and `findings_by_leaf()` per string after the copies and the spread of
+  a value over a record (`maisecrets/detection/late_rules.py`). So every other finding keeps its
+  span, rule and type. `findings_with()` gives the key parts to the name service as findings, so
+  the service gets filler there and never sees a key.
   The list rule, the four token formats, the
   Elasticsearch `ApiKey` rule and the AWS session token rule are own secret rules: they take
   their spans in the secret stage, before detect-secrets and betterleaks.
