@@ -175,9 +175,9 @@ class SourcedFileTests(_Home):
                 self.assertEqual(self.code(text), code)
 
     def test_the_size_limit(self):
-        from maisecrets import ssh_consent
+        from maisecrets import ssh_line
         line = b"A=1\n"
-        exact = line * (ssh_consent._ENV_LIMIT // len(line))
+        exact = line * (ssh_line._ENV_LIMIT // len(line))
         self.assertEqual(self.code(exact), 0)
         self.assertEqual(self.code(exact + b"B"), -4)
         Path(self.home, ".env.big").write_bytes(exact + b"B=1\n")

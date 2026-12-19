@@ -8,7 +8,7 @@ runner = ["tests/test_ssh_templates.py::GluedContinuationTests::test_a_join_that
 
 [[proof]]
 path = "the joined text is not read"
-file = "maisecrets/ssh_consent.py"
+file = "maisecrets/ssh_line.py"
 find = '''    joined = _joined(command)
     if joined == command:'''
 replace = '''    joined = command
@@ -16,13 +16,13 @@ replace = '''    joined = command
 
 [[proof]]
 path = "more ssh words in the joined text"
-file = "maisecrets/ssh_consent.py"
+file = "maisecrets/ssh_line.py"
 find = '''    if len(_TOKEN_RE.findall(joined)) > len(_TOKEN_RE.findall(command)) and _RANK[verdict.kind] < _RANK["unknown"]:'''
 replace = '''    if False:'''
 
 [[proof]]
 path = "every joined text asks"
-file = "maisecrets/ssh_consent.py"
+file = "maisecrets/ssh_line.py"
 find = '''    if joined == command:
         return verdict
 '''
@@ -33,12 +33,12 @@ replace = '''    if joined == command:
 
 [[proof]]
 path = "only the kind counts"
-file = "maisecrets/ssh_consent.py"
+file = "maisecrets/ssh_line.py"
 find = '''    if other.kind == verdict.kind and [(c.tool, c.host, c.kind) for c in other.calls] == ['''
 replace = '''    if other.kind == verdict.kind or [(c.tool, c.host, c.kind) for c in other.calls] == ['''
 
 [[proof]]
 path = "a denied join only asks"
-file = "maisecrets/ssh_consent.py"
+file = "maisecrets/ssh_line.py"
 find = '''    kind = "deny" if "deny" in (other.kind, verdict.kind) else "unknown"'''
 replace = '''    kind = "unknown"'''

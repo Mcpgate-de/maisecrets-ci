@@ -8,7 +8,7 @@ runner = ["tests/test_ssh_round3.py::SourcedFileTests::test_a_link_a_fifo_and_a_
 
 [[proof]]
 path = "the regular-file check"
-file = "maisecrets/ssh_consent.py"
+file = "maisecrets/ssh_line.py"
 find = '''        if not stat.S_ISREG(os.fstat(fd).st_mode):
             return -3'''
 replace = '''        if False:
@@ -16,6 +16,6 @@ replace = '''        if False:
 
 [[proof]]
 path = "the open without waiting"
-file = "maisecrets/ssh_consent.py"
+file = "maisecrets/ssh_line.py"
 find = '''os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)'''
 replace = '''os.O_RDONLY'''

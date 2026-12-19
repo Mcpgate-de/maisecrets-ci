@@ -6,6 +6,6 @@ statement = "A quoted path below ~/.ssh counts as text data only in a part that 
 runner = ["tests/test_ssh_files.py::MentionOfASshPathTests::test_gate_b_writes_and_files_that_are_no_key_keep_asking"]
 
 [proof]
-file = "maisecrets/ssh_consent.py"
+file = "maisecrets/ssh_line.py"
 find = "        return data_part\n"
 replace = "        return True\n"

@@ -16,7 +16,7 @@ import ssh_gate_rows  # noqa: E402
 from test_ssh_files import _Home, parse  # noqa: E402
 
 from maisecrets import inert_text  # noqa: E402
-from maisecrets import ssh_consent  # noqa: E402
+from maisecrets import ssh_line  # noqa: E402
 
 H, E = "python3 - <<'EOF'\n", "\nEOF"
 TOKEN = "\nnote = 'DOCKER_HOST is data'"
@@ -262,7 +262,7 @@ class GluedContinuationTests(unittest.TestCase):
                            ("a\\\\" + n + "b", "a\\\\b"), ("echo 'a" + n + "b'", "echo 'ab'"),
                            ("ls # a" + n + "b", "ls # ab"), ("x" + n + n + "y", "xy"), ("plain", "plain")):
             with self.subTest(text):
-                self.assertEqual(ssh_consent._joined(text), want)
+                self.assertEqual(ssh_line._joined(text), want)
 
     def test_a_join_that_makes_a_denied_command_stays_denied(self):
         # Gate A round 11, L1 (R4): the joined text is denied, so the command is denied, not only asked
