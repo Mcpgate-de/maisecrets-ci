@@ -729,8 +729,10 @@ Four sources, one scanner (`maisecrets/detection/core.py`):
   its very last step: `scan()` after the titles, `findings()` after the field names and the
   check of the fixtures, and `findings_by_leaf()` per string after the copies and the spread of
   a value over a record (`maisecrets/detection/late_rules.py`). So every other finding keeps its
-  span, rule and type. `findings_with()` gives the key parts to the name service as findings, so
-  the service gets filler there and never sees a key.
+  span, rule and type. `findings_with()` and the hook's name layer send the key parts to the
+  name service as filler, as they send a finding (with `mask=False` the service gets the text as
+  it is). They read the answer against the other findings, as before the rule, so a name over a
+  key keeps its span, and the key parts fill only the rest after the answer.
   The list rule, the four token formats, the
   Elasticsearch `ApiKey` rule and the AWS session token rule are own secret rules: they take
   their spans in the secret stage, before detect-secrets and betterleaks.

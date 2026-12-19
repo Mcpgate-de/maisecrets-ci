@@ -53,16 +53,82 @@ def _detectors():
         class Given(Sources):
             def user_rules(self):
                 return rules
-        return Detector(regions=Active(regions=("generic", "de"), languages=("en", "de"), source="t"),
-                        sources=Given(), references=NO_REFERENCES, host=Host(user="t", year=2026))
+        det = Detector(regions=Active(regions=("generic", "de"), languages=("en", "de"), source="t"),
+                       sources=Given(), references=NO_REFERENCES, host=Host(user="t", year=2026))
+        det.corpus_rules = rules
+        return det
     line3 = lines_of(synthetic(random.Random(405))["rsa-pkcs8"])[2]
     own = user_rule("line-three", "SECRET", "(" + re.escape(line3) + ")", secret_group=1)
     return {"plain": mk([]), "own rule": mk([own])}
 
 
-def _own_pattern() -> str:
-    from test_private_key_body import lines_of, synthetic
-    return "(" + re.escape(lines_of(synthetic(random.Random(405))["rsa-pkcs8"])[2]) + ")"
+NAME_A, NAME_B = "Mara" + " Lindqvist", "Ole" + " Brandt"   # synthetic names
+
+
+def remote_texts() -> dict:
+    """name -> text for findings_with() with a service whose answer the corpus gives (answer())."""
+    r, rsa, ec, one, tok, dashes = _parts()
+    body = "\n".join(rsa)
+    return {
+        "name then key line": f"{NAME_A} {one}\n",
+        "name then body": f"{NAME_A} {body}\nthanks {NAME_B}\n",
+        "env": f"X_PRIVATE_KEY_PEM={one}\nOWNER={NAME_A}\n",
+        "json": '{"who": "' + NAME_A + '", "k": "' + "\\n".join(rsa) + '", "by": "' + NAME_B + '"}',
+        "pem": f"{NAME_A}\n{dashes}BEGIN PRIVATE KEY{dashes}\n{body}\n{dashes}END PRIVATE KEY{dashes}\n{NAME_B}\n",
+    }
+
+
+ANSWERS = ("overlap", "adjacent", "disjoint", "inside", "all")
+
+
+def answer(kind: str, sent: str) -> list:
+    """The entities a service gives for the text it got: built from the names in it, so base and head get the same
+    spans (the filler keeps every offset). overlap: the first name to 25 characters past the next word; adjacent: the
+    first name and the gap after it; disjoint: each name alone; inside: 15 characters of the word after the first
+    name; all: these together, as far as they do not overlap each other."""
+    a = sent.find(NAME_A)
+    b = sent.find(NAME_B)
+    nxt = a + len(NAME_A)
+    while nxt < len(sent) and not (sent[nxt].isalnum() or sent[nxt] in "_+/"):   # the filler is a word too
+        nxt += 1
+    spans = {"overlap": [(a, min(len(sent), nxt + 25))], "adjacent": [(a, nxt)],
+             "disjoint": [(a, a + len(NAME_A))] + ([(b, b + len(NAME_B))] if b >= 0 else []),
+             "inside": [(nxt + 5, min(len(sent), nxt + 20))]}
+    spans["all"] = spans["disjoint"] + spans["inside"]
+    return [{"entity_group": "PER", "start": x, "end": y, "score": 0.99, "word": sent[x:y]}
+            for x, y in spans[kind] if 0 <= x < y <= len(sent)]
+
+
+def service(kind: str, sent: list):
+    """A RemoteDetector whose requests never leave: each body goes to `sent`, and answer(kind) comes back."""
+    from maisecrets.detection import remote as rm
+    svc = rm.RemoteDetector("http://127.0.0.1:9/", timeout=30)
+
+    def request(body, deadline, gate=None, skip=None):
+        text = json.loads(body)["inputs"]
+        sent.append(text)
+        return json.dumps(answer(kind, text)).encode()
+    svc._request = request
+    return svc
+
+
+def layer_rows(det, kind: str, ch: str, sent: list) -> list:
+    """The hook layer (remote_layer._prepare) over all service texts as the strings of one result, with answer(kind)."""
+    from unittest import mock
+    from maisecrets import remote_layer
+    texts = remote_texts()
+    with mock.patch.object(remote_layer, "from_config", lambda *a, **k: (service(kind, sent), "")):
+        lay = remote_layer._prepare({"remote_detector": {"url": "http://127.0.0.1:9/"}}, list(texts.values()),
+                                    lambda t: det.findings(t, ch), kind="tool" if ch == "tool" else "prompt")
+    return sorted([tn, m.start, m.end, m.kind, m.type] for tn, t in texts.items() for m in lay.found[t])
+
+
+def config(det) -> dict:
+    """What the corpus detector scans with, read from the detector."""
+    act = det.regions()
+    return {"regions": list(act.regions), "languages": list(act.languages), "host": [det.host.user, det.host.year],
+            "rules": [[r.id, r.type, getattr(r.regex, "pattern", str(r.regex)), r.secret_group]
+                      for r in det.corpus_rules]}
 
 
 def _parts():
@@ -122,14 +188,18 @@ def objects() -> dict:
     }
 
 
-RUNS = ("findings", "with", "leaf lines", "leaf json", "leaf label", "wrapper leaf lines", "wrapper leaf json")
+RUNS = ("findings", "with", "leaf lines", "leaf json", "leaf label", "wrapper leaf lines", "wrapper leaf json",
+        "with remote", "layer")
 
 
 def corpus_digest() -> str:
-    """SHA-256 of the corpus inputs: the texts, their fields and paths, the objects, the rule of your own, the runs."""
-    doc = {"texts": texts(), "objects": objects(), "own": _own_pattern(), "runs": RUNS,
-           "regions": [["generic", "de"], ["en", "de"]]}
-    return hashlib.sha256(json.dumps(doc, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+    """SHA-256 of the corpus inputs: the texts, their fields and paths, the objects in their field order, the service
+    texts and answers, the config of each detector and the runs. No key is sorted: the order of a record's fields
+    changes what a scan reads."""
+    doc = [["texts", texts()], ["objects", objects()], ["remote", remote_texts()],
+           ["answers", {k: {t: answer(k, v) for t, v in remote_texts().items()} for k in ANSWERS}],
+           ["detectors", {n: config(d) for n, d in _detectors().items()}], ["runs", RUNS]]
+    return hashlib.sha256(json.dumps(doc, ensure_ascii=False).encode()).hexdigest()
 
 
 def tuples() -> dict:
@@ -148,6 +218,15 @@ def tuples() -> dict:
                     runs["with"] = lambda: det.findings_with(text, ch, path).findings
                 for rn, run in runs.items():
                     out[f"{dn}|{tn}|{ch}|{rn}"] = sorted(["", m.start, m.end, m.kind, m.type] for m in run())
+        for tn, text in remote_texts().items():
+            for ch in ("tool", "prompt"):
+                for kind in ANSWERS:
+                    found = det.findings_with(text, ch, remote=service(kind, [])).findings
+                    out[f"{dn}|remote {tn} {kind}|{ch}|with remote"] = sorted(
+                        ["", m.start, m.end, m.kind, m.type] for m in found)
+        for ch in ("tool", "prompt"):
+            for kind in ANSWERS:
+                out[f"{dn}|layer {kind}|{ch}|layer"] = layer_rows(det, kind, ch, [])
         for on, obj in objects().items():
             for ch in ("tool", "prompt"):
                 for lay in ("lines", "json", "label"):
@@ -182,12 +261,12 @@ if __name__ == "__main__":
         assert os.path.dirname(os.path.abspath(maisecrets.__file__)) == os.path.join(tree, "maisecrets"), maisecrets
         from maisecrets.detection import own_rules
         assert not [d for d in own_rules.OWN_RULES if d["id"] == RULE], "the tree has the new rule: no base"
-        cases = tuples()
+        cases, inputs = tuples(), corpus_digest()
     finally:
         shutil.rmtree(tree, ignore_errors=True)
     assert not [t for rows in cases.values() for t in rows if t[3] == RULE], "a base tuple of the new rule"
     with open(dest, "w") as f:
-        json.dump({"base": BASE, "commit": commit, "archive_sha256": digest, "corpus_sha256": corpus_digest(),
+        json.dump({"base": BASE, "commit": commit, "archive_sha256": digest, "corpus_sha256": inputs,
                    "cases": cases}, f, sort_keys=True, separators=(",", ":"))
         f.write("\n")
     print(dest, commit, digest)

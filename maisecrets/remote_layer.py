@@ -323,7 +323,11 @@ def _prepare(cfg: dict, strings: list, scan, protect=None, use_fallback: bool = 
         empty.asked = False
         return empty
     joined = SEPARATOR.join(s for s, _ in pieces)
-    occupied = [(off + m.start, off + m.end) for s, off in pieces for m in found[s]]
+    from .detection.late_rules import LATE_IDS, last
+    # the private key parts go out as filler but keep no name out: they come after the answer, as before (#236)
+    occupied = [(off + m.start, off + m.end) for s, off in pieces for m in found[s] if m.kind not in LATE_IDS]
+    hidden = {"hide": [(off + m.start, off + m.end) for s, off in pieces for m in found[s] if m.kind in LATE_IDS]}
+    hidden = hidden if hidden["hide"] else {}
     # the stored values of each string: filler for the service, and no cut of a rest splits one (tool_withhold.cut)
     held = {s: list(protect(s) or ()) for s, _off in pieces} if protect is not None else {}
     occupied += [(off + a, off + b) for s, off in pieces for a, b in held.get(s, ())]
@@ -343,7 +347,7 @@ def _prepare(cfg: dict, strings: list, scan, protect=None, use_fallback: bool = 
     asks = "prompt" if kind == "prompt" else "result"
     cached = {"cache": cache} if cache is not None and kind == "tool" else {}   # a detector of an older shape too
     spans, status = ner.ask(joined, occupied, deadline if deadline is not None else asked_at + ner.timeout,
-                            kind_for(cfg, ner, asks), **cached)
+                            kind_for(cfg, ner, asks), **cached, **hidden)
     if scaled:
         # a sample says how fast the service is: an answer of the whole text, or a timeout of a one-piece text that
         # its own wait ended. A timeout of the hook's budget or of a later piece says nothing of the rate, and nor
@@ -367,7 +371,8 @@ def _prepare(cfg: dict, strings: list, scan, protect=None, use_fallback: bool = 
         fb, _why = from_config(cfg, fallback=True)
         if fb is not None:
             spans, status = fb.ask(joined, occupied, deadline if deadline is not None and kind == "tool" else
-                                   time.monotonic() + fb.timeout, kind_for(cfg, fb, asks, fallback=True), **cached)
+                                   time.monotonic() + fb.timeout, kind_for(cfg, fb, asks, fallback=True), **cached,
+                                   **hidden)
             source, asked = "fallback", fb
     from . import ner_setup
     partial = status.state == "partial"
@@ -391,7 +396,9 @@ def _prepare(cfg: dict, strings: list, scan, protect=None, use_fallback: bool = 
                 added.setdefault(s, []).append(Match("remote:" + asked.format, type_, s[a - off:b - off], a - off,
                                                      b - off, score))
     for s, extra in added.items():
-        found[s] = sorted(found[s] + extra, key=lambda m: (m.start, m.end))
+        parts = [m for m in found[s] if m.kind in LATE_IDS]
+        found[s] = last(s, sorted([m for m in found[s] if m.kind not in LATE_IDS] + extra,
+                                  key=lambda m: (m.start, m.end)), parts)
     # a prompt keeps the rules for its rest (C30: a name never blocks a prompt); a whole result whose short text got
     # no answer is withheld whole, as before (tool_withhold.with_unchecked_names). Only where the service could check
     # the text: a source without pieces (the gateway until ai-gateway #2141) keeps `too_long` as before 0.9.29, not

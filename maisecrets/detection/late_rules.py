@@ -2,8 +2,9 @@
 the parts of their hits that no other hit covers as its last step, against its final findings: core.scan() after the
 titles, core.findings() after the fields and the check of the fixtures, leaves.findings_by_leaf() per string after the
 copies, the sentences and the spread. So no hit of another rule changes its span, rule or type. Detector.findings_with()
-takes the findings of findings(), the key parts included, and the name service gets them as filler like every other
-finding: it never sees a key."""
+sends the name service the text with filler at the key parts too (keys(), ask()), reads its answer against the
+findings without them, as before the rule, and adds the key parts after the answer (last()). The hook layer
+(remote_layer.layer) does the same."""
 from __future__ import annotations
 
 import bisect
@@ -69,6 +70,34 @@ def added(text: str, hits: list, enabled, rule_list, channel: str, path: str) ->
     finally:
         LATE_PASS.reset(token)
     new = [core.Match(m.kind, m.type, text[a:b], a, b) for m, a, b in pieces(text, hits, late)]
+    return sorted(list(hits) + new, key=lambda m: (m.start, m.end)) if new else hits
+
+
+def keys(text: str, hits: list, channel: str, path: str, deadline=None) -> list:
+    """The key parts that final() adds to `hits`."""
+    if not _HINT_RE.search(text):
+        return []
+    have = {(m.start, m.end, m.kind) for m in hits}
+    return [m for m in final(text, hits, channel, path, deadline) if (m.start, m.end, m.kind) not in have]
+
+
+def ask(remote, text: str, hits: list, parts: list, deadline=None, **kw) -> tuple:
+    """remote.ask() with the key parts as filler: a RemoteDetector reads its answer against `hits` alone, as before
+    the rule (`hide`), so a name over a key keeps its span. Another detector of the caller gets the key parts as
+    occupied spans: it masks them as it masks a finding."""
+    from .remote import RemoteDetector
+    occupied = [(m.start, m.end) for m in hits]
+    if not parts:
+        return remote.ask(text, occupied, deadline, **kw)
+    if isinstance(remote, RemoteDetector):
+        return remote.ask(text, occupied, deadline, hide=[(m.start, m.end) for m in parts], **kw)
+    return remote.ask(text, occupied + [(m.start, m.end) for m in parts], deadline, **kw)
+
+
+def last(text: str, hits: list, parts: list) -> list:
+    """`hits` and each part of `parts` that no hit of `hits` covers: the key parts after the name service."""
+    from . import core
+    new = [core.Match(m.kind, m.type, text[a:b], a, b) for m, a, b in pieces(text, hits, parts)] if parts else []
     return sorted(list(hits) + new, key=lambda m: (m.start, m.end)) if new else hits
 
 

@@ -1710,15 +1710,18 @@ class Detector(_LabelNumbers):
         at most the detector's timeout."""
         from .remote import OFF, Result
         with _timing.counted(text) as done:   # where the time went (#114)
-            found = self.findings(text, channel, path, fields=fields, deadline=deadline)   # the key parts too (#236)
+            with _late.held():   # the answer is read against these, as before the key rule; the key parts come last
+                found = self.findings(text, channel, path, fields=fields, deadline=deadline)
+            keys = _late.keys(text, found, channel, path, deadline)   # filler in the request (#236)
             if remote is None:
-                return Result(found, done(len(text)) or OFF)
-            spans, status = remote.ask(text, [(m.start, m.end) for m in found], deadline)
+                return Result(_late.last(text, found, keys), done(len(text)) or OFF)
+            spans, status = _late.ask(remote, text, found, keys, deadline)
             done(getattr(status, "checked_to", 0))   # a remote of the caller may give its own status
         allowed = self.allow_list()[0] if spans else ()   # an exact value of the allow list, as for a rule
         extra = [Match("remote:" + remote.format, t, text[s:e], s, e, score) for s, e, t, score in spans
                  if text[s:e] not in allowed]
-        return Result(sorted(found + extra, key=lambda m: (m.start, m.end)) if extra else found, status)
+        return Result(_late.last(text, sorted(found + extra, key=lambda m: (m.start, m.end)) if extra else found,
+                                 keys), status)
 
     def rules(self) -> list[Rule]:
         """The rule list of this detector, sorted by rank (detect.rules)."""

@@ -239,6 +239,23 @@ class BaseSnapshotTests(unittest.TestCase):
         cls.base = snap["cases"]
         cls.head = corpus.tuples()
 
+    def test_the_corpus_digest_sees_the_field_order_and_the_detector_config(self):
+        """Gate A round 3, M2: the order of a record's fields changes what a scan reads, and so does the config."""
+        import _key_body_corpus as corpus
+        digest = corpus.corpus_digest()
+
+        def flip(x):
+            if isinstance(x, dict):
+                return {k: flip(x[k]) for k in reversed(list(x))}
+            return [flip(v) for v in x] if isinstance(x, list) else x
+        objs = corpus.objects()
+        with mock.patch.object(corpus, "objects", lambda: {k: flip(v) for k, v in objs.items()}):
+            self.assertNotEqual(corpus.corpus_digest(), digest)
+        real = corpus.config
+        with mock.patch.object(corpus, "config", lambda det: {**real(det), "regions": ["generic"]}):
+            self.assertNotEqual(corpus.corpus_digest(), digest)
+        self.assertEqual(corpus.corpus_digest(), digest)
+
     def test_the_snapshot_is_of_the_base_and_of_this_corpus(self):
         """Gate A round 2, M2: the commit, the archive and the corpus inputs are checked, not only the case names."""
         import _key_body_corpus as corpus
@@ -271,9 +288,9 @@ class BaseSnapshotTests(unittest.TestCase):
             new = collections.Counter(map(tuple, self.head[case])) - collections.Counter(map(tuple, base))
             added[case.rsplit("|", 1)[1]] += sum(new.values())
         for entry in ("findings", "with", "leaf lines", "leaf json", "leaf label", "wrapper leaf lines",
-                      "wrapper leaf json"):
+                      "wrapper leaf json", "with remote", "layer"):
             with self.subTest(entry=entry):
-                self.assertGreaterEqual(added[entry], 10 if entry.startswith("wrapper") else 20)
+                self.assertGreaterEqual(added[entry], 10 if entry.startswith(("wrapper", "layer")) else 20)
 
     def test_a_password_repeated_in_a_record_keeps_its_spread(self):
         """B1: the second string of the password keeps the hit of the first, in both channels and layouts."""
@@ -474,6 +491,40 @@ class LateStepTests(unittest.TestCase):
                 if name == "body":
                     self.assertEqual(sent[0][:len(rsa[0])], rm.FILLER * len(rsa[0]))
 
+    def test_a_name_over_a_key_keeps_its_span_and_the_request_holds_no_key(self):
+        """Gate A round 3, B1: the answer is read against the findings without the key parts, as on the base, so a name
+        the service gives over a key keeps its whole span; the key parts fill only the rest. The request still holds
+        filler at each key part. findings_with() and the hook layer, with overlapping, adjacent, disjoint and inner
+        names, in both channels. The base tuples are in the snapshot (BaseSnapshotTests); here the request text."""
+        import _key_body_corpus as corpus
+        det = corpus._detectors()["plain"]
+        r, rsa, ec, one, tok, dashes = corpus._parts()
+        lines = rsa + [one]
+        for ch in ("tool", "prompt"):
+            for kind in corpus.ANSWERS:
+                sent = []
+                for name, text in corpus.remote_texts().items():
+                    found = det.findings_with(text, ch, remote=corpus.service(kind, sent)).findings
+                    names = [m for m in found if m.kind == "remote:hf"]
+                    keys = [m for m in found if m.kind == RULE]
+                    with self.subTest(ch=ch, kind=kind, name=name):
+                        mids = [text.index(line) + 32 for line in lines if line in text]
+                        self.assertTrue(mids)
+                        self.assertEqual([x for x in mids if not any(m.start <= x < m.end for m in found)], [])
+                        self.assertFalse([(k, n) for k in keys for n in names if k.start < n.end and n.start < k.end])
+                        if kind != "inside" and name in ("name then key line", "name then body", "json"):
+                            self.assertTrue(names)   # in env and pem a rule's finding holds the names, as on the base
+                rows = corpus.layer_rows(det, kind, ch, sent)
+                with self.subTest(ch=ch, kind=kind, entry="layer"):
+                    self.assertTrue([x for x in rows if x[3] == RULE])
+                    self.assertEqual(len(sent), len(corpus.remote_texts()) + 1)
+                    self.assertEqual([line for line in lines for t in sent if line[8:40] in t], [])
+        text = corpus.remote_texts()["name then key line"]
+        found = det.findings_with(text, "tool", remote=corpus.service("overlap", [])).findings
+        self.assertEqual([(m.start, m.end, m.kind) for m in found],
+                         [(0, len(corpus.NAME_A) + 1 + 25, "remote:hf"),
+                          (len(corpus.NAME_A) + 1 + 25, len(corpus.NAME_A) + 1 + len(one), RULE)])
+
     def test_no_late_rule_is_a_label_rule(self):
         """So the check of the fixtures, which drops only hits of label rules, never takes a late part."""
         from maisecrets.detection import registry
@@ -650,8 +701,9 @@ class CapTests(unittest.TestCase):
         self.assertEqual([(m.start, m.end) for m in self.key_hits(text)], [(0, 129)])
 
     def test_each_further_line_and_each_decode_is_bounded(self):
-        """Gate A round 2, M1: a line after a key is read at most one character past 16,384, also when 4 characters
-        are needed; the structure is decoded from at most 400 characters of a DER head and 2,000 of an OpenSSH head."""
+        """Gate A round 2, M1: a line after a key is read to at most 16,385 base64 characters (one past the cap of
+        16,384) and 2 padding characters; the structure is decoded from at most 400 characters of a DER head and 2,000
+        of an OpenSSH head."""
         from maisecrets.detection import value_checks
         real_decode, decoded, read = value_checks._b64.b64decode, [], []
 
@@ -667,7 +719,7 @@ class CapTests(unittest.TestCase):
             def match(self, text, pos=0):
                 m = self.rx.match(text, pos)
                 if m:
-                    read.append(m.end() - pos)
+                    read.append(len(m.group(2)))   # the base64 run of the line and its padding
                 return m
         r = random.Random(443)
         rsa = next(ls for ls in (lines_of(seq(V0, seq(oid(RSA), b"\x05\x00"), tlv(0x04, rnd(r, n))), 64)
@@ -684,7 +736,9 @@ class CapTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertTrue(found)
                 self.assertLessEqual(max(n for _f, n in decoded), most)
-                self.assertLessEqual(max(read), 16385 + 2 + 2 + 256)
+                self.assertLessEqual(max(read), 16385 + 2)   # 16,385 base64 characters and 2 of padding
+                if name == "glued":
+                    self.assertEqual(max(read), 16385)
         self.assertEqual([(m.start, m.end) for m in self.key_hits(glued)], [(0, len("\n".join(rsa)))])
 
     def test_the_width_walk_takes_a_last_line_with_text_after_it_as_it_takes_a_last_line(self):
