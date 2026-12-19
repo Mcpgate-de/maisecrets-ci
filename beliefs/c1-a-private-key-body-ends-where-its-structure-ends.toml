@@ -1,0 +1,11 @@
+# c1-a-private-key-body-ends-where-its-structure-ends: the test owns the check; this file names it and the mutation that must turn it red.
+belief = "c1-a-private-key-body-ends-where-its-structure-ends"
+control = "C1"
+serves = ["M1.3"]
+statement = "A private key body ends where its structure ends: the decoded DER length, or the fields of openssh-key-v1, give its end. A short next line (DONE) is not taken, a second key right after the first is a hit of its own, and the short last line of a real OpenSSH key and a line cut after 16 characters or more are part of the body (Gate A of #236)."
+runner = ["tests/test_private_key_body.py::ReviewTests::test_the_line_after_a_key_and_a_second_key_are_judged_on_their_own"]
+
+[proof]
+file = "maisecrets/detection/value_checks.py"
+find = '''min(-(-total // 3) * 4, _NEED_CAP)'''
+replace = '''_NEED_CAP'''

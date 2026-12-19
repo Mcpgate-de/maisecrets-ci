@@ -1,0 +1,11 @@
+# c1-a-public-key-or-certificate-body-is-no-private-key: the test owns the check; this file names it and the mutation that must turn it red.
+belief = "c1-a-public-key-or-certificate-body-is-no-private-key"
+control = "C1"
+serves = ["M1.3"]
+statement = "The rule for a private key body decodes the structure, not only the text prefix: the base64 body of a public key (SubjectPublicKeyInfo) or a certificate stays text; a SEQUENCE in the SEQUENCE is a private key only as an encrypted PKCS#8 with a PBE scheme (#236)."
+runner = ["tests/test_private_key_body.py::BodyWithoutHeaderTests::test_a_public_key_or_a_certificate_body_stays_text"]
+
+[proof]
+file = "maisecrets/detection/value_checks.py"
+find = '''        ok = bool(oid and oid[0] in _DER_PBE_OIDS and _tag_after(raw, alg, 0x04))'''
+replace = '''        ok = bool(oid)'''

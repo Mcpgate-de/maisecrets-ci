@@ -1,0 +1,29 @@
+# c1-the-private-key-body-rule-only-adds: an invariant belief. Each mutation must turn at least one owning test red, and each owning test must be red under at least one mutation.
+belief = "c1-the-private-key-body-rule-only-adds"
+kind = "invariant"
+control = "C1"
+serves = ["M1.3"]
+statement = "The private key body rule only adds: the outermost scan() or findings() adds the parts of its hits that no other hit covers as its last step, after the field names, the rules of your own and every other step. Each other hit keeps its start, end, rule and type, also a password that a field name labels (Gate A round 3 of #236: [0,76) became [0,64))."
+runner = ["tests/test_private_key_body_add_only.py::OnlyAddTests::test_a_value_with_password_field_metadata_keeps_its_hit", "tests/test_private_key_body_add_only.py::OnlyAddTests::test_a_key_body_inside_a_longer_password_keeps_the_password_hit", "tests/test_private_key_body_add_only.py::OnlyAddTests::test_a_mixed_corpus_keeps_every_base_tuple"]
+
+[[proof]]
+path = "the key rule takes its spans in the ordinary steps"
+file = "maisecrets/detection/core.py"
+find = '''        if rule.id in _LATE_IDS and not _LATE_PASS.get():   # scan() adds them last (late_rules.added)
+            continue
+'''
+replace = ""
+
+[[proof]]
+path = "findings() adds the key parts before the field names"
+file = "maisecrets/detection/core.py"
+find = '''        held = _IN_SCAN.set(True)
+'''
+replace = '''        held = _IN_SCAN.set(False)
+'''
+
+[[proof]]
+path = "a key hit is added whole over the other hits"
+file = "maisecrets/detection/late_rules.py"
+find = '''core.Match(m.kind, m.type, text[a:b], a, b) for m, a, b in pieces(text, hits, late)'''
+replace = '''core.Match(m.kind, m.type, m.value, m.start, m.end) for m in late'''

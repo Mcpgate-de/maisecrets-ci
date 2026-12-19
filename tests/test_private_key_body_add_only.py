@@ -1,0 +1,372 @@
+"""The key body rule of #236 only adds, ends a key where its structure ends, and scans in linear time.
+
+Round 3 of the review: with password field metadata, a key hit replaced the hit of the password ([0,76) became
+[0,64), 12 characters clear), because the key hits were taken before the fields. Now the outermost scan() or
+findings() adds the key parts as its last step (maisecrets/detection/late_rules.py). Each test compares the full
+(start, end, rule, type) tuples of a scan without that step (the base) and with it: every base tuple stays, and each
+new tuple is a key part that overlaps no other hit.
+
+Every key here is built at run time from parts (seeded random bytes in the structure of a key), or made by ssh-keygen
+in a temp dir when it is on the PATH. No literal key or password sits in the tree.
+
+Run: python3 -m unittest tests.test_private_key_body_add_only -v
+"""
+from __future__ import annotations
+
+import base64
+import collections
+import os
+import random
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_private_key_body import (  # noqa: E402  (its import of _isolate comes first)
+    B64, DASHES, ED25519, RSA, V0, all_masked, lines_of, oid, secret_hits, seq, synthetic, tlv,
+)
+from _timing import assert_linear  # noqa: E402
+
+from maisecrets import detect  # noqa: E402
+from maisecrets.detection import Active, Detector, Host, NO_REFERENCES, Sources, late_rules, user_rule  # noqa: E402
+
+RULE = "private-key-der-base64"
+SUFFIX = "!Kx7" + "mQ2vLp9a"   # 12 characters after a key body inside a password
+
+
+def rnd(r: random.Random, n: int) -> bytes:
+    return bytes(r.getrandbits(8) for _ in range(n))
+
+
+def ed(r: random.Random, n: int = 32) -> bytes:
+    """An Ed25519 PKCS#8 structure around n random bytes (32: 48 bytes, one line of 64 base64 characters)."""
+    return seq(V0, seq(oid(ED25519)), tlv(0x04, tlv(0x04, rnd(r, n))))
+
+
+def ssh_str(b: bytes) -> bytes:
+    return len(b).to_bytes(4, "big") + b
+
+
+def openssh(r: random.Random, private_len: int = 136) -> bytes:
+    """An openssh-key-v1 structure from parts: no cipher, one Ed25519 public key, a private block of random bytes.
+    With 136 bytes it has the 234 bytes (312 base64 characters) of a real Ed25519 key."""
+    public = ssh_str(b"ssh-ed25519") + ssh_str(rnd(r, 32))
+    return (b"openssh-key-v1\0" + ssh_str(b"none") + ssh_str(b"none") + ssh_str(b"") + (1).to_bytes(4, "big")
+            + ssh_str(public) + ssh_str(rnd(r, private_len)))
+
+
+def wrap(raw: bytes, width: int) -> list:
+    s = base64.b64encode(raw).decode()
+    return [s[i:i + width] for i in range(0, len(s), width)]
+
+
+def tuples(found) -> list:
+    return [(m.start, m.end, m.kind, m.type) for m in found]
+
+
+def _no_late(text, hits, *_args):
+    return hits
+
+
+def base_and_head(run):
+    """(base, head): the tuples of run() without the last step of late_rules, and with it."""
+    head = tuples(run())
+    with mock.patch.object(late_rules, "added", _no_late):
+        base = tuples(run())
+    return base, head
+
+
+def chars(text: str, part: str) -> set:
+    a = text.index(part)
+    return {i for i in range(a, a + len(part)) if not text[i].isspace()}
+
+
+def masked(text: str) -> set:
+    return {i for m in detect.findings(text, channel="tool") if m.type == "SECRET" for i in range(m.start, m.end)}
+
+
+class OnlyAddTests(unittest.TestCase):
+    def assert_adds(self, run) -> list:
+        """Every base tuple is still there, unchanged; each new tuple is a part of a key that overlaps no other."""
+        base, head = base_and_head(run)
+        self.assertEqual(collections.Counter(base) - collections.Counter(head), collections.Counter(),
+                         "a base tuple changed or went")
+        new = sorted((collections.Counter(head) - collections.Counter(base)).elements())
+        for t in new:
+            self.assertEqual(t[2:], (RULE, "SECRET"))
+        others = sorted(base) + new
+        for t in new:
+            self.assertFalse(any(o != t and o[0] < t[1] and t[0] < o[1] for o in others), f"{t} overlaps a hit")
+        return new
+
+    def test_a_key_body_inside_a_longer_password_keeps_the_password_hit(self):
+        """Gate A round 2, B1: the base masked [10,86); the key rule took [10,74) and the suffix went clear."""
+        body = base64.b64encode(ed(random.Random(400))).decode()
+        for text in (f'password="{body}{SUFFIX}"\n', f"password={body}:{SUFFIX[1:]}\n",
+                     f'{{"password": "x{body}"}}', f"token: {body}{SUFFIX[1:]}\n"):
+            for channel in ("tool", "prompt"):
+                with self.subTest(text=text[:12], channel=channel):
+                    self.assertEqual(self.assert_adds(lambda: detect.findings(text, channel=channel)), [])
+                    self.assert_adds(lambda: detect.scan(text, channel=channel))
+
+    def test_a_value_with_password_field_metadata_keeps_its_hit(self):
+        """Gate A round 3, B1: a value whose field name says password. The base hit is the value whole."""
+        body = base64.b64encode(ed(random.Random(400))).decode()
+        for value in (body + SUFFIX, body, "x" + body):
+            for name in (("password",), ("db", "password"), ("users", "0", "pass")):
+                fields = [(0, len(value), name)]
+                for run in (lambda: detect.findings(value, channel="tool", fields=fields),
+                            lambda: detect.scan(value, channel="tool", fields=fields)):
+                    with self.subTest(n=len(value), name=name):
+                        base, head = base_and_head(run)
+                        self.assertEqual(head, base)
+                        self.assertTrue(any(a == 0 and b >= len(value) for a, b, _k, _t in base), base)
+
+    def test_a_field_after_other_text_keeps_its_hit_and_the_key_adds_the_rest(self):
+        body = base64.b64encode(ed(random.Random(401))).decode()
+        rsa = "\n".join(lines_of(synthetic(random.Random(402))["rsa-pkcs8"]))
+        text = f"{body}{SUFFIX}\n{rsa}\n"
+        fields = [(0, len(body) + len(SUFFIX), ("password",))]
+        new = self.assert_adds(lambda: detect.findings(text, channel="tool", fields=fields))
+        self.assertEqual([(a, b) for a, b, _k, _t in new], [(text.index(rsa), text.index(rsa) + len(rsa))])
+
+    def test_a_rule_of_your_own_keeps_its_hit(self):
+        rsa = lines_of(synthetic(random.Random(403))["rsa-pkcs8"])
+        rule = user_rule("deploy-key-head", "SECRET", r"(MII[A-Za-z0-9+/]{20})", keywords=("mii",), secret_group=1)
+
+        class Given(Sources):
+            def user_rules(self):
+                return [rule]
+        det = Detector(regions=Active(regions=("generic",), languages=("en",), source="t"), sources=Given(),
+                       references=NO_REFERENCES, host=Host(user="t", year=2026))
+        text = "\n".join(rsa) + "\n"
+        new = self.assert_adds(lambda: det.findings(text, channel="tool"))
+        base, _head = base_and_head(lambda: det.findings(text, channel="tool"))
+        mine = [t for t in base if t[2] == "user:deploy-key-head"]
+        self.assertEqual([t[0] for t in mine], [0])
+        self.assertEqual([(a, b) for a, b, _k, _t in new], [(mine[0][1], len(text) - 1)])
+
+    def test_a_mixed_corpus_keeps_every_base_tuple(self):
+        """Lines of a key body, labels, BEGIN lines and passwords in random order, in both channels."""
+        r = random.Random(404)
+        keys = synthetic(random.Random(405))
+        rsa = lines_of(keys["rsa-pkcs8"])
+        one = base64.b64encode(ed(random.Random(406))).decode()
+        tok = "".join(r.choice(B64) for _ in range(40))
+        pieces = [f"password={tok}", f"X_PRIVATE_KEY_PEM={one}", f"private_key: {rsa[0]}", rsa[1], rsa[2],
+                  rsa[3][:20], f"{DASHES}BEGIN PRIVATE KEY{DASHES}", f"{DASHES}END PRIVATE KEY{DASHES}",
+                  f'secret="{one}{SUFFIX}"', "DONE", "APP_DEBUG=0", f"api_key={tok}", one, f"key={one}",
+                  f'"private_key": "{rsa[0]}\\n{rsa[1]}"', f"Authorization: Bearer {tok}", "\n".join(rsa)]
+        for i in range(150):
+            text = "\n".join(r.choice(pieces) for _ in range(r.randint(2, 7))) + "\n"
+            channel = ("tool", "prompt")[i % 2]
+            with self.subTest(i=i):
+                self.assert_adds(lambda: detect.findings(text, channel=channel))
+
+    def test_a_short_rest_of_a_key_is_masked(self):
+        """Gate A round 3, M1: the keyword rule takes a line, and the 4 characters of the key after it are masked."""
+        der = seq(V0, seq(oid(ED25519)), tlv(0x04, tlv(0x04, rnd(random.Random(407), 34))))
+        lines = wrap(der, 64)
+        self.assertEqual(len(lines[-1]), 4)
+        text = "secret: " + "\n".join(lines) + "\nnext\n"
+        new = self.assert_adds(lambda: detect.findings(text, channel="tool"))
+        a = text.index("\n" + lines[-1] + "\n") + 1
+        self.assertIn((a, a + 4, RULE, "SECRET"), new)
+        lines60 = wrap(ed(random.Random(408)), 60)
+        self.assertEqual(len(lines60[-1]), 4)
+        for text in ("X_PRIVATE_KEY=" + "\n".join(lines60) + "\nN=1\n", 'X_PRIVATE_KEY="' + "\n".join(lines60) + '"\n'):
+            with self.subTest(text=text[:16]):
+                self.assertTrue(all_masked(text, "\n".join(lines60)))
+
+
+class StructureEndTests(unittest.TestCase):
+    def test_the_short_last_line_of_an_openssh_key_is_masked(self):
+        """A 312-character Ed25519 body at 76 columns ends in a line of 8 characters."""
+        lines = wrap(openssh(random.Random(410)), 76)
+        self.assertEqual(len(lines[-1]), 8)
+        text = "x\n" + "\n".join(lines) + "\nnext\n"
+        got = masked(text)
+        self.assertLessEqual(chars(text, "\n".join(lines)), got)
+        self.assertNotIn(text.index("next"), got)
+
+    @unittest.skipUnless(shutil.which("ssh-keygen"), "ssh-keygen is not on the PATH")
+    def test_a_generated_openssh_key_is_masked_whole(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = os.path.join(d, "k")
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "tester@example.com", "-f", f],
+                           check=True, capture_output=True, timeout=60)
+            flat = "".join(ln for ln in Path(f).read_text().splitlines() if not ln.startswith("-----"))
+        for width in (64, 70, 76):
+            lines = [flat[i:i + width] for i in range(0, len(flat), width)]
+            for text in ("x\n" + "\n".join(lines) + "\nnext\n", "SSH_KEY=" + "\n".join(lines) + "\nnext\n"):
+                with self.subTest(width=width, text=text[:4]):
+                    got = masked(text)
+                    self.assertLessEqual(chars(text, "\n".join(lines)), got)
+                    self.assertNotIn(text.index("next"), got)
+
+    def test_a_body_cut_inside_a_line_masks_the_cut_line(self):
+        rsa = lines_of(synthetic(random.Random(411))["rsa-pkcs8"])
+        part = "\n".join([rsa[0], rsa[1], rsa[2][:32]])
+        text = part + "\n"
+        self.assertLessEqual(chars(text, part), masked(text))
+        short = "\n".join([rsa[0], rsa[1], rsa[2][:4]])   # 4 characters: the next word, not a cut line
+        self.assertNotIn(len(short) - 1, masked(short + "\n"))
+
+    def test_a_block_without_an_end_line_masks_its_body_and_not_the_next_text(self):
+        keys = synthetic(random.Random(412))
+        for kind, der in (("ed25519", ed(random.Random(413))), ("rsa", keys["rsa-pkcs8"])):
+            body = "\n".join(lines_of(der))
+            text = f"{DASHES}BEGIN PRIVATE KEY{DASHES}\n{body}\nDONE\n"
+            with self.subTest(kind=kind):
+                got = masked(text)
+                self.assertLessEqual(chars(text, body), got)
+                self.assertNotIn(text.index("DONE"), got)
+
+    def test_a_key_body_after_another_banner_is_masked(self):
+        body = "\n".join(lines_of(synthetic(random.Random(414))["rsa-pkcs8"]))
+        for banner in ("CERTIFICATE", "KEY", "EC PARAMETERS"):
+            text = f"{DASHES}BEGIN {banner}{DASHES}\n{body}\n{DASHES}END {banner}{DASHES}\n"
+            with self.subTest(banner=banner):
+                self.assertLessEqual(chars(text, body), masked(text))
+
+    def test_a_padded_last_line_is_masked_at_its_own_offsets(self):
+        for n, pad in ((97, "=="), (98, "=")):
+            der = seq(V0, seq(oid(RSA), b"\x05\x00"), tlv(0x04, rnd(random.Random(n), n - 22)))
+            lines = wrap(der, 64)
+            with self.subTest(bytes=len(der)):
+                self.assertEqual(len(lines[-1]), 4)
+                self.assertTrue(lines[-1].endswith(pad) and not lines[-1].endswith(pad + "="))
+                text = "\n".join(lines) + "\nNEXT\n"
+                last = text.index("\n" + lines[-1] + "\n") + 1
+                self.assertLessEqual(set(range(last, last + 4)), masked(text))
+                self.assertNotIn(text.index("NEXT"), masked(text))
+
+    def test_a_last_line_with_text_after_it_gives_its_base64_up_to_the_key_end(self):
+        """Gate B round 3, M1: `<body> # k`, a field after the body, base64 glued to the last line."""
+        keys = synthetic(random.Random(415))
+        for kind, der in (("rsa", keys["rsa-pkcs8"]), ("ed25519 at 60", ed(random.Random(416)))):
+            lines = lines_of(der, 60 if kind.endswith("60") else 64)
+            body = "\n".join(lines)
+            for after in (" # k", '" password="x"', "Zm9v", ",next"):
+                text = body + after + "\nN=1\n"
+                with self.subTest(kind=kind, after=after):
+                    got = masked(text)
+                    self.assertLessEqual(chars(text, body), got)
+                    found = [m for m in detect.findings(text, channel="tool") if m.kind == RULE]
+                    self.assertEqual(max(m.end for m in found), len(body))
+
+
+class NameStartTests(unittest.TestCase):
+    def test_a_key_body_right_after_a_name_and_an_equals_sign_is_masked(self):
+        """Gate B round 3, H1: the env and printenv shape of #236. 1560 of 1624 characters were clear."""
+        keys = synthetic(random.Random(420))
+        forms = {"rsa": keys["rsa-pkcs8"], "rsa-pkcs1": keys["rsa-pkcs1"], "ec": keys["ec-sec1"],
+                 "openssh": openssh(random.Random(421)), "ed25519": ed(random.Random(422))}
+        for kind, der in forms.items():
+            body = "\n".join(lines_of(der, 70 if kind == "openssh" else 64))
+            for name in ("JWT_SIGNING_KEY=", "export APP_KEY=", "key=", "TLS_KEY=", "SSH_KEY=", "k:"):
+                text = f"{name}{body}\nN=1\n"
+                with self.subTest(kind=kind, name=name):
+                    self.assertTrue(all_masked(text, body))
+                    self.assertNotIn(text.index("N=1"), masked(text))
+
+
+def head_claiming(size: int, chars_: int = 64) -> str:
+    """The first base64 characters of a PKCS#8 RSA key whose lengths claim `size` bytes."""
+    n = size.to_bytes(3, "big")
+    der = b"\x30\x83" + n + V0 + seq(oid(RSA), b"\x05\x00") + b"\x04\x83" + n
+    need = -(-chars_ * 3 // 4)
+    return base64.b64encode(der + rnd(random.Random(430), need - len(der) + 3)).decode()[:chars_]
+
+
+def b64_count(text: str, m) -> int:
+    return sum(1 for ch in text[m.start:m.end] if ch.isalnum() or ch in "+/=")
+
+
+class CapTests(unittest.TestCase):
+    """Gate A round 3, M3: one key holds at most 16,384 base64 characters on every path."""
+
+    def key_hits(self, text: str) -> list:
+        return [m for m in detect.scan(text, enabled={RULE}, channel="tool")]
+
+    def test_lines_after_a_structure_that_claims_16_mb_hold_at_most_16_kb(self):
+        r = random.Random(431)
+        for width in (64, 70):
+            rest = "\n".join("".join(r.choice(B64) for _ in range(width)) for _ in range(400))
+            text = head_claiming(0xFFFFF0, width) + "\n" + rest + "\n"
+            with self.subTest(width=width):
+                found = self.key_hits(text)
+                self.assertTrue(found)
+                self.assertLessEqual(max(b64_count(text, m) for m in found), 16384)
+                self.assertGreater(max(b64_count(text, m) for m in found), 16384 - width)
+
+    def test_one_line_that_claims_16_mb_holds_at_most_16_kb(self):
+        text = head_claiming(0xFFFFF0, 20064) + "\n"
+        found = self.key_hits(text)
+        self.assertEqual([(m.start, m.end) for m in found], [(0, 16384)])
+
+    def test_an_openssh_head_with_no_length_holds_at_most_16_kb(self):
+        """Fields that claim more than a key has: the line width ends the body."""
+        r = random.Random(432)
+        raw = b"openssh-key-v1\0" + b"\xff" * 4 + rnd(r, 15000)
+        for width in (64, 70, 20000):
+            lines = wrap(raw, width)
+            text = "\n".join(lines) + "\n"
+            with self.subTest(width=width):
+                found = self.key_hits(text)
+                self.assertTrue(found)
+                self.assertLessEqual(max(b64_count(text, m) for m in found), 16384)
+
+
+class LinearTests(unittest.TestCase):
+    """Each input took quadratic time before the walked body was skipped: 16,000 lines took 56 s and 83 s."""
+
+    def run_scan(self, text: str):
+        return detect.scan(text, enabled={RULE}, channel="tool")
+
+    def test_lines_that_each_start_a_key_claiming_16_mb_scan_in_linear_time(self):
+        line = head_claiming(0xFFFFF0) + "\n"
+        self.assertTrue(secret_hits(line * 3))
+        assert_linear(self, self.run_scan, lambda n: line * (n // len(line) + 1), 4000 * 65)
+
+    def test_lines_inside_the_bound_of_one_key_scan_in_linear_time(self):
+        """Fewer lines than one key may take (16 KB): each match inside a walked body is skipped, not walked again."""
+        line = head_claiming(0xFFFFF0) + "\n"
+        assert_linear(self, self.run_scan, lambda n: line * (n // len(line) + 1), 250 * 65)
+
+    def test_each_line_of_a_run_is_walked_once(self):
+        """A match inside a body walked before is skipped: the walks read the text once, not once per line. Without the
+        skip each of the 4,000 lines walked up to 16 KB (about 250 times the text)."""
+        from maisecrets.detection import core
+        walked = []
+        real = core._der_key_end
+
+        def counted(text, start, end):
+            out = real(text, start, end)
+            walked.append(0 if out is None else out - start)
+            return out
+        text = (head_claiming(0xFFFFF0) + "\n") * 4000
+        with mock.patch.object(core, "_der_key_end", counted):
+            self.assertTrue(self.run_scan(text))
+        self.assertLessEqual(sum(walked), len(text))
+
+    def test_lines_that_each_start_an_openssh_key_scan_in_linear_time(self):
+        line = wrap(openssh(random.Random(433)), 70)[0] + "\n"
+        self.assertTrue(secret_hits(line * 3))
+        assert_linear(self, self.run_scan, lambda n: line * (n // len(line) + 1), 4000 * 71)
+
+    def test_many_key_parts_between_many_hits_are_added_in_linear_time(self):
+        """The last step: each key after a password label leaves a part to add."""
+        rsa = "\n".join(lines_of(synthetic(random.Random(434))["rsa-pkcs8"]))
+        block = "secret: " + rsa + "\n"
+        self.assertTrue(any(m.kind == RULE for m in detect.findings(block * 2, channel="tool")))
+        assert_linear(self, lambda t: detect.findings(t, channel="tool"),
+                      lambda n: block * (n // len(block) + 1), 160 * len(block), wall=20.0)
+
+
+if __name__ == "__main__":
+    unittest.main()
