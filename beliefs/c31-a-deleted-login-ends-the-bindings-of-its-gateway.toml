@@ -1,0 +1,33 @@
+# c31-a-deleted-login-ends-the-bindings-of-its-gateway: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c31-a-deleted-login-ends-the-bindings-of-its-gateway"
+control = "C31"
+serves = ["M3.3"]
+kind = "invariant"
+statement = "Since #234, a claude.ai connector binding names the generation of the login it was bound with, and it counts only while the login of its gateway exists with that generation. A deleted login, or a login of another account or of no account hint, ends every binding on that gateway in every profile at once, with no write of the connectors file, so no binding that the old login proved stays for a later login, also after a crash before the cleanup. A renewal and a login of the same named account keep the generation."
+runner = ["tests/test_sref_shared_gateway.py::SharedGatewayTests::test_a_deleted_login_ends_the_binding_at_once_with_no_write_of_the_connectors_file",
+          "tests/test_sref_shared_gateway.py::SharedGatewayTests::test_a_login_of_another_account_or_of_no_hint_ends_the_binding_also_when_no_cleanup_runs",
+          "tests/test_sref_shared_gateway.py::SharedGatewayTests::test_a_renewal_and_a_login_of_the_same_account_keep_the_binding"]
+
+[[proof]]
+path = "a binding counts without its login's generation"
+file = "maisecrets/mcp_servers.py"
+find = '''            if gen != gens[origin_of(url)]:
+'''
+replace = '''            if False:
+'''
+
+[[proof]]
+path = "a login of another account keeps the generation"
+file = "maisecrets/sref_client.py"
+find = '''        same = old.get("refresh") and _known_account(old.get("account")) and old.get("account") == rec["account"]
+'''
+replace = '''        same = old.get("refresh")
+'''
+
+[[proof]]
+path = "a login of the same account gets a new generation"
+file = "maisecrets/sref_client.py"
+find = '''        same = old.get("refresh") and _known_account(old.get("account")) and old.get("account") == rec["account"]
+'''
+replace = '''        same = False
+'''

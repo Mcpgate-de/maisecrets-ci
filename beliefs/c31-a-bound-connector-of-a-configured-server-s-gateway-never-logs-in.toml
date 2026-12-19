@@ -1,0 +1,13 @@
+# c31-a-bound-connector-of-a-configured-server-s-gateway-never-logs-in: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c31-a-bound-connector-of-a-configured-server-s-gateway-never-logs-in"
+control = "C31"
+serves = ["M3.3"]
+statement = "Since #234, `/maisecrets sref login NAME` of a bound claude.ai connector whose gateway a server of the person's configuration holds runs no login: it names that server's login command, and the server's login record stays unchanged."
+runner = ["tests/test_sref_shared_gateway.py::SharedGatewayTests::test_a_bound_connector_s_own_login_runs_no_login_and_names_the_server"]
+
+[proof]
+file = "maisecrets/cli.py"
+find = '''    if holder:
+        print(f"maisecrets: the claude.ai connector {server} uses the login of {holder}, the server of your "'''
+replace = '''    if False:
+        print(f"maisecrets: the claude.ai connector {server} uses the login of {holder}, the server of your "'''
