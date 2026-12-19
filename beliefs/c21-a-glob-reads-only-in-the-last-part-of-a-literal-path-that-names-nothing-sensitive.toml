@@ -52,3 +52,9 @@ path = "zgrep takes a pattern anywhere"
 file = "maisecrets/ssh_consent.py"
 find = "        if cmd[0] == \"z\" and any(_has_glob(a) and not a.startswith(\"/var/log/\") for a in args):"
 replace = "        if False:"
+
+[[proof]]
+path = "a pattern that matches a sensitive name is read"
+file = "maisecrets/ssh_consent.py"
+find = "    if any(fnmatch.fnmatchcase(name, stem + \"*\" + suffix) for name in _GLOB_SENSITIVE_NAMES):\n        return False"
+replace = "    if False:\n        return False"

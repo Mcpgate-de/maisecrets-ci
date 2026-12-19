@@ -2295,6 +2295,7 @@ class GlobOfIssue231Tests(unittest.TestCase):
     def test_a_stem_pattern_outside_var_log_or_any_pattern_as_root_keeps_the_ask(self):
         # Gate B round 2: a trailing `*` reaches key files (`tls.key`, `site.pem`); a root read sees every file
         _asks(self, ("cat /srv/app/tls*", "cat /srv/app/backup*", "cat /etc/nginx/ssl/site*", "cat /var/log/app*/*.log",
+                     "cat /var/log/config.js*", "cat /var/log/auth.js*", "cat /var/log/known_hos*",
                      "sudo -n cat /etc/nginx/ssl/site*", "sudo -n head /var/log/kern.log*",
                      "sudo -n cat /var/log/app/*.log", "sudo zgrep x /var/log/apt/history.log*",
                      "su -c 'cat /var/log/syslog*'"), "")
