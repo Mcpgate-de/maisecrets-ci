@@ -1876,13 +1876,22 @@ def _program_of(sg: dict) -> str:
     return ""
 
 
+# a redirect that opens a file for writing, with or without a descriptor number: >, >>, >|, 1>, 2>>, 3>, &>, &>>, <>
+# (Gate B round 7, R7-1: `(?<![<\d&])>` skipped 1>, 2>, 3> and &>, also on origin/next)
+_WRITE_REDIRECT = re.compile(r"(?<![<>\d&])(?:\d+|&)?(?:<>|>>?\|?)")
+
+
 def _writes_of(command: str, ctxs: list[str], sg: dict) -> list[str]:
     """The files the part writes, with the quotes taken off: a redirect target, tee's arguments, -o FILE."""
     text = command[sg["start"]:sg["end"]]
     plain = _HARMLESS_REDIRECT.sub(lambda h: " " * len(h.group(0)), _plain(command, ctxs, sg))
     out = []
-    for r in list(re.finditer(r"(?<![<\d&])>>?\|?", plain)) + list(re.finditer(r"(?:^|\s)-o(?=\s)", plain)):
+    for r in list(re.finditer(_WRITE_REDIRECT, plain)) + list(re.finditer(r"(?:^|\s)-o(?=\s)", plain)):
         rest = text[r.end():].lstrip()
+        if not rest and r.group(0).endswith(">") and command[sg["start"] + r.end():].startswith("|"):
+            rest = command[sg["start"] + r.end() + 1:].lstrip()   # >|FILE: the parser ends the part at the |
+        if rest[:1] == "&" and r.group(0).endswith(">"):
+            continue                             # 2>&1, >&3: a copy of a descriptor, no file
         if rest[:1] in ("'", '"'):
             end = rest.find(rest[0], 1)
             out.append(rest[1:end] if end > 0 else rest[1:])

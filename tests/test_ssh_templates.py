@@ -248,6 +248,25 @@ class ResolvedTargetTests(unittest.TestCase):
                 self.assertEqual(kind(command, cwd=self.dir), "unknown")
 
 
+class WriteRedirectTests(unittest.TestCase):
+    """Gate B round 7, R7-1, on code that origin/next ships: a redirect with a descriptor number or & writes a file.
+    On origin/next `echo 'ssh …' 1>run.txt; sh run.txt` asked nothing."""
+
+    def test_a_file_written_by_any_redirect_and_run_later_asks(self):
+        for redirect in (">", "1>", "2>", "&>", "3>", ">|", "1>>", "&>>"):
+            with self.subTest(redirect):
+                self.assertEqual(kind(f"echo 'ssh web9.example uptime' {redirect}run.txt; sh run.txt"), "unknown")
+
+    def test_a_copy_of_a_descriptor_is_no_file(self):
+        from maisecrets import ssh_consent
+        for command, want in (("echo a 2>&1", []), ("echo a >&2", []), ("echo a 1>b.txt", ["b.txt"]),
+                              ("echo a &>b.txt", ["b.txt"]), ("cat a 3<>b.txt", ["b.txt"]),
+                              ("echo a >|b.txt", ["b.txt"])):
+            with self.subTest(command):
+                segs, ctxs = parse(command)
+                self.assertEqual(ssh_consent._writes_of(command, ctxs, segs[0]), want)
+
+
 class CriticalTextTests(unittest.TestCase):
     """Gate B round 5, R5-3: text into a file is read with names_critical too (a JSON key, a name anywhere)."""
 
