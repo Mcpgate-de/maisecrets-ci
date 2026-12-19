@@ -257,10 +257,7 @@ def fingerprint(salt: str, previous: dict | None = None) -> dict:
         if not stat.S_ISREG(st.st_mode):
             files[path] = {"unreadable": True}
             return
-        real = os.path.realpath(path)
-        if real in chain:
-            note("loop", f"an Include loop through {display(path)}")
-            return
+        real = os.path.realpath(path)      # a second name of an open file loops at its next Include (first check)
         real_of[path] = real
         old = prev_files.get(path) or {}
         if old.get("size") == st.st_size and old.get("mtime_ns") == st.st_mtime_ns \
