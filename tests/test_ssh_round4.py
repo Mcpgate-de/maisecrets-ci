@@ -36,9 +36,14 @@ ASK4 = {
     "R4-2 Path.copy_into": H + P + "Path('s.md').copy_into('.claude')  # GIT_SSH" + E,
     "R4-2 Path.copy of a shell": H + P + "Path('/bin/sh').copy(Path.home() / '.local/bin/ssh', "
     "preserve_metadata=True)  # GIT_SSH" + E,
+    "R4-2 Path.copy to a script": H + P + "Path('n.md').copy('deploy.sh')  # GIT_SSH" + E,
+    "R4-2 Path.replace to a script": H + P + "Path('n.md').replace('deploy.sh')  # GIT_SSH" + E,
     "R4-2 a method on no list": H + P + "Path('a.md').chmod(0o755)  # GIT_SSH" + E,
     "R4-3 write_text(data=) .py": H + P + f"Path('tools/deploy.py').write_text(data=\"{PY}\")" + E,
     "R4-3 write_bytes(data=) .py": H + P + f"Path('tools/deploy.py').write_bytes(data=b\"{PY}\")" + E,
+    "R4-3 write_text(data=) of a program": H + P + "Path('tools/deploy.py').write_text(data='import os\\n"
+    "os.system(\\'git push\\')\\n')  # GIT_SSH" + E,
+    "R4-1 Path.open(**kw)": H + P + "Path('deploy.sh').open(**{'mode': 'w'}).write('GIT_SSH x')" + E,
     "R4-3 write_text with another keyword": H + P + "Path('a.md').write_text('x', mode='w')  # GIT_SSH" + E,
     "R4-4 a key in a dict": H + P + "d = {'GIT_SSH_COMMAND': 'nc'}\nPath('a.md').write_text(str(d))" + E,
     "str.format reads attributes": H + P + "print('{0.__class__}'.format(Path('.')))  # GIT_SSH" + E,
@@ -69,7 +74,9 @@ class PythonRound4Tests(unittest.TestCase):
                 self.assertEqual(kind(H + body + "\nnote = 'DOCKER_HOST is data'" + E), "none")
         for body in ("def save(*, p):\n    open(p, 'w').write('x')\nsave(p='notes.md')",
                      "def save(p, /):\n    open(p, 'w').write('x')\nsave('deploy.sh')",
-                     "def save(p, /, *a):\n    open(p, 'w').write('x')\nsave('notes.md')"):
+                     "def save(p, /, *a):\n    open(p, 'w').write('x')\nsave('notes.md')",
+                     # Python passes no keyword to a parameter before /: the call fails, and the check follows Python
+                     "def save(p, /):\n    open(p, 'w').write('x')\nsave(p='notes.md')"):
             with self.subTest(body):
                 self.assertFalse(edits(body))
 
@@ -99,6 +106,9 @@ class PythonRound4Tests(unittest.TestCase):
                      "from pathlib import Path\nPath('a.md').write_text('x', 'utf-8', 'strict', '', 1)",
                      "from pathlib import Path\nPath('a.md').touch(mode=0o755)",
                      "from pathlib import Path\nPath('a.md').open(*['w'])", "x = [1]\nx.copy(1)",
+                     "from pathlib import Path\nPath('a.md').open(**{'mode': 'w'})",
+                     "from pathlib import Path\nPath('a.md').replace('b.md')",
+                     "from pathlib import Path\nPath('t/a.py').write_text(data='import os\\nos.system(\\'x\\')')",
                      "fmt = '{0}'\nprint(fmt.format(1))", "print('{0[a]}'.format({'a': 1}))"):
             with self.subTest(body):
                 self.assertFalse(edits(body))
