@@ -8,6 +8,8 @@ runner = [
   "tests/test_ssh_consent.py::SubstitutionOfIssue231Tests::test_the_field_substitutions_are_reads",
   "tests/test_ssh_consent.py::SubstitutionOfIssue231Tests::test_a_substitution_that_writes_or_cannot_be_read_keeps_the_ask",
   "tests/test_ssh_consent.py::SubstitutionOfIssue231Tests::test_a_substitution_outside_the_arguments_of_echo_keeps_the_ask",
+  "tests/test_ssh_consent.py::SubstitutionOfIssue231Tests::test_three_levels_of_substitution_are_a_read_and_four_ask",
+  "tests/test_ssh_consent.py::SubstitutionOfIssue231Tests::test_the_forms_the_hook_does_not_read_keep_the_ask",
 ]
 
 [[proof]]
@@ -27,3 +29,21 @@ path = "no substitution is read"
 file = "maisecrets/ssh_consent.py"
 find = "            out.append(_SUBST_WORD)"
 replace = "            return None, \"a substitution\""
+
+[[proof]]
+path = "the depth bound is two, not three"
+file = "maisecrets/ssh_consent.py"
+find = "_SUBST_DEPTH = 3"
+replace = "_SUBST_DEPTH = 2"
+
+[[proof]]
+path = "a quoted substitution inside a substitution is read"
+file = "maisecrets/ssh_consent.py"
+find = "                    return -1                # a substitution inside a quoted word inside a substitution: not read"
+replace = "                    pass"
+
+[[proof]]
+path = "an escaped backslash before $ in quotes is text"
+file = "maisecrets/ssh_consent.py"
+find = "        if not (ctxs[i] == \"dq\" and slashes % 2 == 1):"
+replace = "        if not (ctxs[i] == \"dq\" and slashes >= 1):"

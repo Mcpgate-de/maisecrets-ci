@@ -1112,7 +1112,8 @@ _IPT_TABLES = {"filter"}             # a list of nat, raw or mangle can load ker
 _IPT_CHAIN = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,63}")
 _NFT_WORD = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}")      # no option after list (nft list ruleset -f x)
 _READLINK_FLAGS = re.compile(r"^-[femnqsvz]+$")
-# sed -n 'N,Mp': print a range of lines; no other sed script (w, e, s///e write or run)
+# sed -n 'N,Mp': print a range of lines, and since #231 `sed Nd` or `sed N,Md` (_SED_DELETE); no other sed script
+# (w, e, s///e write or run)
 _SED_PRINT = re.compile(r"^\d{1,9}(?:,\d{1,9})?p$")
 _SED_DELETE = re.compile(r"^\d{1,9}(?:,\d{1,9})?d$")        # #231 (field data): `sed 1d` drops a header line
 # awk that only prints fields, as a filter right after a pipe: '{print $4}' or "{print \$4}" in the remote text, where

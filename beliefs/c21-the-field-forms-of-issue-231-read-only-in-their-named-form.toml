@@ -3,7 +3,7 @@ belief = "c21-the-field-forms-of-issue-231-read-only-in-their-named-form"
 kind = "invariant"
 control = "C21"
 serves = ["M3.4"]
-statement = "With ssh_consent on, the smaller forms the field commands of #231 need are reads only as named: `\\$` inside double quotes is text (a bare `$` asks), `uptime -s` (not -p), `dpkg-query -W` with at most -f=FORMAT and package names, cat of /proc/version, zgrep like grep, and `sed Nd` (not another sed command)."
+statement = "With ssh_consent on, the smaller forms the field commands of #231 need are reads only as named: `\\$` inside double quotes is text (a bare `$` asks), `uptime -s` (not -p), `dpkg-query -W` or `--show` with at most -f=FORMAT or --showformat=FORMAT and package names, cat of /proc/version, zgrep like grep (a pattern only below /var/log), and `sed Nd` or `sed N,Md` (not another sed command)."
 runner = [
   "tests/test_ssh_consent.py::SubstitutionOfIssue231Tests::test_an_escaped_dollar_in_double_quotes_is_text_but_a_bare_one_asks",
   "tests/test_ssh_consent.py::SubstitutionOfIssue231Tests::test_the_field_substitutions_are_reads",
