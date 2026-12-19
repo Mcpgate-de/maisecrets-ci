@@ -2,11 +2,11 @@
 belief = "c21-a-python-edit-through-a-local-helper-asks-nothing"
 control = "C21"
 serves = ["M3.4"]
-statement = "A Python edit on stdin whose write target is a parameter of a local function asks nothing when every call passes a string constant there and the function is used only by calls (#231 second field replay, case 1)."
+statement = "A Python edit on stdin whose write target is a parameter of a local function asks nothing when every call passes a string constant there (also to a parameter before /) and the function is used only by calls (#231 second field replay, case 1)."
 runner = ["tests/test_ssh_data_text.py::FieldCaseTests::test_each_field_form_asks_nothing"]
 
 [proof]
 file = "maisecrets/inert_text.py"
-find = '''        index = [a.arg for a in func.args.args].index(name)'''
+find = '''        index = positional.index(name)'''
 replace = '''        return None
-        index = [a.arg for a in func.args.args].index(name)'''
+        index = positional.index(name)'''

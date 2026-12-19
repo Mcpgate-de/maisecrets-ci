@@ -1,13 +1,21 @@
-# c21-a-sourced-file-is-a-regular-file: the test owns the rule; this file names it and the mutation that must turn it red.
+# c21-a-sourced-file-is-a-regular-file: an invariant belief. Each mutation must turn at least one owning test red, and each owning test must be red under at least one mutation.
 belief = "c21-a-sourced-file-is-a-regular-file"
+kind = "invariant"
 control = "C21"
 serves = ["M3.4"]
-statement = "Part C reads a sourced file only when it is a regular file, opened without waiting: a FIFO or a link to /dev/null asks and names the cause (Gate B round 3, LOW)."
-runner = ["tests/test_ssh_round3.py::SourcedFileTests::test_a_link_a_fifo_and_a_file_it_cannot_read"]
+statement = "Part C reads a sourced file only when it is a regular file, opened without waiting: a FIFO or a link to /dev/null asks and names the cause, and the check never waits for a writer (Gate B round 3, LOW; Gate A round 4, M3)."
+runner = ["tests/test_ssh_round3.py::SourcedFileTests::test_a_link_a_fifo_and_a_file_it_cannot_read", "tests/test_ssh_round4.py::SourcedRound4Tests::test_a_fifo_is_no_regular_file_and_the_check_does_not_wait"]
 
-[proof]
+[[proof]]
+path = "the regular-file check"
 file = "maisecrets/ssh_consent.py"
 find = '''        if not stat.S_ISREG(os.fstat(fd).st_mode):
             return -3'''
 replace = '''        if False:
             return -3'''
+
+[[proof]]
+path = "the open without waiting"
+file = "maisecrets/ssh_consent.py"
+find = '''os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)'''
+replace = '''os.O_RDONLY'''

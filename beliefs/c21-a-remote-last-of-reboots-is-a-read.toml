@@ -1,12 +1,20 @@
-# c21-a-remote-last-of-reboots-is-a-read: the test owns the rule; this file names it and the mutation that must turn it red.
+# c21-a-remote-last-of-reboots-is-a-read: an invariant belief. Each mutation must turn at least one owning test red, and each owning test must be red under at least one mutation.
 belief = "c21-a-remote-last-of-reboots-is-a-read"
+kind = "invariant"
 control = "C21"
 serves = ["M3.4"]
-statement = "On the remote read list, last with options that print (-x, -n N, -F, -w, -i) and names is a read; last -f FILE or a time option asks (#231, third field replay)."
-runner = ["tests/test_ssh_round3.py::FieldCaseTests::test_a_remote_last_of_reboots_is_a_read"]
+statement = "On the remote read list, last with options that print (-x, -F, -w, -i, -a, -R, -d, -N, -n N) and names is a read; last -f FILE, a time option or any other option asks (#231, third field replay; Gate A round 4, L3)."
+runner = ["tests/test_ssh_round3.py::FieldCaseTests::test_a_remote_last_of_reboots_is_a_read", "tests/test_ssh_round4.py::RemoteLastTests::test_each_option_of_a_remote_last"]
 
-[proof]
+[[proof]]
+path = "the read list entry"
 file = "maisecrets/ssh_consent.py"
 find = '''    "last": (set(), "last"),
 '''
 replace = ''''''
+
+[[proof]]
+path = "the option set"
+file = "maisecrets/ssh_consent.py"
+find = '''_LAST_FLAGS = re.compile(r"^-[xFwiaRd]+$|^-\d+$")'''
+replace = '''_LAST_FLAGS = re.compile(r"^-[xFwiaRdfstpoT]+$|^-\d+$")'''

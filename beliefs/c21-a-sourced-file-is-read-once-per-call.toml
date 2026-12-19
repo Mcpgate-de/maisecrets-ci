@@ -1,0 +1,13 @@
+# c21-a-sourced-file-is-read-once-per-call: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c21-a-sourced-file-is-read-once-per-call"
+control = "C21"
+serves = ["M3.4"]
+statement = "One classify() call reads each sourced file once, however often the command names a config word; the next call reads it again (Gate A round 4, M2)."
+runner = ["tests/test_ssh_round4.py::SourcedRound4Tests::test_a_sourced_file_is_read_once_per_call"]
+
+[proof]
+file = "maisecrets/ssh_consent.py"
+find = '''    if _ENV_CACHE is not None:
+        if word not in _ENV_CACHE:'''
+replace = '''    if False:
+        if word not in _ENV_CACHE:'''
