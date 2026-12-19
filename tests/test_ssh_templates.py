@@ -311,7 +311,8 @@ class LineRound7Tests(unittest.TestCase):
     def test_an_option_with_no_value_cannot_hide_the_next_option(self):
         # Gate B and Gate A round 8, R8-1: -m and -F take a value only in git commit; reads take no value list
         for part in ("git log -m --output=.git/hooks/pre-commit --format=%B -1", "git show -F --output=.git/config",
-                     "git diff -F --output=x.md", "git log -m --output x.md", "wc -c --files0-from=x",
+                     "git diff -F --output=x.md", "git log -m --output x.md", "git log -n --output=x.md",
+                     "wc -c --files0-from=x",
                      "ls -d --hyperlink", "cat -e --output=x", "md5sum -c --tag", "ls -m --hyperlink",
                      "grep -e --exclude-from=x a", "git --no-pager -c core.pager=sh log"):
             with self.subTest(part):
