@@ -146,7 +146,8 @@ class MentionOfASshPathTests(_Home):
                         "echo \"$HOME/.ssh/notes.txt\"",
                         F5 + "\ngit push origin main", F5 + "\nmake deploy", F5 + "\n./deploy.sh",
                         F5.replace("id_ed25519", "known_hosts"), F5.replace("id_ed25519", "authorized_keys"),
-                        F5.replace("id_ed25519", "config.d/id_x"), "echo '~/.ssh/id_x' | xargs rm"):
+                        F5.replace("id_ed25519", "config.d/id_x"), F5.replace("id_ed25519", "authorized_keys.pub"),
+                        F5.replace("id_ed25519", "known_hosts.pem"), "echo '~/.ssh/id_x' | xargs rm"):
             with self.subTest(command):
                 self.assertEqual(self.kind(command), "unknown")
 
@@ -298,6 +299,22 @@ class FingerprintTests(_Home):
         self.assertEqual(self.decision(self.pre("ls", call="tu-l3")), "none", "an accepted limit is no change")
         self.write("hosts.d/lab", "Host lab1\n  HostName 192.0.2.31\n")
         self.assertEqual(self.decision(self.pre("ls", call="tu-l4")), "ask", "a change beside the limit asks")
+
+    def test_a_loop_through_a_second_name_of_a_file_is_a_loop(self):
+        os.symlink(self.ssh / "config", self.ssh / "cfglink")
+        self.write("hosts_extra", "Include cfglink\n")
+        self.assertEqual(ssh_files.fingerprint("salt")["limit"], "loop")
+
+    def test_the_glob_of_an_include_stops_after_the_file_limit(self):
+        taken = []
+
+        def many(_pat):
+            for k in range(1000):
+                taken.append(k)
+                yield str(self.ssh / "hosts.d" / f"h{k:04d}")
+        with mock.patch.object(ssh_files.glob, "iglob", many):
+            self.assertEqual(ssh_files.fingerprint("salt")["limit"], "files")
+        self.assertLessEqual(len(taken), ssh_files.MAX_FILES + 1, "the glob was read past the limit")
 
     def test_a_file_over_the_size_limit_names_the_cause(self):
         self.start()
