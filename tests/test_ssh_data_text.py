@@ -275,7 +275,7 @@ class PythonEditTests(unittest.TestCase):
                      "def f(p):\n    open(p, 'w')\np = 'a.md'", "import os\nos.rename('a.md', '.env')",
                      "from pathlib import Path\nPath('~/.ssh/c' + 'onfig').write_text('x')",
                      # Gate B round 2 (R2-1): the allow list, one form per rule
-                     "x = sorted(['a'], key=exec)", "x = ().__class__.__bases__", "open('a.md', 'bw')",
+                     "x = sorted(['a'], key=exec)", "x = ().__class__.__bases__", "open('a.md', 'wq')",
                      "f = open\nf('~/.ssh/config', 'w')", "import pdb\npdb.run('x')", "import timeit"):
             with self.subTest(body):
                 self.assertFalse(inert_text.python_only_edits(body)[0])

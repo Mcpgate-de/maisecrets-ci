@@ -10,6 +10,7 @@ import ast
 import itertools
 import os
 import re
+import string
 
 # the modules a file edit may import, and the only names it may use from each. No name is a module except os.path:
 # os.path.os, textwrap.re or json.codecs would reach a module off the list (Gate B round 3, R3-1)
@@ -33,9 +34,34 @@ _BUILTINS = {"open", "print", "len", "str", "int", "float", "bool", "bytes", "li
              "isinstance", "repr", "abs", "round", "ord", "chr", "hex", "format", "SystemExit", "True", "False",
              "None", "slice", "divmod", "hash", "NotImplemented", "Ellipsis"}
 _EXCEPTION = re.compile(r"[A-Z]\w*(?:Error|Exception|Warning)\Z")
-# methods that change a file other than by writing text into it
-_FILE_CHANGES = {"chmod", "lchmod", "chown", "symlink_to", "hardlink_to", "link_to", "unlink", "rmdir", "rename"}
 _WRITES = {"write_text", "write_bytes", "touch", "mkdir"}
+# the keywords a write or an open may take; any other keyword asks (opener=…, Gate B round 4, R4-1/R4-3)
+_KEYWORDS = {"open": {"file", "mode", "encoding", "errors", "newline", "buffering"},
+             "Path.open": {"mode", "encoding", "errors", "newline", "buffering"},
+             "write_text": {"data", "encoding", "errors", "newline"}, "write_bytes": {"data"},
+             "touch": {"exist_ok"}, "mkdir": {"parents", "exist_ok"}}
+# the only methods a program may call on a value that is no module (Gate B round 4, R4-2: Path.copy, move and
+# move_into of Python 3.14 were on no list). A name that a method of str, bytes, list, dict, set, an open file, a
+# match, a SequenceMatcher or a Path has, and that reads or changes only that value or the file it writes
+_METHODS = {
+    # str and bytes
+    "strip", "lstrip", "rstrip", "split", "rsplit", "splitlines", "join", "lower", "upper", "title", "capitalize",
+    "casefold", "swapcase", "startswith", "endswith", "find", "rfind", "index", "rindex", "count", "partition",
+    "rpartition", "ljust", "rjust", "center", "zfill", "expandtabs", "removeprefix", "removesuffix", "encode",
+    "decode", "isdigit", "isdecimal", "isnumeric", "isalpha", "isalnum", "isspace", "isupper", "islower", "istitle",
+    "isidentifier", "isascii", "hex",
+    # list, dict and set
+    "append", "extend", "insert", "pop", "remove", "sort", "reverse", "clear", "get", "keys", "values", "items",
+    "setdefault", "update", "popitem", "add", "discard", "union", "intersection", "difference", "issubset",
+    "issuperset",
+    # an open file, StringIO and a match
+    "read", "readline", "readlines", "write", "writelines", "close", "flush", "seek", "tell", "getvalue", "group",
+    "groups", "groupdict", "start", "end", "span", "sub", "subn", "search", "match", "fullmatch", "findall",
+    "finditer", "ratio", "get_opcodes", "get_matching_blocks",
+    # Path: read, test and build names (the writes are in _WRITES and open)
+    "read_text", "read_bytes", "exists", "is_file", "is_dir", "is_symlink", "iterdir", "glob", "rglob", "walk",
+    "stat", "lstat", "resolve", "absolute", "expanduser", "relative_to", "is_relative_to", "with_name",
+    "with_suffix", "with_stem", "joinpath", "as_posix", "samefile", "full_match"}
 # a file that nothing runs: its last part ends in one of these (.py only with a content check, or for an edit)
 _TEXT_EXT = re.compile(r"\.(?:md|markdown|txt|rst|adoc|csv|tsv|log|html?|patch|diff)\Z", re.I)
 # a file that a program runs or reads as settings, also when its name looks like text (Gate B round 2, R2-2): a dot
@@ -61,7 +87,10 @@ _SETS_CRITICAL = re.compile(r"(?:^|[;&|]|&&)[ \t]*" + _SET_PREFIX + CRITICAL_NAM
                             re.I | re.M)
 # the same anywhere: a program (Python) can pass such text to a process or into a file in any spelling
 _NAMES_CRITICAL = re.compile(r"(?<![\w.])" + _SET_PREFIX + CRITICAL_NAME + r"[ \t]*=(?!=)|"
-                             r"=[ \t]*[\"']?(?:ssh|rsync)://")  # case kept: a Python name path or home is no PATH
+                             r"=[ \t]*[\"']?(?:ssh|rsync)://|"
+                             # the name as a key: env['GIT_SSH_COMMAND'] = …, {"GIT_SSH_COMMAND": …} (Gate B round 4,
+                             # R4-4). Not any quoted name: s.replace('DOCKER_HOST', …) is field case d
+                             r"[\"']" + CRITICAL_NAME + r"[\"'][ \t]*(?:\][ \t]*=(?!=)|:)")  # case kept: a Python name path or home is no PATH
 
 
 def sets_critical(text: str) -> bool:
@@ -132,7 +161,7 @@ class _Edit:
             return [node.value]
         if isinstance(node, ast.Name):
             func = self._function_of(node)
-            if func is not None and node.id in [a.arg for a in func.args.args]:
+            if func is not None and node.id in [a.arg for a in func.args.posonlyargs + func.args.args]:
                 return self._param_values(func, node.id, depth)
             if self.stores.get(node.id) == 1:
                 for top in self.tree.body:
@@ -165,14 +194,18 @@ class _Edit:
         return None
 
     def _param_values(self, func: ast.FunctionDef, name: str, depth: int) -> list[str] | None:
-        """A parameter: every call of the function passes a constant there, and the function is used only by calls
-        (no *args, no other use of its name, the parameter is not set again in its body)."""
-        if func.args.vararg or func.args.kwarg or func.args.posonlyargs or func.args.kwonlyargs or any(
+        """A positional parameter (also one before /): every call of the function passes a constant there, and the
+        function is used only by calls (no *args or **kwargs, no other use of its name, the parameter is not set again
+        in its body). A keyword-only parameter is never followed; another one beside it does not matter (Gate A round
+        4, M1)."""
+        if func.args.vararg or func.args.kwarg or any(
                 isinstance(n, ast.Name) and n.id == name and not isinstance(n.ctx, ast.Load) for n in ast.walk(func)):
             return None
-        index = [a.arg for a in func.args.args].index(name)
+        positional = [a.arg for a in func.args.posonlyargs + func.args.args]
+        index = positional.index(name)
+        by_keyword = index >= len(func.args.posonlyargs)
         defaults = func.args.defaults
-        default = defaults[index - (len(func.args.args) - len(defaults))] if index >= len(func.args.args) - len(
+        default = defaults[index - (len(positional) - len(defaults))] if index >= len(positional) - len(
             defaults) else None
         out: list[str] = []
         for node in ast.walk(self.tree):
@@ -183,7 +216,7 @@ class _Edit:
                 if any(isinstance(a, ast.Starred) for a in call.args) or any(k.arg is None for k in call.keywords):
                     return None
                 arg = call.args[index] if index < len(call.args) else next(
-                    (k.value for k in call.keywords if k.arg == name), default)
+                    (k.value for k in call.keywords if k.arg == name and by_keyword), default)
                 got = self.values(arg, depth + 1)
                 if got is None:
                     return None
@@ -281,30 +314,60 @@ class _Edit:
             if f"{mod}.{f.attr}" == "os.makedirs":
                 return self._target(node.args[0] if node.args else None, ast.Constant(""))
             return True                                  # the attribute check allowed it
-        if f.attr in _FILE_CHANGES:
-            return False
-        if f.attr == "replace" and len(node.args) < 2:
-            return False                                 # Path.replace(target); str.replace(old, new)
+        if f.attr == "replace":
+            return len(node.args) == 2 and not node.keywords   # str.replace(old, new); Path.replace(target) asks
+        if f.attr == "copy":
+            return not node.args and not node.keywords   # list, dict, set .copy(); Path.copy(target) asks
+        if f.attr == "format":
+            return self._format(f.value)
         if f.attr in _WRITES:
-            text = node.args[0] if f.attr in ("write_text", "write_bytes") and node.args else ast.Constant("")
+            if not self._keywords(node, f.attr) or len(node.args) > (1 if f.attr in ("write_text", "write_bytes") else 0):
+                return False
+            text = ast.Constant("")
+            if f.attr in ("write_text", "write_bytes"):
+                text = node.args[0] if node.args else next((k.value for k in node.keywords if k.arg == "data"), None)
             return self._target(f.value, text)
         if f.attr == "open":                             # Path(…).open("w")
+            if not self._keywords(node, "Path.open") or len(node.args) > 1:
+                return False
             mode = node.args[0] if node.args else next((k.value for k in node.keywords if k.arg == "mode"), None)
             return self._mode(mode, f.value, node)
-        return True
+        return f.attr in _METHODS
+
+    @staticmethod
+    def _keywords(node: ast.Call, name: str) -> bool:
+        """No *args, no **kwargs, and only the keywords on the list of name: else the call can name a file, a mode or
+        an opener this check does not see (Gate B round 4, R4-1/R4-3)."""
+        return not any(isinstance(a, ast.Starred) for a in node.args) and all(
+            k.arg in _KEYWORDS[name] for k in node.keywords)
+
+    @staticmethod
+    def _format(value: ast.AST) -> bool:
+        """str.format on a constant whose fields name no attribute and no item: '{0.__class__}' reads attributes."""
+        if not (isinstance(value, ast.Constant) and isinstance(value.value, str)):
+            return False
+        try:
+            return all(not field or not re.search(r"[.\[]", field) for _, field, _, _ in string.Formatter().parse(
+                value.value))
+        except ValueError:
+            return False
 
     def _open(self, node: ast.Call) -> bool:
+        if not self._keywords(node, "open") or len(node.args) > 3:
+            return False
         mode = node.args[1] if len(node.args) > 1 else next((k.value for k in node.keywords if k.arg == "mode"), None)
         target = node.args[0] if node.args else next((k.value for k in node.keywords if k.arg == "file"), None)
-        return self._mode(mode, target, node)
+        return target is not None and self._mode(mode, target, node)
 
     def _mode(self, mode: ast.AST | None, target: ast.AST | None, opened: ast.AST) -> bool:
         if mode is None:
-            return True
-        if not (isinstance(mode, ast.Constant) and isinstance(mode.value, str)
-                and re.fullmatch(r"[rwax][bt]?\+?", mode.value)):
+            return True                                  # no mode: open() reads (the keywords are checked)
+        m = mode.value if isinstance(mode, ast.Constant) and isinstance(mode.value, str) else None
+        # a mode as open() takes it, in any order (rb+ = r+b = br+): one of r w a x, at most one of b t, at most one +
+        if m is None or not set(m) <= set("rwaxbt+") or len(set(m)) != len(m) or sum(c in "rwax" for c in m) != 1 \
+                or "b" in m and "t" in m:
             return False
-        return mode.value.startswith("r") and "+" not in mode.value or self._target(target, self._written_text(opened))
+        return "r" in m and "+" not in m or self._target(target, self._written_text(opened))
 
 
 def python_only_edits(body: str) -> tuple[bool, list[str]]:
