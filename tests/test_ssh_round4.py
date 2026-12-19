@@ -113,6 +113,13 @@ class PythonRound4Tests(unittest.TestCase):
             with self.subTest(body):
                 self.assertFalse(edits(body))
 
+    def test_a_module_reached_past_its_list_asks_also_where_a_method_has_the_name(self):
+        # os.remove has the name of list.remove: the module list, not the method list, stops it
+        for body in ("import os\nos.path.os.remove('a.md')", "import os\nos.remove('a.md')",
+                     "from os import remove\nremove('a.md')"):
+            with self.subTest(body):
+                self.assertFalse(edits(body))
+
     def test_a_critical_name_as_a_key_asks(self):
         for body in ("env = {}\nenv['GIT_SSH_COMMAND'] = 'x'", "d = {\"GIT_SSH_COMMAND\": 'x'}",
                      "d = {'DOCKER_HOST' : 'x'}", "env = {}\nenv[ 'PATH' ] = '/x'"):
