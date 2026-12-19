@@ -247,14 +247,26 @@ class GluedContinuationTests(unittest.TestCase):
 
     def test_a_continuation_after_a_blank_reads_as_one_line(self):
         n = self.N
-        for multi, one in (("curl -s " + n + "  https://example.com/x", "curl -s https://example.com/x"),
-                           ("git log " + n + "  --oneline -5", "git log --oneline -5"),
-                           ("ssh web9.example " + n + "  uptime", "ssh web9.example uptime"),
-                           ("docker run " + n + " -e A=1 " + n + " img", "docker run -e A=1 img"),
-                           ("echo 'a" + n + "b'; ls", "echo 'a b'; ls")):
+        for multi, one, want in (("curl -s " + n + "  https://example.com/x", "curl -s https://example.com/x", "none"),
+                                 ("git log " + n + "  --oneline -5", "git log --oneline -5", "none"),
+                                 ("ssh web9.example " + n + "  uptime", "ssh web9.example uptime", "read"),
+                                 ("docker run " + n + " -e A=1 " + n + " img", "docker run -e A=1 img", "none"),
+                                 ("echo 'a" + n + "b'; ls", "echo 'a b'; ls", "none"),
+                                 ('echo "a ' + n + 'b"; ls', 'echo "a b"; ls', "none")):
             with self.subTest(multi):
-                self.assertEqual(kind(multi), kind(one))
-        self.assertEqual(kind("ssh web9.example " + n + "  uptime"), "read")
+                self.assertEqual(kind(multi), want)
+                self.assertEqual(kind(one), want)
+
+    def test_the_rule_reads_the_text_conservatively(self):
+        # codex round 10, L2: an even run of backslashes ends in a literal backslash and a real line break; an odd run
+        # joins. After an operator and at the end the rule asks too, where bash joins nothing harmful; in a comment
+        # bash joins nothing (the backslash is text and the line break ends the comment), and the rule does not ask
+        for command, want in (("echo a\\\\\nssh web9.example uptime", "read"),
+                              ("echo a\\\\\\\nssh web9.example uptime", "unknown"),
+                              ("ls;" + self.N + "ls", "unknown"), ("ls # a note" + self.N + "ls", "none"),
+                              ("ls x" + self.N, "unknown"), ("ls " + self.N + "x", "none")):
+            with self.subTest(command):
+                self.assertEqual(kind(command), want)
 
 
 class ResolvedTargetTests(unittest.TestCase):
@@ -305,9 +317,13 @@ class LineRound7Tests(unittest.TestCase):
                      "echo x >| b.md", "echo x &>> b.md", "cat a.md 2>>b.md", "cat < ~/.ssh/config", "cat <<< x"):
             with self.subTest(part):
                 self.assertEqual(kind(part + "; " + self.ROUTE), "unknown")
+        for part in ("cat a.md>/dev/null2>&1", "cat a.md>/dev/nullx", "cat a.md 2>&1>b.md"):
+            with self.subTest(part):
+                self.assertEqual(kind(part + "; " + self.ROUTE), "unknown")
 
     def test_a_listed_redirect_passes(self):
         for part in ("cat a.md >/dev/null 2>&1", "grep -c x < docs/a.md", "ls docs 2>/dev/null", "cat a.md>/dev/null",
+                     "cat a.md>/dev/null<docs/in.md", "cat a.md 2>&1>/dev/null",
                      "echo '$(date) and `id`'", "grep -c '${x}' a.md",
                      "wc -l a.md &>/dev/null"):
             with self.subTest(part):
@@ -452,7 +468,8 @@ class CriticalTextTests(unittest.TestCase):
 
     def test_the_names_of_round_8_are_exact_and_case_sensitive(self):
         # Gate B and Gate A round 9: LESS... and ..._OPTIONS are fixed lists; GIT_ and these names keep their case
-        for line in ("LESSONS=3", "lessons=4", "JAVA_OPTIONS=-Xmx1g", "my_options=x", "git_trace=on"):
+        for line in ("LESSONS=3", "lessons=4", "JAVA_OPTIONS=-Xmx1g", "my_options=x", "git_trace=on", "node_options=x",
+                     "Node_Options=x", "lessopen=x", "Git_Trace=x", "java_tool_options=x"):
             with self.subTest(line):
                 self.assertEqual(kind("cat > notes.md <<'EOF'\nDOCKER_HOST is data\n" + line + "\nEOF"), "none")
         for line in ("LESSOPEN=x", "LESSKEYIN=x", "JAVA_TOOL_OPTIONS=x", "GIT_TRACE=/tmp/x", "NODE_OPTIONS=x"):

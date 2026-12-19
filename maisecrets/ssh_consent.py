@@ -3191,7 +3191,7 @@ _LINE_GIT = {
     "commit": r"-[qasv]*[mF]?|--(?:quiet|all|amend|no-edit|signoff|allow-empty|verbose)|--message=.*|--file=.+",
 }
 # the redirects a listed part may carry: output and errors to /dev/null, errors to output, input from a text file
-_LINE_REDIRECT_OK = re.compile(r"(?:(?:[12&]?>\s*/dev/null|2>&1)(?=\s|$)|<\s*(?P<src>[^\s<>&|;()]+))")
+_LINE_REDIRECT_OK = re.compile(r"(?:(?:[12&]?>\s*/dev/null|2>&1)(?=[\s<>]|$)|<\s*(?P<src>[^\s<>&|;()]+))")
 
 
 def _wrapped(command: str, segs: list[dict], k: int) -> bool:
@@ -3323,10 +3323,12 @@ _GLUED_WHY = "a backslash and a line break inside a word (bash joins the word; t
 
 
 def _glued_continuation(command: str, ctxs: list[str]) -> "int | None":
-    """The offset of a backslash-newline that bash removes inside a word (`ss\\<newline>h` is ssh), outside single
-    quotes and heredoc bodies; None when each one has a blank or a line start before it (`cmd \\<newline> --flag`,
-    a word separator as the parser reads it). Codex on b4f373a9, M5: the parser makes the pair two spaces, so
-    `ss\\<newline>h web9 …` was none, on origin/next 118622a1 too."""
+    """The offset of a backslash-newline that is not preceded by a blank or a line start, outside single quotes and
+    heredoc bodies; None when each one is (`cmd \\<newline> --flag`, a word separator as the parser reads it). A
+    conservative rule on the text: it also takes such a pair after an operator (`a;\\<newline>b`) and at the end of
+    the command, where bash joins nothing harmful; a comment is no plain or double-quoted text, so a pair there (text
+    to bash) does not count. Codex on b4f373a9, M5: bash joins the word
+    (`ss\\<newline>h` is ssh) and the parser made the pair two spaces, so it was none, on origin/next 118622a1 too."""
     for m in re.finditer(r"(?<!\\)(?:\\\\)*\\\n", command):
         i = m.end() - 2
         if i < len(ctxs) and ctxs[i] in ("", "dq") and i > 0 and command[i - 1] not in " \t\n":
