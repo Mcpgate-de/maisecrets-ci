@@ -413,6 +413,47 @@ class StructureEndTests(unittest.TestCase):
                             self.assertEqual(max(ends), text.index(body) + len(body))
 
 
+class LineEndTests(unittest.TestCase):
+    """Gate B round 3: what may stand at the end of a key line."""
+
+    def test_a_blank_at_the_end_of_a_key_line_does_not_end_the_key(self):
+        """H1: a space or a tab after a line stopped the walk (one space after line 3 left 1,368 of 1,624 characters
+        clear). One middle line, every line, CRLF, for each key type."""
+        keys = {k: lines_of(der) for k, der in synthetic(random.Random(451)).items()}
+        keys = {k: v for k, v in keys.items() if len(v) >= 3}   # an Ed25519 key is one line
+        self.assertGreaterEqual(set(keys), {"rsa-pkcs8", "rsa-pkcs1", "ec-sec1", "openssh"})
+        for kind, lines in keys.items():
+            forms = {"middle space": "\n".join(x + (" " if i == 2 else "") for i, x in enumerate(lines)),
+                     "every tab": "\n".join(x + "\t" for x in lines),
+                     "crlf blank": "\r\n".join(x + " " for x in lines)}
+            for form, body in forms.items():
+                text = "KEY=\n" + body + "\nN=1\n"
+                with self.subTest(kind=kind, form=form):
+                    self.assertEqual(chars(text, body) - masked(text), set())
+
+    def test_a_key_line_with_text_after_it_is_masked_and_ends_the_key(self):
+        """L3: the lookahead of the next-line pattern ended a key before a line that held text after its base64, so
+        `<line> # note` stayed clear. The line is part of the key; the text after it ends the key there."""
+        for kind in ("rsa-pkcs8", "ec-sec1", "openssh"):
+            lines = lines_of(synthetic(random.Random(417))[kind])
+            for k in (2, 3):
+                head = "\n".join(lines[:k])
+                text = head + " # note\n" + "\n".join(lines[k:]) + "\nN=1\n"
+                with self.subTest(kind=kind, k=k):
+                    self.assertEqual([(m.start, m.end) for m in detect.findings(text, channel="tool")
+                                      if m.kind == RULE], [(0, len(head))])
+
+    def test_a_short_word_after_a_cut_key_is_no_key_line(self):
+        """A line shorter than 16 characters that does not end the key is no key line, also with text after it."""
+        lines = lines_of(synthetic(random.Random(452))["rsa-pkcs8"])
+        head = "\n".join(lines[:4])
+        for after in ("Thanks a lot", "Thanks", "Bye\tnow"):
+            text = head + "\n" + after + "\n"
+            with self.subTest(after=after):
+                self.assertEqual(max(m.end for m in detect.findings(text, channel="tool") if m.kind == RULE),
+                                 len(head))
+
+
 class LateStepTests(unittest.TestCase):
     """Gate B round 4 (C-L1): the parts of the late step that no test held."""
 
@@ -563,6 +604,28 @@ class LateStepTests(unittest.TestCase):
                 findings_by_leaf(det, obj, "tool")
         self.assertEqual(len(calls), 2)
         self.assertEqual([leaf.path for leaf in got.exception.read], [(0, "name")])
+
+    def test_a_late_step_cut_by_the_deadline_reads_no_later_key_string(self):
+        """Gate B round 3, L2: the late step of the first key string passes the deadline. No key string is read, the
+        later one neither; the plain strings are."""
+        rsa = lines_of(synthetic(random.Random(453))["rsa-pkcs8"])
+        one = base64.b64encode(ed(random.Random(454))).decode()
+        det = Detector(regions=Active(regions=("generic",), languages=("en",), source="t"), references=NO_REFERENCES,
+                       host=Host(user="t", year=2026))
+        obj = {"a": "plain one", "k1": "\n".join(rsa), "b": "plain two", "k2": "X_PRIVATE_KEY_PEM=" + one,
+               "c": "plain three"}
+        real = core._scan
+
+        def cut(*a, **k):
+            if late_rules.LATE_PASS.get():
+                raise core.ScanIncomplete([], "deadline")
+            return real(*a, **k)
+        for layout in ("lines", "json"):
+            with self.subTest(layout=layout), mock.patch.object(core, "_scan", cut):
+                with self.assertRaises(core.ScanIncomplete) as got:
+                    findings_by_leaf(det, obj, "tool", layout=layout)
+                read = sorted(leaf.path for leaf in got.exception.read)
+                self.assertEqual(read, [("a",), ("b",), ("c",)])
 
     def test_a_detector_that_wraps_one_gets_the_key_parts_last(self):
         """Gate B round 2, H1: a caller's detector with findings() only. A password in a record keeps its spread."""
@@ -730,8 +793,7 @@ class CapTests(unittest.TestCase):
             decoded.clear()
             read.clear()
             with mock.patch.object(value_checks._b64, "b64decode", decode), \
-                    mock.patch.object(value_checks, "_KEY_NEXT_RE", Seen(value_checks._KEY_NEXT_RE)), \
-                    mock.patch.object(value_checks, "_B64_RUN_RE", Seen(value_checks._B64_RUN_RE)):
+                    mock.patch.object(value_checks, "_KEY_NEXT_RE", Seen(value_checks._KEY_NEXT_RE)):
                 found = self.key_hits(text)
             with self.subTest(name=name):
                 self.assertTrue(found)

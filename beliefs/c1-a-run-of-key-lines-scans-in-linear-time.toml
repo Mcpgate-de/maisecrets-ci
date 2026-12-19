@@ -35,5 +35,5 @@ replace = '''r"(?:M[A-I][A-Za-z0-9+/]{58,}|b3BlbnNzaC1rZXktdjE[A-Za-z0-9+/]{41,}
 [[proof]]
 path = "a line glued to the key end is read whole"
 file = "maisecrets/detection/value_checks.py"
-find = '''_B64_RUN_RE = _LazyRx(r"(?:\r?\n|(?:\\r)?\\n)([ \t]{0,256})([A-Za-z0-9+/]{1,16385}={0,2})")'''
-replace = '''_B64_RUN_RE = _LazyRx(r"(?:\r?\n|(?:\\r)?\\n)([ \t]{0,256})([A-Za-z0-9+/]+={0,2})")'''
+find = '''_KEY_NEXT_RE = _LazyRx(r"[ \t]{0,256}(?:\r?\n|(?:\\r)?\\n)([ \t]{0,256})([A-Za-z0-9+/]{1,16385}={0,2})")'''
+replace = '''_KEY_NEXT_RE = _LazyRx(r"[ \t]{0,256}(?:\r?\n|(?:\\r)?\\n)([ \t]{0,256})([A-Za-z0-9+/]+={0,2})")'''
