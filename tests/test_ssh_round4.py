@@ -93,8 +93,9 @@ class SourcedRound4Tests(_Home):
         from maisecrets import ssh_consent
         Path(self.home, ".env.ok").write_text("A=1\n")
         Path(self.home, ".env.bad").write_text("A=$(id)\n")
-        # each heredoc ends its line, so the parts follow each other with no separator (Gate A round 5, M2)
-        mentions = "".join(f"cat > n{i}.md <<'EOF'\nDOCKER_HOST is data {i}\nEOF\n" for i in range(6))
+        # six commit messages, one per line: each config word goes through part D, and the line holds only parts of its
+        # list (Gate A round 5, M2; Gate B round 6, R6-1)
+        mentions = "".join(f"git commit -m 'DOCKER_HOST is data {i}'\n" for i in range(6))
         real = ssh_consent._read_env_file
         for name, want in ((".env.ok", "none"), (".env.bad", "unknown")):
             with self.subTest(name), mock.patch.object(ssh_consent, "_read_env_file", side_effect=real) as read:

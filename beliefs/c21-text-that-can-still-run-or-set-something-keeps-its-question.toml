@@ -35,5 +35,5 @@ replace = '''        and True'''
 [[proof]]
 path = "a Python program off the templates is an edit"
 file = "maisecrets/inert_text.py"
-find = '''        if not program.check() or not all(_quiet_target(w, base) for w in program.written):'''
-replace = '''        if not all(_quiet_target(w, base) for w in program.written):'''
+find = '''        if not program.check() or not all(_quiet_target(w, base) and not w.startswith("~") for w in program.written):'''
+replace = '''        if not all(_quiet_target(w, base) and not w.startswith("~") for w in program.written):'''

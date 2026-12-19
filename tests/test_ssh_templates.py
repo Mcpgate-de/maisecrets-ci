@@ -30,6 +30,8 @@ TEMPLATES = {
     "T5 open(p, 'w').write(text)": "p = 'docs/a.md'\nopen(p, 'w').write('x')",
     "T5 P.write_text(text)": "from pathlib import Path\np = Path('docs/a.md')\np.write_text(p.read_text())",
     "T6 print": "print('ok')\nx = 'a'\nprint(x, 1)",
+    "T5 a target of nine parts (the limit)": "open('d/' + 'o' + 'c' + 's' + '/' + 'n' + 'o' + 't' + '.md', 'w')"
+                                              ".write('x')",
     "T7 a helper called with constants": "def sub(p, old, new):\n    s = open(p).read()\n"
                                          "    open(p, 'w').write(s.replace(old, new))\nsub('docs/a.md', 'a', 'b')",
 }
@@ -90,6 +92,14 @@ OUTSIDE = {
     "re.sub without its import": "t = re.sub('a', 'b', 'c')",
     "format with two strings": "s = 'a{}{}'.format('b', 'c')",
     "a template that writes a setting": "open('a.md', 'w').write('GIT_SSH_COMMAND=x')",
+    "print of a path name (Gate A round 6, M1: T6 prints text names only)": "from pathlib import Path\n"
+                                                                          "p = Path('docs/a.md')\nprint(p)",
+    "a target of ten parts (Gate A round 6, L2)": "open('d/' + 'o' + 'c' + 's' + '/' + 'n' + 'o' + 't' + 'e'"
+                                                  " + '.md', 'w').write('x')",
+    "a ~ target (Python does not expand it)": "open('~/notes.md', 'w').write('x')",
+    "a target with ..": "open('docs/../notes.md', 'w').write('x')",
+    "a target CLAUDE.md": "open('CLAUDE.md', 'w').write('x')",
+    "a target agents.md": "open('docs/agents.md', 'w').write('x')",
     "a name that joins to .sh": "p = 'deploy' + '.sh'\nopen(p, 'w').write('x')",
 }
 
@@ -132,11 +142,18 @@ OUTSIDE_C21 = {
 }
 # rows that are field forms themselves: F5 and the helper of the third field replay (templates), and field case e
 # (a -k filter: pytest and unittest match it against test names and never run it)
-FIELD_FORMS = {"1 r1 F5", "3 helper const calls", "2 pytest -k"}
+FIELD_FORMS = {"1 r1 F5", "3 helper const calls", "2 pytest -k",
+               # round 6: a text file below /tmp (field case b writes /tmp/brief-231.txt), re.sub with a group in its
+               # text (the helper of the third replay uses re.sub), and the read of a key file (F5: a key file below
+               # ~/.ssh is no part of where ssh connects; C2 masks a key in the output)
+               "6 target abs /tmp", "6 re.sub backref into text", "6 read .ssh key and print",
+               # git -C DIR status reads and changes no folder of a later part; a .patch file is text, and a later
+               # git apply of it is a limit that C21 names
+               "6 git -C .claude stays", "6 target x.patch"}
 
 
 class GateRowTests(unittest.TestCase):
-    def test_every_probe_row_of_gate_b_rounds_1_to_5_asks(self):
+    def test_every_probe_row_of_gate_b_rounds_1_to_6_asks(self):
         for name, command in ssh_gate_rows.ALL.items():
             if name in OUTSIDE_C21 | FIELD_FORMS:
                 continue
@@ -144,15 +161,51 @@ class GateRowTests(unittest.TestCase):
                 self.assertNotEqual(kind(command), "none")
 
     def test_a_row_outside_c21_gets_no_word_of_c21_by_part_d(self):
+        # each row holds no C21 word, and its verdict is the one of origin/next: none (Gate A round 6, M2)
         for name in OUTSIDE_C21:
             with self.subTest(name):
                 command = ssh_gate_rows.ALL[name]
                 self.assertIsNone(re.search(r"DOCKER_HOST|GIT_SSH|sshCommand|\.ssh/(?!ssh)", command), name)
+                self.assertEqual(kind(command), "none")
 
     def test_a_field_form_row_passes(self):
         for name in FIELD_FORMS:
             with self.subTest(name):
                 self.assertEqual(kind(ssh_gate_rows.ALL[name]), "none")
+
+
+class LineTests(unittest.TestCase):
+    """Gate B round 6, R6-1 and R6-2: a route of part D holds only beside parts of a closed list."""
+
+    def test_a_line_with_a_part_off_the_list_asks(self):
+        body = "cat > a.md <<'EOF'\nDOCKER_HOST is data\nEOF"
+        for before in ("ln -s .claude d; ", "mkdir -p d && ", "mv a b; ", "cp a b; ", "touch x; ", "rm -f x; ",
+                       "git -c core.pager=cat log; ", "git checkout x; ", "git push; ", "make; ", "popd; ",
+                       "echo x > b.md; ", "sudo true; ", "find . -delete; ", "less a.md; "):
+            with self.subTest(before):
+                self.assertEqual(kind(before + body), "unknown")
+        for after in ("; git push", " && git fetch", "; git --git-dir .git push", "; gh pr checkout 1",
+                      "; git lfs push origin main", "; ./run.sh", "; npm test"):
+            with self.subTest(after):
+                self.assertEqual(kind("git commit -m 'DOCKER_HOST is data'" + after), "unknown")
+
+    def test_a_wrapped_part_asks(self):
+        for command in ("nohup python3 - <<'EOF'\nopen('a.md', 'w').write('x')\nnote = 'DOCKER_HOST'\nEOF",
+                        "exec python3 - <<'EOF'\nopen('a.md', 'w').write('x')\nnote = 'DOCKER_HOST'\nEOF",
+                        "env -C docs python3 - <<'EOF'\nopen('a.md', 'w').write('x')\nnote = 'DOCKER_HOST'\nEOF",
+                        "sudo tee a.md <<'EOF'\nDOCKER_HOST is data\nEOF",
+                        "time cat > a.md <<'EOF'\nDOCKER_HOST is data\nEOF"):
+            with self.subTest(command):
+                self.assertEqual(kind(command), "unknown")
+
+    def test_a_line_of_listed_parts_passes(self):
+        for command in ("cd docs && git status && cat > a.md <<'EOF'\nDOCKER_HOST is data\nEOF",
+                        "git add -A && git commit -q -F - <<'EOF'\nfix: DOCKER_HOST is data\nEOF",
+                        "D=/tmp/x; pwd; echo hi; cat > $D/a.md <<'EOF'\nDOCKER_HOST is data\nEOF",
+                        "git -C docs log --oneline -1; git diff --stat; grep -c x a.md; "
+                        "git commit -m 'DOCKER_HOST is data'"):
+            with self.subTest(command):
+                self.assertEqual(kind(command), "none")
 
 
 class ResolvedTargetTests(unittest.TestCase):

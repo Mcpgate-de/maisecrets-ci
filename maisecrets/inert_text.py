@@ -22,7 +22,7 @@ _RUN_LATER = re.compile(r"(?:^|/)(?:\.(?!\.?(?:/|\Z))[^/]*|etc|ssh|ssh_config(?:
                         r"(?:GNU)?[Mm]akefile|[Jj]ustfile|Taskfile[^/]*|package\.json|[^/]*\.(?:sh|bash|zsh|fish|mk|command)|"
                         r"(?:bash|zsh|ksh|csh|tcsh|mksh|fish|input|npm|yarn|python|wget|curl|net|gem|irb|pry|vim|ex|"
                         r"screen|lynx|mail)rc|(?:bash_)?profile|zshenv|zlogin|zlogout|bash_login|bash_logout|"
-                        r"environment)\Z", re.I)
+                        r"environment|claude(?:\.local)?\.md|agents\.md|gemini\.md)\Z", re.I)    # agent rules: R6-3
 # a name which changes what ssh or git run or where they look (R2-2; more names in Gate B round 3, R3-3)
 CRITICAL_NAME = (r"(?:PATH|GIT_SSH\w*|GIT_\w*COMMAND\w*|GIT_CONFIG\w*|GIT_EXEC_PATH|GIT_ASKPASS|GIT_DIR|"
                  r"GIT_WORK_TREE|GIT_\w*EDITOR|GIT_EXTERNAL_DIFF|GIT_PAGER|DOCKER_HOST|DOCKER_CONTEXT|DOCKER_CONFIG|"
@@ -72,7 +72,8 @@ def _ssh_reads(path: str) -> bool:
 def _quiet_name(path: str) -> bool:
     """A path as a text file by its name: no variable, no folder or file that a program runs or reads as settings (no
     dot folder or dot file, no startup, env, build or script file, nothing in /etc), a text ending, never .py."""
-    return bool(path) and not re.search(r"[$`*?\[{]", path) and not _RUN_LATER.search(path.replace("\\", "/")) \
+    return bool(path) and not re.search(r"[$`*?\[{]", path) and ".." not in path.replace("\\", "/").split("/") \
+        and not _RUN_LATER.search(path.replace("\\", "/")) \
         and bool(_TEXT_EXT.search(path))
 
 
@@ -109,9 +110,12 @@ def text_file(path: str, body: str = "", base: "str | None" = None) -> bool:
 #       holds text, a string constant, TEXT.replace(STR, STR) or re.sub(STR, STR, TEXT), also chained
 #   T4  assert A == B or A != B [, MSG] of constants, names, N.count(STR) and N[:k]
 #   T5  open(PATH, 'w').write(TEXT), Path(PATH).write_text(TEXT), P.write_text(TEXT)
-#   T6  print(constants and names)
+#   T6  print(constants and names of text; a name of a path asks: Gate A round 6, M1)
 #   T7  def NAME(a, b, …): a helper of plain parameters whose body is T1 to T6; it is used only by calls
 #       NAME('…', '…') with one string constant per parameter
+# A write target is a constant, a + of them, a name bound once by T1 or T2, Path() of them or a helper parameter, at
+# most nine parts deep (`_values` stops at depth 8: a longer target asks; Gate A round 6, L2). It never holds `..` or
+# starts with `~` (Python does not expand it: Gate B round 6).
 # A name is a local variable: no store to a builtin, to Path, re or a helper, and no other kind of store (no attribute
 # or subscript target, no annotation, no for, with, lambda, comprehension, class or decorator).
 _RESERVED = frozenset(dir(builtins)) | {"Path", "re", "__name__", "__file__"}
@@ -348,7 +352,7 @@ def python_only_edits(body: str, base: "str | None" = None) -> tuple[bool, list[
         if names_critical(body):
             return False, []                         # GIT_SSH_COMMAND=… in any string: Gate B round 3, R3-1, R3-2
         program = _Program(ast.parse(body))
-        if not program.check() or not all(_quiet_target(w, base) for w in program.written):
+        if not program.check() or not all(_quiet_target(w, base) and not w.startswith("~") for w in program.written):
             return False, []
         return True, program.written
     except Exception:  # noqa: BLE001 - a program this check cannot read asks as before

@@ -34,6 +34,11 @@ FIELD = {
     "f: glab note": "glab mr note 1 -m 'GIT_SSH_COMMAND is data'",
 }
 ASK = {
+    # Gate B round 6, R6-1: a line with a part off the list (git checkout) keeps its question
+    "round 2, 2: a review file after other parts": (
+        "cd /repo && git status --porcelain | head -3; git log --oneline -1; D=/tmp/x; git -C $D/tree checkout -q "
+        "--detach $(git rev-parse HEAD) && git -C $D/tree log --oneline -1; cat > $D/tree/REVIEW.md <<'EOF'\n"
+        "DOCKER_HOST and ~/.ssh/config are data here.\nEOF"),
     # Gate B round 5: a setting in any spelling asks also in a commit message or a request body, and no route of
     # part D holds in a line that also talks to a remote (git push, rsync …)
     "a: git commit -F - body": "git commit -q -F - <<'EOF'\nfix(ssh): DOCKER_HOST=ssh://x and core.sshCommand are "
@@ -126,10 +131,6 @@ FIELD.update({
     "round 2, 1: a module-level path": "python3 - <<'EOF'\np = \"docs/ssh.md\"\ns = open(p).read()\n"
                                         "s = s.replace('core.sshCommand', 'core.sshCommand (git)')\n"
                                         "open(p, \"w\").write(s)\nEOF",
-    "round 2, 2: a review file after other parts": (
-        "cd /repo && git status --porcelain | head -3; git log --oneline -1; D=/tmp/x; git -C $D/tree checkout -q "
-        "--detach $(git rev-parse HEAD) && git -C $D/tree log --oneline -1; cat > $D/tree/REVIEW.md <<'EOF'\n"
-        "DOCKER_HOST and ~/.ssh/config are data here.\nEOF"),
     "round 2, 3: du of dot folders": "du -sh ~/.claude ~/.codex ~/.ssh ~/.config 2>/dev/null; df -h / | tail -1",
     "round 2, 3: find with no action": "find ~/.ssh -maxdepth 1 -name '*.pub'",
     "Gate A L1: git commit -m": "git commit -m 'docs: GIT_SSH_COMMAND and DOCKER_HOST are data'",

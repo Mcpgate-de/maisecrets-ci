@@ -24,12 +24,6 @@ def kind(command: str) -> str:
 
 # the third field replay: the forms that asked although they change nothing
 FIELD = {
-    "replay 7: a review brief after other parts": (
-        "cd /repo && git status --porcelain | head -3; git log --oneline -1; D=/tmp/work/rv231; git -C $D/tree "
-        "checkout -q --detach $(git rev-parse HEAD) && git -C $D/tree log --oneline -1; cat > $D/tree/REVIEW-R2.md "
-        "<<'EOF'\n# Review round 2\n\nReview the branch for functional correctness. Part D: a config word "
-        "(DOCKER_HOST, GIT_SSH, sshCommand) or a path below ~/.ssh asks nothing.\nEOF\necho \"Follow the "
-        "instructions in the file REVIEW-R2.md in this directory.\" > $D/prompt2.txt"),
     "Gate A L2: df of ~/.ssh": "df -h ~/.ssh",
     "Gate A M1: a text file below src": "cat > src/notes.md <<'EOF'\nDOCKER_HOST is data\nEOF",
     "Gate B r3: a helper with constant calls": H + "import re\nfrom pathlib import Path\ndef sub(p, a, b):\n"
@@ -37,6 +31,13 @@ FIELD = {
     "sub('docs/b.md', 'Y', 'Z')" + E,
 }
 ASK = {
+    # Gate B round 6, R6-1: a line with a part off the list (git checkout) keeps its question
+    "replay 7: a review brief after other parts": (
+        "cd /repo && git status --porcelain | head -3; git log --oneline -1; D=/tmp/work/rv231; git -C $D/tree "
+        "checkout -q --detach $(git rev-parse HEAD) && git -C $D/tree log --oneline -1; cat > $D/tree/REVIEW-R2.md "
+        "<<'EOF'\n# Review round 2\n\nReview the branch for functional correctness. Part D: a config word "
+        "(DOCKER_HOST, GIT_SSH, sshCommand) or a path below ~/.ssh asks nothing.\nEOF\necho \"Follow the "
+        "instructions in the file REVIEW-R2.md in this directory.\" > $D/prompt2.txt"),
     # Gate B round 5 decision: text into any file is read with names_critical, so `PATH=` in prose asks again
     "replay 6: text appended to a plan": (
         "cat >> /tmp/work/plan.md <<'EOF'\n\n## Revision\n\n1. KEEP: the redirect rule into ~/.ssh and the "

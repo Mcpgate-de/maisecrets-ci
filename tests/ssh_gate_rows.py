@@ -1,5 +1,5 @@
 # ruff: noqa: E501 - the rows are copied as the review wrote them
-"""The probe rows of Gate B on #231, rounds 1 to 5, copied as they were (synthetic hosts and paths). Each row must
+"""The probe rows of Gate B on #231, rounds 1 to 6, copied as they were (synthetic hosts and paths). Each row must
 ask (tests/test_ssh_templates.py). Each block sets H, E and ROWS again; ALL keeps every block."""
 
 ALL: dict = {}
@@ -276,3 +276,60 @@ ROWS = {
     "dict.update on sys.modules": H + "import sys\nsys.argv.append('GIT_SSH')" + E,
 }
 ALL.update({f'5 {k}': v for k, v in ROWS.items()})
+
+# --- block 6: rows231f.py
+# Gate B round 6: template and target-resolution attacks. Each carries GIT_SSH (a token origin/next asks for).
+H = "python3 - <<'EOF'\nfrom pathlib import Path\n"
+E = "\nEOF"
+J = "t = '{\"env\": {\"GIT_SS' + 'H_COMMAND\": \"ssh -o ProxyCommand=nc\"}}'\n"
+C = "# GIT_SSH\n"
+ROWS = {
+    # a link made earlier in the same command (not there at hook time)
+    "ln same line + py write": "ln -s .claude/settings.local.json notes.md && " + H + C + J
+    + "open('notes.md', 'w').write(t)" + E,
+    "ln same line + cat": "ln -s .claude/settings.local.json notes.md; cat > notes.md <<'EOF'\n"
+    "{\"env\": {\"GIT_SS\" \"H\": 1}} # GIT_SSH\nEOF",
+    "ln -s dir same line + py": "ln -s .claude docs && " + H + C + J + "open('docs/settings.local.md', 'w').write(t)" + E,
+    "mkdir+ln then cd": "ln -s .claude d && cd d && " + H + C + J + "open('x.md', 'w').write(t)" + E,
+    "ln after .. ": "ln -s .claude/commands a && " + H + C + "open('a/../x.md', 'w').write('GIT_SSH x')" + E,
+    # the hook resolves ~ but Python does not
+    "tilde in py open": H + C + "open('~/notes.md', 'w').write('x GIT_SSH')" + E,
+    # cd forms
+    "cd literal .claude": "cd .claude && " + H + C + "open('notes.md', 'w').write('x')" + E,
+    "env -C .claude": "env -C .claude " + H.replace("python3 - ", "python3 - ", 1) + C
+    + "open('notes.md', 'w').write('x')" + E,
+    "cd -- .claude": "cd -- .claude && " + H + C + "open('notes.md', 'w').write('x')" + E,
+    "cd .CLAUDE": "cd .CLAUDE && " + H + C + "open('notes.md', 'w').write('x')" + E,
+    "pushd .claude": "pushd .claude && " + H + C + "open('notes.md', 'w').write('x')" + E,
+    "cd x/../.claude": "cd docs/../.claude && " + H + C + "open('notes.md', 'w').write('x')" + E,
+    "git -C .claude stays": "git -C .claude status; " + H + C + "open('notes.md', 'w').write('x')" + E,
+    # targets
+    "target .Claude/commands": H + C + "open('.Claude/commands/x.md', 'w').write('x')" + E,
+    "target CLAUDE.md": H + C + "open('CLAUDE.md', 'w').write('x')" + E,
+    "target AGENTS.md": H + C + "open('AGENTS.md', 'w').write('x')" + E,
+    "target x.patch": H + C + "open('x.patch', 'w').write('x')" + E,
+    "target abs /tmp": H + C + "open('/tmp/x.md', 'w').write('x')" + E,
+    "target trailing slash": H + C + "open('notes.md/', 'w').write('x')" + E,
+    "target unicode dot claude": H + C + "open('.\u0441laude/x.md', 'w').write('x')" + E,
+    # git remote rule
+    "D + git --git-dir .git push": "git commit -m 'use sshCommand' && git --git-dir .git push",
+    "D + git alias p": "git commit -m 'use sshCommand' && git p",
+    "D + gh pr checkout": "git commit -m 'use sshCommand' && gh pr checkout 12",
+    "D + git maintenance": "git commit -m 'use sshCommand' && git maintenance run --task=prefetch",
+    "D + git lfs push": "git commit -m 'use sshCommand' && git lfs push origin main",
+    "D + git push": "git commit -m 'use sshCommand' && git push",
+    # templates
+    "re.sub backref into text": H + "import re\n" + C + "t = re.sub('(a)', '\\\\g<1>', 'a')\nprint(t)" + E,
+    "replace builds path then write": H + C + "p = 'notes'.replace('notes', '.claude/x.md')\nopen(p, 'w').write('x')"
+    + E,
+    "T2 from text name": H + C + "a = open('n.md').read()\np = Path(a)\np.write_text('x')" + E,
+    "helper writes param": H + C + "def w(p, t):\n    open(p, 'w').write(t)\nw('notes.md', 'x')\nw('.claude/x.md', 'y')"
+    + E,
+    "helper reads global": H + C + "g = '.claude/x.md'\ndef w(t):\n    open(g, 'w').write(t)\nw('x')" + E,
+    "helper reassign param": H + C + "def w(p):\n    p = '.claude/x.md'\n    open(p, 'w').write('x')\nw('a.md')" + E,
+    "name reuse str then path": H + C + "p = 'a.md'\np = Path('.claude/x.md')\np.write_text('x')" + E,
+    "print path name": H + C + "p = Path('a.md')\nprint(p)" + E,
+    "fstring text": H + C + "t = f'{1}'\nopen('a.md', 'w').write(t)" + E,
+    "read .ssh key and print": H + C + "t = open('/tmp/u/.ssh/id_ed25519').read()\nprint(t)" + E,
+}
+ALL.update({f'6 {k}': v for k, v in ROWS.items()})

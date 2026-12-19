@@ -1,0 +1,49 @@
+# c21-a-route-of-part-d-holds-only-beside-listed-parts: an invariant belief. Each mutation must turn at least one owning test red, and each owning test must be red under at least one mutation.
+belief = "c21-a-route-of-part-d-holds-only-beside-listed-parts"
+kind = "invariant"
+control = "C21"
+serves = ["M3.4"]
+statement = "A route of part D holds only when every other part of the line is on a closed list: a literal cd or pushd, a plain assignment, source of one file of plain settings with set -a or +a, echo or printf with no file, git add, commit, status, diff, log, show or rev-parse with only -C before the subcommand, or a local read; no part has a redirect into a file, a heredoc or a wrapper word (env -C, nohup, exec, sudo, time). A part that can make, move or link a path or reach a remote asks (Gate B round 6, R6-1 and R6-2)."
+runner = ["tests/test_ssh_templates.py::LineTests::test_a_line_with_a_part_off_the_list_asks", "tests/test_ssh_templates.py::LineTests::test_a_wrapped_part_asks", "tests/test_ssh_templates.py::LineTests::test_a_line_of_listed_parts_passes"]
+
+[[proof]]
+path = "a heredoc route beside any part"
+file = "maisecrets/ssh_consent.py"
+find = '''        if not _line_holds(command, segs, ctxs, k):
+            return False
+        piped = k + 1 < len(segs)'''
+replace = '''        piped = k + 1 < len(segs)'''
+
+[[proof]]
+path = "an argument route beside any part"
+file = "maisecrets/ssh_consent.py"
+find = '''    if not _line_holds(command, segs, ctxs, k):
+        return False
+    if cmd in ("echo", "printf", "jq"):'''
+replace = '''    if cmd in ("echo", "printf", "jq"):'''
+
+[[proof]]
+path = "a wrapper word is no part"
+file = "maisecrets/ssh_consent.py"
+find = '''    return bool(re.sub(r"[\s;&|()]", "", command[lo:segs[k]["start"]])) or bool(words) and not command['''
+replace = '''    return False and bool(words) and not command['''
+
+[[proof]]
+path = "any git subcommand"
+file = "maisecrets/ssh_consent.py"
+find = '''        return j < len(words) and words[j] in _LINE_GIT and not any('''
+replace = '''        return j < len(words) and not any('''
+
+[[proof]]
+path = "any local command"
+file = "maisecrets/ssh_consent.py"
+find = '''    return cmd in _LINE_READS
+'''
+replace = '''    return True
+'''
+
+[[proof]]
+path = "a listed part is refused"
+file = "maisecrets/ssh_consent.py"
+find = '''_LINE_GIT = {"add", "commit", "status", "diff", "log", "show", "rev-parse"}'''
+replace = '''_LINE_GIT = {"add", "status", "diff", "show", "rev-parse"}'''

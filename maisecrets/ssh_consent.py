@@ -3019,8 +3019,6 @@ def _inert_text(command: str, segs: list[dict], ctxs: list[str], pos: int) -> bo
     body of git commit -F -, text into a text file (cat, tee, echo, printf), a request body of curl or gh, a -k test
     filter, or a Python program on stdin that only edits files. A write target is never data. Not in a line that runs
     text it gets (gh issue view 1 | sh, $_, eval, a function or alias it defines): the text can come back as code."""
-    if any(_talks_to_a_remote(sg) for sg in segs):
-        return False
     if "$_" in command or re.search(r"\w\s*\(\s*\)\s*\{|(?:^|[\s;&|(])(?:function|alias)\s", command) or any(
             _dynamic_word(command, sg) or (_base(sg.get("cmd", "")) in _SHELLS | _RUN_TEXT | {"xargs", "parallel"}
                                            or _runs_its_input(sg)) and _sourced(sg) != 0 for sg in segs):
@@ -3046,6 +3044,8 @@ def _inert_text(command: str, segs: list[dict], ctxs: list[str], pos: int) -> bo
         if ctx == "hd" and re.search(r"[`\\]|\$\(", body):
             return False
         k, cmd = segs.index(owner), _base(owner.get("cmd", ""))
+        if not _line_holds(command, segs, ctxs, k):
+            return False
         piped = k + 1 < len(segs) and bool(segs[k + 1].get("piped"))
         wrote = _expand_targets(command, owner["start"], [w for w in _writes_of(command, ctxs, owner)
                                                           if not w.startswith("<<")], ctxs)     # tee FILE <<'EOF'
@@ -3089,6 +3089,8 @@ def _inert_text(command: str, segs: list[dict], ctxs: list[str], pos: int) -> bo
     if _inert().critical_text(value):
         return False                             # a commit message, a request body: a setting in any spelling asks
     words, cmd, k = seg.get("words") or [], _base(seg.get("cmd", "")), segs.index(seg)
+    if not _line_holds(command, segs, ctxs, k):
+        return False
     if cmd in ("echo", "printf", "jq"):
         if cmd == "printf" and any(w.startswith("-v") for w in words[1:]):
             return False
@@ -3122,20 +3124,67 @@ def _inert():
     return inert_text
 
 
-_REMOTE_GIT = {"push", "pull", "fetch", "clone", "ls-remote", "remote", "submodule"}
+# the other parts that a line with a route of part D may hold: parts that cannot make, move or link a path, start a
+# program from a file or reach a remote (Gate B round 6, R6-1: `ln -s .claude/settings.local.json notes.md && …`)
+_LINE_READS = (_READ_LOCAL | _TEXT_SAFE_CMDS | {"pwd", "true", ":"}) - {"less", "more", "pkill", "test", "["}
+_LINE_GIT = {"add", "commit", "status", "diff", "log", "show", "rev-parse"}
+_LINE_ASSIGN = re.compile(r"\s*(?:[A-Za-z_]\w*=(?:\"[^\"$`\\]*\"|'[^']*'|[^\s;&|()$`\\'\"]*)\s*)+")
 
 
-def _talks_to_a_remote(sg: dict) -> bool:
-    """A git operation that can start ssh with no ssh word in the line (Gate B round 5: `git commit -m 'use sshCommand'
-    && git push`). rsync, scp, sftp and mosh ask as ssh starts of their own."""
-    words = sg.get("words") or []
-    cmd = _base(sg.get("cmd", ""))
-    if cmd != "git":
+def _wrapped(command: str, segs: list[dict], k: int) -> bool:
+    """Words before the command of part k that the parser keeps out of it: env -C DIR, nohup, exec, sudo, time …
+    (Gate B round 6, R6-2). Only separators may stand between the part before and this one."""
+    lo, words = segs[k - 1]["end"] if k else 0, segs[k].get("words") or []
+    return bool(re.sub(r"[\s;&|()]", "", command[lo:segs[k]["start"]])) or bool(words) and not command[
+        segs[k]["start"]:].lstrip().startswith(words[0])
+
+
+def _line_part_ok(command: str, segs: list[dict], ctxs: list[str], k: int) -> bool:
+    """Whether part k may stand beside a route of part D: a literal cd or pushd (`_work_dir` follows it), a plain
+    assignment, the source of one file of plain settings (part C) and set -a or +a around it, echo or printf with no
+    file, git add, commit, status, diff, log, show or rev-parse (only -C before the subcommand), or a local read.
+    Never with a redirect into a file, a heredoc or a wrapper word."""
+    sg = segs[k]
+    words, cmd = sg.get("words") or [], _base(sg.get("cmd", ""))
+    if _wrapped(command, segs, k) or sg.get("heredoc") or sg.get("env_split"):
         return False
-    k = 1
-    while k < len(words) and words[k].startswith("-"):
-        k += 2 if words[k] in ("-C", "-c") else 1
-    return k < len(words) and words[k] in _REMOTE_GIT
+    if not words:
+        return bool(_LINE_ASSIGN.fullmatch(command[sg["start"]:sg["end"]]))
+    if _HEAD_ASSIGN.match(command, sg["start"]) or words[0] != sg.get("cmd") or [
+            w for w in _writes_of(command, ctxs, sg) if w not in ("/dev/null",)]:
+        return False
+    if cmd in ("cd", "pushd"):
+        return len(words) <= 2
+    if cmd in ("source", "."):
+        return _sourced(sg) == 0                 # part C: one file of plain settings
+    if cmd == "set":
+        return all(w in ("-a", "+a", "-e", "+e", "-u", "+u") for w in words[1:])     # set -a; source FILE; set +a
+    if cmd == "printf" and any(w.startswith("-v") for w in words[1:]):
+        return False
+    if cmd == "git":
+        j = 1
+        while j + 1 < len(words) and words[j] == "-C":
+            j += 2
+        return j < len(words) and words[j] in _LINE_GIT and not any(
+            w == "-o" or w.startswith("--output") for w in words[j + 1:])
+    return cmd in _LINE_READS
+
+
+def _in_heredoc(command: str, ctxs: list[str], sg: dict) -> bool:
+    """A part that the parser made of a heredoc body or of its closing word."""
+    i = sg["start"]
+    return i < len(ctxs) and ctxs[i] in ("hd", "hdq") or i >= 2 and command[i - 1] == "\n" and ctxs[i - 2] in (
+        "hd", "hdq")
+
+
+def _line_holds(command: str, segs: list[dict], ctxs: list[str], k: int) -> bool:
+    """Every part of the line other than the route at part k (and the parts it pipes into, which the route checks)
+    is on the list of `_line_part_ok` (Gate B round 6, R6-1)."""
+    own = {k}
+    while max(own) + 1 < len(segs) and segs[max(own) + 1].get("piped"):
+        own.add(max(own) + 1)
+    return not _wrapped(command, segs, k) and all(j in own or _in_heredoc(command, ctxs, sg)
+                                                  or _line_part_ok(command, segs, ctxs, j) for j, sg in enumerate(segs))
 
 
 def _work_dir(command: str, segs: list[dict], ctxs: list[str], before: int) -> "str | None":
