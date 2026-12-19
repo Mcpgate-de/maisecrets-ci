@@ -452,6 +452,19 @@ class LateStepTests(unittest.TestCase):
         self.assertTrue(late_rules.LATE_IDS)
         self.assertFalse([r for r in late_rules.LATE_IDS if registry.is_label(r)])
 
+    def test_a_record_scan_covers_a_key_with_the_hits_of_its_own_string_only(self):
+        """A password in another string at the same offsets as the first line of the key does not cover that line."""
+        body = "\n".join(lines_of(synthetic(random.Random(436))["rsa-pkcs8"]))
+        tok = "Kx7" + "mQ2v" + "Lp9a" * 3   # its hit [0,19) lies at the offsets of the key's first line
+        det = Detector(regions=Active(regions=("generic",), languages=("en",), source="t"), references=NO_REFERENCES,
+                       host=Host(user="t", year=2026))
+        for layout in ("lines", "json"):
+            found = findings_by_leaf(det, {"password": tok, "blob": body}, "tool", layout=layout)
+            with self.subTest(layout=layout):
+                self.assertTrue([m for leaf, m in found if leaf.path == ("password",) and m.start == 0])
+                mine = {i for leaf, m in found if leaf.path == ("blob",) for i in range(m.start, m.end)}
+                self.assertEqual({i for i, c in enumerate(body) if not c.isspace()} - mine, set())
+
     def test_a_rule_list_scan_runs_the_key_rule_only_when_the_list_holds_it(self):
         body = "\n".join(lines_of(synthetic(random.Random(431))["rsa-pkcs8"])) + "\n"
         key = [r for r in detect.rules() if r.id == RULE]
