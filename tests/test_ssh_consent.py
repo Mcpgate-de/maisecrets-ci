@@ -2277,9 +2277,10 @@ class DiskUsageOfIssue231Tests(unittest.TestCase):
 
 
 class VersionOfIssue231Tests(unittest.TestCase):
-    """#231 rule e (field case 3): a program with `--version`, `-V` or `version` as its only argument prints its
-    version. Any other word on that part, a path as the program, or the near forms where the option does more (sort
-    -V sorts stdin, tar -V names a volume, yarn version sets one) keeps the ask."""
+    """#231 rule e (field case 3): a program of a short allow-list (gitlab-runner, git, docker, nginx, ...) with its
+    version option as its only argument prints its version. Gate B: an unknown program may take the word as anything
+    (`rm version`, `deploy.sh --version`), so any other program, the bare word `version`, `-V` where it means more,
+    another word, a path as the program and sudo keep the ask."""
 
     FIELD = ("ssh web1 'gitlab-runner --version | head -1; grep -h \"Start-Date\" /var/log/apt/history.log | "
              "tail -2'")
@@ -2287,15 +2288,29 @@ class VersionOfIssue231Tests(unittest.TestCase):
     def test_the_field_command_is_a_read(self):
         self.assertEqual(_calls(self.FIELD), [("web1", "read")])
 
-    def test_a_program_with_only_its_version_option_is_a_read(self):
-        _reads(self, ("gitlab-runner --version", "nginx -V", "docker version", "python3 --version", "kubectl version",
-                      "sudo -n gitlab-runner --version", "node --version"))
+    def test_a_program_of_the_list_with_only_its_version_option_is_a_read(self):
+        _reads(self, ("gitlab-runner --version", "git --version", "docker --version", "nginx -V", "curl -V",
+                      "psql --version", "redis-server -v", "echo \"$(gitlab-runner --version)\""))
 
     def test_a_version_option_with_another_word_or_part_keeps_the_ask(self):
-        _asks(self, ("foo --version; rm x", "foo --version x", "foo --version --config /tmp/x", "/tmp/foo --version",
-                     "foo -V -c x", "sort -V", "tar -V", "yarn version", "foo --version > /tmp/v",
-                     "./foo --version", "foo version bump"), "")
-        _asks(self, ("foo --version; rm x",), "read list: rm")
+        _asks(self, ("gitlab-runner --version; rm x", "gitlab-runner --version x",
+                     "gitlab-runner --version --config /x",
+                     "/tmp/gitlab-runner --version", "./gitlab-runner --version", "gitlab-runner -V", "git -V",
+                     "docker version", "gitlab-runner version", "gitlab-runner --version > /tmp/v", "sort -V", "tar -V",
+                     "yarn version", "python3 --version", "node --version", "bash --version", "make --version",
+                     "sudo -n gitlab-runner --version", "sudo gitlab-runner --version"), "")
+        _asks(self, ("gitlab-runner --version; rm x",), "read list: rm")
+
+    def test_the_gate_b_forms_of_an_unknown_program_keep_the_ask(self):
+        _asks(self, ("rm version", "touch version", "mkdir version", "rmdir version", "unlink version", "tee version",
+                     "crontab version", "pkill version", "killall version", "env version", "eval version",
+                     "bash version", "sh version", "python3 version", "make version", "npx version", "reboot version",
+                     "halt version", "sudo -n reboot version", "sudo -n useradd version", "sudo -n userdel version",
+                     "sudo -n rm version", "nohup version", "xargs version", "exec version", "source version",
+                     "logger version", "wall version", "mkfifo version", "shred version", "lerna version",
+                     "changeset version", "yarnpkg version", "deploy.sh --version", "backup.sh -V",
+                     "sudo -n kill -V", "chattr -V", "su version", "at version", "echo $(rm version)",
+                     'echo "$(touch version)"', "echo $(reboot version)"), "")
 
 
 class AwkProgramOfIssue231Tests(unittest.TestCase):

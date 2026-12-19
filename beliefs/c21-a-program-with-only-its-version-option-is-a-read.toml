@@ -3,26 +3,33 @@ belief = "c21-a-program-with-only-its-version-option-is-a-read"
 kind = "invariant"
 control = "C21"
 serves = ["M3.4"]
-statement = "With ssh_consent on, a remote program named by a plain name with `--version`, `-V` or `version` as its only argument is a read; another word on that part, a path as the program, another part that writes, and sort -V, tar -V, yarn, npm or pnpm version keep the ask (#231, field case 3)."
+statement = "With ssh_consent on, a remote program of a short allow-list (gitlab-runner, git, docker, containerd, runc, nginx, curl, rsync, systemctl, psql, redis-server, gzip) with its own version option as its only argument is a read; any other program, the bare word `version`, `-V` where the list does not name it, another word, a path as the program and sudo keep the ask (#231, field case 3; Gate B)."
 runner = [
   "tests/test_ssh_consent.py::VersionOfIssue231Tests::test_the_field_command_is_a_read",
   "tests/test_ssh_consent.py::VersionOfIssue231Tests::test_a_version_option_with_another_word_or_part_keeps_the_ask",
+  "tests/test_ssh_consent.py::VersionOfIssue231Tests::test_the_gate_b_forms_of_an_unknown_program_keep_the_ask",
 ]
 
 [[proof]]
 path = "no version option is read"
 file = "maisecrets/ssh_consent.py"
-find = "_VERSION_ARGS = {\"--version\", \"-V\", \"version\"}"
-replace = "_VERSION_ARGS: set = set()"
+find = "    return arg in _VERSION_PROGRAMS.get(cmd, ())"
+replace = "    return False"
 
 [[proof]]
 path = "a version option with more words is read"
 file = "maisecrets/ssh_consent.py"
-find = "    if len(args) == 1 and _version_only(cmd, args[0]):"
-replace = "    if args and _version_only(cmd, args[0]):"
+find = "    if len(args) == 1 and not root and _version_only(cmd, args[0]):"
+replace = "    if args and not root and _version_only(cmd, args[0]):"
 
 [[proof]]
-path = "the near forms where the option does more are read"
+path = "any program with a version word is read"
 file = "maisecrets/ssh_consent.py"
-find = "and cmd not in _VERSION_NOT.get(arg, ())"
-replace = "and True"
+find = "    return arg in _VERSION_PROGRAMS.get(cmd, ())"
+replace = "    return arg in (\"--version\", \"-V\", \"version\")"
+
+[[proof]]
+path = "a version option under sudo is read"
+file = "maisecrets/ssh_consent.py"
+find = "    if len(args) == 1 and not root and _version_only(cmd, args[0]):"
+replace = "    if len(args) == 1 and _version_only(cmd, args[0]):"

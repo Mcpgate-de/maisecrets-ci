@@ -1197,13 +1197,17 @@ def _dpkg_query_ok(args: list[str]) -> bool:
     return all(_DPKG_PACKAGE.fullmatch(a) for a in rest)
 
 
-# #231 (field data, `gitlab-runner --version`): a program with only its version option prints its version
-_VERSION_ARGS = {"--version", "-V", "version"}
-_VERSION_NOT = {"-V": {"sort", "tar"}, "version": {"yarn", "npm", "pnpm"}}    # sort -V sorts stdin, yarn version bumps
+# #231 (field data, `gitlab-runner --version`): a program of this list with only its version option prints its version.
+# An allow-list (Gate B): an unknown program may take the word as anything (`rm version`, `deploy.sh --version`), and
+# `-V` means the version only where named. No shell, interpreter, wrapper, build tool or package runner
+_VERSION_PROGRAMS = {"gitlab-runner": {"--version"}, "git": {"--version"}, "docker": {"--version"},
+                     "containerd": {"--version"}, "runc": {"--version"}, "nginx": {"-V"}, "curl": {"--version", "-V"},
+                     "rsync": {"--version"}, "systemctl": {"--version"}, "psql": {"--version", "-V"},
+                     "redis-server": {"--version", "-v"}, "gzip": {"--version", "-V"}}
 
 
 def _version_only(cmd: str, arg: str) -> bool:
-    return arg in _VERSION_ARGS and bool(_PROGRAM_NAME_RE.fullmatch(cmd)) and cmd not in _VERSION_NOT.get(arg, ())
+    return arg in _VERSION_PROGRAMS.get(cmd, ())
 
 
 def _words_read(words: list[str], piped: bool, root: bool = False, tty: bool = False,
@@ -1219,7 +1223,7 @@ def _words_read(words: list[str], piped: bool, root: bool = False, tty: bool = F
     if not words or words[0] == "sudo":
         return False
     cmd, args = words[0], words[1:]
-    if len(args) == 1 and _version_only(cmd, args[0]):
+    if len(args) == 1 and not root and _version_only(cmd, args[0]):
         return True
     if cmd in _READ:
         opts, mode = _READ[cmd]
