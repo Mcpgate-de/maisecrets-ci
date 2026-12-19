@@ -112,9 +112,13 @@ SUB = ("python3 - <<'EOF'\ndef sub(p, old, new):\n    s = open(p).read(); assert
        "open(p, \"w\").write(s.replace(old, new))\nsub(\"tests/test_x.py\", "
        "'''    \"DOCKER_HOST=ssh://web1 docker ps\",''', '''    \"DOCKER_HOST=ssh://web2 docker ps\",''')\n"
        "sub(\"docs/notes.md\", 'a', 'b')\nEOF")
+# the same helper on text files only, with config words that set nothing (Gate B round 3 made a .py target ask)
+SUBT = ("python3 - <<'EOF'\ndef sub(p, old, new):\n    s = open(p).read(); assert s.count(old) == 1, old[:60]; "
+        "open(p, \"w\").write(s.replace(old, new))\nsub(\"docs/a.md\", '''DOCKER_HOST and core.sshCommand\n''', "
+        "'''DOCKER_HOST, GIT_SSH_COMMAND and core.sshCommand\n''')\nsub(\"docs/notes.md\", 'a', 'b')\nEOF")
 FIELD.update({
-    "round 2, 1: an edit through a local helper": SUB,
-    "round 2, 1: a module-level path": "python3 - <<'EOF'\np = \"maisecrets/x.py\"\ns = open(p).read()\n"
+    "round 2, 1: an edit through a local helper": SUBT,
+    "round 2, 1: a module-level path": "python3 - <<'EOF'\np = \"docs/ssh.md\"\ns = open(p).read()\n"
                                         "s = s.replace('core.sshCommand', 'core.sshCommand (git)')\n"
                                         "open(p, \"w\").write(s)\nEOF",
     "round 2, 2: a review file after other parts": (
@@ -181,10 +185,19 @@ ASK.update({
     "tee into a text file then run": "echo 'ssh web1 uptime' | tee run.txt; chmod +x run.txt; ./run.txt",
     "gh alias shell": "gh alias set --shell x 'ssh web1 uptime'",
     "a json file by name": "cat > out.json <<'EOF'\n{\"DOCKER_HOST\": \"ssh://web9\"}\nEOF",
-    "round 2, 1: a helper called with a variable": SUB.replace('sub("docs/notes.md"', 'sub(target'),
-    "round 2, 1: a helper used as a value": SUB.replace("sub(\"docs/notes.md\", 'a', 'b')", "f = sub"),
-    "round 2, 1: a helper with *args": SUB.replace("def sub(p, old, new)", "def sub(p, *rest)"),
-    "round 2, 1: a helper that writes ~/.ssh": SUB.replace('"tests/test_x.py"', '"~/.ssh/config"'),
+    "round 2, 1: a helper called with a variable": SUBT.replace('sub("docs/notes.md"', 'sub(target'),
+    "round 2, 1: a helper used as a value": SUBT.replace("sub(\"docs/notes.md\", 'a', 'b')", "f = sub"),
+    "round 2, 1: a helper with *args": SUBT.replace("def sub(p, old, new)", "def sub(p, *rest)"),
+    # Gate A round 3 (L1): a keyword-only path parameter is not followed, so the write target is unknown
+    "round 2, 1: a helper with a keyword-only path": SUBT.replace("def sub(p, old, new)", "def sub(old, new, *, p)")
+                                                    .replace('sub("docs/a.md", ', 'sub(p="docs/a.md", old=')
+                                                    .replace('sub("docs/notes.md", ', 'sub(p="docs/notes.md", old='),
+    "round 2, 1: a helper that writes ~/.ssh": SUBT.replace('"docs/a.md"', '"~/.ssh/config"'),
+    # Gate B round 3 (R3-2): a .py file a Python program writes, with text that is no checked constant
+    "round 2, 1: the field helper on a .py file": SUB,
+    "round 2, 1: a module-level .py path": "python3 - <<'EOF'\np = \"maisecrets/x.py\"\ns = open(p).read()\n"
+                                          "s = s.replace('core.sshCommand', 'core.sshCommand (git)')\n"
+                                          "open(p, \"w\").write(s)\nEOF",
     "round 2, 2: a target variable set twice": "D=/tmp/x; D=~/.ssh; cat > $D/REVIEW.md <<'EOF'\nDOCKER_HOST\nEOF",
     "round 2, 2: a variable set again at run time": "D=/tmp/x; D=$(echo /etc); cat > $D/REVIEW.md <<'EOF'\n"
                                                     "DOCKER_HOST\nEOF",

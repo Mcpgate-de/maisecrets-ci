@@ -93,11 +93,12 @@ class SourcedSettingsTests(_Home):
                 self.assertEqual(kind, "unknown")
                 self.assertIn(f"its line {line} is no plain setting", why)
                 self.assertNotIn("value", why.replace("plain setting", ""))
-        for env in ("~/.env.missing", "./.env.x", "$ENVFILE"):
+        for env, reason in (("~/.env.missing", "cannot open or read it"), ("./.env.x", "no literal absolute or ~ path"),
+                            ("$ENVFILE", "no literal absolute or ~ path")):
             with self.subTest(env):
                 kind, why = self.kind_why(CURL.format(env=env))
                 self.assertEqual(kind, "unknown")
-                self.assertIn("cannot read it as plain settings", why)
+                self.assertIn(reason, why)
 
 
 class FailedCheckTests(_Home):
