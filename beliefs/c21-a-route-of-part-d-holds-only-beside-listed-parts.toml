@@ -4,7 +4,7 @@ kind = "invariant"
 control = "C21"
 serves = ["M3.4"]
 statement = "A route of part D holds only when every other part of the line is on a closed list, each with an allow list of its options: a literal cd or pushd, an assignment of a name that is no critical name while no set -a is on, set -a or set +a, before the route the source of one file of plain settings (part C), echo or printf with no file, git add, commit, status, diff, log, show or rev-parse with only -C DIR before the subcommand, or a local read (cat, head, grep, ls, wc, stat, file, diff …). A listed part is no program from a path (./cat) and has no wrapper word, no /dev/tcp or /dev/udp, no substitution ($(, $[, backtick, <(, >(, ${) and no redirect but >/dev/null, 2>/dev/null, &>/dev/null, 2>&1 and <FILE of a text file (Gate B rounds 6 and 7, R6-1, R6-2, R7-1 to R7-4; Gate A round 7, B1 to B5, H1)."
-runner = ["tests/test_ssh_templates.py::LineTests::test_a_line_with_a_part_off_the_list_asks", "tests/test_ssh_templates.py::LineTests::test_a_wrapped_part_asks", "tests/test_ssh_templates.py::LineRound7Tests::test_a_redirect_off_the_list_asks", "tests/test_ssh_templates.py::LineRound7Tests::test_an_option_or_command_off_the_list_asks", "tests/test_ssh_templates.py::LineRound7Tests::test_a_substitution_in_a_listed_part_asks", "tests/test_ssh_templates.py::LineRound7Tests::test_an_assignment_of_a_critical_name_or_a_shell_option_asks", "tests/test_ssh_templates.py::LineRound7Tests::test_an_option_in_the_place_of_an_operand_passes", "tests/test_ssh_templates.py::SourceAfterRouteTests::test_a_source_of_the_written_file_after_the_route_asks", "tests/test_ssh_templates.py::LineRound7Tests::test_gate_a_round_7_forms_ask"]
+runner = ["tests/test_ssh_templates.py::LineTests::test_a_line_with_a_part_off_the_list_asks", "tests/test_ssh_templates.py::LineTests::test_a_wrapped_part_asks", "tests/test_ssh_templates.py::LineRound7Tests::test_a_redirect_off_the_list_asks", "tests/test_ssh_templates.py::LineRound7Tests::test_an_option_or_command_off_the_list_asks", "tests/test_ssh_templates.py::LineRound7Tests::test_a_substitution_in_a_listed_part_asks", "tests/test_ssh_templates.py::LineRound7Tests::test_an_assignment_of_a_critical_name_or_a_shell_option_asks", "tests/test_ssh_templates.py::LineRound7Tests::test_an_option_in_the_place_of_an_operand_passes", "tests/test_ssh_templates.py::SourceAfterRouteTests::test_a_source_of_the_written_file_after_the_route_asks", "tests/test_ssh_templates.py::LineRound7Tests::test_gate_a_round_7_forms_ask", "tests/test_ssh_templates.py::LineRound7Tests::test_an_option_with_no_value_cannot_hide_the_next_option"]
 
 [[proof]]
 path = "a heredoc route beside any part"
@@ -37,7 +37,7 @@ replace = '''        return j < len(args) and args[j] in _LINE_GIT and True or _
 [[proof]]
 path = "any option of a local read"
 file = "maisecrets/ssh_consent.py"
-find = '''    return cmd in _LINE_READS and _options_ok(args, _LINE_READS[cmd], takes_value=r"-[ABCmefdcnU]")'''
+find = '''    return cmd in _LINE_READS and _options_ok(args, _LINE_READS[cmd])'''
 replace = '''    return cmd in _LINE_READS'''
 
 [[proof]]
@@ -57,8 +57,8 @@ replace = '''    if False:
 [[proof]]
 path = "a critical name may be assigned"
 file = "maisecrets/ssh_consent.py"
-find = '''            re.fullmatch(CRITICAL_NAME, n) for n in re.findall(r"([A-Za-z_]\w*)=", plain))'''
-replace = '''            False for n in re.findall(r"([A-Za-z_]\w*)=", plain))'''
+find = '''            re.fullmatch(CRITICAL_NAME, n) or n in os.environ for n in re.findall(r"([A-Za-z_]\w*)=", plain))'''
+replace = '''            n in os.environ for n in re.findall(r"([A-Za-z_]\w*)=", plain))'''
 
 [[proof]]
 path = "any set option"
@@ -93,3 +93,9 @@ find = '''    if words[0] != cmd:
         return False'''
 replace = '''    if False:
         return False'''
+
+[[proof]]
+path = "a name the environment exports"
+file = "maisecrets/ssh_consent.py"
+find = '''            re.fullmatch(CRITICAL_NAME, n) or n in os.environ for n in re.findall(r"([A-Za-z_]\w*)=", plain))'''
+replace = '''            re.fullmatch(CRITICAL_NAME, n) for n in re.findall(r"([A-Za-z_]\w*)=", plain))'''

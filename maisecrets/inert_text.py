@@ -24,11 +24,10 @@ _RUN_LATER = re.compile(r"(?:^|/)(?:\.(?!\.?(?:/|\Z))[^/]*|etc|ssh|ssh_config(?:
                         r"screen|lynx|mail)rc|(?:bash_)?profile|zshenv|zlogin|zlogout|bash_login|bash_logout|"
                         r"environment|claude(?:\.local)?\.md|agents\.md|gemini\.md)\Z", re.I)    # agent rules: R6-3
 # a name which changes what ssh or git run or where they look (R2-2; more names in Gate B round 3, R3-3)
-CRITICAL_NAME = (r"(?:PATH|GIT_SSH\w*|GIT_\w*COMMAND\w*|GIT_CONFIG\w*|GIT_EXEC_PATH|GIT_ASKPASS|GIT_DIR|"
-                 r"GIT_WORK_TREE|GIT_\w*EDITOR|GIT_EXTERNAL_DIFF|GIT_PAGER|DOCKER_HOST|DOCKER_CONTEXT|DOCKER_CONFIG|"
+CRITICAL_NAME = (r"(?:PATH|GIT_\w+|DOCKER_HOST|DOCKER_CONTEXT|DOCKER_CONFIG|"
                  r"SSH_\w+|\w*_SSH\w*|\w*SSH_COMMAND\w*|sshCommand|RSYNC_RSH|CVS_RSH|LD_\w+|DYLD_\w+|BASH_ENV|ENV|"
                  r"HOME|ZDOTDIR|XDG_CONFIG_HOME|PROMPT_COMMAND|IFS|PS4|SHELLOPTS|BASHOPTS|CDPATH|PYTHON\w*|"
-                 r"NODE_OPTIONS|PERL5\w*|RUBY\w*|PAGER|EDITOR|VISUAL|KUBECONFIG)")
+                 r"\w*_OPTIONS|LESS\w*|PERL5\w*|RUBY\w*|PAGER|EDITOR|VISUAL|KUBECONFIG)")
 # a git config key has a few dotted parts (core.sshCommand); the bound keeps the search linear on a long word
 _SET_PREFIX = r"(?:export\s+|declare\s+-x\s+|setenv\s+|(?:[\w-]{1,64}\.){1,4})?"
 # a line of a text file that sets such a name in shell or git config form (export X=…, X=…, core.sshCommand = …),

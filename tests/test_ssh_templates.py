@@ -294,7 +294,10 @@ class LineRound7Tests(unittest.TestCase):
                 self.assertEqual(kind(part + "; " + self.ROUTE), "unknown")
 
     def test_an_assignment_of_a_critical_name_or_a_shell_option_asks(self):
-        for part in ("PATH+=:docs", "BASH_ENV+=notes.md", "PATH=docs", "BASH_ENV=notes.md", "ENV=notes.md",
+        os.environ["MS_TEST_EXPORTED"] = "1"
+        self.addCleanup(os.environ.pop, "MS_TEST_EXPORTED", None)
+        for part in ("MS_TEST_EXPORTED=x", "PATH+=:docs", "BASH_ENV+=notes.md", "PATH=docs", "BASH_ENV=notes.md",
+                     "ENV=notes.md",
                      "GIT_EXEC_PATH=x", "git_ssh_command=x", "PS4=x", "PROMPT_COMMAND=x", "IFS=x", "HOME=/tmp/x",
                      "XDG_CONFIG_HOME=x", "GIT_CONFIG_PARAMETERS=x", "GIT_EXTERNAL_DIFF=x", "LD_PRELOAD=x",
                      "DYLD_INSERT_LIBRARIES=x", "GIT_DIR=x",
@@ -302,6 +305,22 @@ class LineRound7Tests(unittest.TestCase):
             with self.subTest(part):
                 self.assertEqual(kind(part + "; " + self.ROUTE), "unknown")
         for part in ("X=1", "D=/tmp/x Y='a b'", "set -a", "set +a"):
+            with self.subTest(part):
+                self.assertEqual(kind(part + "; " + self.ROUTE), "none")
+
+    def test_an_option_with_no_value_cannot_hide_the_next_option(self):
+        # Gate B and Gate A round 8, R8-1: -m and -F take a value only in git commit; reads take no value list
+        for part in ("git log -m --output=.git/hooks/pre-commit --format=%B -1", "git show -F --output=.git/config",
+                     "git diff -F --output=x.md", "git log -m --output x.md", "wc -c --files0-from=x",
+                     "ls -d --hyperlink", "cat -e --output=x", "md5sum -c --tag", "ls -m --hyperlink",
+                     "grep -e --exclude-from=x a", "git --no-pager -c core.pager=sh log"):
+            with self.subTest(part):
+                self.assertEqual(kind(part + "; " + self.ROUTE), "unknown")
+        # field forms: a value with spaces in quotes, -n 5, git --no-pager, a commit message from a file
+        for part in ("head -n 5 a.md", "git log --oneline -n 5", "git log --format '%h %s' -3",
+                     "git log --pretty='format:%h %s'", "git log --since '2 weeks ago'", "git --no-pager log -3",
+                     "git --no-pager -C docs status", "git commit --file=docs/msg.md", "git commit -F docs/msg.md",
+                     "cut -d ' ' -f 1 a.md", "grep -e x a.md"):
             with self.subTest(part):
                 self.assertEqual(kind(part + "; " + self.ROUTE), "none")
 
@@ -338,6 +357,15 @@ class SourceAfterRouteTests(_Home):
         Path(self.home, "s.env").write_text("A=1\nB=two\n")
         self.assertEqual(kind("set -a; source ~/s.env; set +a\ngit commit -m 'DOCKER_HOST is data'"), "none")
         self.assertEqual(kind("set -a; source ~/s.env; X=1\ngit commit -m 'DOCKER_HOST is data'"), "unknown")
+
+    def test_a_sourced_file_that_sets_a_name_git_or_a_tool_reads_asks(self):
+        # Gate A round 8, M2: set -a exports each name of the file to git and the tools it starts
+        for line in ("GIT_TRACE=/tmp/x", "GIT_TEMPLATE_DIR=sub", "LESSOPEN='|sh notes.md'", "JAVA_TOOL_OPTIONS=x",
+                     "LD_PRELOAD=x", "DYLD_INSERT_LIBRARIES=x"):
+            with self.subTest(line):
+                Path(self.home, "g.env").write_text("A=1\n" + line + "\n")
+                self.assertEqual(kind("set -a; source ~/g.env; set +a\ngit commit -m 'DOCKER_HOST is data'"),
+                                 "unknown")
 
 
 class WriteRedirectTests(unittest.TestCase):

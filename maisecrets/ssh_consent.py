@@ -3160,19 +3160,24 @@ _LINE_READS = {
     ":": r"(?!)",
 }
 _LINE_READS["egrep"] = _LINE_READS["fgrep"] = _LINE_READS["grep"]
+# the one option whose next word is its value, even when it starts with a dash: git commit -m/-F. Each other word
+# that is no option is an operand, so no other option needs a value list (Gate B round 8, R8-1: a shared -m value
+# list let `git log -m --output=FILE` pass)
+_COMMIT_VALUE = r"-[qasv]*[mF]"
 # echo and printf are builtins: an option counts only before the first operand (printf '%s' -x prints -x)
 _LINE_PRINTS = {"echo": r"-[neE]+", "printf": r"(?!)"}
 # git: the subcommands and their options; only -C DIR before the subcommand, and `--` ends the options
 _LINE_GIT = {
     "status": r"-[sbuz]+|--short|--branch|--porcelain(?:=v\d)?|--untracked-files(?:=\w+)?|-u\w+|--ignored",
-    "log": rf"--oneline|-{_N}|-n{_N}?|--stat|--graph|--decorate|--all|-p|--(?:format|pretty|since|until|author|grep)="
-           rf"\S+|--name-only|--name-status|--no-merges|--reverse|--max-count={_N}",
-    "show": r"--stat|--name-only|--name-status|--(?:format|pretty)=\S+|--oneline|-s|--no-patch|-p",
+    "log": rf"--oneline|-{_N}|-n(?:{_N})?|--stat|--graph|--decorate|--all|-p|"
+           rf"--(?:format|pretty|since|until|author|grep)"
+           rf"(?:=.*)?|--name-only|--name-status|--no-merges|--reverse|--max-count={_N}",
+    "show": r"--stat|--name-only|--name-status|--(?:format|pretty)(?:=.*)?|--oneline|-s|--no-patch|-p",
     "diff": rf"--stat|--cached|--staged|--name-only|--name-status|-U{_N}|--unified={_N}|--shortstat|--numstat|--check|"
             r"-w|--word-diff",
     "rev-parse": r"--short(?:=\d+)?|--abbrev-ref|--show-toplevel|--git-dir|--verify|-q|--quiet",
     "add": r"-[Auv]+|--all|--update|--verbose",
-    "commit": r"-[qasv]*[mF]?|--(?:quiet|all|amend|no-edit|signoff|allow-empty|verbose)|--message=.*|--file=-",
+    "commit": r"-[qasv]*[mF]?|--(?:quiet|all|amend|no-edit|signoff|allow-empty|verbose)|--message=.*|--file=.+",
 }
 _LINE_ASSIGN = re.compile(r"\s*(?:[A-Za-z_]\w*=(?:\"[^\"$`\\]*\"|'[^']*'|[^\s;&|()$`\\'\"]*)\s*)+")
 # the redirects a listed part may carry: output and errors to /dev/null, errors to output, input from a text file
@@ -3221,7 +3226,8 @@ def _line_part_ok(command: str, segs: list[dict], ctxs: list[str], k: int, route
     a literal cd or pushd (`_work_dir` follows it), an assignment of a name that is no critical name, `set -a` or `set
     +a`, before the route the source of one file of plain settings (part C), echo or printf with no file, git add,
     commit, status, diff, log, show or rev-parse with the options on their list (only -C DIR before the subcommand),
-    or a local read with the options on its list. An assignment while `set -a` is on asks. No program from a path
+    or a local read with the options on its list. An assignment while `set -a` is on, or of a name the environment
+    already exports (SHELL, TMPDIR: the shell passes it on), asks. No program from a path
     (./cat), no wrapper word, no /dev/tcp or /dev/udp, no substitution (`$(`, `$[`, backtick, `${`)
     anywhere in the part, and no redirect but >/dev/null, 2>/dev/null, &>/dev/null, 2>&1 and <FILE of a text file
     (so `<(` and `>(` ask as redirects)."""
@@ -3238,7 +3244,7 @@ def _line_part_ok(command: str, segs: list[dict], ctxs: list[str], k: int, route
     if not words:
         from .inert_text import CRITICAL_NAME
         return bool(_LINE_ASSIGN.fullmatch(text)) and not _exporting(segs, k) and not any(
-            re.fullmatch(CRITICAL_NAME, n) for n in re.findall(r"([A-Za-z_]\w*)=", plain))
+            re.fullmatch(CRITICAL_NAME, n) or n in os.environ for n in re.findall(r"([A-Za-z_]\w*)=", plain))
     if words[0] != cmd:
         return False                             # ./cat, /bin/ls, ../ls: a program from a path, not the listed one
     args = words[1:]
@@ -3252,11 +3258,11 @@ def _line_part_ok(command: str, segs: list[dict], ctxs: list[str], k: int, route
         return _options_ok(args, _LINE_PRINTS[cmd], leading_only=True)
     if cmd == "git":
         j = 0
-        while j + 1 < len(args) and args[j] == "-C":
-            j += 2
+        while j < len(args) and (args[j] == "--no-pager" or args[j] == "-C" and j + 1 < len(args)):
+            j += 1 if args[j] == "--no-pager" else 2
         return j < len(args) and args[j] in _LINE_GIT and _options_ok(
-            args[j + 1:], _LINE_GIT[args[j]] + r"|-[mF]|-[qasv]+[mF]", takes_value=r"-[qasv]*[mF]")
-    return cmd in _LINE_READS and _options_ok(args, _LINE_READS[cmd], takes_value=r"-[ABCmefdcnU]")
+            args[j + 1:], _LINE_GIT[args[j]], takes_value=_COMMIT_VALUE if args[j] == "commit" else "")
+    return cmd in _LINE_READS and _options_ok(args, _LINE_READS[cmd])
 
 
 def _in_heredoc(command: str, ctxs: list[str], sg: dict) -> bool:
