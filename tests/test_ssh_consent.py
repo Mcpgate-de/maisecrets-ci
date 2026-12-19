@@ -2298,7 +2298,7 @@ class GlobOfIssue231Tests(unittest.TestCase):
                      "cat /var/log/config.js*", "cat /var/log/auth.js*", "cat /var/log/known_hos*",
                      "sudo -n cat /etc/nginx/ssl/site*", "sudo -n head /var/log/kern.log*",
                      "sudo -n cat /var/log/app/*.log", "sudo zgrep x /var/log/apt/history.log*",
-                     "su -c 'cat /var/log/syslog*'"), "")
+                     "su -c 'cat /var/log/syslog*'", "doas cat /var/log/syslog*"), "")
 
 
 class DiskUsageOfIssue231Tests(unittest.TestCase):
@@ -2439,10 +2439,32 @@ class AwkProgramOfIssue231Tests(unittest.TestCase):
                      "awk '{ print f(1) }' /etc/hosts", "awk '{ print SUBSEP }' /etc/hosts",
                      "awk '/\"/ { system(\"id\") } /\"/' /etc/hosts", "awk '{ print \"a }' /etc/hosts"), "")
 
-    def test_the_listed_names_read(self):
-        _reads(self, ("awk -F: 'NR == 1' /etc/hosts", "awk 'NR > 1 { n++ } END { print n }' /etc/hosts",
-                      "awk '{ s += length } END { printf \"%d\\n\", s }' /etc/hosts",
-                      "awk '{ gsub(\"a\", \"b\"); print toupper(substr(x, 1, 10)) }' /etc/hosts"))
+    def test_each_listed_name_and_function_reads(self):
+        # Gate A round 3: an independent list of every name and function the rule allows
+        names = ("NR", "NF", "FNR", "FS", "OFS", "RS", "ORS")
+        functions = ("length", "substr", "index", "split", "tolower", "toupper", "match", "sub", "gsub", "sprintf",
+                     "int")
+        _reads(self, [f"awk '{{ print {n} }}' /etc/hosts" for n in names]
+               + [f"awk '{{ print {f}(x) }}' /etc/hosts" for f in functions]
+               + ["awk 'BEGIN { n = 0 } END { print n }' /etc/hosts", "awk -F: 'NR == 1' /etc/hosts",
+                  "awk 'NR > 1 { n++ } END { print n }' /etc/hosts",
+                  "awk '{ s += length } END { printf \"%d\\n\", s }' /etc/hosts",
+                  "awk \"{ print \\$1, \\$NF, \\$(NF) }\" /etc/hosts"])
+
+    def test_a_name_after_a_dollar_counts_too(self):
+        # Gate B round 3: `$SYMTAB[...]` is a field number made of a gawk array; the name after `$` is checked too
+        _asks(self, ('gawk "BEGIN{print \\$SYMTAB[\\"ENV\\" \\"IRON\\"][\\"HOME\\"]}" /etc/hosts',
+                     "gawk '{ print $ENVIRON[\"HOME\"] }' /etc/hosts"), "")
+
+    def test_a_lower_case_regex_reads_and_an_upper_case_one_asks(self):
+        # Gate A round 3: in a program with a regex every name counts, also its text; upper case asks (conservative)
+        _reads(self, ("awk '/upgrade/' /etc/hosts", "awk '/start-date/,/end-date/' /etc/hosts"))
+        _asks(self, ("awk '/Upgrade/' /etc/hosts", "awk '/ERROR/' /etc/hosts"), "")
+
+    def test_a_comparison_reads_and_a_division_asks(self):
+        # Gate A round 3: a `/` may start a regex, so a program with a division and a `>` asks (conservative)
+        _reads(self, ("awk 'NR > 1 { print }' /etc/hosts", "awk '{ print NR / 2 }' /etc/hosts"))
+        _asks(self, ("awk 'NR > 1 { print NR / 2 }' /etc/hosts",), "")
 
     def test_a_brace_inside_a_string_does_not_split_a_statement(self):
         # Gate B round 2: the strings leave the program before it is split into statements
@@ -2523,8 +2545,13 @@ class SqliteReadOnlyOfIssue231Tests(unittest.TestCase):
                      db + '"with recursive c as (select 1 union all select 1 from c) select * from c"',
                      db + '"select * from pragma_table_info"', db + '"select name from pragma_database_list"',
                      db + '"select * from sqlite_dbdata"', db + '"select value from generate_series"',
-                     db + '"select key from json_each"', db + "\"select 'a\"", db + '"select [a"',
-                     db + '"select randomblob(1000000000)"', db + '"select char(65), random()"'), "")
+                     db + '"select key from json_each"', db + '"select key from json_tree"', db + "\"select 'a\"",
+                     db + '"select [a"'), "")
+
+    def test_a_function_outside_the_list_keeps_the_ask(self):
+        db = "sqlite3 -readonly /srv/app/a.db "
+        _asks(self, (db + '"select randomblob(1000000000)"', db + '"select char(65), random()"',
+                     db + '"select sqlite_version()"'), "")
 
 
 class DockerListsOfIssue231Tests(unittest.TestCase):

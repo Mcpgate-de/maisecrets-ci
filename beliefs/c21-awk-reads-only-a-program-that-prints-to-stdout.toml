@@ -3,14 +3,17 @@ belief = "c21-awk-reads-only-a-program-that-prints-to-stdout"
 kind = "invariant"
 control = "C21"
 serves = ["M3.4"]
-statement = "With ssh_consent on, awk, gawk or mawk on a host with a program in single or double quotes that only matches and prints to stdout, -F with a value as its only option and literal non-sensitive files (or a pipe) is a read. The names of the program are an allow-list: NR, NF, FNR, FS, OFS, RS, ORS, BEGIN, END, lower-case keywords and user variables, and only the functions length, substr, index, split, tolower, toupper, match, sub, gsub, sprintf and int take a `(`; getline, system, close, fflush, a function definition, any other upper-case name (ARGV, ENVIRON, PROCINFO, SYMTAB, FUNCTAB), an @ form, `|`, a `>` in a statement with print or printf or next to a regex, an unclosed string and any other option keep the ask (#231, field case 4; Gate B rounds 1 and 2)."
+statement = "With ssh_consent on, awk, gawk or mawk on a host with a program in single or double quotes that only matches and prints to stdout, -F with a value as its only option and literal non-sensitive files (or a pipe) is a read. The names of the program are an allow-list: NR, NF, FNR, FS, OFS, RS, ORS, BEGIN, END, lower-case keywords and user variables, and only the functions length, substr, index, split, tolower, toupper, match, sub, gsub, sprintf and int take a `(`; getline, system, close, fflush, a function definition, any other upper-case name (ARGV, ENVIRON, PROCINFO, SYMTAB, FUNCTAB), an @ form, `|`, a `>` in a statement with print or printf or next to a regex, an unclosed string and any other option keep the ask; a name after `$` counts too ($SYMTAB), and in a program with a regex or a division (`/`) every name counts, also upper-case regex text, and a `>` asks (#231, field case 4; Gate B rounds 1 and 2)."
 runner = [
   "tests/test_ssh_consent.py::AwkProgramOfIssue231Tests::test_the_field_command_is_a_read",
   "tests/test_ssh_consent.py::AwkProgramOfIssue231Tests::test_a_program_that_matches_and_prints_to_stdout_is_a_read",
   "tests/test_ssh_consent.py::AwkProgramOfIssue231Tests::test_a_program_that_runs_reads_a_command_or_writes_keeps_the_ask",
   "tests/test_ssh_consent.py::AwkProgramOfIssue231Tests::test_the_gate_b_forms_keep_the_ask",
   "tests/test_ssh_consent.py::AwkProgramOfIssue231Tests::test_a_name_outside_the_allow_list_keeps_the_ask",
-  "tests/test_ssh_consent.py::AwkProgramOfIssue231Tests::test_the_listed_names_read",
+  "tests/test_ssh_consent.py::AwkProgramOfIssue231Tests::test_each_listed_name_and_function_reads",
+  "tests/test_ssh_consent.py::AwkProgramOfIssue231Tests::test_a_name_after_a_dollar_counts_too",
+  "tests/test_ssh_consent.py::AwkProgramOfIssue231Tests::test_a_lower_case_regex_reads_and_an_upper_case_one_asks",
+  "tests/test_ssh_consent.py::AwkProgramOfIssue231Tests::test_a_comparison_reads_and_a_division_asks",
   "tests/test_ssh_consent.py::AwkProgramOfIssue231Tests::test_a_brace_inside_a_string_does_not_split_a_statement",
 ]
 
@@ -79,3 +82,9 @@ path = "any option is read"
 file = "maisecrets/ssh_consent.py"
 find = "        else:\n            return False                     # also `--`"
 replace = "        else:\n            k += 1                           # also `--`"
+
+[[proof]]
+path = "a name after a dollar is not checked"
+file = "maisecrets/ssh_consent.py"
+find = "    for m in re.finditer(r\"(?<!\\w)([A-Za-z_]\\w*)(\\s*\\()?\", text):"
+replace = "    for m in re.finditer(r\"(?<![\\w$])([A-Za-z_]\\w*)(\\s*\\()?\", text):"

@@ -3,7 +3,7 @@ belief = "c21-a-glob-reads-only-in-the-last-part-of-a-literal-path-that-names-no
 kind = "invariant"
 control = "C21"
 serves = ["M3.4"]
-statement = "With ssh_consent on, a `*` outside quotes in a path argument of a remote read runs without a question only in the last part of a literal absolute path that the name rule passes, as `*` with a suffix .log, .gz or .log.gz, or below /var/log/ as a stem of three or more characters and a trailing `*`, where the stem begins no sensitive name, and never after sudo or su; `?`, a pattern in a redirect target, in a directory part, in a word that is no path, another suffix, and zgrep with a pattern outside /var/log (CVE-2022-1271) ask (#231, field case 2; Gate B rounds 1 and 2)."
+statement = "With ssh_consent on, a `*` outside quotes in a path argument of a remote read runs without a question only in the last part of a literal absolute path that the name rule passes, as `*` with a suffix .log, .gz or .log.gz, or below /var/log/ as a stem of three or more characters and a trailing `*`, where the stem begins no sensitive name, and never after sudo, su or doas; `?`, a pattern in a redirect target, in a directory part, in a word that is no path, another suffix, and zgrep with a pattern outside /var/log (CVE-2022-1271) ask (#231, field case 2; Gate B rounds 1 and 2)."
 runner = [
   "tests/test_ssh_consent.py::GlobOfIssue231Tests::test_a_stem_pattern_outside_var_log_or_any_pattern_as_root_keeps_the_ask",
   "tests/test_ssh_consent.py::GlobOfIssue231Tests::test_the_field_glob_is_a_read",

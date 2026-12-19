@@ -1190,7 +1190,7 @@ _AWK_REFUSED = {"getline", "system", "close", "fflush", "function", "func"}
 
 
 def _awk_names_ok(text: str) -> bool:
-    for m in re.finditer(r"(?<![\w$])([A-Za-z_]\w*)(\s*\()?", text):
+    for m in re.finditer(r"(?<!\w)([A-Za-z_]\w*)(\s*\()?", text):      # also after `$` ($SYMTAB; Gate B)
         name, call = m.group(1), m.group(2)
         if name in _AWK_REFUSED or call and name not in _AWK_FUNCTIONS:
             return False
