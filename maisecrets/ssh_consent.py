@@ -3224,8 +3224,6 @@ def _line_part_ok(command: str, segs: list[dict], ctxs: list[str], k: int, route
         from .inert_text import CRITICAL_NAME
         return bool(_LINE_ASSIGN.fullmatch(text)) and not any(
             re.fullmatch(CRITICAL_NAME, n) for n in re.findall(r"([A-Za-z_]\w*)=", plain))
-    if words[0] != sg.get("cmd"):
-        return False
     args = words[1:]
     if cmd in ("cd", "pushd"):
         return True                              # `_work_dir` reads the folder

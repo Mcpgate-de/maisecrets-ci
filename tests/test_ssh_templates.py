@@ -294,7 +294,7 @@ class LineRound7Tests(unittest.TestCase):
                 self.assertEqual(kind(part + "; " + self.ROUTE), "unknown")
 
     def test_an_assignment_of_a_critical_name_or_a_shell_option_asks(self):
-        for part in ("PATH=docs", "BASH_ENV=notes.md", "ENV=notes.md", "GIT_EXEC_PATH=x", "git_ssh_command=x",
+        for part in ("PATH+=:docs", "BASH_ENV+=notes.md", "PATH=docs", "BASH_ENV=notes.md", "ENV=notes.md", "GIT_EXEC_PATH=x", "git_ssh_command=x",
                      "set -k", "set -o allexport", "set -T", "set -- a b", "X=1 PAGER=sh"):
             with self.subTest(part):
                 self.assertEqual(kind(part + "; " + self.ROUTE), "unknown")
