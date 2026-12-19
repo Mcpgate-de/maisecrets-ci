@@ -1195,7 +1195,9 @@ _COPY_ARG = {"scp": set("cDFiJloPSX"), "sftp": set("BbcDFiJloPRSs"), "sshfs": se
 _DAEMON_RE = re.compile(r"^(?:[^@/:]+@)?[A-Za-z0-9][A-Za-z0-9._-]*::")
 # local commands that only read: a mention of ~/.ssh in any other command, or a redirect into it, asks
 _READ_LOCAL = {"cat", "less", "more", "head", "tail", "ls", "grep", "egrep", "fgrep", "rg", "stat", "wc", "file",
-               "diff", "cmp", "md5sum", "sha256sum", "shasum"}
+               "diff", "cmp", "md5sum", "sha256sum", "shasum", "du", "df"}
+# find only reads without an action that runs, deletes or writes (#231 round 2: du -sh ~/.ssh asked)
+_FIND_ACTS = re.compile(r"(?:^|\s)-(?:exec|execdir|ok|okdir|delete|fprint\w*|fls)(?:\s|$)")
 def _mosh_program(word: str) -> bool:
     """mosh --ssh/--server/--client, also abbreviated: mosh's Getopt::Long takes --se=… for --server (Gate B)."""
     name = word.split("=")[0].lstrip("-")
@@ -2155,6 +2157,8 @@ _PATH_PROGRAMS = {"ssh", "scp", "sftp", "rsync", "git", "mosh", "mosh-client", "
 # a command that puts programs into a directory on its own (pip into a venv's bin): with one, a new entry asks
 _INSTALLS = re.compile(r"(?:^|[\s;&|(])(?:\S*/)?(?:pip[0-9.]*|pipx|uv|npm|pnpm|yarn|cargo|brew|virtualenv|gem|"
                        r"conda|mamba|micromamba|pixi|poetry|pdm|hatch|rye|pipenv|nix|nix-env|asdf|mise|"
+                       r"(?:bun|deno|cabal|stack|apt-get|apt|dnf|yum|zypper|port)\s+(?:\S+\s+)*install|"
+                       r"pacman\s+-S\w*|cpanm|cpan|dotnet\s+tool\s+install|"
                        r"make\s+(?:\S+\s+)*install|"
                        r"python[0-9.]*\s+-m\s+(?:pip|venv|virtualenv|ensurepip)|go\s+(?:install|get))(?=[\s;&|)]|\Z)")
 
@@ -2477,18 +2481,107 @@ def _runs_a_file_of(segs: list[dict], after: int, files: list[str]) -> bool:
     return any(os.path.basename(w) in names for sg in segs if sg["start"] > after for w in (sg.get("words") or []))
 
 
+def _plain_env_file(word: str) -> int:
+    """#231 round 2 (#225): 0 when the file a line sources holds only NAME=value or export NAME=value lines with a
+    literal value and no name that changes what ssh or git run or where they look; else the number of the first other
+    line, or -1 when the file cannot be read or its path is no literal absolute or ~ path. It reads the file at the
+    PreToolUse: a change between the check and the run is an accepted limit. It never returns a value from the file."""
+    from .inert_text import CRITICAL_NAME
+    path = "~/" + word[6:] if word.startswith("$HOME/") else word
+    if re.search(r"[$`*?\[{\\]", path):
+        return -1
+    path = os.path.expanduser(path)
+    if not os.path.isabs(path):
+        return -1
+    try:
+        with open(path, "rb") as f:
+            data = f.read(256 * 1024 + 1)
+    except OSError:
+        return -1
+    if len(data) > 256 * 1024:
+        return -1
+    for n, line in enumerate(data.decode("utf-8", "replace").splitlines(), 1):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        m = re.fullmatch(r"(?:export\s+)?([A-Za-z_]\w*)=(.*)", line)
+        if not m or re.fullmatch(CRITICAL_NAME, m.group(1), re.I) or not (
+                re.fullmatch(r"'[^']*'", m.group(2)) or re.fullmatch(r'"[^"$`\\]*"', m.group(2))
+                or re.fullmatch(r"[^\s'\"$`\\;&|<>()]*", m.group(2))):
+            return n
+    return 0
+
+
+def _sourced(sg: dict) -> int | None:
+    """None for a part that sources no file; else _plain_env_file of the one file it sources."""
+    words = sg.get("words") or []
+    if _base(sg.get("cmd", "")) not in ("source", ".") or not words:
+        return None
+    return _plain_env_file(words[1]) if len(words) == 2 else -1
+
+
+def _source_note(segs: list[dict]) -> str:
+    for sg in segs:
+        n = _sourced(sg)
+        if n:
+            return (f"; the line sources {sg['words'][1] if len(sg.get('words') or []) > 1 else 'a file'}, and "
+                    + ("this hook cannot read it as plain settings" if n < 0 else f"its line {n} is no plain setting"))
+    return ""
+
+
+def _line_vars(command: str, before: int) -> dict[str, str]:
+    """The names a part of the line before `before` sets once to a literal (D=/tmp/x), for a write target $D/x.md."""
+    out = {}
+    for m in re.finditer(r"(?:^|[;&|\n]\s*)([A-Za-z_]\w*)=([^\s;&|$`'\"()<>\\]+)(?=\s*(?:[;&|\n]|$))",
+                         command[:before]):
+        name = m.group(1)
+        if len(re.findall(r"(?<![\w$])" + name + r"=", command)) == 1 and not re.search(
+                r"\b(?:read|for|declare|typeset|local|export|unset)\b[^;&|\n]*\b" + name + r"\b", command):
+            out[name] = m.group(2)
+    return out
+
+
+def _expand_targets(command: str, before: int, wrote: list[str]) -> list[str]:
+    names = _line_vars(command, before)
+    return [re.sub(r"\$\{?([A-Za-z_]\w*)\}?", lambda m: names.get(m.group(1), m.group(0)), w) for w in wrote]
+
+
+def _closed_substitutions_only(command: str, ctxs: list[str], pos: int) -> bool:
+    """The plain text before the heredoc at pos holds no ((, $[, {, [, backslash or backtick, and each ( opens a $(…)
+    that closes before the heredoc with no << in it (#231 round 2: git -C $D checkout $(git rev-parse HEAD); cat >)."""
+    k = pos
+    while k > 0 and ctxs[k - 1] in ("hd", "hdq", "hdx"):
+        k -= 1
+    plain = "".join(c if cx == "" else " " for c, cx in zip(command[:k], ctxs[:k]))
+    if re.search(r"\(\(|\$\[|[{}\[\]\\`]|\r", plain):
+        return False
+    depth = 0
+    for i, c in enumerate(plain):
+        if c == "(":
+            if plain[i - 1:i] != "$":
+                return False
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth < 0:
+                return False
+        elif depth and plain.startswith("<<", i):
+            return False
+    return depth == 0
+
+
 def _inert_text(command: str, segs: list[dict], ctxs: list[str], pos: int) -> bool:
     """#231 D (field data: 13 of 25 ssh questions in one day): the text at pos is data that its program never runs: the
     body of git commit -F -, text into a text file (cat, tee, echo, printf), a request body of curl or gh, a -k test
     filter, or a Python program on stdin that only edits files. A write target is never data. Not in a line that runs
     text it gets (gh issue view 1 | sh, $_, eval, a function or alias it defines): the text can come back as code."""
     if "$_" in command or re.search(r"\w\s*\(\s*\)\s*\{|(?:^|[\s;&|(])(?:function|alias)\s", command) or any(
-            _dynamic_word(command, sg) or _base(sg.get("cmd", "")) in _SHELLS | _RUN_TEXT | {"xargs", "parallel"}
-            or _runs_its_input(sg) for sg in segs):
+            _dynamic_word(command, sg) or (_base(sg.get("cmd", "")) in _SHELLS | _RUN_TEXT | {"xargs", "parallel"}
+                                           or _runs_its_input(sg)) and _sourced(sg) != 0 for sg in segs):
         return False
     ctx = ctxs[pos] if pos < len(ctxs) else ""
     if ctx in ("hd", "hdq"):
-        if not _hooks().heredoc_is_sure(command, ctxs, pos):
+        if not _hooks().heredoc_is_sure(command, ctxs, pos) and not _closed_substitutions_only(command, ctxs, pos):
             return False
         a, b = pos, pos
         while a > 0 and ctxs[a - 1] in ("hd", "hdq"):
@@ -2508,7 +2601,8 @@ def _inert_text(command: str, segs: list[dict], ctxs: list[str], pos: int) -> bo
             return False
         k, cmd = segs.index(owner), _base(owner.get("cmd", ""))
         piped = k + 1 < len(segs) and bool(segs[k + 1].get("piped"))
-        wrote = _writes_of(command, ctxs, owner)
+        wrote = _expand_targets(command, owner["start"], [w for w in _writes_of(command, ctxs, owner)
+                                                          if not w.startswith("<<")])     # tee FILE <<'EOF'
         if _runs_a_file_of(segs, b, wrote):
             return False
         if cmd == "git":
@@ -2547,11 +2641,11 @@ def _inert_text(command: str, segs: list[dict], ctxs: list[str], pos: int) -> bo
     if cmd in ("echo", "printf", "jq"):
         if cmd == "printf" and any(w.startswith("-v") for w in words[1:]):
             return False
-        wrote = _writes_of(command, ctxs, seg)
+        wrote = _expand_targets(command, seg["start"], _writes_of(command, ctxs, seg))
         if wrote:
             return not (k + 1 < len(segs) and segs[k + 1].get("piped")) and not _runs_a_file_of(
                 segs, seg["end"], wrote) and all(
-                _inert().text_file(w) for w in wrote)
+                _inert().text_file(w, command[seg["start"]:seg["end"]]) for w in wrote)
         return _sent_on(segs, k)
     before = re.search(r"(\S+)\s+$", command[seg["start"]:t])
     opt = prefix[:-1] if prefix.endswith("=") and prefix.startswith("-") else before.group(1) if before else ""
@@ -2560,10 +2654,12 @@ def _inert_text(command: str, segs: list[dict], ctxs: list[str], pos: int) -> bo
                         or cmd in ("pytest", "py.test")):
         return True                          # pytest and unittest match the filter, they never run it
     rule = _TEXT_OPTS.get(cmd)
-    if not rule or not rule.fullmatch(opt) or re.match(r"[\w.-]*=?@", data):
+    if not rule or not rule.fullmatch(opt):
         return False
     if cmd == "git":
-        return words[1:2] == ["commit"]
+        return words[1:2] == ["commit"]                # git takes -m as text, also "@docs …" (Gate A round 2, M2)
+    if re.match(r"[\w.-]*=?@", data):
+        return False                                     # curl -d @file, gh -F body=@file: a file, not this text
     return cmd == "curl" or len(words) > 1 and words[1] not in _GH_RUNS
 
 
@@ -2766,8 +2862,10 @@ def classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | N
                 and _data_mention(command, ctxs, m.start(), bool(sg) and data_only(sg)) \
                 and quiet_path(_ssh_rest(command, m.start())):
             continue                         # #231 F5: a key file name as text in a heredoc
-        if not sg or sg.get("cmd", "").lower() not in _READ_LOCAL:
-            calls.append(Call("ssh", "", "unknown", "a command that can change ~/.ssh, where ssh looks up hosts"))
+        if not sg or sg.get("cmd", "").lower() not in _READ_LOCAL and not (
+                sg.get("cmd") == "find" and not _FIND_ACTS.search(command[sg["start"]:sg["end"]])):
+            calls.append(Call("ssh", "", "unknown", "a command that can change ~/.ssh, where ssh looks up hosts"
+                              + _source_note(segs)))
             break
     flat = command.replace('"', "").replace("'", "").replace("\\", "")
     if any(".ss" in t.lower() for t in re.findall(r"(?:\d?>>?|&>>?|>\|)[ \t]*([^\s]+)", flat)):
@@ -2815,7 +2913,7 @@ def classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | N
             continue                         # #231 D: a commit message, a request body, a text file (field data)
         why = _starts_here(command, segs, ctxs, m, parse, fed_by_heredoc, piped_on, data_only)
         if why:
-            calls.append(Call(m.group(0), "", "unknown", why))
+            calls.append(Call(m.group(0), "", "unknown", why + _source_note(segs)))
             break
     if not calls:
         for sg in segs:                      # fish -C'ssh …': the code is glued to the option (codex, round 7)

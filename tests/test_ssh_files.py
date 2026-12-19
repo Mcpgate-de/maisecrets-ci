@@ -315,12 +315,15 @@ class FingerprintTests(_Home):
         taken = []
 
         def many(_pat):
-            for k in range(1000):
-                taken.append(k)
-                yield str(self.ssh / "hosts.d" / f"h{k:04d}")
+            taken.append(0)
+            for k in range(ssh_files.MAX_LISTING + 500):
+                taken[-1] += 1
+                yield str(self.ssh / "hosts.d" / f"h{k:05d}")
         with mock.patch.object(ssh_files.glob, "iglob", many):
-            self.assertEqual(ssh_files.fingerprint("salt")["limit"], "files")
-        self.assertLessEqual(len(taken), ssh_files.MAX_FILES + 1, "the glob was read past the limit")
+            fp = ssh_files.fingerprint("salt")
+        self.assertEqual(fp["limit"], "files")
+        self.assertLessEqual(taken[0], ssh_files.MAX_FILES + 1, "the glob was read past the file limit")
+        self.assertLessEqual(taken[1], ssh_files.MAX_LISTING + 1, "the listing was read past its limit")
 
     def test_a_file_over_the_size_limit_names_the_cause(self):
         self.start()
@@ -429,7 +432,7 @@ class PathChangeTests(_Home):
     def test_a_wrapped_proxycommand_program_in_the_directory_asks(self):
         for pc, prog in (('sh -c "aws ssm start-session --target %h"', "aws"), ("exec nc %h %p", "nc"),
                          ("/usr/bin/env nc %h %p", "nc"), ("bash -lc 'nc %h %p'", "nc"),
-                         ("command nc %h %p", "nc")):
+                         ("command nc %h %p", "nc"), ("env -S 'nc %h %p'", "nc"), ("env -S'nc %h %p'", "nc")):
             with self.subTest(pc):
                 self.write("config", CONFIG + f"Host web1\n  ProxyCommand {pc}\n")
                 self.assertEqual(self.kind(F3), "read")
@@ -445,7 +448,9 @@ class PathChangeTests(_Home):
         for extra in ("cp /tmp/x ~/.venvs/tools/bin/", "tar -C ~/.venvs -xf a.tar", "ln -s /tmp/x bin/ssh",
                       "mkdir -p ~/.venvs/tools/bin", "pip install x", "python -m venv ~/.venvs/other", "cd ~",
                       "uv sync", "go install example.com/x@latest", "conda install -y openssh", "poetry install",
-                      "make install PREFIX=x", "mamba install x", "pixi install", "mise install"):
+                      "make install PREFIX=x", "mamba install x", "pixi install", "mise install", "bun install",
+                      "deno install x", "cpanm X", "cabal install x", "stack install", "dotnet tool install x",
+                      "apt-get install -y x", "brew install x", "pacman -S x", "dnf install x"):
             with self.subTest(extra):
                 self.assertEqual(self.kind(f"export PATH=~/.venvs/tools/bin:$PATH; {extra}; ssh web1 uptime"),
                                  "unknown")

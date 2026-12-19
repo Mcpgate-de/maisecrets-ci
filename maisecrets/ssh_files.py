@@ -129,6 +129,18 @@ def _program(words: list[str], depth: int = 0) -> str | None:
         if b == "env":
             k += 1
             while k < len(words) and (words[k].startswith("-") or "=" in words[k]):
+                if words[k].startswith("-S") or words[k] == "--split-string":
+                    import shlex                         # env -S 'nc %h %p': its value is the command (Gate B r2)
+                    glued = words[k][2:] if words[k].startswith("-S") else ""
+                    joined = " ".join(([glued] if glued else []) + words[k + 1:])
+                    try:
+                        parts = shlex.split(joined)
+                        inner = shlex.split(parts[0]) + parts[1:]
+                    except (ValueError, IndexError):
+                        return None
+                    if _META.search(joined) or depth >= 3:
+                        return None
+                    return _program(inner, depth + 1)
                 k += 1
             continue
         if b in _SHELLS:
@@ -227,6 +239,7 @@ def fingerprint(salt: str, previous: dict | None = None) -> dict:
     files: dict[str, dict] = {}
     real_of: dict[str, str] = {}
     patterns: list[str] = []
+    listings: dict[str, str] = {}
     lim = {"kind": "", "text": ""}
 
     def note(kind: str, text: str) -> None:
@@ -298,6 +311,7 @@ def fingerprint(salt: str, previous: dict | None = None) -> dict:
                 if len(hits) > MAX_FILES:
                     note("files", f"more than {MAX_FILES} files match the Include {display(pat)}")
                     hits = hits[:MAX_FILES]
+                    listings[pat] = _listing(pat)
             else:
                 hits = [pat]
             for h in hits:
@@ -307,7 +321,27 @@ def fingerprint(salt: str, previous: dict | None = None) -> dict:
     for path, base in roots:
         visit(path, base, (), 1)
     return {"files": files, "patterns": sorted(set(patterns)), "roots": [p for p, _b in roots],
-            "limit": lim["kind"], "limit_text": lim["text"]}
+            "limit": lim["kind"], "limit_text": lim["text"], "listings": listings}
+
+
+MAX_LISTING = 10000
+
+
+def _listing(pat: str) -> str:
+    """A digest of every name an Include glob matches past the file limit, with its size and times (no read): a change
+    to a file the check did not read still asks (Gate B round 2)."""
+    import itertools
+    h = hashlib.sha256()
+    names = sorted(itertools.islice(glob.iglob(pat), MAX_LISTING + 1))
+    for name in names[:MAX_LISTING]:
+        try:
+            st = os.stat(name)
+            h.update(f"{name}\0{st.st_size}\0{st.st_mtime_ns}\0{st.st_ctime_ns}\n".encode())
+        except OSError:
+            h.update(f"{name}\0?\n".encode())
+    if len(names) > MAX_LISTING:
+        h.update(b"more")
+    return h.hexdigest()
 
 
 def _same(a: dict | None, b: dict | None) -> bool:
@@ -328,6 +362,11 @@ def changes(base: dict, cur: dict, hosts: bool = True) -> list[str]:
         out.append(("the files that decide where ssh connects hit a limit of the check: "
                     + (cur.get("limit_text") or "") if hosts else
                     f"the files that decide where ssh connects hit a limit of the check ({_LIMITS[cur['limit']]})"))
+    bl, cl = base.get("listings") or {}, cur.get("listings") or {}
+    for pat in sorted(set(bl) | set(cl)):
+        if bl.get(pat) != cl.get(pat):
+            out.append(f"the files that the Include {display(pat)} names changed past the limit of the check" if hosts
+                       else "the files that an Include pattern names changed past the limit of the check")
     roots = set(cur.get("roots") or []) | set(base.get("roots") or [])
     bf, cf = base.get("files") or {}, cur.get("files") or {}
     for path in sorted(set(bf) | set(cf)):
@@ -399,7 +438,7 @@ def note_session_start(payload: dict) -> bool:
         data = _load()
         if isinstance(data.get("baseline"), dict):
             return False
-        data["baseline"] = {"salt": salt, **fp}
+        data["baseline"] = {"salt": salt, **fp, "limit": "", "limit_text": ""}   # never accept a limit silently
         _save(data)
     return True
 
@@ -449,7 +488,8 @@ def _commit_fp(data: dict, fp: dict) -> None:
     base = data.get("baseline") or {}
     data["baseline"] = {"salt": base.get("salt") or secrets.token_hex(16), "files": fp.get("files") or {},
                         "patterns": fp.get("patterns") or [], "roots": fp.get("roots") or [],
-                        "limit": fp.get("limit") or "", "limit_text": fp.get("limit_text") or ""}
+                        "limit": fp.get("limit") or "", "limit_text": fp.get("limit_text") or "",
+                        "listings": fp.get("listings") or {}}
 
 
 def pend(call: str, fp: dict) -> None:
@@ -552,6 +592,22 @@ def quiet_path(rest: str) -> bool:
             return False
     import fnmatch
     return not any(fnmatch.fnmatchcase(target, p) for p in pats + controls)
+
+
+def ssh_reads(path: str) -> bool:
+    """A path that ssh reads or runs: a file or folder of the baseline, a match of its Include patterns, or a file in a
+    PATH folder (~/.local/bin/ssh). A write there is never text data (Gate B round 2, R2-4)."""
+    import fnmatch
+    target = os.path.normpath(os.path.join(os.getcwd(), os.path.expanduser(path))).lower()
+    for d in os.environ.get("PATH", "").split(os.pathsep):
+        if d and os.path.normpath(os.path.expanduser(d)).lower() == os.path.dirname(target):
+            return True
+    base = baseline()
+    if base is None:
+        return False
+    names = [os.path.normpath(p).lower() for p in list(base.get("files") or {}) + list(base.get("patterns") or [])]
+    return any(target == n or target.startswith(n + "/") or os.path.dirname(n) == os.path.dirname(target) and
+               glob.has_magic(n) or fnmatch.fnmatchcase(target, n) for n in names)
 
 
 def config_programs() -> "set[str] | None":
