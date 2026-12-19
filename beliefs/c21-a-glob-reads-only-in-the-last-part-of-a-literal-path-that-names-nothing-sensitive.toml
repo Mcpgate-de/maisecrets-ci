@@ -1,0 +1,60 @@
+# c21-a-glob-reads-only-in-the-last-part-of-a-literal-path-that-names-nothing-sensitive: an invariant belief. One goal, two directions; each mutation removes one and must turn at least one owning test red, and each owning test must be red under at least one mutation.
+belief = "c21-a-glob-reads-only-in-the-last-part-of-a-literal-path-that-names-nothing-sensitive"
+kind = "invariant"
+control = "C21"
+serves = ["M3.4"]
+statement = "With ssh_consent on, a `*` outside quotes in a path argument of a remote read runs without a question only in the last part of a literal absolute path that the name rule passes, as `*` with a suffix .log, .gz or .log.gz, or below /var/log/ as a stem of three or more characters and a trailing `*`, where the stem begins no sensitive name, and never after sudo, su or doas; `?`, a pattern in a redirect target, in a directory part, in a word that is no path, another suffix, and zgrep with a pattern outside /var/log (CVE-2022-1271) ask (#231, field case 2; Gate B rounds 1 and 2)."
+runner = [
+  "tests/test_ssh_consent.py::GlobOfIssue231Tests::test_a_stem_pattern_outside_var_log_or_any_pattern_as_root_keeps_the_ask",
+  "tests/test_ssh_consent.py::GlobOfIssue231Tests::test_the_field_glob_is_a_read",
+  "tests/test_ssh_consent.py::GlobOfIssue231Tests::test_a_pattern_in_a_redirect_target_or_another_place_keeps_the_ask",
+  "tests/test_ssh_consent.py::GlobOfIssue231Tests::test_the_gate_b_patterns_keep_the_ask",
+]
+
+[[proof]]
+path = "no pattern is read"
+file = "maisecrets/ssh_consent.py"
+find = "    remote = _globs_marked(remote, unquoted)\n    texts = [_part_text(remote, sg, ctxs) for sg in segs]\n    if None in texts:\n        return False"
+replace = "    remote = _globs_marked(remote, unquoted).replace(\"\\x01\", \"\\x00\")\n    texts = [_part_text(remote, sg, ctxs) for sg in segs]\n    if None in texts:\n        return False"
+
+[[proof]]
+path = "a stem that begins a sensitive name is read"
+file = "maisecrets/ssh_consent.py"
+find = "    return not any(_SENSITIVE.search(d + \"/\" + stem + f + suffix) for f in fillers)"
+replace = "    return True"
+
+[[proof]]
+path = "a pattern may stand in a directory part"
+file = "maisecrets/ssh_consent.py"
+find = "not d or _has_glob(d) or not _path_ok(d):"
+replace = "not d or not _path_ok(d):"
+
+[[proof]]
+path = "any suffix is read"
+file = "maisecrets/ssh_consent.py"
+find = "    if suffix and suffix not in _GLOB_SUFFIXES or not suffix and (len(stem) < 3 or not p.startswith(\"/var/log/\")):"
+replace = "    if not suffix and (len(stem) < 3 or not p.startswith(\"/var/log/\")):"
+
+[[proof]]
+path = "a stem pattern reads outside /var/log"
+file = "maisecrets/ssh_consent.py"
+find = "    if suffix and suffix not in _GLOB_SUFFIXES or not suffix and (len(stem) < 3 or not p.startswith(\"/var/log/\")):"
+replace = "    if suffix and suffix not in _GLOB_SUFFIXES or not suffix and len(stem) < 3:"
+
+[[proof]]
+path = "a pattern reads after sudo"
+file = "maisecrets/ssh_consent.py"
+find = "        if any(_has_glob(w) for w in words) and (root or words[0] in (\"sudo\", \"su\", \"doas\")\n                                                 or not all(_glob_ok(w) for w in words if _has_glob(w))):\n            return False"
+replace = "        if any(_has_glob(w) for w in words) and (root\n                                                 or not all(_glob_ok(w) for w in words if _has_glob(w))):\n            return False"
+
+[[proof]]
+path = "zgrep takes a pattern anywhere"
+file = "maisecrets/ssh_consent.py"
+find = "        if cmd[0] == \"z\" and any(_has_glob(a) and not a.startswith(\"/var/log/\") for a in args):"
+replace = "        if False:"
+
+[[proof]]
+path = "a pattern that matches a sensitive name is read"
+file = "maisecrets/ssh_consent.py"
+find = "    if any(fnmatch.fnmatchcase(name, stem + \"*\" + suffix) for name in _GLOB_SENSITIVE_NAMES):\n        return False"
+replace = "    if False:\n        return False"

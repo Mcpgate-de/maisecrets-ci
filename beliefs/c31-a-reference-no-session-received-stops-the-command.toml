@@ -7,5 +7,5 @@ runner = ["tests/test_sref_hooks.py::SrefBashTests::test_a_reference_no_session_
 
 [proof]
 file = "maisecrets/hooks.py"
-find = '''        return _deny(_sref_never_reason(sref_never) + " The command did not run.")'''
+find = '''        return _deny(_sref_never_reason(sref_never, _sref_client_name(payload)) + " The command did not run.")'''
 replace = '''        pass'''

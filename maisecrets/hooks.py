@@ -71,7 +71,8 @@ from .pending_prompts import (  # noqa: F401
 from .server_values import _all_refs, _elsewhere_reason, _server_fetch, \
     _server_release
 from .sref_hooks import canonical as _sref_canonical, note as _sref_note, precheck as _sref_precheck, \
-    program_of as _program_of, refs as _sref_refs, never_reason as _sref_never_reason
+    program_of as _program_of, refs as _sref_refs, never_reason as _sref_never_reason, \
+    client_name as _sref_client_name
 
 # a Windows path carries a drive letter and backslashes: @C:\Users\x\.env; slashes alone are no file (s/=.*@/x/)
 AT_MENTION_RE = _LazyRx(r"(?<![\w@])@(?!/+(?![\w./~\\:-]))(?P<path>[\w./~\\:-]+)")
@@ -1553,7 +1554,7 @@ def _pre_bash(payload: dict, cfg: dict, tool_input: dict) -> dict:
     # a Sensitive Reference this session received (sref_notes.py): it takes the same way as a stored value
     server, elsewhere, sref_never = _sref_refs(command, payload.get("session_id"), ctxs)
     if sref_never:
-        return _deny(_sref_never_reason(sref_never) + " The command did not run.")
+        return _deny(_sref_never_reason(sref_never, _sref_client_name(payload)) + " The command did not run.")
     refs = sorted(refs + server, key=lambda r: r[1])
     srefs = list(dict.fromkeys(k for k, _a, _b in server))
     if elsewhere:
@@ -2082,7 +2083,8 @@ def _pre_file_tool(payload: dict, cfg: dict, tool: str, tool_input: dict, cwd: s
         return v
     _walk_strings(target, collect_never)
     if never:
-        return _deny(_sref_never_reason(list(dict.fromkeys(never))) + " Nothing was written.")
+        return _deny(_sref_never_reason(list(dict.fromkeys(never)), _sref_client_name(payload))
+                     + " Nothing was written.")
     # a server value goes into the content only: in a path the server would choose the file, after the home check
     # above saw the token (Codex review, 2026-10-16)
     outside: list[str] = []

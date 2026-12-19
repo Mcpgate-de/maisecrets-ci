@@ -23,6 +23,7 @@ or a variable that holds "ssh" and is set elsewhere is not seen (docs/THREAT-MOD
 """
 from __future__ import annotations
 
+import fnmatch
 import functools
 import os
 import re
@@ -90,13 +91,13 @@ _DENY = [
 # read, ...) are in _words_read below (#117); a process list stays off. Each command: its allowed options, and how its
 # other words are checked ("none", "paths", "systemctl").
 _READ: dict[str, tuple[set[str], str]] = {
-    "uptime": ({"-s", "-p"}, "none"),
+    "uptime": ({"-s", "-p"}, "none"),     # #231 (field data): -s prints the boot time, -p the time up
     "whoami": (set(), "none"),
     "id": (set(), "none"),
     "nproc": (set(), "none"),
     "hostname": ({"-f", "-s", "-I", "-i"}, "none"),
     "uname": ({"-a", "-r", "-s", "-n", "-m", "-v", "-o"}, "none"),
-    "df": ({"-h", "-H", "-T", "-i", "-l", "-k", "-P"}, "paths"),
+    "df": (set(), "any"),                 # #231 (field data): df prints usage, never content; no option writes
     "free": ({"-h", "-m", "-g", "-k", "-b", "-t", "-w"}, "none"),
     "w": ({"-h", "-s"}, "none"),
     "who": ({"-b", "-r", "-q", "-H"}, "none"),
@@ -151,7 +152,7 @@ _SYSTEMCTL_VERBS = {"is-active", "is-enabled", "is-failed", "list-units", "list-
 _UNIT_RE = re.compile(r"^[A-Za-z0-9@._:-]+$")
 _PATH_RE = re.compile(r"^/[A-Za-z0-9._/+@-]*$")
 # #141 (field data): the four /proc files cat may print; exact strings, every other /proc path stays sensitive
-_PROC_READS = {"/proc/loadavg", "/proc/meminfo", "/proc/cpuinfo", "/proc/uptime"}
+_PROC_READS = {"/proc/loadavg", "/proc/meminfo", "/proc/cpuinfo", "/proc/uptime", "/proc/version"}   # version: #231
 # a read of these prints a credential or a device; the output does reach the model
 _SENSITIVE = re.compile(r"^/(?:proc|dev|sys|root|run/secrets)(?:/|$)|/etc/(?:g?shadow|sudoers|ssl/private)|"
                         r"(?:^|/)\.(?:ssh|aws|kube|docker|gnupg|netrc|pgpass|git-credentials|npmrc|pypirc)(?:/|$)|"
@@ -160,7 +161,7 @@ _SENSITIVE = re.compile(r"^/(?:proc|dev|sys|root|run/secrets)(?:/|$)|/etc/(?:g?s
                         r"(?:^|/)ssh_host_[\w-]*key$|^/etc/(?:kubernetes|rancher|wireguard|mysql|environment)(?:/|$)|"
                         r"^/var/lib/docker(?:/|$)|(?:^|/)\.(?:my\.cnf|[\w-]*history|config|local/share)(?:/|$)|"
                         r"\.keytab$|(?:^|/)auth\.json$|(?:^|/)\.(?:s3cfg|boto|msmtprc|fetchmailrc|Xauthority|azure)(?:/|$)|"
-                        r"^/etc/(?:redis|openvpn|gitlab-runner|gitlab|grafana|netplan|NetworkManager)(?:/|$)|"
+                        r"^/etc/(?:redis|openvpn|gitlab|grafana|netplan|NetworkManager)(?:/|$)|"
                         r"^/var/lib/(?:sss|cloud)(?:/|$)|(?:^|/)g?shadow|(?:^|/)\.?msmtprc$|"
                         r"(?:^|/)\.git/config$|wp-config\.php$|"
                         r"(?:secret|credential|password|passwd|token|private)", re.I)
@@ -201,7 +202,63 @@ def _deny_hit(text: str) -> str | None:
     return None
 
 
+# #231 (field data, `zgrep … /var/log/apt/history.log*`): a `*` or `?` outside quotes stands in the words as these
+# characters, so only a check that knows them (_glob_ok) passes such a word
+_GLOB_MARK = {"*": "\x01", "?": "\x02"}
+# the names a pattern may reach in a directory the name rule passes: fnmatch against the last part of the pattern, and
+# each completion of a name the literal part begins (`pass*` → password, `ssh_host_*` → ssh_host_rsa_key) is put
+# through _SENSITIVE (Gate B)
+_GLOB_SENSITIVE_NAMES = ("shadow", "gshadow", "sudoers", "id_rsa", "id_ecdsa", "id_ed25519", "id_dsa",
+                         "authorized_keys", "known_hosts", "credentials", "secrets", "token", "auth.json",
+                         "config.json", "wp-config.php", "master.key", "private.key", "server.key", ".env", ".netrc",
+                         ".pgpass", ".git-credentials", "password", "passwd", "htpasswd", "private", "secret",
+                         "credential", "kubernetes", "rancher", "wireguard", "mysql", "environment", "redis", "openvpn",
+                         "gitlab", "grafana", "netplan", "NetworkManager", "sss", "cloud", "docker", "msmtprc",
+                         "ssh_host_rsa_key", "ssh_host_ed25519_key", "x.pem", "x.key", "x.p12", "x.pfx", "x.jks",
+                         "x.kdbx", "x.keytab", "x.ovpn")
+# Gate B: only `*`, as a literal stem and a trailing `*`, or a `*` and a suffix of this list (`*.log`, `app-*.log.gz`)
+_GLOB_SUFFIXES = (".log", ".gz", ".log.gz")
+_GLOB_LAST = re.compile(r"([A-Za-z0-9_+@-][A-Za-z0-9._+@-]*)?\x01((?:\.[A-Za-z0-9]+)*)")
+
+
+def _has_glob(word: str) -> bool:
+    return "\x01" in word or "\x02" in word
+
+
+def _glob_ok(p: str) -> bool:
+    """#231: a pattern a read may name: a literal absolute directory the name rule passes, then one last part: below
+    /var/log/ a literal stem of at least three characters and a trailing `*`, anywhere a stem (also none) with `*` and
+    a suffix of _GLOB_SUFFIXES. No `?` (the regex has no place for it), no pattern in a directory part, and no
+    sensitive name whose first three or more characters the stem ends with (or whose last three or more the suffix
+    starts with). A pattern that matches no file stays a literal word, which the read does not find."""
+    d, _, last = p.rpartition("/")
+    if not p.startswith("/") or not d or _has_glob(d) or not _path_ok(d):
+        return False
+    m = _GLOB_LAST.fullmatch(last)
+    if not m:
+        return False
+    stem, suffix = m.group(1) or "", m.group(2)
+    if suffix and suffix not in _GLOB_SUFFIXES or not suffix and (len(stem) < 3 or not p.startswith("/var/log/")):
+        return False                         # `tls*`, `site*` elsewhere reach key files (Gate B)
+    if any(fnmatch.fnmatchcase(name, stem + "*" + suffix) for name in _GLOB_SENSITIVE_NAMES):
+        return False
+    low_stem, low_suffix = stem.lower(), suffix.lower()
+    fillers = {"", "x"} | {
+        name[k:] for name in _GLOB_SENSITIVE_NAMES for k in range(3, len(name) + 1)
+        if low_stem.endswith(name[:k].lower())} | {
+        name[:k] for name in _GLOB_SENSITIVE_NAMES for k in range(len(name) - 2)
+        if low_suffix and low_suffix.startswith(name[k:].lower())}
+    return not any(_SENSITIVE.search(d + "/" + stem + f + suffix) for f in fillers)
+
+
+def _globs_marked(remote: str, unquoted: str) -> str:
+    """The remote text with each `*` and `?` outside quotes as its mark (same length: the offsets hold)."""
+    return "".join(_GLOB_MARK.get(ch, ch) if u in _GLOB_MARK else ch for ch, u in zip(remote, unquoted))
+
+
 def _path_ok(p: str) -> bool:
+    if _has_glob(p):
+        return _glob_ok(p)
     # no empty or "." part either: /etc//shadow and //proc/1/environ are the same files, and the name rule reads text
     # (Gate A of #117)
     parts = p.split("/")[1:]
@@ -374,21 +431,133 @@ def _quoted_newlines_kept(parse: Parser, calls_only: bool) -> Parser:
 # another way (#141)
 _LINE_JOINED = re.compile(r"\\\n")
 
+# #231 (field data): a `$(…)` or backtick substitution whose whole inner command is a read stands in the checks as this
+# word; it may only be an argument of echo, so its output is printed and never a command, a path or an option
+_SUBST_WORD = "__maisecrets_substitution__"
+_SUBST_DEPTH = 3
 
-def _read_only(remote: str, parse: Parser, tty: bool = False, local_dollar: bool = False, root: bool = False) -> bool:
+
+def _subst_end(text: str, i: int) -> int:
+    """The index of the `)` that closes the `$(` whose `(` is at i - 1; -1 when the text holds a backtick, an
+    arithmetic form or no closing parenthesis inside (the hook reads only the plain form)."""
+    depth, k, n = 1, i, len(text)
+    while k < n:
+        c = text[k]
+        if c == "\\":
+            k += 2
+            continue
+        if c == "'":
+            k = text.find("'", k + 1)
+            if k < 0:
+                return -1
+        elif c == '"':
+            k += 1
+            while k < n and text[k] != '"':
+                if text[k] == "\\":
+                    k += 1
+                elif text[k] == "`" or text.startswith("$(", k):
+                    return -1                # a substitution inside a quoted word inside a substitution: not read
+                k += 1
+            if k >= n:
+                return -1
+        elif c == "`":
+            return -1
+        elif c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0:
+                return k
+        k += 1
+    return -1
+
+
+def _substituted(remote: str, parse: Parser, tty: bool, local_dollar: bool, root: bool,
+                 depth: int) -> "tuple[str | None, str]":
+    """#231: the remote text with each top-level `$(…)` and backtick substitution replaced by _SUBST_WORD, when its
+    whole inner command is a read by the same rules (to _SUBST_DEPTH levels). (None, reason) when one is not."""
+    if "$(" not in remote and "`" not in remote:
+        return remote, ""
+    if _SUBST_WORD in remote:
+        return None, f"the word {_SUBST_WORD} (the hook's own stand-in for a substitution)"
+    if local_dollar:
+        return None, "it uses $ or a backtick (a variable, or a command inside it)"
+    out, k, n, dq = [], 0, len(remote), False
+    while k < n:
+        c = remote[k]
+        if c == "\\":
+            out.append(remote[k:k + 2])
+            k += 2
+            continue
+        if c == "'" and not dq:
+            end = remote.find("'", k + 1)
+            if end < 0:
+                return None, "its quotes cannot be read"
+            out.append(remote[k:end + 1])
+            k = end + 1
+            continue
+        if c == '"':
+            dq = not dq
+        if c == "$" and remote.startswith("$(", k) or c == "`":
+            if remote.startswith("$((", k):
+                return None, "it uses an arithmetic expansion $((...))"
+            start = k + (2 if c == "$" else 1)
+            end = _subst_end(remote, start) if c == "$" else remote.find("`", start)
+            inner = remote[start:end] if end >= 0 else ""
+            if end < 0 or c == "`" and "\\" in inner:
+                return None, "a substitution the hook cannot read"
+            if depth >= _SUBST_DEPTH:
+                return None, f"a substitution nested deeper than {_SUBST_DEPTH} levels"
+            if not _read_only(inner, parse, tty, local_dollar, root, depth + 1):
+                return None, "in the substitution: " + _why_not_read(inner, parse, tty, local_dollar, root, depth + 1)
+            out.append(_SUBST_WORD)
+            k = end + 1
+            continue
+        out.append(c)
+        k += 1
+    return "".join(out), ""
+
+
+def _subst_placed(words: list[str]) -> bool:
+    """A part with a substitution: only `echo` with it in its arguments (#231 field form `echo "… $(uname -r) …"`)."""
+    return words[0] == "echo" if any(_SUBST_WORD in w for w in words) else True
+
+
+def _bare_dollar(remote: str, ctxs: list[str]) -> bool:
+    """Whether a `$` expands: any `$` but `\\$` inside double quotes, which bash and fish print as it is (#231, field
+    form `dpkg-query -f="\\${Version}"`). A word that keeps it is no path (_PATH_RE), so csh, which expands it, reads
+    no other file."""
+    for i, ch in enumerate(remote):
+        if ch != "$":
+            continue
+        slashes = 0
+        while i - 1 - slashes >= 0 and remote[i - 1 - slashes] == "\\":
+            slashes += 1
+        if not (ctxs[i] == "dq" and slashes % 2 == 1):
+            return True
+    return False
+
+
+def _read_only(remote: str, parse: Parser, tty: bool = False, local_dollar: bool = False, root: bool = False,
+               depth: int = 0) -> bool:
     """Whether every part of a remote command line is on the read list: no expansion, no redirection,
     no subshell; named options only; literal absolute paths that are not sensitive (#117: also the reads of content,
     since C2 masks the output with or without a yes). #126: the code of `sudo -n su - root -c "…"` is read as a
-    command line of its own, each part a read under root. #141: a plain newline separates parts like `;`."""
+    command line of its own, each part a read under root. #141: a plain newline separates parts like `;`. #231: a
+    substitution whose inner command is a read, as an argument of echo."""
     if _AWK_WORD in remote:
         return False                         # the stand-in word is a program name the host may have (Gate B)
     if "\r" in remote:
         return False                         # a backslash-newline leaves a newline in a word: refused below
+    remote = _substituted(remote, parse, tty, local_dollar, root, depth)[0]
+    if remote is None:
+        return False
     remote = _awk_fields(_HARMLESS_REDIRECT.sub("", remote), parse, local_dollar)
     segs, ctxs = _quoted_newlines_kept(parse, calls_only=False)(remote)
     unquoted = _marks(remote, segs, ctxs)
-    if any(c in unquoted for c in "><()&`$*?[]{}~") or "`" in remote or "$" in remote:
+    if any(c in unquoted for c in "><()&`$[]{}~") or "`" in remote or _bare_dollar(remote, ctxs):
         return False
+    remote = _globs_marked(remote, unquoted)
     texts = [_part_text(remote, sg, ctxs) for sg in segs]
     if None in texts:
         return False                         # a comment the shells may read in different ways
@@ -401,6 +570,11 @@ def _read_only(remote: str, parse: Parser, tty: bool = False, local_dollar: bool
     for sg, text, words, cwd in zip(segs, texts, words_of, _cd_dirs(remote, segs, words_of)):
         if not words:
             continue                         # a line that is only a comment
+        if not _subst_placed(words):
+            return False                     # the output of a substitution would be a command, a path or an option
+        if any(_has_glob(w) for w in words) and (root or words[0] in ("sudo", "su", "doas")
+                                                 or not all(_glob_ok(w) for w in words if _has_glob(w))):
+            return False                     # a pattern that can reach a file the name rule does not see
         code = None if root else _su_code(words, tty)      # one level: no su inside the code of su
         if code is None and any("\n" in w for w in words):
             return False                     # csh and tcsh end a quote at the newline and run the next line (Gate B)
@@ -417,7 +591,7 @@ _PLAIN_WORD = re.compile(r"[A-Za-z0-9._-]{1,32}")
 
 
 def _why_not_read(remote: str, parse: Parser, tty: bool = False, local_dollar: bool = False,
-                  root: bool = False) -> str:
+                  root: bool = False, depth: int = 0) -> str:
     """The first reason _read_only gives no: for the person who approves, so the question names what to look at. The
     same checks in the same order; a command word that is no plain name is not shown."""
     if _AWK_WORD in remote:
@@ -426,16 +600,20 @@ def _why_not_read(remote: str, parse: Parser, tty: bool = False, local_dollar: b
         return "a carriage return (a CRLF line end; the remote shell keeps it in the word)"
     if _LINE_JOINED.search(remote):
         return "a backslash at the end of a line (the remote shell joins the two lines into one command)"
-    remote = _awk_fields(_HARMLESS_REDIRECT.sub("", remote), parse, local_dollar)
+    substituted, why = _substituted(remote, parse, tty, local_dollar, root, depth)
+    if substituted is None:
+        return why
+    remote = _awk_fields(_HARMLESS_REDIRECT.sub("", substituted), parse, local_dollar)
     segs, ctxs = _quoted_newlines_kept(parse, calls_only=False)(remote)
     unquoted = _marks(remote, segs, ctxs)
-    if "$" in remote or "`" in remote:
+    if "$" in unquoted or "`" in remote or _bare_dollar(remote, ctxs):
         return "it uses $ or a backtick (a variable, or a command inside it)"
     if "<<" in unquoted:
         return "a heredoc or here-string (<<) in the remote command"
-    marks = [c for c in "><()&*?[]{}~" if c in unquoted]
+    marks = [c for c in "><()&[]{}~" if c in unquoted]
     if marks:
         return f"{' '.join(marks)} outside quotes (a redirect, a subshell, a pattern or a home path)"
+    remote = _globs_marked(remote, unquoted)
     texts = [_part_text(remote, sg, ctxs) for sg in segs]
     if None in texts:
         return "a comment that does not follow a blank or holds a mark (csh and bash may read it in different ways)"
@@ -448,6 +626,13 @@ def _why_not_read(remote: str, parse: Parser, tty: bool = False, local_dollar: b
     for sg, text, words, cwd in zip(segs, texts, words_of, _cd_dirs(remote, segs, words_of)):
         if not words:
             continue
+        if not _subst_placed(words):
+            return ("it uses $ or a backtick outside the arguments of echo (the output of a substitution would be a "
+                    "command, a path or an option)")
+        if any(_has_glob(w) for w in words) and (root or words[0] in ("sudo", "su", "doas")
+                                                 or not all(_glob_ok(w) for w in words if _has_glob(w))):
+            return ("* or ? outside quotes as root, or in another form than *.log, *.gz, *.log.gz at the end of a "
+                    "literal absolute path or STEM* below /var/log, or where it can reach a sensitive name")
         code = None if root else _su_code(words, tty)
         if code is not None and "\\" in (text or ""):
             return "a backslash in the call of su -c"
@@ -466,10 +651,14 @@ def _why_not_read(remote: str, parse: Parser, tty: bool = False, local_dollar: b
         name = "awk" if cmd == _AWK_WORD else cmd if _PLAIN_WORD.fullmatch(cmd) else "a command"
         if cmd == "sudo" or cmd.startswith("-"):
             return "sudo with an option other than -n, or sudo twice"
+        if _words_read(words, bool(sg.get("piped")), root=root, tty=tty, cwd=cwd):
+            continue                         # #231: also a program with only its version option, off _READ_WORDS
         if not words or cmd not in _READ_WORDS:
             return name
-        if not _words_read(words, bool(sg.get("piped")), root=root, tty=tty, cwd=cwd):
-            return _MODE_WHY.get(cmd, f"{name} with this option or path")
+        sensitive = next((w for w in words[1:] if w.startswith("/") and _SENSITIVE.search(w)), None)
+        if cmd in ("awk", "gawk", "mawk", "sqlite3") and sensitive:
+            return f"{name} of a sensitive path ({sensitive})"         # #231: the path, not the program, asks
+        return _MODE_WHY.get("awk" if cmd in ("gawk", "mawk") else cmd, f"{name} with this option or path")
     return "the read list does not cover it"
 
 
@@ -485,13 +674,19 @@ _MODE_WHY = {"date": "date with an option or operand outside the display forms (
              ":": ": with an operand (the shell expands it)",
              "set": "set with another option or an operand (fish lists or erases variables with it)",
              "[": "[ with more than one file test, a path that is not literal or is sensitive, or ] not last",
-             "last": "last with -f, another option, or an operand that is no name"}
+             "last": "last with -f, another option, or an operand that is no name",
+             # #231
+             "awk": "awk with an option other than -F, or a program that reads another file or the environment, "
+                    "runs a command, or holds |, >>, or > in a statement with print or printf or next to a regex",
+             "sqlite3": "sqlite3 with an option other than -readonly, without a read-only open or one SQL text, or "
+                        "with a statement other than SELECT, a comment, or a function or table outside the plain "
+                        "scalar and aggregate functions"}
 
 
 def _args_ok(cmd: str, args: list[str], opts: set[str], mode: str, cwd: "str | None" = None) -> bool:
     if mode == "lookup":                     # command -v NAME only: `command NAME` runs NAME
         return args[:1] == ["-v"] and len(args) > 1 and all(_PROGRAM_NAME_RE.fullmatch(a) for a in args[1:])
-    if mode == "text":                       # any text to stdout; a redirect, a pipe, $ or a backtick is judged before
+    if mode in ("text", "any"):              # any text to stdout; a redirect, a pipe, $ or a backtick is judged before
         return True
     if mode == "printf":                     # the same, with a format of text, %s and %% only
         return bool(args) and not args[0].startswith("-") and bool(_PRINTF_FORMAT.fullmatch(args[0]))
@@ -608,6 +803,16 @@ _IMAGE_FIELDS = {"ID", "Repository", "Tag", "Digest", "CreatedSince", "CreatedAt
                  "VirtualSize", "Containers"}
 _STATS_FIELDS = {"Container", "Name", "ID", "CPUPerc", "MemUsage", "MemPerc", "NetIO", "BlockIO", "PIDs"}
 _DOCKER_EXEC = ({"-i", "-t", "-it", "-ti", "-T", "--interactive", "--tty", "--no-TTY"}, {"-w", "--workdir"})
+# #231 (field data): `docker volume ls` and `docker network ls` (-f is a filter there), `docker version` and `docker
+# info` (-f is the format there), each with a template of named fields only
+_DOCKER_LS = ({"-q", "--quiet"}, {"-f", "--filter", "--format"})
+_DOCKER_ABOUT = (set(), {"-f", "--format"})
+_DOCKER_FIELDS = {"volume": {"Name", "Driver", "Scope", "Mountpoint", "Size"},
+                  "network": {"ID", "Name", "Driver", "Scope", "IPv6", "Internal", "CreatedAt"},
+                  "version": {"Client", "Server"},
+                  "info": {"ServerVersion", "Containers", "ContainersRunning", "ContainersStopped", "Images", "Driver",
+                           "OperatingSystem", "OSType", "Architecture", "KernelVersion", "NCPU", "MemTotal", "Name",
+                           "DockerRootDir"}}
 # docker inspect prints the environment of a container (Config.Env) unless a template names only these fields
 _INSPECT_ROOTS = {"State", "Name", "Id", "Image", "Created", "RestartCount", "Platform", "NetworkSettings", "Mounts"}
 # docker ps --format: not .Labels (a basic-auth hash sits there) and not .Command (a command line)
@@ -623,8 +828,10 @@ _GIT_EQ = ("--format=", "--pretty=", "--since=", "--until=", "--after=", "--befo
            "--max-count=", "--abbrev=", "--short=", "--date=")
 _GIT_WORD = re.compile(r"^[A-Za-z0-9._/@:^+-]+$")
 # the command words _words_read reads; a word outside it is named in the question as it is
-_READ_WORDS = set(_READ) | set(_FILE_FLAGS) | {"grep", "egrep", "fgrep", "cd", "find", "docker", "git"} | \
-    set(_FILTERS) | {"ss", "netstat", "iptables", "nft", "readlink", "sed", "__awk_print_fields__"}
+_READ_WORDS = set(_READ) | set(_FILE_FLAGS) | {"grep", "egrep", "fgrep", "zgrep", "zegrep", "zfgrep", "cd", "find",
+                                               "docker", "git"} | \
+    set(_FILTERS) | {"ss", "netstat", "iptables", "nft", "readlink", "sed", "__awk_print_fields__", "dpkg-query",
+                                                "awk", "gawk", "mawk", "sqlite3"}
 
 
 def _valued(args: list[str], k: int, opt: str) -> "tuple[str | None, int]":
@@ -863,6 +1070,12 @@ def _docker_ok(args: list[str], piped: bool, root: bool = False) -> bool:
         names = all(_NAME_RE.match(n) for n in free) if stats else len(free) <= 1 and all(map(_IMAGE_REF.match, free))
         return names and all(_template_ok(v, _STATS_FIELDS if stats else _IMAGE_FIELDS)
                              for o, v in seen if o == "--format")
+    if not compose and (verb in ("volume", "network") and rest[:1] == ["ls"] or verb in ("version", "info")):
+        listing = verb in ("volume", "network")
+        seen: "list[tuple[str, str | None]]" = []
+        free = _opts_then(rest[1:] if listing else rest, _DOCKER_LS if listing else _DOCKER_ABOUT, seen)
+        return free == [] and all(_template_ok(v, _DOCKER_FIELDS[verb]) for o, v in seen if o in ("--format", "-f")
+                                  and not (listing and o == "-f"))
     if verb == "exec":
         free = _opts_then(rest, _DOCKER_EXEC)
         if not free or len(free) < 2 or not _NAME_RE.match(free[0]) or free[1] in ("docker", "sudo"):
@@ -917,8 +1130,10 @@ _IPT_TABLES = {"filter"}             # a list of nat, raw or mangle can load ker
 _IPT_CHAIN = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,63}")
 _NFT_WORD = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}")      # no option after list (nft list ruleset -f x)
 _READLINK_FLAGS = re.compile(r"^-[femnqsvz]+$")
-# sed -n 'N,Mp': print a range of lines; no other sed script (w, e, s///e write or run)
+# sed -n 'N,Mp': print a range of lines, and since #231 `sed Nd` or `sed N,Md` (_SED_DELETE); no other sed script
+# (w, e, s///e write or run)
 _SED_PRINT = re.compile(r"^\d{1,9}(?:,\d{1,9})?p$")
+_SED_DELETE = re.compile(r"^\d{1,9}(?:,\d{1,9})?d$")        # #231 (field data): `sed 1d` drops a header line
 # awk that only prints fields, as a filter right after a pipe: '{print $4}' or "{print \$4}" in the remote text, where
 # the remote shell expands nothing. It stands in the checks as this word, which no host runs
 _AWK_WORD = "__awk_print_fields__"
@@ -964,10 +1179,176 @@ def _readlink_ok(args: list[str]) -> bool:
 
 
 def _sed_ok(args: list[str], piped: bool, cwd: "str | None" = None) -> bool:
+    if args and _SED_DELETE.fullmatch(args[0]):
+        return all(_file_ok(_at(p, cwd), False) for p in args[1:]) if args[1:] else piped
     if len(args) < 2 or args[0] != "-n" or not _SED_PRINT.fullmatch(args[1]):
         return False
     files = args[2:]
     return all(_file_ok(_at(p, cwd), False) for p in files) if files else piped
+
+
+# #231 (field data): `dpkg-query -W -f=FORMAT PACKAGE`, the version of an installed package
+_DPKG_PACKAGE = re.compile(r"^[a-z0-9][a-z0-9.+-]{0,127}$")
+
+
+# #231 (field data): awk with a program that only matches and prints to stdout. No option but -F with a value (-f reads
+# a program file, -i inplace writes, -v and gawk's -e/-E/-l/--load take code or a library). Gate B: no word that reads
+# another file or the environment or runs a program (ARGV, ARGC, ENVIRON, PROCINFO, system, getline, close, fflush),
+# no @ form (@load, @include, an indirect call), no `|` and no `>>`. A `>` is a comparison only in a statement without
+# print or printf (`NR > 1 { print }`), and only where the program has no regex, so strings are read for sure
+_AWK_WORDS = re.compile(r"@|\|")
+_AWK_OUTPUT = re.compile(r"\bprintf?\b")
+# Gate B round 2 (gawk `SYMTAB["ARG" "V"]` reaches ARGV): the names a program may use are an allow-list. A name with an
+# upper-case letter is a built-in variable of this list; a lower-case name is a keyword, a function of this list
+# (only these take a `(`), or a user variable; never getline, system, close, fflush or a function definition
+_AWK_NAMES = {"BEGIN", "END", "NR", "NF", "FNR", "FS", "OFS", "RS", "ORS"}
+_AWK_FUNCTIONS = {"length", "substr", "index", "split", "tolower", "toupper", "match", "sub", "gsub", "sprintf", "int"}
+_AWK_REFUSED = {"getline", "system", "close", "fflush", "function", "func"}
+
+
+def _awk_names_ok(text: str) -> bool:
+    for m in re.finditer(r"(?<!\w)([A-Za-z_]\w*)(\s*\()?", text):      # also after `$` ($SYMTAB; Gate B)
+        name, call = m.group(1), m.group(2)
+        if name in _AWK_REFUSED or call and name not in _AWK_FUNCTIONS:
+            return False
+        if name not in _AWK_NAMES and not re.fullmatch(r"[a-z][a-z0-9_]*", name):
+            return False
+    return True
+
+
+def _awk_strings_out(program: str) -> "str | None":
+    """The program with each "..." string as a stand-in; None for an unclosed string."""
+    plain, k = [], 0
+    while k < len(program):
+        if program[k] == '"':
+            end = k + 1
+            while end < len(program) and program[end] != '"':
+                end += 2 if program[end] == "\\" else 1
+            if end >= len(program):
+                return None
+            plain.append(" s ")
+            k = end + 1
+            continue
+        plain.append(program[k])
+        k += 1
+    return "".join(plain)
+
+
+def _awk_program_ok(program: str) -> bool:
+    if _AWK_WORDS.search(program):
+        return False
+    if "/" in program:
+        # a regex can hold a quote, a brace or a `;`: the strings and statements are not sure, so every name counts
+        return ">" not in program and _awk_names_ok(program)
+    plain = _awk_strings_out(program)
+    if plain is None or not _awk_names_ok(plain):
+        return False
+    return not any(">" in st and _AWK_OUTPUT.search(st) for st in re.split(r"[{};\n]", plain))
+
+
+def _awk_ok(args: list[str], piped: bool, root: bool = False, cwd: "str | None" = None) -> bool:
+    k = 0
+    while k < len(args) and args[k].startswith("-") and args[k] != "-":
+        a = args[k]
+        if a == "-F" and k + 1 < len(args) and not args[k + 1].startswith("-"):
+            k += 2
+        elif a.startswith("-F") and len(a) > 2 and a[2] != "-":
+            k += 1
+        else:
+            return False                     # also `--`: the program would follow, but no field form needs it
+    if k >= len(args):
+        return False
+    program, files = args[k], args[k + 1:]
+    if not _awk_program_ok(program):
+        return False
+    return all(_file_ok(_at(p, cwd), root) for p in files) if files else piped
+
+
+# #231 (field data): sqlite3 on a database opened read-only (-readonly, or a file: URI with mode=ro), with no other
+# option, and one SQL text as an argument. The SQL is an allow-list (Gate B): one or more statements, each SELECT or
+# WITH … SELECT, calling only the scalar and aggregate functions of _SQLITE_FUNCTIONS; no comment, no word of a write
+# or of the shell's file tables (fsdir, zipfile, sqlar, sqlite_dbpage), so no table-valued or file function
+_SQLITE_URI = re.compile(r"file:(/[A-Za-z0-9._/+@-]*)\?mode=ro")
+_SQLITE_FUNCTIONS = {"count", "sum", "avg", "min", "max", "total", "group_concat", "length", "lower", "upper", "substr",
+                     "trim", "ltrim", "rtrim", "coalesce", "ifnull", "nullif", "abs", "round", "date", "time",
+                     "datetime", "julianday", "strftime", "unixepoch", "typeof", "instr", "hex", "cast"}
+_SQLITE_PAREN_WORDS = {"in", "exists", "as", "over", "filter", "and", "or", "not", "on", "from", "select", "when",
+                       "then", "else", "where", "by", "join", "having", "is", "like", "between", "distinct", "all",
+                       "union"}
+_SQLITE_WRITE = re.compile(r"\b(?:create|insert|update|delete|replace|drop|alter|attach|detach|vacuum|pragma|reindex|"
+                           r"analyze|begin|commit|rollback|savepoint|release|fsdir|zipfile|sqlar\w*|sqlite_dbpage|"
+                           r"readfile|writefile|edit|load_extension|shell_\w*|fts3_tokenizer|recursive|pragma_\w*|sqlite_dbdata|"
+                           r"generate_series|json_each|json_tree)\b", re.I)
+
+
+# #231 (field data): the database of an app in a named docker volume; the name rule keeps /var/lib/docker sensitive for
+# every other read (a container's config.v2.json holds its environment)
+_DOCKER_VOLUME_DB = re.compile(r"/var/lib/docker/volumes/[A-Za-z0-9][A-Za-z0-9_.-]{0,127}/_data/"
+                               r"(?:[A-Za-z0-9_.-]{1,128}/){0,3}[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}\.(?:sqlite3?|db)")
+
+
+def _sql_select_only(sql: str) -> bool:
+    if "/*" in sql or "--" in sql or "\n" in sql:
+        return False
+    # string literals and quoted names leave the text as a stand-in; an unclosed quote asks
+    plain, k = [], 0
+    while k < len(sql):
+        c = sql[k]
+        if c in "'\"`[":
+            close = "]" if c == "[" else c
+            end = sql.find(close, k + 1)
+            while end >= 0 and close != "]" and sql[end + 1:end + 2] == close:
+                end = sql.find(close, end + 2)
+            if end < 0:
+                return False
+            plain.append(" q ")
+            k = end + 1
+            continue
+        plain.append(c)
+        k += 1
+    text = "".join(plain)
+    if _SQLITE_WRITE.search(text):
+        return False
+    statements = [st.strip() for st in text.split(";") if st.strip()]
+    if not statements or not all(re.match(r"(?i)(?:select|with)\b", st) for st in statements):
+        return False
+    return all(name.lower() in _SQLITE_FUNCTIONS | _SQLITE_PAREN_WORDS
+               for name in re.findall(r"([A-Za-z_]\w*)\s*\(", text))
+
+
+def _sqlite_ok(args: list[str], root: bool = False, cwd: "str | None" = None) -> bool:
+    readonly = args[:1] in (["-readonly"], ["--readonly"])
+    rest = args[1:] if readonly else args
+    if len(rest) != 2 or rest[0].startswith("-"):
+        return False                         # no SQL: it reads stdin, the local one ssh forwards; no other option
+    db, sql = rest
+    uri = _SQLITE_URI.fullmatch(db)
+    if not uri and not readonly:
+        return False
+    path = _at(uri.group(1) if uri else db, cwd)
+    return (_file_ok(path, root) or bool(_DOCKER_VOLUME_DB.fullmatch(path))) and _sql_select_only(sql)
+
+
+def _dpkg_query_ok(args: list[str]) -> bool:
+    if not args or args[0] not in ("-W", "--show"):
+        return False
+    rest = args[1:]
+    if rest and (rest[0].startswith("-f=") or rest[0].startswith("--showformat=")) and "\n" not in rest[0]:
+        rest = rest[1:]
+    return all(_DPKG_PACKAGE.fullmatch(a) for a in rest)
+
+
+# #231 (field data, `gitlab-runner --version`): a program of this list with only its version option prints its version.
+# An allow-list (Gate B): an unknown program may take the word as anything (`rm version`, `deploy.sh --version`), and
+# `-V` means the version only where named. No shell, interpreter, wrapper, build tool or package runner
+_VERSION_PROGRAMS = {"gitlab-runner": {"--version"}, "git": {"--version"}, "docker": {"--version"},
+                     "containerd": {"--version"}, "runc": {"--version"}, "nginx": {"-V"}, "curl": {"--version", "-V"},
+                     "rsync": {"--version"}, "systemctl": {"--version"}, "psql": {"--version", "-V"},
+                     "redis-server": {"--version", "-v"}, "gzip": {"--version", "-V"}}
+
+
+def _version_only(cmd: str, arg: str) -> bool:
+    return arg in _VERSION_PROGRAMS.get(cmd, ())
 
 
 def _words_read(words: list[str], piped: bool, root: bool = False, tty: bool = False,
@@ -983,12 +1364,16 @@ def _words_read(words: list[str], piped: bool, root: bool = False, tty: bool = F
     if not words or words[0] == "sudo":
         return False
     cmd, args = words[0], words[1:]
+    if len(args) == 1 and not root and _version_only(cmd, args[0]):
+        return True
     if cmd in _READ:
         opts, mode = _READ[cmd]
         return _args_ok(cmd, args, opts, mode, cwd)
     if cmd in _FILE_FLAGS:
         return _file_reader_ok(cmd, args, piped, root, cwd)
-    if cmd in ("grep", "egrep", "fgrep"):
+    if cmd in ("grep", "egrep", "fgrep", "zgrep", "zegrep", "zfgrep"):     # z: #231 (field data), compressed logs
+        if cmd[0] == "z" and any(_has_glob(a) and not a.startswith("/var/log/") for a in args):
+            return False             # zgrep before gzip 1.12 writes files from crafted names (CVE-2022-1271)
         return _grep_ok(args, piped, root, cwd)
     if cmd in _FILTERS:
         return piped and all(_FILTERS[cmd].fullmatch(a) for a in args)
@@ -1012,6 +1397,12 @@ def _words_read(words: list[str], piped: bool, root: bool = False, tty: bool = F
         return _sed_ok(args, piped, cwd)
     if cmd == _AWK_WORD:
         return piped and not args
+    if cmd == "dpkg-query":
+        return _dpkg_query_ok(args)
+    if cmd in ("awk", "gawk", "mawk"):
+        return _awk_ok(args, piped, root, cwd)
+    if cmd == "sqlite3":
+        return _sqlite_ok(args, root, cwd)
     return False
 
 
@@ -2780,8 +3171,9 @@ def classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | N
         if cmd == "autossh":
             # -M is autossh's monitor port, not ssh's -M (Gate B: `autossh -M 0` asked every time)
             words = [w for k, w in enumerate(words) if not (w.startswith("-M") or (k and words[k - 1] == "-M"))]
-        # a `$` the local shell expands (outside single quotes) may change the remote text after this check (#126)
-        local_dollar = any(ch == "$" and cx != "sq" for ch, cx in zip(text, ctxs[sg["start"]:sg["end"]]))
+        # a `$` or a backtick the local shell expands (outside single quotes) may change the remote text after this
+        # check (#126; the backtick since #231: its output goes into the remote text)
+        local_dollar = any(ch in "$`" and cx != "sq" for ch, cx in zip(text, ctxs[sg["start"]:sg["end"]]))
         if cmd == "ssh":
             call = _ssh_call(words, fed, parse, masked, local_dollar)
         elif cmd == "autossh":

@@ -3019,12 +3019,13 @@ def _personal_hits(text: str, enabled, found: list, taken_starts: list, taken_en
     if not run:
         return
     every = personal.hits(text, channel, _pii_regions_cached(), company)
+    span_only = personal.span_cells()   # read before the steps below call hits() again
     if bank and ":" in text and "\n" in text and not _deadline.passed():   # each part checks the deadline (#203)
         every += [(s, e, "name-after-label", personal.NAME) for s, e in names_above_bank(text)]
     if kv and not _deadline.passed():   # a name, a password or an id number after a key in structured data (#43, #45)
         old = {h[:2] for h in every}
         every += [h for h in key_values.hits(text) if h[:2] not in old]
-    every = sorted(every)
+    every = sorted(every, key=lambda h: (h[:2] in span_only, h))   # span-only cells last: none blocks a hit (#232)
     # the decision belongs to an address rule that runs: a rule that `enabled` or the allow list turns off decides
     # nothing (Gate B of this change)
     company = [c for c in company if (enabled is None or c[4] in enabled or "personal:" + c[4] in enabled)
@@ -3035,6 +3036,8 @@ def _personal_hits(text: str, enabled, found: list, taken_starts: list, taken_en
     for start, end, kind, typ in every:   # no deadline check: it adds what the step found, also after a cut
         if enabled is not None and kind not in enabled and "personal:" + kind not in enabled:
             continue
+        if (start, end) in span_only and overlaps(start, end):
+            continue   # a cell of a fields= span read only adds: it never widens over a hit of the text (#232)
         if typ == personal.PHONE:
             ext = _PHONE_EXTENSION_RE.match(text, end)
             if ext:
@@ -3121,9 +3124,10 @@ def _changed_windows_scan(text: str, norm, enabled, channel: str = "prompt", pat
         a = b + 1
     out = []
     fields = _copy_fields(text, starts)
+    spans = _copy_spans(text, starts)
     for wa, wb in windows:
         w = copy[wa:wb]
-        with _window_fields(w, fields, wa, wb):
+        with _window_fields(w, fields, wa, wb), _window_spans(w, spans, wa, wb):
             found = _scan(w, enabled, _copy=True, channel=channel, path=path)
         for m in found:
             out.append(Match(m.kind, m.type, m.value, m.start + wa, m.end + wa, m.score, m.label))
@@ -3138,6 +3142,23 @@ def _copy_fields(text: str, starts) -> tuple | None:
     if fields is None or fields[0] is not text:
         return None
     return ([bisect.bisect_left(starts, s) for s in fields[1]], [bisect.bisect_left(starts, s) for s in fields[2]])
+
+
+def _copy_spans(text: str, starts) -> list | None:
+    """The fields= spans of `text` (text_index.spans_of) in the offsets of its cleaned copy, or None without any: a
+    header that starts a field in the copy starts it there too (#232)."""
+    from .text_index import spans_of
+    spans = spans_of(text)
+    return [(bisect.bisect_left(starts, a), bisect.bisect_left(starts, b)) for a, b in spans] if spans else None
+
+
+def _window_spans(w: str, spans, wa: int, wb: int):
+    """The fields= spans of one window of the copy, cut to the window, for its scan."""
+    from .text_index import field_spans
+    if not spans:
+        return contextlib.nullcontext()
+    inside = [(max(a, wa) - wa, min(b, wb) - wa) for a, b in spans if a < wb and b > wa]
+    return field_spans(w, [sp for sp in inside if sp[0] < sp[1]]) if inside else contextlib.nullcontext()
 
 
 def _window_fields(w: str, fields, wa: int, wb: int):

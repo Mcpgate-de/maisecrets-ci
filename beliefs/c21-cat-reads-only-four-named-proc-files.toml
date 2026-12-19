@@ -2,7 +2,7 @@
 belief = "c21-cat-reads-only-four-named-proc-files"
 control = "C21"
 serves = ["M3.4"]
-statement = "With ssh_consent on, `cat` on a host reads exactly /proc/loadavg, /proc/meminfo, /proc/cpuinfo and /proc/uptime as exact strings; every other /proc path or spelling (/proc/self/..., /proc/1/environ, /proc/loadavg/.., //proc/loadavg) and another reader of these files keep the ask (#141)."
+statement = "With ssh_consent on, `cat` on a host reads exactly /proc/loadavg, /proc/meminfo, /proc/cpuinfo, /proc/uptime and, since #231, /proc/version as exact strings; every other /proc path or spelling (/proc/self/..., /proc/1/environ, /proc/loadavg/.., //proc/loadavg) and another reader of these files keep the ask (#141)."
 runner = ["tests/test_ssh_consent.py::HostStateReadsOfIssue141Tests::test_another_proc_path_or_spelling_keeps_the_ask"]
 
 [proof]
