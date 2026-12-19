@@ -3126,12 +3126,10 @@ _REMOTE_GIT = {"push", "pull", "fetch", "clone", "ls-remote", "remote", "submodu
 
 
 def _talks_to_a_remote(sg: dict) -> bool:
-    """A part that can start ssh with no ssh word: a git remote operation, rsync, scp, sftp or mosh (Gate B round 5:
-    `git commit -m 'use sshCommand' && git push`)."""
+    """A git operation that can start ssh with no ssh word in the line (Gate B round 5: `git commit -m 'use sshCommand'
+    && git push`). rsync, scp, sftp and mosh ask as ssh starts of their own."""
     words = sg.get("words") or []
     cmd = _base(sg.get("cmd", ""))
-    if cmd in ("rsync", "scp", "sftp", "mosh"):
-        return True
     if cmd != "git":
         return False
     k = 1

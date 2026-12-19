@@ -74,6 +74,22 @@ OUTSIDE = {
     "an if": "if 1 == 1:\n    print('x')",
     "an assert of a call": "assert open('a.md').read() == 'x'",
     "a walrus": "print((p := 'a.md'))",
+    # each rule of the closed list has its own form (mutation probes of the redesign)
+    "a store of text to a builtin name": "print = 'a.md'",
+    "a store of text to a helper name": "def w(p):\n    print(p)\nw('a.md')\nw = 'b'",
+    "a helper named like a builtin": "def open(p):\n    print(p)\nopen('a.md')",
+    "a helper with an annotation": "def w(p: str):\n    print(p)\nw('a.md')",
+    "a helper with a decorator": "@print\ndef w(p):\n    print(p)\nw('a.md')",
+    "a helper that calls a helper": "def v(q):\n    print(q)\ndef w(p):\n    v('a.md')\nw('a.md')",
+    "from pathlib import Path as P": "from pathlib import Path as P",
+    "a name bound twice, the last one quiet": "p = '.claude/x.md'\np = 'a.md'\nopen(p, 'w').write('x')",
+    "print into a file": "print('x', file=open('deploy.sh', 'w'))",
+    "a read that opens to write": "s = open('deploy.sh', mode='w').read()",
+    "a replace of a call": "s = 'a'.replace(open('deploy.sh', 'w').write('x'), 'b')",
+    "Path without its import": "Path('a.md').write_text('x')",
+    "re.sub without its import": "t = re.sub('a', 'b', 'c')",
+    "format with two strings": "s = 'a{}{}'.format('b', 'c')",
+    "a name that joins to .sh": "p = 'deploy' + '.sh'\nopen(p, 'w').write('x')",
 }
 
 
@@ -169,6 +185,7 @@ class ResolvedTargetTests(unittest.TestCase):
 
     def test_a_cd_that_cannot_be_read_asks(self):
         for command in ("cd \"$X\" && cat > a.md <<'EOF'\nDOCKER_HOST is data\nEOF",
+                        "cd \"$X\" && echo 'DOCKER_HOST is data' > a.md",
                         "cd - && cat > a.md <<'EOF'\nDOCKER_HOST is data\nEOF",
                         "(cd docs) && cat > a.md <<'EOF'\nDOCKER_HOST is data\nEOF"):
             with self.subTest(command):

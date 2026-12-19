@@ -195,8 +195,8 @@ class _Program:
             if len(node.targets) != 1 or not isinstance(node.targets[0], ast.Name):
                 return False
             name, value = node.targets[0].id, node.value
-            if name in _RESERVED or name in self.helpers or scope.get(name) == "param":
-                return False
+            if name in _RESERVED or name in self.helpers:
+                return False                         # a parameter: refused for the whole helper body in check()
             if self._str(value):
                 kind = "str"
             elif self._path_call(value, scope, func):
@@ -206,8 +206,6 @@ class _Program:
             else:
                 return False
             old = scope.get(name)
-            if old == "path" or (old and kind == "path"):
-                return False                         # a path name is bound once and holds a path only
             scope[name] = kind if old is None else "text"
             if stores.get(name) == 1 and kind in ("str", "path"):
                 self.const[name if func is None else f"{func.name}.{name}"] = value
@@ -218,7 +216,7 @@ class _Program:
             call = node.value
             if isinstance(call.func, ast.Name) and call.func.id in self.helpers and func is None:
                 return True                                                       # T7, checked with its def
-            if isinstance(call.func, ast.Name) and call.func.id == "print" and "print" not in scope:   # T6
+            if isinstance(call.func, ast.Name) and call.func.id == "print":   # T6
                 return not call.keywords and all(self._operand(a, scope) for a in call.args)
             return self._write(call, scope, func)                                 # T5
         return False
@@ -256,7 +254,7 @@ class _Program:
         inner = self._call0(node, "read")                                         # open(PATH).read()
         if inner is not None:
             return isinstance(inner, ast.Call) and isinstance(inner.func, ast.Name) and inner.func.id == "open" \
-                and "open" not in scope and not inner.keywords and len(inner.args) == 1 \
+                and not inner.keywords and len(inner.args) == 1 \
                 and self._str_arg(inner.args[0], scope)
         inner = self._call0(node, "read_text")                     # Path(PATH).read_text(), P.read_text()
         if inner is not None:
@@ -298,7 +296,7 @@ class _Program:
         if f.attr == "write":                                                     # open(PATH, 'w').write(TEXT)
             o = f.value
             if not (isinstance(o, ast.Call) and isinstance(o.func, ast.Name) and o.func.id == "open"
-                    and "open" not in scope and not o.keywords and len(o.args) == 2
+                    and not o.keywords and len(o.args) == 2
                     and isinstance(o.args[1], ast.Constant) and o.args[1].value == "w"):
                 return False
             return self._target(o.args[0], scope, func)
