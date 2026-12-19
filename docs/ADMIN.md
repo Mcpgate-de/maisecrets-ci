@@ -921,10 +921,35 @@ resolve, output that prints the value shows the reference instead.
    account the gateway does not enable, no pairing key set up) gets its
    own line, and nothing binds. Before the binding, its
    references do not count; ask for them again after the login. A binding is
-   never re-pointed, never takes a gateway that a server of your
-   configuration or another connector holds, and never a name of your own
-   configuration (also `claude_ai_…` names); `/maisecrets sref logout NAME`
-   undoes it. A reference that two gateways showed in a session resolves at
+   never re-pointed, never takes a gateway that another connector holds,
+   and never a name of your own configuration (also `claude_ai_…` names).
+   A gateway that a server of your configuration holds takes a connector
+   only for that server's exact MCP URL (the same path and query; an
+   empty path and `/` are the same, but `/mcp` and `/mcp/` are two
+   addresses), and only with a pairing
+   proof: its `/maisecrets sref login NAME` opens no browser, uses the
+   login of that server (log in with the server's name first), and
+   changes nothing when the gateway names no pairing endpoint. maisecrets
+   keeps one login for each gateway, so a second login would replace the
+   server's; a bound connector's login is refused for the same reason.
+   A connector that names another address of that gateway is not bound;
+   a note and `/maisecrets sref status` say so. `/maisecrets sref logout
+   NAME` of the connector undoes the binding and keeps the server's
+   login. A binding belongs to the login it was made with. When the login
+   of a gateway is deleted (a logout, a refusal of the gateway) or
+   replaced by a login of another account or of no account name, every
+   binding on that gateway ends at once, in every client profile, and the
+   login or logout command names each connector that it unbound. A
+   renewal keeps the bindings, and so does a new login of the same
+   account when the gateway names it unmasked. A name with `…`, `•` or
+   `***` in it counts as masked (`ope…@example.com` can stand for two
+   accounts), and a new login with it ends the bindings. The
+   connector pairs again after it shows a reference. A binding from a
+   version before 0.9.66 has no such link and counts as not bound: the
+   connector pairs again. With
+   two servers of your configuration on one gateway, the texts name the
+   server with the connector's URL.
+   A reference that two gateways showed in a session resolves at
    neither. The connector's name in commands is its tool-name spelling
    without `claude_ai_` (`claude.ai Team GW` is `Team_GW`). Codex has no
    claude.ai connectors in its hooks, so this applies to Claude Code only. A

@@ -162,6 +162,7 @@ class _Base(unittest.TestCase):
 
     def setUp(self, cert: tuple | None = None) -> None:
         _hygiene.watch_children(self)
+        S._GEN_MEMO.clear()                  # a new store per test: no login generation of the last
         HOME.mkdir(parents=True, exist_ok=True)
         for name in ("sref", "vault-refs", "index.json", "vault.json", "audit.log", "sref-pairing.json",
                      "destinations.json"):
@@ -349,10 +350,37 @@ class DepositHookTests(_Base):
         path.write_text(json.dumps(data))
         self.assertRegex(self.pre()["updatedInput"]["token"], D.HANDLE_RE.pattern)
 
+    def test_a_login_that_changes_during_the_proof_binds_nothing(self):
+        # #234: the generation is read before the proof; a new login of another account in between binds nothing
+        _key, _url, why = mcp_servers.propose_connector("claude_ai_Team_GW", json.dumps({"resource": self.url}))
+        self.assertIsNone(why)
+        found = self.login()
+        self.assertTrue(mcp_servers.mark_login("Team_GW", self.url))
+        with mock.patch("secrets.token_urlsafe", lambda n: NONCE):
+            self.assertEqual(sref_hooks.pair_due("Team_GW"), NONCE)
+        real = S.pairing_proof
+
+        def proof_then_new_login(*a, **k):
+            got = real(*a, **k)
+            S._store_login(self.backend, found, "client-2", {"access_token": "a" * 20, "refresh_token": "r" * 20,
+                                                             "expires_in": 3600, "account_hint": "other@example.com"})
+            return got
+        with mock.patch.object(S, "pairing_proof", proof_then_new_login):
+            got = sref_hooks.pair_connector("Team_GW", NONCE, json.dumps({"resource": self.url,
+                                                                          "proof": self.srv.proof(NONCE)}))
+        self.assertFalse(got["bound"], got)
+        self.assertIn("the login there changed", got["note"])
+        self.assertEqual(mcp_servers.connectors(), {})
+
     def test_without_a_login_there_is_no_deposit(self):
         self.bind()
-        S.forget(self.backend, S.discover(self.cfg, self.url)["origin"])
-        self.assert_refused(self.pre(), "maisecrets has no login at 127.0.0.1")
+        origin = S.discover(self.cfg, self.url)["origin"]
+        S.forget(self.backend, origin)                   # #234: a logout ends the binding with the login
+        self.assert_refused(self.pre(), "this connector is not bound to a gateway of yours")
+        self.bind()
+        self.backend.delete(S._entry(origin))            # a login that went without a logout: no cleanup ran,
+        S._GEN_MEMO.clear()                              # (seen as another process sees it)
+        self.assert_refused(self.pre(), "this connector is not bound to a gateway of yours")     # it ends all the same
 
     def test_the_login_asks_for_the_deposit_scope_only_where_the_gateway_names_it(self):
         self.assertIn("sensitive-references.deposit", S.discover(self.cfg, self.url)["scope"].split())
@@ -375,6 +403,16 @@ class DepositHookTests(_Base):
         self.srv.deposit_answer = (403, {}, {"WWW-Authenticate": 'Bearer error="insufficient_scope"'})
         self.assert_refused(self.pre(), "does not allow deposits; the person types /maisecrets sref login "
                                         "Team_GW again")
+
+    def test_a_connector_of_a_configured_server_s_gateway_names_that_server_s_login(self):
+        # #234: the login of the gateway is the configured server's; the connector never logs in itself
+        self.login()
+        (Path(os.environ["CLAUDE_CONFIG_DIR"]) / ".claude.json").write_text(json.dumps(
+            {"mcpServers": {"aa": {"type": "http", "url": self.srv.url + "/other"},
+                            "gw": {"type": "http", "url": self.url}}}))
+        self.bind(login=False)
+        self.srv.deposit_answer = (403, {}, {"WWW-Authenticate": 'Bearer error="insufficient_scope"'})
+        self.assert_refused(self.pre(), "does not allow deposits; the person types /maisecrets sref login gw again")
 
     def test_without_deposit_fields_there_is_no_deposit(self):
         self.bind()
