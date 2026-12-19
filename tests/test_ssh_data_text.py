@@ -184,6 +184,8 @@ ASK.update({
     "round 2, 1: a helper with *args": SUB.replace("def sub(p, old, new)", "def sub(p, *rest)"),
     "round 2, 1: a helper that writes ~/.ssh": SUB.replace('"tests/test_x.py"', '"~/.ssh/config"'),
     "round 2, 2: a target variable set twice": "D=/tmp/x; D=~/.ssh; cat > $D/REVIEW.md <<'EOF'\nDOCKER_HOST\nEOF",
+    "round 2, 2: a variable set again at run time": "D=/tmp/x; D=$(echo /etc); cat > $D/REVIEW.md <<'EOF'\n"
+                                                    "DOCKER_HOST\nEOF",
     "round 2, 3: find that deletes": "find ~/.ssh -name '*.old' -delete",
     "round 2, 3: find that runs": "find ~/.ssh -name config -exec sh -c 'cat {}' \\;",
 })
@@ -255,7 +257,10 @@ class PythonEditTests(unittest.TestCase):
                      "open('~/.ssh/config', 'a')", "open('/home/u/.bashrc', 'w')", "open('.git/hooks/pre-push', 'w')",
                      "open('deploy.sh', 'w')", "open('Makefile', 'w')", "open(input(), 'w')",
                      "def f(p):\n    open(p, 'w')\np = 'a.md'", "import os\nos.rename('a.md', '.env')",
-                     "from pathlib import Path\nPath('~/.ssh/c' + 'onfig').write_text('x')"):
+                     "from pathlib import Path\nPath('~/.ssh/c' + 'onfig').write_text('x')",
+                     # Gate B round 2 (R2-1): the allow list, one form per rule
+                     "x = sorted(['a'], key=exec)", "x = ().__class__.__bases__", "open('a.md', 'bw')",
+                     "f = open\nf('~/.ssh/config', 'w')", "import pdb\npdb.run('x')", "import timeit"):
             with self.subTest(body):
                 self.assertFalse(inert_text.python_only_edits(body)[0])
 
