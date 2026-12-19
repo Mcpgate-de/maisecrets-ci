@@ -549,6 +549,7 @@ class LateStepTests(unittest.TestCase):
                     names = [m for m in found if m.kind == "remote:hf"]
                     keys = [m for m in found if m.kind == RULE]
                     with self.subTest(ch=ch, kind=kind, name=name):
+                        self.assertEqual([(m.start, m.end) for m in found], sorted((m.start, m.end) for m in found))
                         mids = [text.index(line) + 32 for line in lines if line in text]
                         self.assertTrue(mids)
                         self.assertEqual([x for x in mids if not any(m.start <= x < m.end for m in found)], [])
