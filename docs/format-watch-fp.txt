@@ -185,7 +185,7 @@ gcp-gemini-api	0baff338cada
 gcp-service-account	2a209ff4c910
 generic-api-key	eacf68a3c69b
 generic-credential-uri	1bfa00b3b7e3
-generic-password	454acf286bf5
+generic-password	73f36436475f
 generic-username	37402b4c2b41
 gitea-access-token	8ac32e66ee58
 github-app-client-id	f1b5762f087c
@@ -2488,8 +2488,8 @@ trelloapikey	9527e3e62f3b
 tru	71f6166bd9ef
 trufflehogenterprise	dd7196a18b64
 twelvedata	8b291904ff58
-twilio	44e07ae43031
-twilioapikey	c1910f5fef34
+twilio	b1a538aa0042
+twilioapikey	602fd95afcae
 twist	f5eab3e4be5d
 twitch	744bdbd77bd4
 twitchaccesstoken	b612e71ffe01

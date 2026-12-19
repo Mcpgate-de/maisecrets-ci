@@ -152,17 +152,20 @@ class ToolPathTests(_Clean):
     def test_the_value_after_a_label_is_masked_as_without_a_self_test(self):
         # the detector runs on the original text and stores a value after "password:" (an accepted cost, Gate A round
         # 2): the model reads its placeholder, never the value, and the tool path still counts
-        value = self.arm()
+        # the random value is a secret to the detector only when it does not read as words (about 98 of 100 values):
+        # arm until it is one, so the replacement in the raw output always shows (a value the detector misses gave the
+        # same output either way, and the replay of the belief passed under its mutation in about 2 of 100 runs)
+        from maisecrets import detect
+        for _ in range(50):
+            value = self.arm()
+            if [m for m in detect.scan(f"password: {value}") if m.value == value]:
+                break
+        else:
+            self.fail("no self-test value in 50 that the detector finds")
         out = self.post({"stdout": f"password: {value}"})
         self.assertNotIn(value, json.dumps(out, ensure_ascii=False).replace(out.get("systemMessage", ""), ""))
         shown = out["hookSpecificOutput"]["updatedToolOutput"]["stdout"]
-        # the random value is a secret to the detector only when it does not read as words: either way the model gets a
-        # placeholder, the detector's when it found the value, else the self-test's
-        from maisecrets import detect
-        if [m for m in detect.scan(f"password: {value}") if m.value == value]:
-            self.assertIn("\u27e6SECRET_c", shown)
-        else:
-            self.assertEqual(shown, "password: \u27e6SELFTEST\u27e7")
+        self.assertIn("\u27e6SECRET_c", shown)   # the detector's placeholder: the model never gets the value
         self.assertTrue(selftest.load()["result"]["tool"])
 
     def test_the_value_and_the_rest_of_the_output_are_never_stored(self):
