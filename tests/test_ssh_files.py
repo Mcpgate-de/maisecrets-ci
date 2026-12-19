@@ -48,12 +48,12 @@ class _Home(unittest.TestCase):
     """A synthetic home with ~/.ssh/config, an Include file and an Include folder; no system ssh_config."""
 
     def setUp(self):
-        Path(HOME, "config.json").write_text(TEST_CONFIG)
-        for f in (ssh_files.STORE, "ssh-consent.json"):
-            try:
-                os.unlink(Path(HOME, f))
-            except FileNotFoundError:
-                pass
+        self._clear()
+        cfg = Path(HOME, "config.json")
+        old = cfg.read_text() if cfg.exists() else None
+        cfg.write_text(TEST_CONFIG)
+        self.addCleanup(lambda: cfg.write_text(old) if old is not None else cfg.unlink(missing_ok=True))
+        self.addCleanup(self._clear)            # a baseline left behind would ask in the next test module
         self.home = tempfile.mkdtemp(prefix="ms-sshhome-")
         self.addCleanup(shutil.rmtree, self.home, True)
         env = mock.patch.dict(os.environ, {"MAISECRETS_SSH_HOME": self.home, "HOME": self.home})
@@ -68,6 +68,14 @@ class _Home(unittest.TestCase):
         self.write("hosts_extra", "Host db1\n  HostName 192.0.2.20\n")
         self.write("hosts.d/lab", "Host lab1\n  HostName 192.0.2.30\n")
         self.write("id_ed25519", "not a key\n")
+
+    @staticmethod
+    def _clear() -> None:
+        for f in (ssh_files.STORE, "ssh-consent.json"):
+            try:
+                os.unlink(Path(HOME, f))
+            except FileNotFoundError:
+                pass
 
     def write(self, name: str, text: str) -> None:
         (self.ssh / name).write_text(text)
