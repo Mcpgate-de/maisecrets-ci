@@ -155,7 +155,7 @@ _SENSITIVE = re.compile(r"^/(?:proc|dev|sys|root|run/secrets)(?:/|$)|/etc/(?:g?s
                         r"(?:^|/)ssh_host_[\w-]*key$|^/etc/(?:kubernetes|rancher|wireguard|mysql|environment)(?:/|$)|"
                         r"^/var/lib/docker(?:/|$)|(?:^|/)\.(?:my\.cnf|[\w-]*history|config|local/share)(?:/|$)|"
                         r"\.keytab$|(?:^|/)auth\.json$|(?:^|/)\.(?:s3cfg|boto|msmtprc|fetchmailrc|Xauthority|azure)(?:/|$)|"
-                        r"^/etc/(?:redis|openvpn|gitlab-runner|gitlab|grafana|netplan|NetworkManager)(?:/|$)|"
+                        r"^/etc/(?:redis|openvpn|gitlab|grafana|netplan|NetworkManager)(?:/|$)|"
                         r"^/var/lib/(?:sss|cloud)(?:/|$)|(?:^|/)g?shadow|(?:^|/)\.?msmtprc$|"
                         r"(?:^|/)\.git/config$|wp-config\.php$|"
                         r"(?:secret|credential|password|passwd|token|private)", re.I)
@@ -628,6 +628,9 @@ def _why_not_read(remote: str, parse: Parser, tty: bool = False, local_dollar: b
             continue                         # #231: also a program with only its version option, off _READ_WORDS
         if not words or cmd not in _READ_WORDS:
             return name
+        sensitive = next((w for w in words[1:] if w.startswith("/") and _SENSITIVE.search(w)), None)
+        if cmd in ("awk", "gawk", "mawk", "sqlite3") and sensitive:
+            return f"{name} of a sensitive path ({sensitive})"         # #231: the path, not the program, asks
         return _MODE_WHY.get("awk" if cmd in ("gawk", "mawk") else cmd, f"{name} with this option or path")
     return "the read list does not cover it"
 
@@ -645,8 +648,8 @@ _MODE_WHY = {"date": "date with an option or operand outside the display forms (
              "set": "set with another option or an operand (fish lists or erases variables with it)",
              "[": "[ with more than one file test, a path that is not literal or is sensitive, or ] not last",
              # #231
-             "awk": "awk with an option other than -F, or a program that runs a command, reads one (getline) or "
-                    "writes with print > or |",
+             "awk": "awk with an option other than -F, or a program that reads another file or the environment, "
+                    "runs a command, or holds |, >>, or > in a statement with print or printf or next to a regex",
              "sqlite3": "sqlite3 with an option other than -readonly, without a read-only open or one SQL text, or "
                         "with a statement other than SELECT, a comment, or a function or table outside the plain "
                         "scalar and aggregate functions"}
@@ -1133,30 +1136,52 @@ def _sed_ok(args: list[str], piped: bool, cwd: "str | None" = None) -> bool:
 _DPKG_PACKAGE = re.compile(r"^[a-z0-9][a-z0-9.+-]{0,127}$")
 
 
-# #231 (field data): awk with a program that only matches and prints to stdout. No option but -F (-f reads a program
-# file, -i inplace writes, -v and gawk's -e/-E/-l/--load take code or a library); no system, getline, gawk's @ forms
-# (@load, @include, an indirect call) or |& (a coprocess); print or printf only where the program holds no > and no |
-_AWK_RUNS = re.compile(r"system|getline|@|\|&")
+# #231 (field data): awk with a program that only matches and prints to stdout. No option but -F with a value (-f reads
+# a program file, -i inplace writes, -v and gawk's -e/-E/-l/--load take code or a library). Gate B: no word that reads
+# another file or the environment or runs a program (ARGV, ARGC, ENVIRON, PROCINFO, system, getline, close, fflush),
+# no @ form (@load, @include, an indirect call), no `|` and no `>>`. A `>` is a comparison only in a statement without
+# print or printf (`NR > 1 { print }`), and only where the program has no regex, so strings are read for sure
+_AWK_WORDS = re.compile(r"\b(?:ARGV|ARGC|ENVIRON|PROCINFO|system|getline|close|fflush)\b|@|\||>>")
 _AWK_OUTPUT = re.compile(r"\bprintf?\b")
+
+
+def _awk_program_ok(program: str) -> bool:
+    if _AWK_WORDS.search(program):
+        return False
+    if ">" not in program:
+        return True
+    if "/" in program:
+        return False                         # a regex can hold a quote, a brace or a `;`: the statements are not sure
+    plain, k = [], 0
+    while k < len(program):
+        if program[k] == '"':
+            end = k + 1
+            while end < len(program) and program[end] != '"':
+                end += 2 if program[end] == "\\" else 1
+            if end >= len(program):
+                return False
+            plain.append(" s ")
+            k = end + 1
+            continue
+        plain.append(program[k])
+        k += 1
+    return not any(">" in st and _AWK_OUTPUT.search(st) for st in re.split(r"[{};\n]", "".join(plain)))
 
 
 def _awk_ok(args: list[str], piped: bool, root: bool = False, cwd: "str | None" = None) -> bool:
     k = 0
     while k < len(args) and args[k].startswith("-") and args[k] != "-":
         a = args[k]
-        if a == "--":
-            k += 1
-            break
-        if a == "-F" and k + 1 < len(args):
+        if a == "-F" and k + 1 < len(args) and not args[k + 1].startswith("-"):
             k += 2
-        elif a.startswith("-F") and len(a) > 2:
+        elif a.startswith("-F") and len(a) > 2 and a[2] != "-":
             k += 1
         else:
-            return False
+            return False                     # also `--`: the program would follow, but no field form needs it
     if k >= len(args):
         return False
     program, files = args[k], args[k + 1:]
-    if _AWK_RUNS.search(program) or _AWK_OUTPUT.search(program) and re.search(r"[>|]", program):
+    if not _awk_program_ok(program):
         return False
     return all(_file_ok(_at(p, cwd), root) for p in files) if files else piped
 

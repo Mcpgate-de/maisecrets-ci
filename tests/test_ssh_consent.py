@@ -1479,7 +1479,7 @@ class ClassifierMatrixTests(unittest.TestCase):
             "ssh web1 'sudo -n git -C /srv/app log -1'",
             "ssh web1 'git -C /srv/app log --format=%GS'", "ssh web1 'cat /home/u/.s3cfg'",
             "ssh web1 'cat /home/u/.azure/msal_cache.json'", "ssh web1 'cat /etc/redis/redis.conf'",
-            "ssh web1 'cat /etc/gitlab-runner/config.toml'", "ssh web1 'git -C srv/app log'", "ssh web1 'cd srv && ls'",
+            "ssh web1 'cat /etc/openvpn/server.conf'", "ssh web1 'git -C srv/app log'", "ssh web1 'cd srv && ls'",
             "ssh web1 'cat /var/log/a & ls'",
             # a port forward or a tunnel changes state on either side
             "ssh -L 5432:db:5432 web1 uptime", "ssh -R 8080:localhost:80 web1 uptime", "ssh -D 1080 web1 uptime",
@@ -2314,20 +2314,30 @@ class VersionOfIssue231Tests(unittest.TestCase):
 
 
 class AwkProgramOfIssue231Tests(unittest.TestCase):
-    """#231 rule d (field case 4): awk, gawk or mawk with a quoted program that only matches and prints to stdout is a
-    read. No option but -F; a program with system, getline, an @ form or |&, or with print or printf next to > or |,
-    keeps the ask with its reason."""
+    """#231 rule d (field case 4, the real shape): awk, gawk or mawk with a program in single or double quotes that only
+    matches and prints to stdout is a read; -F with a value is the only option. Gate B: a program that reads another
+    file or the environment (ARGV, ARGC, ENVIRON, PROCINFO, getline), runs a program (system, close, fflush, an @ form),
+    holds `|` or `>>`, or holds `>` in a statement with print or printf or next to a regex keeps the ask."""
 
-    FIELD = ("ssh web1 'awk \"/name = \\\"x\\\"/,/\\\\[runners.docker\\\\]/\" /etc/app/config.toml | grep -v token | "
-             "sed -n \"1,60p\"'")
+    # the field path: the maintainer took /etc/gitlab-runner off the sensitive list, since C2 masks the runner token
+    # and the S3 keys of its config.toml
+    FIELD = ("ssh web1 'awk \"/name = \\\"ci-release-core\\\"/,/\\\\[runners.docker\\\\]/\" "
+             "/etc/gitlab-runner/config.toml | grep -v token | sed -n \"1,60p\"'")
 
     def test_the_field_command_is_a_read(self):
         self.assertEqual(_calls(self.FIELD), [("web1", "read")])
+        self.assertEqual(_calls(self.FIELD.replace("/etc/gitlab-runner/config.toml", "/etc/app/config.toml")),
+                         [("web1", "read")])
+
+    def test_a_range_to_the_end_in_a_df_line_is_a_read(self):
+        _reads(self, ('df -h / | sed 1d; awk "/name = \\"x\\"/,0" /etc/app/config.toml',
+                      'awk "/name = \\"x\\"/,0" /etc/app/config.toml'))
 
     def test_a_program_that_matches_and_prints_to_stdout_is_a_read(self):
         _reads(self, ("awk '/error/' /var/log/syslog", "gawk -F: 'NR==1' /etc/hosts", "mawk -F , '/a/,/b/' /srv/x.csv",
                       "awk 'END { print NR }' /var/log/syslog", "dmesg | awk '/oom/ { print }'",
-                      "awk \"{print \\$2}\" /etc/hosts"))
+                      "awk \"{print \\$2}\" /etc/hosts", "awk 'NR > 1 { print }' /etc/hosts",
+                      "awk 'NR > 1 && NR < 5' /etc/hosts", "awk 'NF > 2 { print \"x;y\" }' /etc/hosts"))
 
     def test_a_program_that_runs_reads_a_command_or_writes_keeps_the_ask(self):
         _asks(self, ("awk '{system(\"id\")}' /etc/hosts", "awk '{print > \"/tmp/x\"}' /etc/hosts",
@@ -2336,8 +2346,30 @@ class AwkProgramOfIssue231Tests(unittest.TestCase):
                      "awk '{ getline line < \"/etc/shadow\" }' /etc/hosts", "awk -i inplace '{print}' /etc/hosts",
                      "awk -f /tmp/prog.awk /etc/hosts", "awk -v x=1 '/a/' /etc/hosts", "gawk '@load \"x\"' /etc/hosts",
                      "gawk '{ print |& \"cat\" }' /etc/hosts", "awk '/x/' /etc/shadow", "awk '/x/'", "awk",
-                     "gawk -E /tmp/p /etc/hosts"), "")
-        _asks(self, ("awk '{system(\"id\")}' /etc/hosts",), "a program that runs a command")
+                     "gawk -E /tmp/p /etc/hosts", "awk '/a|b/' /etc/hosts", "awk 'NR > 1 { print > \"/tmp/x\" }' /a",
+                     "awk '{ x = /}/ ; print > \"/tmp/x\" }' /etc/hosts", "awk '{ print /;/ > \"/tmp/x\" }' /etc/hosts",
+                     "awk 'NR > 1 { print \"a\" > \"/tmp/x\" }' /etc/hosts", "awk '/a/ && NR > 1' /etc/hosts",
+                     "awk '{ print \"x\" >\"/tmp/x\" }' /etc/hosts", "awk 'NR > 1 { print \"unclosed }' /etc/hosts",
+                     "awk '{ print > \"out.txt\" }' /etc/hosts", "awk 'NR>1{printf \"a\" > \"x\"}' /etc/hosts"),
+              "")
+        _asks(self, ("awk '{system(\"id\")}' /etc/hosts",), "runs a command")
+
+    def test_the_gate_b_forms_keep_the_ask(self):
+        _asks(self, ("awk 'BEGIN{ARGV[1]=\"/etc/shadow\";ARGC=2}1' /etc/hosts",
+                     "sudo -n awk 'BEGIN{ARGV[1]=\"/etc/shadow\";ARGC=2}1' /etc/hosts",
+                     "awk 'BEGIN{ARGV[ARGC++]=\"/root/.ssh/id_rsa\"} 1' /etc/hosts",
+                     "awk 'BEGIN{print ENVIRON[\"HOME\"]}' /etc/hosts",
+                     "dmesg | awk 'BEGIN{ARGV[1]=\"/etc/shadow\";ARGC=2}1'",
+                     "awk 'BEGIN{for(k in ENVIRON) print k \"=\" ENVIRON[k]}' /etc/hosts",
+                     "awk 'BEGIN{ARGV[1]=\"/proc/self/environ\";ARGC=2}1' /etc/hosts",
+                     "awk -F -f /tmp/p /etc/hosts", "awk -- '1' /etc/hosts",
+                     "mawk 'BEGIN { print length(ENVIRON) }' /etc/hosts", "gawk 'BEGIN { print PROCINFO[\"pid\"] }'",
+                     "awk '{ close(\"x\") }' /etc/hosts", "awk '{ fflush(\"x\") }' /etc/hosts",
+                     "awk 'BEGIN { while ((\"id\" |getline l)>0) print l }'"), "")
+
+    def test_the_question_names_a_sensitive_path_not_awk(self):
+        v = ssh_consent.classify("ssh web1 " + shlex_quote('awk "/x/" /etc/redis/redis.conf'), parse)
+        self.assertIn("awk of a sensitive path (/etc/redis/redis.conf)", v.calls[0].why)
 
 
 class SqliteReadOnlyOfIssue231Tests(unittest.TestCase):
