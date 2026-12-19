@@ -9,7 +9,7 @@ runner = ["tests/test_private_key_body_add_only.py::StructureEndTests::test_a_la
 [[proof]]
 path = "a last line with text after it is not taken"
 file = "maisecrets/detection/value_checks.py"
-find = '''            if r and need - have <= min(width, len(r.group(2))):
+find = '''            if r and need - have <= len(r.group(2)):
                 end = r.start(2) + need - have
 '''
 replace = ""
