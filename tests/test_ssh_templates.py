@@ -281,7 +281,8 @@ class LineRound7Tests(unittest.TestCase):
     def test_an_option_in_the_place_of_an_operand_passes(self):
         # codex, round 7: M1 printf prints -verbose, M2 `--` ends the options of git
         for part in ("printf '%s' -verbose", "echo a -n", "git status -- --output.txt", "head -n 5 a.md",
-                     "grep -e x -r docs", "git log --oneline -3", "git commit -qm 'fix: x'"):
+                     "grep -e x -r docs", "git log --oneline -3", "git commit -qm 'fix: x'",
+                     "git commit -m '-x: a message that starts with a dash'"):
             with self.subTest(part):
                 self.assertEqual(kind(part + "; " + self.ROUTE), "none")
 

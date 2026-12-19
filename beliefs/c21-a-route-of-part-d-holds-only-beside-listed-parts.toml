@@ -43,7 +43,7 @@ replace = '''    return cmd in _LINE_READS'''
 [[proof]]
 path = "a substitution in a listed part"
 file = "maisecrets/ssh_consent.py"
-find = '''    if _wrapped(command, segs, k) or sg.get("env_split") or re.search(r"[`]|\$[({]|[<>]\(", text):'''
+find = '''    if _wrapped(command, segs, k) or sg.get("env_split") or re.search(r"[`]|\$[({]", text):'''
 replace = '''    if _wrapped(command, segs, k) or sg.get("env_split"):'''
 
 [[proof]]
@@ -57,7 +57,7 @@ replace = '''    if False:
 [[proof]]
 path = "a critical name may be assigned"
 file = "maisecrets/ssh_consent.py"
-find = '''            re.fullmatch(CRITICAL_NAME, n, re.I) for n in re.findall(r"([A-Za-z_]\w*)=", plain))'''
+find = '''            re.fullmatch(CRITICAL_NAME, n) for n in re.findall(r"([A-Za-z_]\w*)=", plain))'''
 replace = '''            False for n in re.findall(r"([A-Za-z_]\w*)=", plain))'''
 
 [[proof]]

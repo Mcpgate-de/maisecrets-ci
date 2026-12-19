@@ -1890,8 +1890,6 @@ def _writes_of(command: str, ctxs: list[str], sg: dict) -> list[str]:
         rest = text[r.end():].lstrip()
         if not rest and r.group(0).endswith(">") and command[sg["start"] + r.end():].startswith("|"):
             rest = command[sg["start"] + r.end() + 1:].lstrip()   # >|FILE: the parser ends the part at the |
-        if rest[:1] == "&" and r.group(0).endswith(">"):
-            continue                             # 2>&1, >&3: a copy of a descriptor, no file
         if rest[:1] in ("'", '"'):
             end = rest.find(rest[0], 1)
             out.append(rest[1:end] if end > 0 else rest[1:])
@@ -3209,11 +3207,12 @@ def _line_part_ok(command: str, segs: list[dict], ctxs: list[str], k: int, route
     a literal cd or pushd (`_work_dir` follows it), an assignment of a name that is no critical name, `set -a` or `set
     +a`, before the route the source of one file of plain settings (part C), echo or printf with no file, git add,
     commit, status, diff, log, show or rev-parse with the options on their list (only -C DIR before the subcommand),
-    or a local read with the options on its list. No wrapper word, no substitution (`$(`, backtick, `<(`, `>(`, `${`)
-    anywhere in the part, and no redirect but >/dev/null, 2>/dev/null, &>/dev/null, 2>&1 and <FILE of a text file."""
+    or a local read with the options on its list. No wrapper word, no substitution (`$(`, backtick, `${`)
+    anywhere in the part, and no redirect but >/dev/null, 2>/dev/null, &>/dev/null, 2>&1 and <FILE of a text file
+    (so `<(` and `>(` ask as redirects)."""
     sg = segs[k]
     words, cmd, text = sg.get("words") or [], _base(sg.get("cmd", "")), command[sg["start"]:sg["end"]]
-    if _wrapped(command, segs, k) or sg.get("env_split") or re.search(r"[`]|\$[({]|[<>]\(", text):
+    if _wrapped(command, segs, k) or sg.get("env_split") or re.search(r"[`]|\$[({]", text):
         return False
     plain = _plain(command, ctxs, sg)
     for m in _LINE_REDIRECT_OK.finditer(plain):
@@ -3224,10 +3223,10 @@ def _line_part_ok(command: str, segs: list[dict], ctxs: list[str], k: int, route
     if not words:
         from .inert_text import CRITICAL_NAME
         return bool(_LINE_ASSIGN.fullmatch(text)) and not any(
-            re.fullmatch(CRITICAL_NAME, n, re.I) for n in re.findall(r"([A-Za-z_]\w*)=", plain))
+            re.fullmatch(CRITICAL_NAME, n) for n in re.findall(r"([A-Za-z_]\w*)=", plain))
     if words[0] != sg.get("cmd"):
         return False
-    args = [w for w in words[1:] if not re.fullmatch(r"[12&]?>(?:/dev/null)?|2>&1|/dev/null|<\S*", w)]
+    args = words[1:]
     if cmd in ("cd", "pushd"):
         return True                              # `_work_dir` reads the folder
     if cmd in ("source", "."):
