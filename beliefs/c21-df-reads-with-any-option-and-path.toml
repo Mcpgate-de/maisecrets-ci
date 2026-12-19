@@ -1,0 +1,11 @@
+# c21-df-reads-with-any-option-and-path: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c21-df-reads-with-any-option-and-path"
+control = "C21"
+serves = ["M3.4"]
+statement = "With ssh_consent on, `df` on a host is a read with any options and paths, also a path the name rule keeps from a content read (/var/lib/docker): it prints the usage of a file system and no option of it writes; a redirect, a substitution in its words or another part that writes still asks (#231, field case 1)."
+runner = ["tests/test_ssh_consent.py::DiskUsageOfIssue231Tests::test_df_with_any_option_and_path_is_a_read"]
+
+[proof]
+file = "maisecrets/ssh_consent.py"
+find = "    \"df\": (set(), \"any\"),"
+replace = "    \"df\": ({\"-h\", \"-H\", \"-T\", \"-i\", \"-l\", \"-k\", \"-P\"}, \"paths\"),"
