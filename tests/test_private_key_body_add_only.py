@@ -169,6 +169,26 @@ class OnlyAddTests(unittest.TestCase):
         self.assertEqual([(a, b) for a, b, _k, _t in new], [(0, len(rsa[0])), (mine[0][1] + 1, len(text) - 1)]
                          if text[mine[0][1]] == "\n" else [(0, len(rsa[0])), (mine[0][1], len(text) - 1)])
 
+    def test_an_escaped_line_break_at_the_ends_of_a_part_is_no_part_of_it(self):
+        """A key in a JSON string, a rule of your own on its second line: the parts before and after it start and end
+        at base64, not at the `\\n` escape."""
+        rsa = lines_of(synthetic(random.Random(411))["rsa-pkcs8"])
+        rule = user_rule("line-two", "SECRET", "(" + rsa[1][:30].replace("+", "[+]") + ")", secret_group=1)
+
+        class Given(Sources):
+            def user_rules(self):
+                return [rule]
+        det = Detector(regions=Active(regions=("generic",), languages=("en",), source="t"), sources=Given(),
+                       references=NO_REFERENCES, host=Host(user="t", year=2026))
+        text = '{"k": "' + "\\n".join(rsa) + '"}'
+        new = self.assert_adds(lambda: det.findings(text, channel="tool"))
+        self.assertGreaterEqual(len(new), 2)
+        for a, b, _k, _t in new:
+            with self.subTest(part=(a, b)):
+                self.assertNotIn(text[a], "\\")
+                self.assertNotEqual(text[b - 2:b], "\\n")
+        self.assertTrue(all_masked(text, "\\n".join(rsa)))
+
     def test_overlapping_hits_cover_a_key_part_together(self):
         """Hits may overlap (the rows of a password export add): [0,100) covers [50,60) also with [10,20) inside."""
         Hit = collections.namedtuple("Hit", "start end")
