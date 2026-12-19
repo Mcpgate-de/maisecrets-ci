@@ -1,11 +1,26 @@
-# c1-a-name-service-with-the-older-ask-never-raises-on-a-key: the test owns the check; this file names it and the mutation that must turn it red.
+# c1-a-name-service-with-the-older-ask-never-raises-on-a-key: an invariant belief. Each mutation must turn at least one owning test red, and each owning test must be red under at least one mutation.
 belief = "c1-a-name-service-with-the-older-ask-never-raises-on-a-key"
+kind = "invariant"
 control = "C1"
 serves = ["M1.3"]
-statement = "A name service whose ask() has the signature before #236 (a subclass of RemoteDetector without `hide`) gets the private key parts as occupied spans: the request still holds filler at each key part, and findings_with() and the hook's name layer raise nothing. Whether ask() takes `hide` is read from its signature, not from its class (Gate A round 4 of the #236 core: TypeError on a key text)."
-runner = ["tests/test_private_key_body_add_only.py::LateStepTests::test_a_detector_with_the_older_ask_gets_the_key_parts_as_occupied_spans"]
+statement = "A name service whose ask() takes no `hide` (a subclass of RemoteDetector with the signature before #236, or a detector of the caller) gets the private key parts among its occupied spans: the request holds filler at each key part, and findings_with() and the hook's name layer raise nothing. Whether ask() takes `hide` is read from its signature, not from its class. The fallback service of the hook layer gets the key parts as filler too (Gate A round 4 of the #236 core: TypeError on a key text; Gate B round 4: no test held the occupied key spans or the fallback's filler)."
+runner = ["tests/test_private_key_body_add_only.py::LateStepTests::test_a_detector_with_the_older_ask_gets_the_key_parts_as_occupied_spans", "tests/test_private_key_body_add_only.py::LateStepTests::test_a_remote_of_the_caller_gets_the_key_parts_as_occupied_spans", "tests/test_private_key_body_add_only.py::LateStepTests::test_the_fallback_service_never_sees_a_key"]
 
-[proof]
+[[proof]]
+path = "an older ask() gets hide"
 file = "maisecrets/detection/late_rules.py"
 find = '''            got = any(p.name == "hide" or p.kind is p.VAR_KEYWORD for p in params)'''
 replace = '''            got = True'''
+
+[[proof]]
+path = "an ask() without hide gets no key parts"
+file = "maisecrets/detection/late_rules.py"
+find = '''    return occupied + hidden, {}'''
+replace = '''    return occupied, {}'''
+
+[[proof]]
+path = "the fallback request gets no hide"
+file = "maisecrets/remote_layer.py"
+find = '''time.monotonic() + fb.timeout, kind_for(cfg, fb, asks, fallback=True), **cached,
+                                   **hide)'''
+replace = '''time.monotonic() + fb.timeout, kind_for(cfg, fb, asks, fallback=True), **cached)'''

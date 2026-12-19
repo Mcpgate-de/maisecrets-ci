@@ -503,6 +503,7 @@ _NEED_CAP = 16384   # base64 characters of one key at most: an RSA key of 8192 b
 # the base64 run at the start of the next line of a key body, its padding too, read at most one character past
 # _NEED_CAP. Blanks at the end of a line are no end (Gate B). Text after the run ends the body after that line
 _KEY_NEXT_RE = _LazyRx(r"[ \t]{0,256}(?:\r?\n|(?:\\r)?\\n)([ \t]{0,256})([A-Za-z0-9+/]{1,16385}={0,2})")
+_LINE_END_RE = _LazyRx(r"[ \t]{0,256}(?:\r?\n|$)|[\"',;]|\\[rn]")   # a line, a string or a field ends here
 # the first line of a key body: one character past _NEED_CAP is enough to know that the line passes it
 _KEY_LINE_RE = _LazyRx(r"[A-Za-z0-9+/]{0,16385}={0,2}")
 
@@ -516,8 +517,8 @@ def _b64_like(run: str) -> bool:
 def _b64_lines_to(text: str, end: int, width: int, have: int, need: int) -> int:
     """The end of a base64 value of `need` characters whose first line (`width` characters, `have` of the value) ends
     at `end`. Each further line holds base64 alone and is no wider than the first. A shorter line is the last one: it
-    is taken when it ends the value exactly, or when it has 16 characters or more and looks like base64 (an output cut
-    inside a line, _b64_like). A line
+    is taken when it ends the value exactly, or when it has 16 characters or more, looks like base64 and ends its line
+    (an output cut inside a line, _b64_like). A line
     that holds the rest of the value and more (`<body>xyz`, base64 glued to it) gives its first characters up to
     `need`. Text after the base64 of a line (`<line> # k`, a field) ends the value after that line; any other line ends
     it before (a cut output). Never more than `need`."""
@@ -529,7 +530,7 @@ def _b64_lines_to(text: str, end: int, width: int, have: int, need: int) -> int:
                 end = m.start(2) + need - have
             break
         if n < width:
-            if have + n == need or (n >= 16 and _b64_like(m.group(2))):
+            if have + n == need or (n >= 16 and _b64_like(m.group(2)) and _LINE_END_RE.match(text, m.end(2))):
                 end = m.end(2)
             break
         end, have = m.end(2), have + n

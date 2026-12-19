@@ -453,13 +453,27 @@ class LineEndTests(unittest.TestCase):
                     self.assertEqual([(m.start, m.end) for m in detect.findings(text, channel="tool")
                                       if m.kind == RULE], [(0, len(head))])
 
+    def test_base64_with_text_after_it_is_no_cut_line(self):
+        """Gate B round 4, M1: in the DER walk a cut last line ends its line, a string or a field; base64 that text
+        follows (`QUJD... xyz`) stays text, and a cut line that ends its line is taken."""
+        head = "\n".join(lines_of(synthetic(random.Random(452))["rsa-pkcs8"])[:4])
+        run = "QUJD" + "REVG" + "R0hJ" + "SktM" + "TU5P"
+        for after, taken in ((run + " xyz", False), (run + ": x", False), (run, True), (run + '"', True)):
+            text = head + "\n" + after + "\n"
+            with self.subTest(after=after):
+                self.assertEqual(max(m.end for m in detect.findings(text, channel="tool") if m.kind == RULE),
+                                 len(head) + (1 + len(run) if taken else 0))
+
     def test_a_short_word_after_a_cut_key_is_no_key_line(self):
         """A line after a cut key that does not end it is a key line only when it looks like base64: 16 characters and
         more with a digit, + or /, and both cases (Gate A round 4, M1: `ConfigurationFile: abc` added 18 characters).
         The DER walk and the width walk of an OpenSSH head with no length."""
         words = ("Thanks a lot", "Thanks", "Bye\tnow", "ConfigurationFile: abc", "CongratulationsOnSuccess!",
                  "AuthenticationProviderSettings", "AuthenticationProviderSettings.", "UNTERSCHRIFTSBERECHTIGUNG",
-                 "configurationfileswithoutcase", "VerbindungsaufbauFehlgeschlagen (Zeile 3)")
+                 "configurationfileswithoutcase", "VerbindungsaufbauFehlgeschlagen (Zeile 3)",
+                 "configurationFileLoaded = true", "initializeApplicationContext(args)",
+                 "/usr/local/share/applications/foo.desktop", "0123456789abcdef" * 2 + "  file.tar",
+                 "0123456789abcdef" * 2, "0123456789ABCDEF" * 2)   # a hash alone on its line: one case, no key
         rsa = lines_of(synthetic(random.Random(452))["rsa-pkcs8"])[:4]
         ssh = lines_of(synthetic(random.Random(417))["openssh"])
         self.assertIsNone(value_checks_total(ssh))
@@ -650,6 +664,50 @@ class LateStepTests(unittest.TestCase):
                                  lambda t: det.findings(t, "tool"), kind="tool")
         self.assertTrue(lay.status.available)
         self.assertEqual(len(sent), len(texts) + 1)
+        self.assertEqual([line for line in rsa + [one] for t in sent if line[8:40] in t], [])
+
+    def test_a_remote_of_the_caller_gets_the_key_parts_as_occupied_spans(self):
+        """Gate B round 4, L1: a detector of the caller that is no RemoteDetector and takes no `hide` gets each key
+        part among the occupied spans of its request."""
+        import _key_body_corpus as corpus
+        seen = []
+
+        class Own:
+            format = "hf"
+
+            def ask(self, text, occupied, deadline=None):
+                seen.append(list(occupied))
+                from maisecrets.detection.remote import RemoteStatus
+                return [], RemoteStatus(state="ok")
+        det = corpus._detectors()["plain"]
+        text = corpus.remote_texts()["name then key line"]
+        found = det.findings_with(text, "tool", remote=Own()).findings
+        keys = [(m.start, m.end) for m in found if m.kind == RULE]
+        self.assertTrue(keys)
+        self.assertEqual(len(seen), 1)
+        self.assertEqual([k for k in keys if not any(a <= k[0] and k[1] <= b for a, b in seen[0])], [])
+
+    def test_the_fallback_service_never_sees_a_key(self):
+        """Gate B round 4, L2: the primary service refuses the connection, the fallback gets the text; its request holds
+        filler at each key part, as the primary's would."""
+        import _key_body_corpus as corpus
+        from maisecrets import remote_layer as layer
+        sent = []
+        primary = corpus.service("all", [])
+
+        def refuse(body, deadline, gate=None, skip=None):
+            raise ConnectionRefusedError
+        primary._request = refuse
+        second = corpus.service("all", sent)
+        det = corpus._detectors()["plain"]
+        r, rsa, ec, one, tok, dashes = corpus._parts()
+        texts = corpus.remote_texts()
+        with mock.patch.object(layer, "from_config", lambda cfg, fallback=False, deadline=None:
+                               (second if fallback else primary, "")):
+            lay = layer._prepare({"remote_detector": {"url": "http://127.0.0.1:9/"}}, list(texts.values()),
+                                 lambda t: det.findings(t, "tool"), kind="tool")
+        self.assertEqual(len(sent), 1)
+        self.assertTrue(lay.status.available)
         self.assertEqual([line for line in rsa + [one] for t in sent if line[8:40] in t], [])
 
     def test_no_late_rule_is_a_label_rule(self):
