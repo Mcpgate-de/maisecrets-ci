@@ -558,6 +558,8 @@ class LateStepTests(unittest.TestCase):
                 rows = corpus.layer_rows(det, kind, ch, sent)
                 with self.subTest(ch=ch, kind=kind, entry="layer"):
                     self.assertTrue([x for x in rows if x[3] == RULE])
+                    self.assertFalse([(k, n) for k in rows if k[3] == RULE for n in rows if n[3] == "remote:hf"
+                                      and n[0] == k[0] and k[1] < n[2] and n[1] < k[2]])
                     self.assertEqual(len(sent), len(corpus.remote_texts()) + 1)
                     self.assertEqual([line for line in lines for t in sent if line[8:40] in t], [])
         text = corpus.remote_texts()["name then key line"]
@@ -565,6 +567,35 @@ class LateStepTests(unittest.TestCase):
         self.assertEqual([(m.start, m.end, m.kind) for m in found],
                          [(0, len(corpus.NAME_A) + 1 + 25, "remote:hf"),
                           (len(corpus.NAME_A) + 1 + 25, len(corpus.NAME_A) + 1 + len(one), RULE)])
+
+    def test_a_text_with_a_hidden_key_skips_the_line_cache(self):
+        """The line cache sends lines with the occupied spans only: a text with a hidden key part goes whole, with the
+        filler, and the cache answers none of its lines (RemoteDetector.ask, `hide`)."""
+        import _key_body_corpus as corpus
+        from maisecrets.detection.line_cache import MemoryLineCache
+        r, rsa, ec, one, tok, dashes = corpus._parts()
+        text = corpus.NAME_A + " wrote\n" + "\n".join(rsa) + "\nthanks " + corpus.NAME_B + "\n"
+        a = text.index(rsa[0])
+        hide = [(a, a + len("\n".join(rsa)))]
+        cache, sent = MemoryLineCache(), []
+        svc = corpus.service("disjoint", sent)
+        for _ in range(2):
+            spans, status = svc.ask(text, [], None, None, cache=cache, hide=hide)
+            self.assertEqual(status.state, "ok")
+            self.assertEqual(len(spans), 2)
+        self.assertEqual(len(sent), 2)
+        self.assertEqual([line for line in rsa for t in sent if line[8:40] in t], [])
+
+    def test_the_key_parts_of_a_text_are_only_key_parts(self):
+        """late_rules.keys() gives what final() adds and nothing of the findings it was given."""
+        r, rsa, ec, one, tok, dashes = __import__("_key_body_corpus")._parts()
+        text = 'api_key = "' + tok + '"\n' + "\n".join(rsa) + "\n"
+        with late_rules.held():
+            found = detect.findings(text, channel="tool")
+        self.assertTrue(found)
+        parts = late_rules.keys(text, found, "tool", "")
+        self.assertTrue(parts)
+        self.assertEqual({m.kind for m in parts}, {RULE})
 
     def test_no_late_rule_is_a_label_rule(self):
         """So the check of the fixtures, which drops only hits of label rules, never takes a late part."""
