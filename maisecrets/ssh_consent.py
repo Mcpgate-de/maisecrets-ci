@@ -27,6 +27,7 @@ import functools
 import os
 import re
 import shlex
+import stat
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -89,7 +90,7 @@ _DENY = [
 # read, ...) are in _words_read below (#117); a process list stays off. Each command: its allowed options, and how its
 # other words are checked ("none", "paths", "systemctl").
 _READ: dict[str, tuple[set[str], str]] = {
-    "uptime": (set(), "none"),
+    "uptime": ({"-s", "-p"}, "none"),
     "whoami": (set(), "none"),
     "id": (set(), "none"),
     "nproc": (set(), "none"),
@@ -120,7 +121,11 @@ _READ: dict[str, tuple[set[str], str]] = {
     ":": (set(), "none"),
     "set": (set(), "shellopts"),
     "[": (set(), "bracket"),
+    # #231 round 3 (field data): the login and reboot records, `last -x -n 6 reboot shutdown`
+    "last": (set(), "last"),
 }
+# last: options that only print, and names (a user, reboot, shutdown, a tty). Not -f FILE (reads another file)
+_LAST_FLAGS = re.compile(r"^-[xFwiaRdo]+$|^-\d+$")
 _FILE_TESTS = {"-e", "-f", "-d", "-r", "-s", "-x", "-L", "-h"}
 # not `set -u` alone: fish lists its variables with it, $history too
 _SET_FORMS = (["-e"], ["-eu"], ["-o", "pipefail"], ["-euo", "pipefail"])
@@ -479,7 +484,8 @@ _MODE_WHY = {"date": "date with an option or operand outside the display forms (
              "printf": "printf with an option or a conversion other than %s (a number is evaluated, -v sets a name)",
              ":": ": with an operand (the shell expands it)",
              "set": "set with another option or an operand (fish lists or erases variables with it)",
-             "[": "[ with more than one file test, a path that is not literal or is sensitive, or ] not last"}
+             "[": "[ with more than one file test, a path that is not literal or is sensitive, or ] not last",
+             "last": "last with -f, another option, or an operand that is no name"}
 
 
 def _args_ok(cmd: str, args: list[str], opts: set[str], mode: str, cwd: "str | None" = None) -> bool:
@@ -491,6 +497,16 @@ def _args_ok(cmd: str, args: list[str], opts: set[str], mode: str, cwd: "str | N
         return bool(args) and not args[0].startswith("-") and bool(_PRINTF_FORMAT.fullmatch(args[0]))
     if mode == "dmesg":
         return _dmesg_ok(args)
+    if mode == "last":                       # -x -n N -F -w -i and names; a time (-s, -t, -p) or -f FILE asks
+        k = 0
+        while k < len(args):
+            a = args[k]
+            if a == "-n" and k + 1 < len(args) and args[k + 1].isdigit():
+                k += 1
+            elif not (_LAST_FLAGS.fullmatch(a) or re.fullmatch(r"-n\d+", a) or _PROGRAM_NAME_RE.fullmatch(a)):
+                return False
+            k += 1
+        return True
     if mode == "date":                       # options, then at most a +FORMAT: a time operand sets the clock
         k = 0
         while k < len(args) and _DATE_OPTS.fullmatch(args[k]):
@@ -2481,11 +2497,23 @@ def _runs_a_file_of(segs: list[dict], after: int, files: list[str]) -> bool:
     return any(os.path.basename(w) in names for sg in segs if sg["start"] > after for w in (sg.get("words") or []))
 
 
+_ENV_LIMIT = 256 * 1024                      # a sourced file larger than this asks (part C)
+# why a sourced file asks when no line is named: its path, a failed open or read, no regular file, its size
+_ENV_WHY = {-1: "its path is no literal absolute or ~ path", -2: "this hook cannot open or read it",
+            -3: "it is no regular file", -4: f"it is larger than {_ENV_LIMIT // 1024} KiB, the limit of this check"}
+# one setting: NAME=value or export NAME=value. The value is literal: 'single quoted' (no ' inside), "double quoted"
+# with no $, backtick, backslash or ", or bare with no blank, quote, $, backtick, backslash, ; & | < > ( ). A blank and
+# a # after the value start a comment (as in bash). A carriage return is no blank here: bash keeps it in the value
+_ENV_LINE = re.compile(r"[ \t]*(?:export[ \t]+)?([A-Za-z_]\w*)=('[^'\r]*'|\"[^\"$`\\\r]*\"|"
+                       r"[^\s'\"$`\\;&|<>()]*)(?:[ \t]+#[^\r]*)?[ \t]*")
+
+
 def _plain_env_file(word: str) -> int:
-    """#231 round 2 (#225): 0 when the file a line sources holds only NAME=value or export NAME=value lines with a
-    literal value and no name that changes what ssh or git run or where they look; else the number of the first other
-    line, or -1 when the file cannot be read or its path is no literal absolute or ~ path. It reads the file at the
-    PreToolUse: a change between the check and the run is an accepted limit. It never returns a value from the file."""
+    """#231 round 2 (#225): 0 when the file a line sources holds only blank lines, comments and plain settings (see
+    _ENV_LINE) of names that change neither what ssh or git run nor where they look (CRITICAL_NAME); else the number
+    of the first other line, or a negative code of _ENV_WHY. The file is read at the PreToolUse: a change between the
+    check and the run is an accepted limit. It opens without waiting (a FIFO) and follows a symbolic link to a regular
+    file only. It never returns a value from the file."""
     from .inert_text import CRITICAL_NAME
     path = "~/" + word[6:] if word.startswith("$HOME/") else word
     if re.search(r"[$`*?\[{\\]", path):
@@ -2494,20 +2522,27 @@ def _plain_env_file(word: str) -> int:
     if not os.path.isabs(path):
         return -1
     try:
-        with open(path, "rb") as f:
-            data = f.read(256 * 1024 + 1)
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
     except OSError:
-        return -1
-    if len(data) > 256 * 1024:
-        return -1
-    for n, line in enumerate(data.decode("utf-8", "replace").splitlines(), 1):
-        line = line.strip()
-        if not line or line.startswith("#"):
+        return -2
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return -3
+        with os.fdopen(fd, "rb") as f:
+            fd = -1
+            data = f.read(_ENV_LIMIT + 1)
+    except OSError:
+        return -2
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    if len(data) > _ENV_LIMIT:
+        return -4
+    for n, line in enumerate(data.decode("utf-8", "replace").split("\n"), 1):
+        if not line.strip(" \t") or line.lstrip(" \t").startswith("#"):
             continue
-        m = re.fullmatch(r"(?:export\s+)?([A-Za-z_]\w*)=(.*)", line)
-        if not m or re.fullmatch(CRITICAL_NAME, m.group(1), re.I) or not (
-                re.fullmatch(r"'[^']*'", m.group(2)) or re.fullmatch(r'"[^"$`\\]*"', m.group(2))
-                or re.fullmatch(r"[^\s'\"$`\\;&|<>()]*", m.group(2))):
+        m = _ENV_LINE.fullmatch(line)
+        if not m or re.fullmatch(CRITICAL_NAME, m.group(1), re.I):
             return n
     return 0
 
@@ -2524,13 +2559,19 @@ def _source_note(segs: list[dict]) -> str:
     for sg in segs:
         n = _sourced(sg)
         if n:
-            return (f"; the line sources {sg['words'][1] if len(sg.get('words') or []) > 1 else 'a file'}, and "
-                    + ("this hook cannot read it as plain settings" if n < 0 else f"its line {n} is no plain setting"))
+            words = sg.get("words") or []
+            if len(words) != 2:
+                return "; the line sources a file with arguments, and this hook reads only a file sourced alone"
+            return (f"; the line sources {words[1]}, and "
+                    + (_ENV_WHY.get(n, "this hook cannot read it") if n < 0 else f"its line {n} is no plain setting"))
     return ""
 
 
-def _line_vars(command: str, before: int) -> dict[str, str]:
-    """The names a part of the line before `before` sets once to a literal (D=/tmp/x), for a write target $D/x.md."""
+def _line_vars(command: str, before: int, ctxs: "list[str] | None" = None) -> dict[str, str]:
+    """The names a part of the line before `before` sets once to a literal (D=/tmp/x), for a write target $D/x.md.
+    Only the plain shell text counts: a heredoc body or a quoted word that holds `for … D` is text (round 3 replay)."""
+    if ctxs is not None:
+        command = "".join(c if cx == "" else " " for c, cx in zip(command, ctxs))
     out = {}
     for m in re.finditer(r"(?:^|[;&|\n]\s*)([A-Za-z_]\w*)=([^\s;&|$`'\"()<>\\]+)(?=\s*(?:[;&|\n]|$))",
                          command[:before]):
@@ -2541,14 +2582,15 @@ def _line_vars(command: str, before: int) -> dict[str, str]:
     return out
 
 
-def _expand_targets(command: str, before: int, wrote: list[str]) -> list[str]:
-    names = _line_vars(command, before)
+def _expand_targets(command: str, before: int, wrote: list[str], ctxs: "list[str] | None" = None) -> list[str]:
+    names = _line_vars(command, before, ctxs)
     return [re.sub(r"\$\{?([A-Za-z_]\w*)\}?", lambda m: names.get(m.group(1), m.group(0)), w) for w in wrote]
 
 
 def _closed_substitutions_only(command: str, ctxs: list[str], pos: int) -> bool:
     """The plain text before the heredoc at pos holds no ((, $[, {, [, backslash or backtick, and each ( opens a $(…)
-    that closes before the heredoc with no << in it (#231 round 2: git -C $D checkout $(git rev-parse HEAD); cat >)."""
+    or a subshell at the start of a command that closes before the heredoc with no << in it (#231 round 2:
+    git -C $D checkout $(git rev-parse HEAD); cat >; round 3 replay: (cd "$M" && python3 -m unittest …); git commit)."""
     k = pos
     while k > 0 and ctxs[k - 1] in ("hd", "hdq", "hdx"):
         k -= 1
@@ -2558,7 +2600,7 @@ def _closed_substitutions_only(command: str, ctxs: list[str], pos: int) -> bool:
     depth = 0
     for i, c in enumerate(plain):
         if c == "(":
-            if plain[i - 1:i] != "$":
+            if plain[i - 1:i] != "$" and not re.search(r"(?:^|[;&|(\n])[ \t]*\Z", plain[:i]):
                 return False
             depth += 1
         elif c == ")":
@@ -2602,7 +2644,7 @@ def _inert_text(command: str, segs: list[dict], ctxs: list[str], pos: int) -> bo
         k, cmd = segs.index(owner), _base(owner.get("cmd", ""))
         piped = k + 1 < len(segs) and bool(segs[k + 1].get("piped"))
         wrote = _expand_targets(command, owner["start"], [w for w in _writes_of(command, ctxs, owner)
-                                                          if not w.startswith("<<")])     # tee FILE <<'EOF'
+                                                          if not w.startswith("<<")], ctxs)     # tee FILE <<'EOF'
         if _runs_a_file_of(segs, b, wrote):
             return False
         if cmd == "git":
@@ -2641,11 +2683,13 @@ def _inert_text(command: str, segs: list[dict], ctxs: list[str], pos: int) -> bo
     if cmd in ("echo", "printf", "jq"):
         if cmd == "printf" and any(w.startswith("-v") for w in words[1:]):
             return False
-        wrote = _expand_targets(command, seg["start"], _writes_of(command, ctxs, seg))
+        wrote = _expand_targets(command, seg["start"], _writes_of(command, ctxs, seg), ctxs)
+        # each argument as a line of the file, \n as printf and echo -e write it: the check of a critical setting
+        text = "\n".join(words[1:]).replace("\\n", "\n")
         if wrote:
             return not (k + 1 < len(segs) and segs[k + 1].get("piped")) and not _runs_a_file_of(
                 segs, seg["end"], wrote) and all(
-                _inert().text_file(w, command[seg["start"]:seg["end"]]) for w in wrote)
+                _inert().text_file(w, text) for w in wrote)
         return _sent_on(segs, k)
     before = re.search(r"(\S+)\s+$", command[seg["start"]:t])
     opt = prefix[:-1] if prefix.endswith("=") and prefix.startswith("-") else before.group(1) if before else ""
