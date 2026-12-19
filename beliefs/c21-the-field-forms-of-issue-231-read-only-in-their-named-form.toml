@@ -1,0 +1,55 @@
+# c21-the-field-forms-of-issue-231-read-only-in-their-named-form: an invariant belief. One goal, two directions; each mutation removes one and must turn at least one owning test red, and each owning test must be red under at least one mutation.
+belief = "c21-the-field-forms-of-issue-231-read-only-in-their-named-form"
+kind = "invariant"
+control = "C21"
+serves = ["M3.4"]
+statement = "With ssh_consent on, the smaller forms the field commands of #231 need are reads only as named: `\\$` inside double quotes is text (a bare `$` asks), `uptime -s` (not -p), `dpkg-query -W` with at most -f=FORMAT and package names, cat of /proc/version, zgrep like grep, and `sed Nd` (not another sed command)."
+runner = [
+  "tests/test_ssh_consent.py::SubstitutionOfIssue231Tests::test_an_escaped_dollar_in_double_quotes_is_text_but_a_bare_one_asks",
+  "tests/test_ssh_consent.py::SubstitutionOfIssue231Tests::test_the_field_substitutions_are_reads",
+  "tests/test_ssh_consent.py::GlobOfIssue231Tests::test_the_field_glob_is_a_read",
+  "tests/test_ssh_consent.py::DiskUsageOfIssue231Tests::test_the_field_command_is_a_read",
+  "tests/test_ssh_consent.py::DiskUsageOfIssue231Tests::test_df_with_a_redirect_a_substitution_or_another_sed_keeps_the_ask",
+]
+
+[[proof]]
+path = "an escaped dollar in double quotes is no text"
+file = "maisecrets/ssh_consent.py"
+find = "        if not (ctxs[i] == \"dq\" and slashes % 2 == 1):"
+replace = "        if True:"
+
+[[proof]]
+path = "dpkg-query takes any word"
+file = "maisecrets/ssh_consent.py"
+find = "_DPKG_PACKAGE = re.compile(r\"^[a-z0-9][a-z0-9.+-]{0,127}$\")"
+replace = "_DPKG_PACKAGE = re.compile(r\".*\")"
+
+[[proof]]
+path = "uptime takes -p too"
+file = "maisecrets/ssh_consent.py"
+find = "    \"uptime\": ({\"-s\"}, \"none\"),"
+replace = "    \"uptime\": ({\"-s\", \"-p\"}, \"none\"),"
+
+[[proof]]
+path = "cat of /proc/version asks"
+file = "maisecrets/ssh_consent.py"
+find = "\"/proc/uptime\", \"/proc/version\"}"
+replace = "\"/proc/uptime\"}"
+
+[[proof]]
+path = "zgrep asks"
+file = "maisecrets/ssh_consent.py"
+find = "    if cmd in (\"grep\", \"egrep\", \"fgrep\", \"zgrep\", \"zegrep\", \"zfgrep\"):"
+replace = "    if cmd in (\"grep\", \"egrep\", \"fgrep\"):"
+
+[[proof]]
+path = "sed Nd asks"
+file = "maisecrets/ssh_consent.py"
+find = "_SED_DELETE = re.compile(r\"^\\d{1,9}(?:,\\d{1,9})?d$\")"
+replace = "_SED_DELETE = re.compile(r\"(?!)\")"
+
+[[proof]]
+path = "another sed command is read"
+file = "maisecrets/ssh_consent.py"
+find = "_SED_DELETE = re.compile(r\"^\\d{1,9}(?:,\\d{1,9})?d$\")"
+replace = "_SED_DELETE = re.compile(r\"^\\d{1,9}(?:,\\d{1,9})?[a-z]$\")"
