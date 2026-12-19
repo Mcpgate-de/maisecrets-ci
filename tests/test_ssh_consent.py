@@ -2248,7 +2248,8 @@ class GlobOfIssue231Tests(unittest.TestCase):
 
     def test_a_pattern_in_a_redirect_target_or_another_place_keeps_the_ask(self):
         _asks(self, ("cat /var/log/x.log > /etc/*.conf", "echo x > /tmp/out*", "cat /var/*/syslog", "cat /*/x.log",
-                     "cat /var/log/*", "cat /var/log/a*", "cat /home/u/.*rc", "cat /home/u/.ss*", "cat /etc/shad*",
+                     "cat /var/log/*", "cat /var/log/a*", "cat /var/log/ab*", "cat /var/log/*z?",
+                     "cat /home/u/.*rc", "cat /home/u/.ss*", "cat /etc/shad*",
                      "cat /etc/sudo*", "cat /srv/app/*.pem", "cat /srv/app/id_*", "cat /srv/app/.env*",
                      "cat /srv/app/*.env", "cat /root/*.log", "cat /var/lib/docker/*.json", "grep x* /var/log/syslog",
                      "cat *.log", "echo *", "cat /var/log/[ab].log", "cat /srv/app/*secret*", "rm /tmp/old*.log",
