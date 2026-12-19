@@ -3129,9 +3129,52 @@ def _inert():
 
 # the other parts that a line with a route of part D may hold: parts that cannot make, move or link a path, start a
 # program from a file or reach a remote (Gate B round 6, R6-1: `ln -s .claude/settings.local.json notes.md && …`)
-_LINE_READS = (_READ_LOCAL | _TEXT_SAFE_CMDS | {"pwd", "true", ":"}) - {"less", "more", "pkill", "test", "["}
-_LINE_GIT = {"add", "commit", "status", "diff", "log", "show", "rev-parse"}
+# the other parts that a line with a route of part D may hold: parts that cannot make, move or link a path, start a
+# program from a file or reach a remote (Gate B round 6, R6-1). Each local read takes only the options on its list, in
+# any position (GNU tools take an option after an operand); none of them writes a file (Gate B round 7, R7-2: uniq
+# IN OUT writes OUT, file -C writes a .mgc file, so neither is here)
+_N = r"\d+"
+_LINE_READS = {
+    "cat": r"-[benstuvAET]+",
+    "head": rf"-[nqvc]+|-{_N}|-[nc]{_N}|--lines={_N}|--bytes={_N}",
+    "tail": rf"-[nqvc]+|-{_N}|-[nc]{_N}|--lines={_N}|--bytes={_N}",
+    "grep": r"-[EFGPivwxcLlnhHoqsrRzZaIUT]+|-[ABCm]\d*|-[ef]|--colou?r(?:=\w+)?|--(?:include|exclude|exclude-dir)=\S+",
+    "ls": r"-[A-Za-z1@]+",
+    "wc": r"-[lwcmL]+",
+    "stat": r"-[LFlqsrx]+|-[cf]",
+    "file": r"-[bLhiNkszpr]+",
+    "diff": r"-[uqrNyiwBbaEtTs]+|-U\d+|--brief|--recursive|--unified(?:=\d+)?",
+    "cmp": r"-[slb]+",
+    "md5sum": r"-[bct]+|--check",
+    "sha256sum": r"-[bct]+|--check",
+    "shasum": r"-[bct]+|-a|--check",
+    "du": rf"-[shcakmLxH]+|-d{_N}|-d|--max-depth={_N}",
+    "df": r"-[hHklPiT]+",
+    "cut": r"-[dfcbs]\S*|--complement",
+    "tr": r"-[dscC]+",
+    "pgrep": r"-[lfaxnoiu]+",
+    "pwd": r"-[LP]",
+    "true": r"(?!)",
+    ":": r"(?!)",
+}
+_LINE_READS["egrep"] = _LINE_READS["fgrep"] = _LINE_READS["grep"]
+# echo and printf are builtins: an option counts only before the first operand (printf '%s' -x prints -x)
+_LINE_PRINTS = {"echo": r"-[neE]+", "printf": r"(?!)"}
+# git: the subcommands and their options; only -C DIR before the subcommand, and `--` ends the options
+_LINE_GIT = {
+    "status": r"-[sbuz]+|--short|--branch|--porcelain(?:=v\d)?|--untracked-files(?:=\w+)?|-u\w+|--ignored",
+    "log": rf"--oneline|-{_N}|-n{_N}?|--stat|--graph|--decorate|--all|-p|--(?:format|pretty|since|until|author|grep)="
+           rf"\S+|--name-only|--name-status|--no-merges|--reverse|--max-count={_N}",
+    "show": r"--stat|--name-only|--name-status|--(?:format|pretty)=\S+|--oneline|-s|--no-patch|-p",
+    "diff": rf"--stat|--cached|--staged|--name-only|--name-status|-U{_N}|--unified={_N}|--shortstat|--numstat|--check|"
+            r"-w|--word-diff",
+    "rev-parse": r"--short(?:=\d+)?|--abbrev-ref|--show-toplevel|--git-dir|--verify|-q|--quiet",
+    "add": r"-[Auv]+|--all|--update|--verbose",
+    "commit": r"-[qasv]*[mF]?|--(?:quiet|all|amend|no-edit|signoff|allow-empty|verbose)|--message=.*|--file=-",
+}
 _LINE_ASSIGN = re.compile(r"\s*(?:[A-Za-z_]\w*=(?:\"[^\"$`\\]*\"|'[^']*'|[^\s;&|()$`\\'\"]*)\s*)+")
+# the redirects a listed part may carry: output and errors to /dev/null, errors to output, input from a text file
+_LINE_REDIRECT_OK = re.compile(r"(?:^|(?<=\s))(?:(?:[12&]?>\s*/dev/null|2>&1)(?=\s|$)|<\s*(?P<src>[^\s<>&|;()]+))")
 
 
 def _wrapped(command: str, segs: list[dict], k: int) -> bool:
@@ -3141,33 +3184,65 @@ def _wrapped(command: str, segs: list[dict], k: int) -> bool:
     return bool(words) and not command[segs[k]["start"]:].lstrip().startswith(words[0])
 
 
-def _line_part_ok(command: str, segs: list[dict], ctxs: list[str], k: int) -> bool:
-    """Whether part k may stand beside a route of part D: a literal cd or pushd (`_work_dir` follows it), a plain
-    assignment, the source of one file of plain settings (part C) and set -a or +a around it, echo or printf with no
-    file, git add, commit, status, diff, log, show or rev-parse (only -C before the subcommand), or a local read.
-    Never with a redirect into a file or a wrapper word."""
+def _options_ok(words: list[str], allowed: str, leading_only: bool = False, takes_value: str = "") -> bool:
+    """Each option word is on the allowed pattern; `--` ends the options. A word after an option in takes_value is its
+    value. With leading_only, the first operand ends the options (a builtin: echo, printf)."""
+    rule, skip = re.compile(allowed), False
+    for w in words:
+        if skip:
+            skip = False
+            continue
+        if w == "--":
+            return True
+        if not w.startswith("-") or w == "-":
+            if leading_only:
+                return True
+            continue
+        if not rule.fullmatch(w):
+            return False
+        skip = bool(takes_value) and bool(re.fullmatch(takes_value, w))
+    return True
+
+
+def _line_part_ok(command: str, segs: list[dict], ctxs: list[str], k: int, route: int) -> bool:
+    """Whether part k may stand beside a route of part D that starts at `route` (an allow list, Gate B rounds 6 and 7):
+    a literal cd or pushd (`_work_dir` follows it), an assignment of a name that is no critical name, `set -a` or `set
+    +a`, before the route the source of one file of plain settings (part C), echo or printf with no file, git add,
+    commit, status, diff, log, show or rev-parse with the options on their list (only -C DIR before the subcommand),
+    or a local read with the options on its list. No wrapper word, no substitution (`$(`, backtick, `<(`, `>(`, `${`)
+    anywhere in the part, and no redirect but >/dev/null, 2>/dev/null, &>/dev/null, 2>&1 and <FILE of a text file."""
     sg = segs[k]
-    words, cmd = sg.get("words") or [], _base(sg.get("cmd", ""))
-    if _wrapped(command, segs, k) or sg.get("env_split"):
+    words, cmd, text = sg.get("words") or [], _base(sg.get("cmd", "")), command[sg["start"]:sg["end"]]
+    if _wrapped(command, segs, k) or sg.get("env_split") or re.search(r"[`]|\$[({]|[<>]\(", text):
+        return False
+    plain = _plain(command, ctxs, sg)
+    for m in _LINE_REDIRECT_OK.finditer(plain):
+        if m.group("src") and not _inert()._quiet_name(m.group("src")):
+            return False
+    if re.search(r"[<>]", _LINE_REDIRECT_OK.sub(" ", plain)):
         return False
     if not words:
-        return bool(_LINE_ASSIGN.fullmatch(command[sg["start"]:sg["end"]]))
-    if words[0] != sg.get("cmd") or [
-            w for w in _writes_of(command, ctxs, sg) if w not in ("/dev/null",)]:
+        from .inert_text import CRITICAL_NAME
+        return bool(_LINE_ASSIGN.fullmatch(text)) and not any(
+            re.fullmatch(CRITICAL_NAME, n, re.I) for n in re.findall(r"([A-Za-z_]\w*)=", plain))
+    if words[0] != sg.get("cmd"):
         return False
-    if cmd in ("cd", "pushd", "source", "."):
-        return True                              # `_work_dir` reads the cd; part C's check above reads the source
+    args = [w for w in words[1:] if not re.fullmatch(r"[12&]?>(?:/dev/null)?|2>&1|/dev/null|<\S*", w)]
+    if cmd in ("cd", "pushd"):
+        return True                              # `_work_dir` reads the folder
+    if cmd in ("source", "."):
+        return sg["start"] < route               # part C's check above reads the file; never a file the route wrote
     if cmd == "set":
-        return True                              # set -a; source FILE; set +a (a shell option starts no program)
-    if cmd == "printf" and any(w.startswith("-v") for w in words[1:]):
-        return False
+        return args in (["-a"], ["+a"])
+    if cmd in _LINE_PRINTS:
+        return _options_ok(args, _LINE_PRINTS[cmd], leading_only=True)
     if cmd == "git":
-        j = 1
-        while j + 1 < len(words) and words[j] == "-C":
+        j = 0
+        while j + 1 < len(args) and args[j] == "-C":
             j += 2
-        return j < len(words) and words[j] in _LINE_GIT and not any(
-            w == "-o" or w.startswith("--output") for w in words[j + 1:])
-    return cmd in _LINE_READS
+        return j < len(args) and args[j] in _LINE_GIT and _options_ok(
+            args[j + 1:], _LINE_GIT[args[j]] + r"|-[mF]|-[qasv]+[mF]", takes_value=r"-[qasv]*[mF]")
+    return cmd in _LINE_READS and _options_ok(args, _LINE_READS[cmd], takes_value=r"-[ABCmefdcnU]")
 
 
 def _in_heredoc(command: str, ctxs: list[str], sg: dict) -> bool:
@@ -3183,8 +3258,10 @@ def _line_holds(command: str, segs: list[dict], ctxs: list[str], k: int) -> bool
     own = {k}
     while max(own) + 1 < len(segs) and segs[max(own) + 1].get("piped"):
         own.add(max(own) + 1)
+    route = segs[k]["start"]
     return not _wrapped(command, segs, k) and all(j in own or _in_heredoc(command, ctxs, sg)
-                                                  or _line_part_ok(command, segs, ctxs, j) for j, sg in enumerate(segs))
+                                                  or _line_part_ok(command, segs, ctxs, j, route)
+                                                  for j, sg in enumerate(segs))
 
 
 def _work_dir(command: str, segs: list[dict], ctxs: list[str], before: int) -> "str | None":
@@ -3198,7 +3275,7 @@ def _work_dir(command: str, segs: list[dict], ctxs: list[str], before: int) -> "
         cmd = _base(sg.get("cmd", ""))
         if cmd not in ("cd", "pushd", "popd", "chdir"):
             continue
-        words = sg.get("words") or []
+        words = [w for j, w in enumerate(sg.get("words") or []) if not (j == 1 and w == "--")]   # cd -- DIR
         if cmd == "popd" or len(words) > 2 or re.search(r"\(\s*\Z", command[:sg["start"]]):
             return None
         arg = _expand_targets(command, sg["start"], words[1:2] or ["~"], ctxs)[0]

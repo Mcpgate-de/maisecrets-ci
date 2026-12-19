@@ -3,6 +3,7 @@ closed list of template shapes (maisecrets/inert_text.py), and a write target re
 and outside dot folders. Every probe row of Gate B rounds 1 to 5 asks."""
 import os
 import re
+from pathlib import Path
 import sys
 import tempfile
 import unittest
@@ -12,7 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _isolate  # noqa: E402,F401
 
 import ssh_gate_rows  # noqa: E402
-from test_ssh_files import parse  # noqa: E402
+from test_ssh_files import _Home, parse  # noqa: E402
 
 from maisecrets import inert_text  # noqa: E402
 
@@ -139,6 +140,8 @@ OUTSIDE_C21 = {
     "1 D py doctest", "1 D echo txt then xargs", "1 D here-string", "1 D curl data @-", "1 D gh api -f",
     "1 D pytest -k", "1 D printf to txt then mv", "2 py writes .gitmodules ssh://", "2 py writes ~/.docker/config.json",
     "5 stdout redirect into .claude",
+    # round 7: the controls with no route of part D (PATH and BASH_ENV are no C21 word on origin/next either)
+    "7b no D: PATH=docs python3", "7b no D: PATH=. git commit", "7b no D: set -a BASH_ENV commit",
 }
 # rows that are field forms themselves: F5 and the helper of the third field replay (templates), and field case e
 # (a -k filter: pytest and unittest match it against test names and never run it)
@@ -149,16 +152,18 @@ FIELD_FORMS = {"1 r1 F5", "3 helper const calls", "2 pytest -k",
                "6 target abs /tmp", "6 re.sub backref into text", "6 read .ssh key and print",
                # git -C DIR status reads and changes no folder of a later part; a .patch file is text, and a later
                # git apply of it is a limit that C21 names
-               "6 git -C .claude stays", "6 target x.patch"}
+               "6 git -C .claude stays", "6 target x.patch",
+               # round 7: listed parts that only read (two -C pairs of git status, stat -f FORMAT, grep -R)
+               "7 git -C two", "7 stat -f", "7 grep -r follows"}
 
 
 class GateRowTests(unittest.TestCase):
-    def test_every_probe_row_of_gate_b_rounds_1_to_6_asks(self):
+    def test_every_probe_row_of_gate_b_rounds_1_to_7_asks(self):
         for name, command in ssh_gate_rows.ALL.items():
             if name in OUTSIDE_C21 | FIELD_FORMS:
                 continue
             with self.subTest(name):
-                self.assertNotEqual(kind(command), "none")
+                self.assertEqual(kind(command), "unknown")      # each row asks (codex, round 7, L1)
 
     def test_a_row_outside_c21_gets_no_word_of_c21_by_part_d(self):
         # each row holds no C21 word, and its verdict is the one of origin/next: none (Gate A round 6, M2)
@@ -235,6 +240,7 @@ class ResolvedTargetTests(unittest.TestCase):
     def test_a_plain_file_in_the_work_folder_passes(self):
         for command in ("cat > docs/a.md <<'EOF'\nDOCKER_HOST is data\nEOF",
                         "cd docs && cat > a.md <<'EOF'\nDOCKER_HOST is data\nEOF",
+                        "cd -- docs && cat > a.md <<'EOF'\nDOCKER_HOST is data\nEOF",
                         H + "open('docs/a.md', 'w').write('x')" + TOKEN + E):
             with self.subTest(command):
                 self.assertEqual(kind(command, cwd=self.dir), "none")
@@ -246,6 +252,67 @@ class ResolvedTargetTests(unittest.TestCase):
                         "(cd docs) && cat > a.md <<'EOF'\nDOCKER_HOST is data\nEOF"):
             with self.subTest(command):
                 self.assertEqual(kind(command, cwd=self.dir), "unknown")
+
+
+class LineRound7Tests(unittest.TestCase):
+    """Gate B round 7: each listed part is an allow list of its options, redirects and words."""
+    ROUTE = "git commit -m 'DOCKER_HOST is data'"
+
+    def test_a_redirect_off_the_list_asks(self):
+        for part in ("cat a.md 1>b.md", "cat a.md 2>b.md", "cat a.md &>b.md", "cat a.md 3>b.md", "cat a.md 3<>b.md",
+                     "echo x >| b.md", "echo x &>> b.md", "cat a.md 2>>b.md", "cat < ~/.ssh/config", "cat <<< x"):
+            with self.subTest(part):
+                self.assertEqual(kind(part + "; " + self.ROUTE), "unknown")
+
+    def test_a_listed_redirect_passes(self):
+        for part in ("cat a.md >/dev/null 2>&1", "grep -c x < docs/a.md", "ls docs 2>/dev/null",
+                     "wc -l a.md &>/dev/null"):
+            with self.subTest(part):
+                self.assertEqual(kind(part + "; " + self.ROUTE), "none")
+
+    def test_an_option_or_command_off_the_list_asks(self):
+        for part in ("uniq a.md b.md", "sort -o b.md a.md", "file -C -m a.md", "file a.md -C", "diff --output=x a b",
+                     "cat -X a.md", "head --follow a.md", "git diff --ext-diff", "git show --textconv HEAD",
+                     "git add --chmod=+x a.md", "git log --output=x.md", "git diff -O.claude/x", "git status -o x",
+                     "git --exec-path=docs status", "git -C . -c core.fsmonitor=x status", "pkill x", "tee a.md"):
+            with self.subTest(part):
+                self.assertEqual(kind(part + "; " + self.ROUTE), "unknown")
+
+    def test_an_option_in_the_place_of_an_operand_passes(self):
+        # codex, round 7: M1 printf prints -verbose, M2 `--` ends the options of git
+        for part in ("printf '%s' -verbose", "echo a -n", "git status -- --output.txt", "head -n 5 a.md",
+                     "grep -e x -r docs", "git log --oneline -3", "git commit -qm 'fix: x'"):
+            with self.subTest(part):
+                self.assertEqual(kind(part + "; " + self.ROUTE), "none")
+
+    def test_a_substitution_in_a_listed_part_asks(self):
+        for part in ("echo `ln -s .claude d`", "echo $(( $(ln -s .claude d) + 1 ))", "echo $((PATH=1))",
+                     ": \"${x:=$(ln -s .claude d)}\"", ": \"${BASH_ENV:=notes.md}\"", "cat <(ln -s .claude d)",
+                     "echo >(ln -s .claude d)", "git log \"`ln -s .claude d`\"", "x=$(ln -s .claude d)"):
+            with self.subTest(part):
+                self.assertEqual(kind(part + "; " + self.ROUTE), "unknown")
+
+    def test_an_assignment_of_a_critical_name_or_a_shell_option_asks(self):
+        for part in ("PATH=docs", "BASH_ENV=notes.md", "ENV=notes.md", "GIT_EXEC_PATH=x", "git_ssh_command=x",
+                     "set -k", "set -o allexport", "set -T", "set -- a b", "X=1 PAGER=sh"):
+            with self.subTest(part):
+                self.assertEqual(kind(part + "; " + self.ROUTE), "unknown")
+        for part in ("X=1", "D=/tmp/x Y='a b'", "set -a", "set +a"):
+            with self.subTest(part):
+                self.assertEqual(kind(part + "; " + self.ROUTE), "none")
+
+    def test_a_source_after_the_route_asks(self):
+        self.assertEqual(kind("cat > notes.md <<'EOF'\nDOCKER_HOST is data\nEOF\nsource notes.md"), "unknown")
+        self.assertEqual(kind("cat > notes.md <<'EOF'\nDOCKER_HOST is data\nEOF\n. ./notes.md"), "unknown")
+
+
+class SourceAfterRouteTests(_Home):
+    """Gate B round 7: a file of plain settings at hook time that the route rewrites before a later source reads it."""
+
+    def test_a_source_of_the_written_file_after_the_route_asks(self):
+        Path(self.home, "n.md").write_text("A=1\n")
+        self.assertEqual(kind("source ~/n.md\ncat > ~/n.md <<'EOF'\nDOCKER_HOST is data\nEOF"), "none")
+        self.assertEqual(kind("cat > ~/n.md <<'EOF'\nDOCKER_HOST is data\nEOF\nsource ~/n.md"), "unknown")
 
 
 class WriteRedirectTests(unittest.TestCase):
