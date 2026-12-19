@@ -460,6 +460,58 @@ class LineRound7Tests(unittest.TestCase):
         self.assertEqual(kind("set -a; set +a; echo hi; " + self.ROUTE), "none")
 
 
+class TargetAssignmentTests(unittest.TestCase):
+    """#231 M2: beside a route an assignment passes only as the folder of a write target of that route. Round 9 made
+    every assignment ask, which broke the field form `D=sub; cat > $D/a.md <<'EOF'`."""
+    BODY = "\nDOCKER_HOST is data\nEOF"
+
+    def test_the_field_forms_pass(self):
+        for command in ("D=sub; cat > $D/a.md <<'EOF'" + self.BODY,
+                        "D=/tmp/x; cat > $D/a.md <<'EOF'" + self.BODY,
+                        "D=/tmp/x\necho 'DOCKER_HOST is data' > ${D}/a.md",
+                        "cd /repo; D=sub; cat > $D/a.md <<'EOF'" + self.BODY,
+                        "D=/tmp/x && echo 'DOCKER_HOST is data' > $D/a.md",
+                        "D=/tmp/x; cat > $D/a.md <<'EOF'" + self.BODY.replace("EOF", "EOF\ngit status")):
+            with self.subTest(command):
+                self.assertEqual(kind(command), "none")
+
+    def test_an_assignment_that_is_not_the_folder_of_a_target_asks(self):
+        body = self.BODY
+        for command in ("X=1; cat > a.md <<'EOF'" + body,                                  # unused
+                        "D=sub; cat > a.md <<'EOF'" + body,
+                        "D=sub; cat > ${D}/a.md <<'EOF'" + body,                           # ${ before a heredoc asks
+                        "D=sub; ls $D; cat > $D/a.md <<'EOF'" + body,                       # used in another part
+                        "D=sub; cat > $D/a.md <<'EOF'\nDOCKER_HOST is $D\nEOF",              # used in the body
+                        "D=sub; cat > $D/a.md <<'EOF'\nDOCKER_HOST is data\nEOF\ngrep x $D",
+                        "D=sub; D=/tmp/x; cat > $D/a.md <<'EOF'" + body,                    # set twice
+                        "D=sub; cat > $D/a.md <<'EOF'" + body + "\nD=other",
+                        "D=sub; D+=/x; cat > $D/a.md <<'EOF'" + body,
+                        "D+=sub; cat > $D/a.md <<'EOF'" + body,
+                        "PATH=sub; cat > $PATH/a.md <<'EOF'" + body,                        # a critical name
+                        "GIT_DIR=sub; cat > $GIT_DIR/a.md <<'EOF'" + body,
+                        "HOME=sub; cat > $HOME/a.md <<'EOF'" + body,
+                        "set -a; D=sub; cat > $D/a.md <<'EOF'" + body,                      # exported
+                        "D=sub; set -a; cat > $D/a.md <<'EOF'" + body,
+                        "export D=sub; cat > $D/a.md <<'EOF'" + body,
+                        "D=sub; export D; cat > $D/a.md <<'EOF'" + body,
+                        "D=$(echo sub); cat > $D/a.md <<'EOF'" + body,                      # not a literal
+                        "D=`echo sub`; cat > $D/a.md <<'EOF'" + body,
+                        "D=$X; cat > $D/a.md <<'EOF'" + body,
+                        "D=s*; cat > $D/a.md <<'EOF'" + body,
+                        "D='sub'; cat > $D/a.md <<'EOF'" + body,
+                        "D=sub; cat > ${D:-x}/a.md <<'EOF'" + body,
+                        "D=sub; cat > $D$D/a.md <<'EOF'" + body + "\ngrep D f",
+                        "true && D=sub; cat > $D/a.md <<'EOF'" + body,                      # set only on a condition
+                        "(D=sub); cat > $D/a.md <<'EOF'" + body,                            # set in a subshell
+                        "D=sub & cat > $D/a.md <<'EOF'" + body,
+                        "D=sub | cat > $D/a.md <<'EOF'" + body,
+                        "D=sub cat > $D/a.md <<'EOF'" + body,                               # an env word of the route
+                        "cat > $D/a.md <<'EOF'" + body + "\nD=sub",                         # set after the route
+                        ):
+            with self.subTest(command):
+                self.assertEqual(kind(command), "unknown")
+
+
 class SourceAfterRouteTests(_Home):
     """Gate B round 7: a file of plain settings at hook time that the route rewrites before a later source reads it."""
 

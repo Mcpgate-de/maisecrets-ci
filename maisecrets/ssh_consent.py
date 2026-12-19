@@ -3294,6 +3294,37 @@ def _in_heredoc(command: str, ctxs: list[str], sg: dict) -> bool:
         "hd", "hdq")
 
 
+_TARGET_ASSIGN = re.compile(r"[ \t]*([A-Za-z_]\w*)=([^\s;&|$`'\"()<>\\*?\[\]{}~!#]+)[ \t]*(?:;|&&|\n)")
+
+
+def _target_assignment(command: str, segs: list[dict], ctxs: list[str], j: int, k: int) -> bool:
+    """Part j is `NAME=literal` that sets a folder for a write target of the route at part k (#231 field form:
+    `D=sub; cat > $D/a.md <<'EOF'`). All must hold: NAME is no critical name; the line sets it once, in a part of its
+    own that runs before the route and after no && or ||; the value has no substitution, quote, glob or `$`; no `set`
+    part is on the line (set -a exports); and NAME occurs only as $NAME or ${NAME} in the write targets of the route."""
+    sg = segs[j]
+    if sg.get("words") or sg.get("piped") or j + 1 < len(segs) and segs[j + 1].get("piped") or sg["start"] >= segs[k][
+            "start"] or any(_base(x.get("cmd", "")) == "set" for x in segs):
+        return False
+    m = _TARGET_ASSIGN.match(command, sg["start"])
+    if not m or command[:sg["start"]].rstrip(" \t")[-1:] not in ("", ";", "\n"):
+        return False
+    name = m.group(1)
+    if _inert().sets_critical(f"{name}={m.group(2)}"):
+        return False
+    between = "".join(c if cx == "" else " " for c, cx in zip(command[m.end():segs[k]["start"]],
+                                                              ctxs[m.end():segs[k]["start"]]))
+    if re.search(r"[)}]", between):
+        return False                             # (D=x); route: the subshell ends and D is gone
+    word = r"(?<!\w)" + name + r"(?!\w)"
+    targets = _writes_of(command, ctxs, segs[k])
+    used = sum(len(re.findall(r"\$" + name + r"(?!\w)|\$\{" + name + r"\}", w)) for w in targets)
+    return (used > 0                             # a second NAME=, NAME+= or export NAME is a use outside the targets
+            and all(len(re.findall(word, w)) == len(re.findall(r"\$" + name + r"(?!\w)|\$\{" + name + r"\}", w))
+                    for w in targets)
+            and len(re.findall(word, command)) == 1 + used)
+
+
 def _line_holds(command: str, segs: list[dict], ctxs: list[str], k: int) -> bool:
     """Every part of the line other than the route at part k (and the parts it pipes into, which the route checks)
     is on the list of `_line_part_ok` (Gate B round 6, R6-1)."""
@@ -3303,6 +3334,7 @@ def _line_holds(command: str, segs: list[dict], ctxs: list[str], k: int) -> bool
     route = segs[k]["start"]
     return not _wrapped(command, segs, k) and all(j in own or _in_heredoc(command, ctxs, sg)
                                                   or _line_part_ok(command, segs, ctxs, j, route)
+                                                  or _target_assignment(command, segs, ctxs, j, k)
                                                   for j, sg in enumerate(segs))
 
 
