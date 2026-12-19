@@ -81,23 +81,16 @@ def keys(text: str, hits: list, channel: str, path: str, deadline=None) -> list:
     return [m for m in final(text, hits, channel, path, deadline) if (m.start, m.end, m.kind) not in have]
 
 
-_TAKES_HIDE: dict = {}
-
-
 def takes_hide(remote) -> bool:
     """Whether the ask() of `remote` names a `hide` parameter (RemoteDetector since #236). `**kwargs` does not count:
-    such a detector may drop what it does not know and send the key. Cached per class."""
-    cls = type(remote)
-    got = _TAKES_HIDE.get(cls)
-    if got is None:
-        import inspect
-        try:
-            params = inspect.signature(remote.ask).parameters.values()
-            got = any(p.name == "hide" and p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY) for p in params)
-        except (TypeError, ValueError, AttributeError):
-            got = False
-        _TAKES_HIDE[cls] = got
-    return got
+    such a detector may drop what it does not know and send the key. Read on each call (about 7 us, only for a text
+    with key parts): an instance may carry its own ask(), so no answer holds for its class."""
+    import inspect
+    try:
+        params = inspect.signature(remote.ask).parameters.values()
+    except (TypeError, ValueError, AttributeError):
+        return False
+    return any(p.name == "hide" and p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY) for p in params)
 
 
 def ask_args(remote, occupied: list, hidden: list) -> tuple:

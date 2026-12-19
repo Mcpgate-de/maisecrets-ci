@@ -3,20 +3,20 @@ belief = "c1-a-name-service-with-the-older-ask-never-raises-on-a-key"
 kind = "invariant"
 control = "C1"
 serves = ["M1.3"]
-statement = "Only a name service whose ask() names a `hide` parameter (the built-in RemoteDetector) gets the private key parts as `hide`: they go out as filler and keep no name out. Any other one (a subclass with the ask() of 118622a1, an ask() with only **kwargs, a detector of the caller) gets the call of the last release: the same occupied spans, so each finding of the base stays and only key parts are new, and nothing raises; it sees the key text, as on the base (a documented limit in docs/HOW-IT-WORKS.md). The fallback of the hook layer gets `hide` too. Gate A rounds 4 and 5 of the #236 core: TypeError on a key text, then a name cut short and a **kwargs detector sent the key."
-runner = ["tests/test_private_key_body_add_only.py::LateStepTests::test_a_detector_with_the_older_ask_gets_the_call_of_the_last_release", "tests/test_private_key_body_add_only.py::LateStepTests::test_a_remote_of_the_caller_gets_the_call_of_the_last_release", "tests/test_private_key_body_add_only.py::LateStepTests::test_the_fallback_service_never_sees_a_key", "tests/test_private_key_body_add_only.py::LateStepTests::test_a_wrapper_with_kwargs_gets_the_call_and_the_answer_of_the_last_release"]
+statement = "Only a name service whose ask() names a `hide` parameter (the built-in RemoteDetector) gets the private key parts as `hide`: they go out as filler and keep no name out. Any other one (a subclass with the ask() of 118622a1, an ask() with only **kwargs, a detector of the caller) gets the call of the last release: the same occupied spans, so each finding of the base stays and only key parts are new, and nothing raises; it sees the key text, as on the base (a documented limit in docs/HOW-IT-WORKS.md). The fallback of the hook layer gets `hide` too. The signature is read on each call, so an instance with its own ask() changes nothing for the next detector. Gate A rounds 4 and 5 of the #236 core: TypeError on a key text, then a name cut short and a **kwargs detector sent the key."
+runner = ["tests/test_private_key_body_add_only.py::LateStepTests::test_a_detector_with_the_older_ask_gets_the_call_of_the_last_release", "tests/test_private_key_body_add_only.py::LateStepTests::test_a_remote_of_the_caller_gets_the_call_of_the_last_release", "tests/test_private_key_body_add_only.py::LateStepTests::test_the_fallback_service_never_sees_a_key", "tests/test_private_key_body_add_only.py::LateStepTests::test_a_wrapper_with_kwargs_gets_the_call_and_the_answer_of_the_last_release", "tests/test_private_key_body_add_only.py::LateStepTests::test_an_instance_with_its_own_ask_changes_nothing_for_the_next_detector"]
 
 [[proof]]
 path = "an older ask() gets hide"
 file = "maisecrets/detection/late_rules.py"
-find = '''            got = any(p.name == "hide" and p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY) for p in params)'''
-replace = '''            got = True'''
+find = '''    return any(p.name == "hide" and p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY) for p in params)'''
+replace = '''    return True'''
 
 [[proof]]
 path = "**kwargs counts as hide"
 file = "maisecrets/detection/late_rules.py"
-find = '''            got = any(p.name == "hide" and p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY) for p in params)'''
-replace = '''            got = any(p.name == "hide" or p.kind is p.VAR_KEYWORD for p in params)'''
+find = '''    return any(p.name == "hide" and p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY) for p in params)'''
+replace = '''    return any(p.name == "hide" or p.kind is p.VAR_KEYWORD for p in params)'''
 
 [[proof]]
 path = "an ask() without hide gets the key parts as occupied spans"

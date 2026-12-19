@@ -718,6 +718,8 @@ class LateStepTests(unittest.TestCase):
         and the occupied spans of 118622a1, so each row of the base stays and only key parts are new."""
         import _key_body_corpus as corpus
 
+        given = []   # the keyword names each wrapper got: never `hide` (Gate A round 6, L1)
+
         class KwIgnores:
             format = "hf"
 
@@ -725,10 +727,12 @@ class LateStepTests(unittest.TestCase):
                 self.inner = inner
 
             def ask(self, text, occupied, deadline=None, **kw):
+                given.append(set(kw))
                 return self.inner.ask(text, occupied, deadline)
 
         class KwKindOnly(KwIgnores):
             def ask(self, text, occupied, deadline=None, kind=None, cache=None, **_ignored):
+                given.append(set(_ignored))
                 return self.inner.ask(text, occupied, deadline, kind, cache)
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "private_key_body_base.json")) as f:
             base = json.load(f)["cases"]
@@ -748,6 +752,32 @@ class LateStepTests(unittest.TestCase):
                         self.assertLessEqual({t[3] for t in got if t not in base[case]}, {RULE})
                     added += sum(1 for t in got if t[3] == RULE)
         self.assertTrue(added)
+        self.assertTrue(given)
+        self.assertEqual([k for k in given if "hide" in k], [])
+
+    def test_an_instance_with_its_own_ask_changes_nothing_for_the_next_detector(self):
+        """Gate A round 6, H1: an instance of RemoteDetector whose own ask() takes **kwargs and drops them gets the
+        call of the last release (it sees the key, a documented limit). The next plain RemoteDetector still gets the
+        key parts as `hide`: its request holds filler at the key. A cache by class made it send the key."""
+        import _key_body_corpus as corpus
+        det = corpus._detectors()["plain"]
+        r, rsa, ec, one, tok, dashes = corpus._parts()
+        text = corpus.remote_texts()["name then key line"]
+        from maisecrets.detection import remote as rm
+
+        class Fresh(rm.RemoteDetector):   # a class no other test asked: an answer kept per class shows here
+            pass
+        first, second = [], []
+        wrapped, plain = Fresh("http://127.0.0.1:9/", timeout=30), Fresh("http://127.0.0.1:9/", timeout=30)
+        wrapped._request = corpus.service("all", first)._request
+        plain._request = corpus.service("all", second)._request
+        inner = wrapped.ask
+        wrapped.ask = lambda text, occupied, deadline=None, **kw: inner(text, occupied, deadline)
+        det.findings_with(text, "tool", remote=wrapped)
+        det.findings_with(text, "tool", remote=plain)
+        self.assertTrue(first and second)
+        self.assertIn(one[8:40], first[0])
+        self.assertNotIn(one[8:40], second[0])
 
     def test_the_fallback_service_never_sees_a_key(self):
         """Gate B round 4, L2: the primary service refuses the connection, the fallback gets the text; its request holds
