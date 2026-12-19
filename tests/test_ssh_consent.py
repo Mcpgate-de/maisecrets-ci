@@ -2275,5 +2275,27 @@ class DiskUsageOfIssue231Tests(unittest.TestCase):
                      "df -h | sed 1d /etc/shadow", "df -h; rm /tmp/x"), "")
 
 
+class VersionOfIssue231Tests(unittest.TestCase):
+    """#231 rule e (field case 3): a program with `--version`, `-V` or `version` as its only argument prints its
+    version. Any other word on that part, a path as the program, or the near forms where the option does more (sort
+    -V sorts stdin, tar -V names a volume, yarn version sets one) keeps the ask."""
+
+    FIELD = ("ssh web1 'gitlab-runner --version | head -1; grep -h \"Start-Date\" /var/log/apt/history.log | "
+             "tail -2'")
+
+    def test_the_field_command_is_a_read(self):
+        self.assertEqual(_calls(self.FIELD), [("web1", "read")])
+
+    def test_a_program_with_only_its_version_option_is_a_read(self):
+        _reads(self, ("gitlab-runner --version", "nginx -V", "docker version", "python3 --version", "kubectl version",
+                      "sudo -n gitlab-runner --version", "node --version"))
+
+    def test_a_version_option_with_another_word_or_part_keeps_the_ask(self):
+        _asks(self, ("foo --version; rm x", "foo --version x", "foo --version --config /tmp/x", "/tmp/foo --version",
+                     "foo -V -c x", "sort -V", "tar -V", "yarn version", "foo --version > /tmp/v",
+                     "./foo --version", "foo version bump"), "")
+        _asks(self, ("foo --version; rm x",), "read list: rm")
+
+
 if __name__ == "__main__":
     unittest.main()

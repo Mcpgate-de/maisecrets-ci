@@ -1135,6 +1135,15 @@ def _dpkg_query_ok(args: list[str]) -> bool:
     return all(_DPKG_PACKAGE.fullmatch(a) for a in rest)
 
 
+# #231 (field data, `gitlab-runner --version`): a program with only its version option prints its version
+_VERSION_ARGS = {"--version", "-V", "version"}
+_VERSION_NOT = {"-V": {"sort", "tar"}, "version": {"yarn", "npm", "pnpm"}}    # sort -V sorts stdin, yarn version bumps
+
+
+def _version_only(cmd: str, arg: str) -> bool:
+    return arg in _VERSION_ARGS and bool(_PROGRAM_NAME_RE.fullmatch(cmd)) and cmd not in _VERSION_NOT.get(arg, ())
+
+
 def _words_read(words: list[str], piped: bool, root: bool = False, tty: bool = False,
                 cwd: "str | None" = None) -> bool:
     """Whether one simple remote command only reads: a command of the read list, behind `sudo -n` or `sudo` at most.
@@ -1148,6 +1157,8 @@ def _words_read(words: list[str], piped: bool, root: bool = False, tty: bool = F
     if not words or words[0] == "sudo":
         return False
     cmd, args = words[0], words[1:]
+    if len(args) == 1 and _version_only(cmd, args[0]):
+        return True
     if cmd in _READ:
         opts, mode = _READ[cmd]
         return _args_ok(cmd, args, opts, mode, cwd)
