@@ -658,6 +658,8 @@ class LateStepTests(unittest.TestCase):
         # Gate A round 5, H1: **kwargs is no `hide`: such a detector may drop what it does not know and send the key
         self.assertFalse(late_rules.takes_hide(type("Any", (), {"ask": lambda self, *a, **k: None})()))
         self.assertTrue(late_rules.takes_hide(type("Named", (), {"ask": lambda self, t, o, hide=(): None})()))
+        self.assertTrue(late_rules.takes_hide(type("Only", (), {"ask": lambda self, t, o, *, hide=(): None})()))
+        self.assertFalse(late_rules.takes_hide(type("Star", (), {"ask": lambda self, t, o, *hide: None})()))
         self.assertFalse(late_rules.takes_hide(object()))
         # Gate A round 5, H2: the older one gets the call of 118622a1, so each row of the base stays and only key
         # parts are new (findings_with and the hook layer); it sees the key text, as on the base (a documented limit)
@@ -709,6 +711,43 @@ class LateStepTests(unittest.TestCase):
         self.assertEqual(len(seen), 1)
         self.assertEqual([o for o in seen[0] for k in keys if o[0] < k[1] and k[0] < o[1]], [])
         self.assertIn((a, a + 40), [(m.start, m.end) for m in found if m.kind == "remote:hf"])
+
+    def test_a_wrapper_with_kwargs_gets_the_call_and_the_answer_of_the_last_release(self):
+        """Gate A and Gate B round 5, H1: two wrappers of the caller with **kwargs (one forwards only the positional
+        arguments, one kind and cache by name) send the key if they get the key parts as `hide`. They get no `hide`
+        and the occupied spans of 118622a1, so each row of the base stays and only key parts are new."""
+        import _key_body_corpus as corpus
+
+        class KwIgnores:
+            format = "hf"
+
+            def __init__(self, inner):
+                self.inner = inner
+
+            def ask(self, text, occupied, deadline=None, **kw):
+                return self.inner.ask(text, occupied, deadline)
+
+        class KwKindOnly(KwIgnores):
+            def ask(self, text, occupied, deadline=None, kind=None, cache=None, **_ignored):
+                return self.inner.ask(text, occupied, deadline, kind, cache)
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "private_key_body_base.json")) as f:
+            base = json.load(f)["cases"]
+        det = corpus._detectors()["plain"]
+        added = 0
+        for wrap in (KwIgnores, KwKindOnly):
+            self.assertFalse(late_rules.takes_hide(wrap(None)))
+            for kind in corpus.ANSWERS:
+                for name, text in corpus.remote_texts().items():
+                    remote = wrap(corpus.service(kind, []))
+                    remote.format = corpus.service(kind, []).format
+                    got = sorted(["", m.start, m.end, m.kind, m.type]
+                                 for m in det.findings_with(text, "tool", remote=remote).findings)
+                    case = f"plain|remote {name} {kind}|tool|with remote"
+                    with self.subTest(wrap=wrap.__name__, case=case):
+                        self.assertEqual([t for t in base[case] if t not in got], [])
+                        self.assertLessEqual({t[3] for t in got if t not in base[case]}, {RULE})
+                    added += sum(1 for t in got if t[3] == RULE)
+        self.assertTrue(added)
 
     def test_the_fallback_service_never_sees_a_key(self):
         """Gate B round 4, L2: the primary service refuses the connection, the fallback gets the text; its request holds
