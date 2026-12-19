@@ -1408,6 +1408,11 @@ def _ssh_files_changed() -> tuple | None:
 def _consent_ask_text(payload: dict, c: dict) -> str:
     """The question of an ask; it counts the asks of this session for the hosts, in the main thread only (#117)."""
     from . import consent_store
+    if c.get("files") and c["files"][0] is None:
+        text = ("maisecrets: maisecrets could not check the files that decide where ssh connects "
+                f"({'; '.join(c['files'][1])}). Allow this command only if you trust those files now; a yes does not "
+                "accept them, so the next command asks again.")
+        return text + (" " + _consent_ask_text(payload, c["inner"]) if c.get("inner") else "")
     if c.get("files"):
         text = ("maisecrets: the files that decide where ssh connects changed since you last accepted them: "
                 f"{'; '.join(c['files'][1])}. Every ssh start from now on uses them, also one inside git push or "
@@ -1424,7 +1429,10 @@ def _consent_codex_refusal(payload: dict, c: dict) -> str:
     from . import consent_store
     if c.get("files"):
         why = "; ".join(c["files"][2])
-        if c["files"][0] is None or not payload.get("session_id"):
+        if c["files"][0] is None:
+            return (f"maisecrets: maisecrets could not check the files that decide where ssh connects ({why}). The "
+                    "command did not run, and no code can accept the files. Tell the user.")
+        if not payload.get("session_id"):
             return (f"maisecrets: the files that decide where ssh connects changed ({why}). The command did not run. "
                     "Tell the user.")
         from . import ssh_files
