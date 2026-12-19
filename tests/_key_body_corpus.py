@@ -75,12 +75,16 @@ def remote_texts() -> dict:
         "env": f"X_PRIVATE_KEY_PEM={one}\nOWNER={NAME_A}\n",
         "json": '{"who": "' + NAME_A + '", "k": "' + "\\n".join(rsa) + '", "by": "' + NAME_B + '"}',
         "pem": f"{NAME_A}\n{dashes}BEGIN PRIVATE KEY{dashes}\n{body}\n{dashes}END PRIVATE KEY{dashes}\n{NAME_B}\n",
+        "name then value": f"{NAME_A} {rsa[0]}{SUFFIX}\n",
     }
 
 
 ANSWERS = ("overlap", "adjacent", "disjoint", "inside", "all")
-# the field names of the caller for a service text: none, and the whole text as the value of a password field
-REMOTE_FIELDS = {"": lambda text: None, " password field": lambda text: [(0, len(text), ("password",))]}
+# the field names of the caller for a service text: none, the whole text as the value of a password field, and the
+# value after the first word as one (it changes the findings of "name then value", Gate A round 5, L1)
+REMOTE_FIELDS = {"": lambda text: None, " password field": lambda text: [(0, len(text), ("password",))],
+                 " password value": lambda text: [(text.index(" ") + 1, (text + "\n").index("\n", text.index(" ")),
+                                                   ("password",))]}
 
 
 def answer(kind: str, sent: str) -> list:
@@ -199,7 +203,7 @@ def corpus_digest() -> str:
     texts and answers, the config of each detector and the runs. No key is sorted: the order of a record's fields
     changes what a scan reads."""
     doc = [["texts", texts()], ["objects", objects()], ["remote", remote_texts()],
-           ["remote fields", {k: f("t" * 9) for k, f in REMOTE_FIELDS.items()}],
+           ["remote fields", {k: f("t" * 4 + " " + "t" * 4) for k, f in REMOTE_FIELDS.items()}],
            ["answers", {k: {t: answer(k, v) for t, v in remote_texts().items()} for k in ANSWERS}],
            ["detectors", {n: config(d) for n, d in _detectors().items()}], ["runs", RUNS]]
     return hashlib.sha256(json.dumps(doc, ensure_ascii=False).encode()).hexdigest()

@@ -265,11 +265,15 @@ class BaseSnapshotTests(unittest.TestCase):
         self.assertTrue(snap["commit"].startswith("118622a1") and len(snap["commit"]) == 40)
         self.assertEqual(snap["corpus_sha256"], corpus.corpus_digest(), "the corpus changed: write the snapshot again")
         self.assertEqual(sorted(self.base), sorted(self.head))
-        # Gate A round 4, L1: the cases per entry, so a run that drops out shows (with remote: 5 texts, 5 answers,
-        # 2 field forms, 2 channels, 2 detectors; layer: 5 answers, 2 channels, 2 detectors)
+        # Gate A round 4, L1: the cases per entry, so a run that drops out shows (with remote: 6 texts, 5 answers,
+        # 3 field forms, 2 channels, 2 detectors; layer: 5 answers, 2 channels, 2 detectors)
         self.assertEqual(collections.Counter(k.rsplit("|", 1)[1] for k in self.base),
-                         {"findings": 352, "with": 352, "with remote": 200, "leaf json": 40, "leaf label": 40,
+                         {"findings": 352, "with": 352, "with remote": 360, "leaf json": 40, "leaf label": 40,
                           "leaf lines": 40, "layer": 20, "wrapper leaf json": 20, "wrapper leaf lines": 20})
+        # Gate A round 5, L1: the field names reach findings_with() with a service: some pair of cases differs
+        changed = [k for k in self.base if " password value|" in k
+                   and self.base[k] != self.base[k.replace(" password value|", "|")]]
+        self.assertTrue(changed)
         self.assertEqual([t for rows in self.base.values() for t in rows if t[3] == RULE], [],
                          "a snapshot with the new rule is no base")
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -473,7 +477,8 @@ class LineEndTests(unittest.TestCase):
                  "configurationfileswithoutcase", "VerbindungsaufbauFehlgeschlagen (Zeile 3)",
                  "configurationFileLoaded = true", "initializeApplicationContext(args)",
                  "/usr/local/share/applications/foo.desktop", "0123456789abcdef" * 2 + "  file.tar",
-                 "0123456789abcdef" * 2, "0123456789ABCDEF" * 2)   # a hash alone on its line: one case, no key
+                 "0123456789abcdef" * 2, "0123456789ABCDEF" * 2,   # a hash alone on its line: one case, no key
+                 "1234567890123456", "12345678901234567890+/")   # a number: no letter (Gate A round 5)
         rsa = lines_of(synthetic(random.Random(452))["rsa-pkcs8"])[:4]
         ssh = lines_of(synthetic(random.Random(417))["openssh"])
         self.assertIsNone(value_checks_total(ssh))
@@ -635,10 +640,9 @@ class LateStepTests(unittest.TestCase):
         self.assertTrue(parts)
         self.assertEqual({m.kind for m in parts}, {RULE})
 
-    def test_a_detector_with_the_older_ask_gets_the_key_parts_as_occupied_spans(self):
+    def test_a_detector_with_the_older_ask_gets_the_call_of_the_last_release(self):
         """Gate A round 4, H1: a subclass of RemoteDetector with the ask() of 118622a1 (no `hide`) raised TypeError on a
-        key text. Whether ask() takes `hide` is read from its signature; the older one gets the key parts as occupied
-        spans, so the request still holds filler, and nothing raises (findings_with and the hook layer)."""
+        key text. Only an ask() that names `hide` gets it; any other gets the call of the last release."""
         import _key_body_corpus as corpus
         from maisecrets import remote_layer as layer
         from maisecrets.detection import remote as rm
@@ -651,41 +655,60 @@ class LateStepTests(unittest.TestCase):
         old._request = corpus.service("all", sent)._request
         self.assertFalse(late_rules.takes_hide(old))
         self.assertTrue(late_rules.takes_hide(corpus.service("all", [])))
-        self.assertTrue(late_rules.takes_hide(type("Any", (), {"ask": lambda self, *a, **k: None})()))
+        # Gate A round 5, H1: **kwargs is no `hide`: such a detector may drop what it does not know and send the key
+        self.assertFalse(late_rules.takes_hide(type("Any", (), {"ask": lambda self, *a, **k: None})()))
+        self.assertTrue(late_rules.takes_hide(type("Named", (), {"ask": lambda self, t, o, hide=(): None})()))
         self.assertFalse(late_rules.takes_hide(object()))
+        # Gate A round 5, H2: the older one gets the call of 118622a1, so each row of the base stays and only key
+        # parts are new (findings_with and the hook layer); it sees the key text, as on the base (a documented limit)
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "private_key_body_base.json")) as f:
+            base = json.load(f)["cases"]
         det = corpus._detectors()["plain"]
-        r, rsa, ec, one, tok, dashes = corpus._parts()
         texts = corpus.remote_texts()
-        for name, text in texts.items():
-            with self.subTest(name=name):
-                self.assertTrue(det.findings_with(text, "tool", remote=old).findings)
-        with mock.patch.object(layer, "from_config", lambda *a, **k: (old, "")):
-            lay = layer._prepare({"remote_detector": {"url": "http://127.0.0.1:9/"}}, list(texts.values()),
-                                 lambda t: det.findings(t, "tool"), kind="tool")
-        self.assertTrue(lay.status.available)
-        self.assertEqual(len(sent), len(texts) + 1)
-        self.assertEqual([line for line in rsa + [one] for t in sent if line[8:40] in t], [])
+        for kind in corpus.ANSWERS:
+            older = Older("http://127.0.0.1:9/", timeout=30)
+            older._request = corpus.service(kind, sent)._request
+            rows = {}
+            for name, text in texts.items():
+                found = det.findings_with(text, "tool", remote=older).findings
+                rows[f"plain|remote {name} {kind}|tool|with remote"] = sorted(
+                    ["", m.start, m.end, m.kind, m.type] for m in found)
+            with mock.patch.object(layer, "from_config", lambda *a, **k: (older, "")):
+                lay = layer._prepare({"remote_detector": {"url": "http://127.0.0.1:9/"}}, list(texts.values()),
+                                     lambda t: det.findings(t, "tool"), kind="tool")
+            self.assertTrue(lay.status.available)
+            rows[f"plain|layer {kind}|tool|layer"] = sorted(
+                [tn, m.start, m.end, m.kind, m.type] for tn, t in texts.items() for m in lay.found[t])
+            for case, got in rows.items():
+                with self.subTest(case=case):
+                    self.assertEqual([t for t in base[case] if t not in got], [])
+                    self.assertLessEqual({t[3] for t in got if t not in base[case]}, {RULE})
+            self.assertTrue([t for got in rows.values() for t in got if t[3] == RULE])
 
-    def test_a_remote_of_the_caller_gets_the_key_parts_as_occupied_spans(self):
-        """Gate B round 4, L1: a detector of the caller that is no RemoteDetector and takes no `hide` gets each key
-        part among the occupied spans of its request."""
+    def test_a_remote_of_the_caller_gets_the_call_of_the_last_release(self):
+        """Gate A round 5, H1/H2: a detector of the caller that is no RemoteDetector and names no `hide` gets the
+        occupied spans of the last release, with no key part, so a name over a key keeps the span it answered. The key
+        parts come after its answer (it sees the key text, as before the rule: a documented limit)."""
         import _key_body_corpus as corpus
         seen = []
 
         class Own:
             format = "hf"
 
-            def ask(self, text, occupied, deadline=None):
+            def ask(self, text, occupied, deadline=None, **options):
                 seen.append(list(occupied))
                 from maisecrets.detection.remote import RemoteStatus
-                return [], RemoteStatus(state="ok")
+                a = text.index(corpus.NAME_A)
+                return [(a, a + 40, "PER", 0.99)], RemoteStatus(state="ok")
         det = corpus._detectors()["plain"]
         text = corpus.remote_texts()["name then key line"]
         found = det.findings_with(text, "tool", remote=Own()).findings
         keys = [(m.start, m.end) for m in found if m.kind == RULE]
+        a = text.index(corpus.NAME_A)
         self.assertTrue(keys)
         self.assertEqual(len(seen), 1)
-        self.assertEqual([k for k in keys if not any(a <= k[0] and k[1] <= b for a, b in seen[0])], [])
+        self.assertEqual([o for o in seen[0] for k in keys if o[0] < k[1] and k[0] < o[1]], [])
+        self.assertIn((a, a + 40), [(m.start, m.end) for m in found if m.kind == "remote:hf"])
 
     def test_the_fallback_service_never_sees_a_key(self):
         """Gate B round 4, L2: the primary service refuses the connection, the fallback gets the text; its request holds

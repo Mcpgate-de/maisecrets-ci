@@ -716,7 +716,7 @@ Four sources, one scanner (`maisecrets/detection/core.py`):
   a line with text or more base64 after it gives its base64 up to the end of the key, its
   padding included. A shorter last line is part of the
   key when it ends the key exactly, or when it has 16 characters and more, looks like base64 (a
-  digit, + or /, and both cases) and ends its line, a string or a field (an output cut inside a
+  digit, + or /, and an upper and a lower letter) and ends its line, a string or a field (an output cut inside a
   line); a word or a field name after a cut key stays text. One key holds at most 16,384 base64 characters, also when its structure claims more,
   and a line inside a body found before is not read again, so a run of such lines scans in
   linear time. A public key, a certificate, a CSR, a CRL, a PKCS#7 bundle, an OpenSSH public key
@@ -734,6 +734,10 @@ Four sources, one scanner (`maisecrets/detection/core.py`):
   name service as filler, as they send a finding (with `mask=False` the service gets the text as
   it is). They read the answer against the other findings, as before the rule, so a name over a
   key keeps its span, and the key parts fill only the rest after the answer.
+  Limit: this holds for the built-in remote detector and for a detector whose `ask()` names a
+  `hide` parameter. Any other detector (a subclass with the `ask()` of an older release, an
+  `ask()` with only `**kwargs`, a detector of the caller) gets the call of the last release:
+  the same occupied spans and the same answer, and it sees the key text, as before the rule.
   The list rule, the four token formats, the
   Elasticsearch `ApiKey` rule and the AWS session token rule are own secret rules: they take
   their spans in the secret stage, before detect-secrets and betterleaks.

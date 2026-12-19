@@ -3,20 +3,26 @@ belief = "c1-a-name-service-with-the-older-ask-never-raises-on-a-key"
 kind = "invariant"
 control = "C1"
 serves = ["M1.3"]
-statement = "A name service whose ask() takes no `hide` (a subclass of RemoteDetector with the signature before #236, or a detector of the caller) gets the private key parts among its occupied spans: the request holds filler at each key part, and findings_with() and the hook's name layer raise nothing. Whether ask() takes `hide` is read from its signature, not from its class. The fallback service of the hook layer gets the key parts as filler too (Gate A round 4 of the #236 core: TypeError on a key text; Gate B round 4: no test held the occupied key spans or the fallback's filler)."
-runner = ["tests/test_private_key_body_add_only.py::LateStepTests::test_a_detector_with_the_older_ask_gets_the_key_parts_as_occupied_spans", "tests/test_private_key_body_add_only.py::LateStepTests::test_a_remote_of_the_caller_gets_the_key_parts_as_occupied_spans", "tests/test_private_key_body_add_only.py::LateStepTests::test_the_fallback_service_never_sees_a_key"]
+statement = "Only a name service whose ask() names a `hide` parameter (the built-in RemoteDetector) gets the private key parts as `hide`: they go out as filler and keep no name out. Any other one (a subclass with the ask() of 118622a1, an ask() with only **kwargs, a detector of the caller) gets the call of the last release: the same occupied spans, so each finding of the base stays and only key parts are new, and nothing raises; it sees the key text, as on the base (a documented limit in docs/HOW-IT-WORKS.md). The fallback of the hook layer gets `hide` too. Gate A rounds 4 and 5 of the #236 core: TypeError on a key text, then a name cut short and a **kwargs detector sent the key."
+runner = ["tests/test_private_key_body_add_only.py::LateStepTests::test_a_detector_with_the_older_ask_gets_the_call_of_the_last_release", "tests/test_private_key_body_add_only.py::LateStepTests::test_a_remote_of_the_caller_gets_the_call_of_the_last_release", "tests/test_private_key_body_add_only.py::LateStepTests::test_the_fallback_service_never_sees_a_key"]
 
 [[proof]]
 path = "an older ask() gets hide"
 file = "maisecrets/detection/late_rules.py"
-find = '''            got = any(p.name == "hide" or p.kind is p.VAR_KEYWORD for p in params)'''
+find = '''            got = any(p.name == "hide" and p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY) for p in params)'''
 replace = '''            got = True'''
 
 [[proof]]
-path = "an ask() without hide gets no key parts"
+path = "**kwargs counts as hide"
 file = "maisecrets/detection/late_rules.py"
-find = '''    return occupied + hidden, {}'''
-replace = '''    return occupied, {}'''
+find = '''            got = any(p.name == "hide" and p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY) for p in params)'''
+replace = '''            got = any(p.name == "hide" or p.kind is p.VAR_KEYWORD for p in params)'''
+
+[[proof]]
+path = "an ask() without hide gets the key parts as occupied spans"
+file = "maisecrets/detection/late_rules.py"
+find = '''    return occupied, {}'''
+replace = '''    return occupied + hidden, {}'''
 
 [[proof]]
 path = "the fallback request gets no hide"

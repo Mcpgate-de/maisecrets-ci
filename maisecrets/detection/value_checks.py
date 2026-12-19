@@ -509,9 +509,10 @@ _KEY_LINE_RE = _LazyRx(r"[A-Za-z0-9+/]{0,16385}={0,2}")
 
 
 def _b64_like(run: str) -> bool:
-    """Whether a run looks like base64 and not like a word: a digit, + or /, and both cases. A cut line of a key holds
-    them nearly always; `ConfigurationFile` or `CongratulationsOnSuccess` after a cut key holds no digit (Gate A)."""
-    return any(c.isdigit() or c in "+/" for c in run) and not run.isupper() and not run.islower()
+    """Whether a run looks like base64 and not like a word or a number: an upper and a lower letter, and a digit, + or
+    /. A cut line of a key holds them nearly always; `ConfigurationFile` has no digit, `1234567890123456` no letter."""
+    return (any(c.isdigit() or c in "+/" for c in run) and any(c.isupper() for c in run)
+            and any(c.islower() for c in run))
 
 
 def _b64_lines_to(text: str, end: int, width: int, have: int, need: int) -> int:

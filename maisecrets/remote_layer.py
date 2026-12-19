@@ -345,7 +345,7 @@ def _prepare(cfg: dict, strings: list, scan, protect=None, use_fallback: bool = 
     asked_at = time.monotonic()
     asks = "prompt" if kind == "prompt" else "result"
     cached = {"cache": cache} if cache is not None and kind == "tool" else {}   # a detector of an older shape too
-    occ, hide = ask_args(ner, occupied, hidden)   # `hide` only where ask() takes it (an older subclass: occupied)
+    occ, hide = ask_args(ner, occupied, hidden)   # `hide` only where ask() names it (else the call of the last release)
     spans, status = ner.ask(joined, occ, deadline if deadline is not None else asked_at + ner.timeout,
                             kind_for(cfg, ner, asks), **cached, **hide)
     if scaled:

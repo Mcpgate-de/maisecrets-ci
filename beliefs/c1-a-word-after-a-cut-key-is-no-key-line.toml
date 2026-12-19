@@ -3,14 +3,21 @@ belief = "c1-a-word-after-a-cut-key-is-no-key-line"
 kind = "invariant"
 control = "C1"
 serves = ["M1.3"]
-statement = "A line after a private key body that is cut short, and that does not end the key by its structure, is part of the key only when it looks like base64: 16 characters and more with a digit, + or /, and both cases. A word or a field name such as `ConfigurationFile: abc` stays text, in the DER walk and in the width walk of an OpenSSH head (Gate A round 4 of the #236 core: it added 18 characters). In the DER walk such a line also ends its line, a string or a field: base64 with text after it is no cut line (Gate B round 4)."
+statement = "A line after a private key body that is cut short, and that does not end the key by its structure, is part of the key only when it looks like base64: 16 characters and more with a digit, + or /, and an upper and a lower letter (`1234567890123456` is no key line, Gate A round 5). A word or a field name such as `ConfigurationFile: abc` stays text, in the DER walk and in the width walk of an OpenSSH head (Gate A round 4 of the #236 core: it added 18 characters). In the DER walk such a line also ends its line, a string or a field: base64 with text after it is no cut line (Gate B round 4)."
 runner = ["tests/test_private_key_body_add_only.py::LineEndTests::test_a_short_word_after_a_cut_key_is_no_key_line", "tests/test_private_key_body_add_only.py::LineEndTests::test_base64_with_text_after_it_is_no_cut_line"]
 
 [[proof]]
 path = "a word passes as base64"
 file = "maisecrets/detection/value_checks.py"
-find = '''    return any(c.isdigit() or c in "+/" for c in run) and not run.isupper() and not run.islower()'''
-replace = '''    return True'''
+find = '''    return (any(c.isdigit() or c in "+/" for c in run) and any(c.isupper() for c in run)'''
+replace = '''    return (True or any(c.isupper() for c in run)'''
+
+[[proof]]
+path = "a number passes as base64"
+file = "maisecrets/detection/value_checks.py"
+find = ''' and any(c.isupper() for c in run)
+            and any(c.islower() for c in run))'''
+replace = ''')'''
 
 [[proof]]
 path = "a cut line needs no line end"
