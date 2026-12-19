@@ -3,7 +3,7 @@ belief = "c21-text-that-its-program-keeps-as-data-asks-nothing"
 kind = "invariant"
 control = "C21"
 serves = ["M3.4"]
-statement = "A config word (DOCKER_HOST, GIT_SSH, sshCommand) or a path below ~/.ssh asks nothing when its program keeps it as data: the body of git commit -F - and the value of git commit -m, text that cat, tee, echo or printf writes into a text file, a request body of curl, gh or glab, a -k test filter, text piped into curl --data @- or gh --input -, and a Python program on stdin or in a .py file that only edits files (#231 part D, field cases a to f and the second replay)."
+statement = "A config word (DOCKER_HOST, GIT_SSH, sshCommand) or a path below ~/.ssh asks nothing when its program keeps it as data: the body of git commit -F - and the value of git commit -m, text that cat, tee, echo or printf writes into a text file, a request body of curl, gh or glab, a -k test filter, text piped into curl --data @- or gh --input -, and a Python program on stdin that only edits text files by the closed template list (a .py file asks; #231 part D, field cases a to f and the second replay)."
 runner = ["tests/test_ssh_data_text.py::FieldCaseTests::test_each_field_form_asks_nothing", "tests/test_ssh_files.py::MentionOfASshPathTests::test_without_a_baseline_the_mention_asks_as_before"]
 
 [[proof]]

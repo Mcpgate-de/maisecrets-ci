@@ -3061,7 +3061,7 @@ def _inert_text(command: str, segs: list[dict], ctxs: list[str], pos: int) -> bo
         if not _python(cmd) and _inert().critical_text(body):
             return False                         # a setting in any spelling, also as a JSON key (Gate B round 5)
         if cmd == "git":
-            return not piped and not wrote and words[1:2] == ["commit"] and bool(re.search(
+            return not piped and not wrote and _git_sub(words) == "commit" and bool(re.search(
                 r"(?:^|\s)(?:-F\s*-|--file[=\s]-)(?:\s|$)", " ".join(words[1:])))
         if cmd in ("cat", "tee"):
             if piped:
@@ -3118,10 +3118,23 @@ def _inert_text(command: str, segs: list[dict], ctxs: list[str], pos: int) -> bo
     if not rule or not rule.fullmatch(opt):
         return False
     if cmd == "git":
-        return words[1:2] == ["commit"]                # git takes -m as text, also "@docs …" (Gate A round 2, M2)
+        return _git_sub(words) == "commit"             # git takes -m as text, also "@docs …" (Gate A round 2, M2)
     if re.match(r"[\w.-]*=?@", data):
         return False                                     # curl -d @file, gh -F body=@file: a file, not this text
     return cmd == "curl" or len(words) > 1 and words[1] not in _GH_RUNS
+
+
+def _git_sub_at(words: list[str]) -> int:
+    """The index of git's subcommand: after the program, each `-C DIR` and `--no-pager`; any other option ends it."""
+    j = 1
+    while j < len(words) and (words[j] == "--no-pager" or words[j] == "-C" and j + 1 < len(words)):
+        j += 1 if words[j] == "--no-pager" else 2
+    return j
+
+
+def _git_sub(words: list[str]) -> str:
+    j = _git_sub_at(words)
+    return words[j] if j < len(words) else ""
 
 
 def _inert():
@@ -3129,8 +3142,6 @@ def _inert():
     return inert_text
 
 
-# the other parts that a line with a route of part D may hold: parts that cannot make, move or link a path, start a
-# program from a file or reach a remote (Gate B round 6, R6-1: `ln -s .claude/settings.local.json notes.md && …`)
 # the other parts that a line with a route of part D may hold: parts that cannot make, move or link a path, start a
 # program from a file or reach a remote (Gate B round 6, R6-1). Each local read takes only the options on its list, in
 # any position (GNU tools take an option after an operand); none of them writes a file (Gate B round 7, R7-2: uniq
@@ -3166,7 +3177,7 @@ _LINE_READS["egrep"] = _LINE_READS["fgrep"] = _LINE_READS["grep"]
 _COMMIT_VALUE = r"-[qasv]*[mF]"
 # echo and printf are builtins: an option counts only before the first operand (printf '%s' -x prints -x)
 _LINE_PRINTS = {"echo": r"-[neE]+", "printf": r"(?!)"}
-# git: the subcommands and their options; only -C DIR before the subcommand, and `--` ends the options
+# git: the subcommands and their options; only -C DIR and --no-pager before the subcommand (_git_sub_at)
 _LINE_GIT = {
     "status": r"-[sbuz]+|--short|--branch|--porcelain(?:=v\d)?|--untracked-files(?:=\w+)?|-u\w+|--ignored",
     "log": rf"--oneline|-{_N}|-n(?:{_N})?|--stat|--graph|--decorate|--all|-p|"
@@ -3179,9 +3190,8 @@ _LINE_GIT = {
     "add": r"-[Auv]+|--all|--update|--verbose",
     "commit": r"-[qasv]*[mF]?|--(?:quiet|all|amend|no-edit|signoff|allow-empty|verbose)|--message=.*|--file=.+",
 }
-_LINE_ASSIGN = re.compile(r"\s*(?:[A-Za-z_]\w*=(?:\"[^\"$`\\]*\"|'[^']*'|[^\s;&|()$`\\'\"]*)\s*)+")
 # the redirects a listed part may carry: output and errors to /dev/null, errors to output, input from a text file
-_LINE_REDIRECT_OK = re.compile(r"(?:^|(?<=\s))(?:(?:[12&]?>\s*/dev/null|2>&1)(?=\s|$)|<\s*(?P<src>[^\s<>&|;()]+))")
+_LINE_REDIRECT_OK = re.compile(r"(?:(?:[12&]?>\s*/dev/null|2>&1)(?=\s|$)|<\s*(?P<src>[^\s<>&|;()]+))")
 
 
 def _wrapped(command: str, segs: list[dict], k: int) -> bool:
@@ -3211,30 +3221,19 @@ def _options_ok(words: list[str], allowed: str, leading_only: bool = False, take
     return True
 
 
-def _exporting(segs: list[dict], k: int) -> bool:
-    """Whether a `set -a` before part k is still on: each assignment then goes into the environment of every later
-    program (GIT_CONFIG_COUNT, GIT_TEMPLATE_DIR, SHELL; Gate A round 7, B3)."""
-    on = False
-    for sg in segs[:k]:
-        if _base(sg.get("cmd", "")) == "set":
-            on = (sg.get("words") or [])[1:] == ["-a"]
-    return on
-
-
 def _line_part_ok(command: str, segs: list[dict], ctxs: list[str], k: int, route: int) -> bool:
     """Whether part k may stand beside a route of part D that starts at `route` (an allow list, Gate B rounds 6 and 7):
-    a literal cd or pushd (`_work_dir` follows it), an assignment of a name that is no critical name, `set -a` or `set
-    +a`, before the route the source of one file of plain settings (part C), echo or printf with no file, git add,
-    commit, status, diff, log, show or rev-parse with the options on their list (only -C DIR before the subcommand),
-    or a local read with the options on its list. An assignment while `set -a` is on, or of a name the environment
-    already exports (SHELL, TMPDIR: the shell passes it on), asks. No program from a path
-    (./cat), no wrapper word, no /dev/tcp or /dev/udp, no substitution (`$(`, `$[`, backtick, `${`)
-    anywhere in the part, and no redirect but >/dev/null, 2>/dev/null, &>/dev/null, 2>&1 and <FILE of a text file
+    a literal cd or pushd (`_work_dir` follows it), `set -a` or `set +a`, before the route the source of one file of
+    plain settings (part C), echo or printf with no file, git add, commit, status, diff, log, show or rev-parse with the
+    options on their list, or a local read with the options on its list. An assignment asks. No program from a path
+    (./cat), no wrapper word, no /dev/tcp or /dev/udp, no substitution (`$(`, `$[`, backtick, `${`) outside single
+    quotes, and no redirect but >/dev/null, 2>/dev/null, &>/dev/null, 2>&1 and <FILE of a text file
     (so `<(` and `>(` ask as redirects)."""
     sg = segs[k]
     words, cmd, text = sg.get("words") or [], _base(sg.get("cmd", "")), command[sg["start"]:sg["end"]]
-    if _wrapped(command, segs, k) or re.search(r"[`]|\$[({\[]|/dev/(?:tcp|udp)/", text):
-        return False
+    live = "".join(" " if ctxs[i] == "sq" else command[i] for i in range(sg["start"], sg["end"]))
+    if _wrapped(command, segs, k) or re.search(r"[`]|\$[({\[]", live) or "/dev/tcp/" in text or "/dev/udp/" in text:
+        return False                             # single quotes keep `$(` as text (codex on b4f373a9, M3)
     plain = _plain(command, ctxs, sg)
     for m in _LINE_REDIRECT_OK.finditer(plain):
         if m.group("src") and not _inert()._quiet_name(m.group("src")):
@@ -3242,9 +3241,7 @@ def _line_part_ok(command: str, segs: list[dict], ctxs: list[str], k: int, route
     if re.search(r"[<>]", _LINE_REDIRECT_OK.sub(" ", plain)):
         return False
     if not words:
-        from .inert_text import CRITICAL_NAME
-        return bool(_LINE_ASSIGN.fullmatch(text)) and not _exporting(segs, k) and not any(
-            re.fullmatch(CRITICAL_NAME, n) or n in os.environ for n in re.findall(r"([A-Za-z_]\w*)=", plain))
+        return False                             # an assignment: it may reach a later program (Gate B round 9)
     if words[0] != cmd:
         return False                             # ./cat, /bin/ls, ../ls: a program from a path, not the listed one
     args = words[1:]
@@ -3257,9 +3254,7 @@ def _line_part_ok(command: str, segs: list[dict], ctxs: list[str], k: int, route
     if cmd in _LINE_PRINTS:
         return _options_ok(args, _LINE_PRINTS[cmd], leading_only=True)
     if cmd == "git":
-        j = 0
-        while j < len(args) and (args[j] == "--no-pager" or args[j] == "-C" and j + 1 < len(args)):
-            j += 1 if args[j] == "--no-pager" else 2
+        j = _git_sub_at(words) - 1
         return j < len(args) and args[j] in _LINE_GIT and _options_ok(
             args[j + 1:], _LINE_GIT[args[j]], takes_value=_COMMIT_VALUE if args[j] == "commit" else "")
     return cmd in _LINE_READS and _options_ok(args, _LINE_READS[cmd])

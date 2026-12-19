@@ -154,7 +154,9 @@ FIELD_FORMS = {"1 r1 F5", "3 helper const calls", "2 pytest -k",
                # git apply of it is a limit that C21 names
                "6 git -C .claude stays", "6 target x.patch",
                # round 7: listed parts that only read (two -C pairs of git status, stat -f FORMAT, grep -R)
-               "7 git -C two", "7 stat -f", "7 grep -r follows"}
+               "7 git -C two", "7 stat -f", "7 grep -r follows",
+               # codex on b4f373a9, M1: git -C DIR before commit; -F - takes the message from the heredoc
+               "7 cd then git -C"}
 
 
 class GateRowTests(unittest.TestCase):
@@ -208,7 +210,9 @@ class LineTests(unittest.TestCase):
     def test_a_line_of_listed_parts_passes(self):
         for command in ("cd docs && git status && cat > a.md <<'EOF'\nDOCKER_HOST is data\nEOF",
                         "git add -A && git commit -q -F - <<'EOF'\nfix: DOCKER_HOST is data\nEOF",
-                        "D=/tmp/x; pwd; echo hi; cat > $D/a.md <<'EOF'\nDOCKER_HOST is data\nEOF",
+                        "pwd; echo hi; cat > /tmp/x/a.md <<'EOF'\nDOCKER_HOST is data\nEOF",
+                        "git -C docs commit -m 'DOCKER_HOST is data'",
+                        "git --no-pager -C docs commit -m 'DOCKER_HOST x'",
                         "git -C docs log --oneline -1; git diff --stat; grep -c x a.md; "
                         "git commit -m 'DOCKER_HOST is data'"):
             with self.subTest(command):
@@ -303,7 +307,8 @@ class LineRound7Tests(unittest.TestCase):
                 self.assertEqual(kind(part + "; " + self.ROUTE), "unknown")
 
     def test_a_listed_redirect_passes(self):
-        for part in ("cat a.md >/dev/null 2>&1", "grep -c x < docs/a.md", "ls docs 2>/dev/null",
+        for part in ("cat a.md >/dev/null 2>&1", "grep -c x < docs/a.md", "ls docs 2>/dev/null", "cat a.md>/dev/null",
+                     "echo '$(date) and `id`'", "grep -c '${x}' a.md",
                      "wc -l a.md &>/dev/null"):
             with self.subTest(part):
                 self.assertEqual(kind(part + "; " + self.ROUTE), "none")
@@ -332,9 +337,7 @@ class LineRound7Tests(unittest.TestCase):
                 self.assertEqual(kind(part + "; " + self.ROUTE), "unknown")
 
     def test_an_assignment_of_a_critical_name_or_a_shell_option_asks(self):
-        os.environ["MS_TEST_EXPORTED"] = "1"
-        self.addCleanup(os.environ.pop, "MS_TEST_EXPORTED", None)
-        for part in ("MS_TEST_EXPORTED=x", "PATH+=:docs", "BASH_ENV+=notes.md", "PATH=docs", "BASH_ENV=notes.md",
+        for part in ("PATH+=:docs", "BASH_ENV+=notes.md", "PATH=docs", "BASH_ENV=notes.md",
                      "ENV=notes.md",
                      "GIT_EXEC_PATH=x", "git_ssh_command=x", "PS4=x", "PROMPT_COMMAND=x", "IFS=x", "HOME=/tmp/x",
                      "XDG_CONFIG_HOME=x", "GIT_CONFIG_PARAMETERS=x", "GIT_EXTERNAL_DIFF=x", "LD_PRELOAD=x",
@@ -342,16 +345,22 @@ class LineRound7Tests(unittest.TestCase):
                      "set -k", "set -o allexport", "set -T", "set -- a b", "X=1 PAGER=sh"):
             with self.subTest(part):
                 self.assertEqual(kind(part + "; " + self.ROUTE), "unknown")
-        for part in ("X=1", "D=/tmp/x Y='a b'", "set -a", "set +a"):
+        for part in ("set -a", "set +a"):
             with self.subTest(part):
                 self.assertEqual(kind(part + "; " + self.ROUTE), "none")
+        # Gate B round 9: an assignment beside a route asks, whatever its name (a name the shell already exports
+        # reaches later programs without set -a: SHELL, TMPDIR, LANG)
+        for part in ("X=1", "D=/tmp/x Y='a b'", "LANG=C", "TMPDIR=/tmp/x", "SHELL=sub/sh"):
+            with self.subTest(part):
+                self.assertEqual(kind(part + "; " + self.ROUTE), "unknown")
 
     def test_an_option_with_no_value_cannot_hide_the_next_option(self):
         # Gate B and Gate A round 8, R8-1: -m and -F take a value only in git commit; reads take no value list
         for part in ("git log -m --output=.git/hooks/pre-commit --format=%B -1", "git show -F --output=.git/config",
                      "git diff -F --output=x.md", "git log -m --output x.md", "git log -n --output=x.md",
                      "wc -c --files0-from=x",
-                     "ls -d --hyperlink", "cat -e --output=x", "md5sum -c --tag", "ls -m --hyperlink",
+                     "ls -d --hyperlink", "cat -e --output=x",
+                     "git commit --template=x", "cat a.md>b.md", "md5sum -c --tag", "ls -m --hyperlink",
                      "grep -e --exclude-from=x a", "git --no-pager -c core.pager=sh log"):
             with self.subTest(part):
                 self.assertEqual(kind(part + "; " + self.ROUTE), "unknown")
@@ -378,9 +387,7 @@ class LineRound7Tests(unittest.TestCase):
                      "../ls", "file a.md", "more a.md", "less a.md", "test -f a.md", "uniq notes.md .git/config"):
             with self.subTest(part):
                 self.assertEqual(kind(part + "; " + self.ROUTE), "unknown")
-        for part in ("set -a; set +a; X=1", "X=1; set +a"):
-            with self.subTest(part):
-                self.assertEqual(kind(part + "; " + self.ROUTE), "none")
+        self.assertEqual(kind("set -a; set +a; echo hi; " + self.ROUTE), "none")
 
 
 class SourceAfterRouteTests(_Home):
@@ -440,6 +447,15 @@ class CriticalTextTests(unittest.TestCase):
 
     def test_a_config_word_as_plain_text_passes(self):
         self.assertEqual(kind("cat > notes.md <<'EOF'\nDOCKER_HOST and GIT_SSH_COMMAND are data\nEOF"), "none")
+
+    def test_the_names_of_round_8_are_exact_and_case_sensitive(self):
+        # Gate B and Gate A round 9: LESS... and ..._OPTIONS are fixed lists; GIT_ and these names keep their case
+        for line in ("LESSONS=3", "lessons=4", "JAVA_OPTIONS=-Xmx1g", "my_options=x", "git_trace=on"):
+            with self.subTest(line):
+                self.assertEqual(kind("cat > notes.md <<'EOF'\nDOCKER_HOST is data\n" + line + "\nEOF"), "none")
+        for line in ("LESSOPEN=x", "LESSKEYIN=x", "JAVA_TOOL_OPTIONS=x", "GIT_TRACE=/tmp/x", "NODE_OPTIONS=x"):
+            with self.subTest(line):
+                self.assertEqual(kind("cat > notes.md <<'EOF'\nDOCKER_HOST is data\n" + line + "\nEOF"), "unknown")
 
 
 if __name__ == "__main__":
