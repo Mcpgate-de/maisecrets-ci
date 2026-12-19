@@ -3376,9 +3376,10 @@ def classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | N
 
 
 def _with_joined(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | None") -> Verdict:
-    """The verdict of the text, and of the text with each backslash-newline removed (_joined) when that one is worse or
-    holds more ssh-family words (`python3 -c '…"ss\\<newline>h …"'`, code no rule reads): then the command asks
-    (codex on b4f373a9, M5; Gate B round 10, R10-1). Both texts pass the length limit: a long one skips nothing."""
+    """The verdict of the text, and of the text with each backslash-newline removed (_joined) when that one differs in
+    its kind or in a call (`ssh web1\\<newline>9` connects to web19; Gate A round 11, H1) or holds more ssh-family
+    words (`python3 -c '…"ss\\<newline>h …"'`, code no rule reads): then the command asks (codex on b4f373a9,
+    M5; Gate B round 10, R10-1), unless it asks already for the same hosts. Both texts pass the length limit."""
     verdict = _classify(command, parse, quiet_path)
     joined = _joined(command)
     if joined == command:
@@ -3386,9 +3387,13 @@ def _with_joined(command: str, parse: Parser, quiet_path: "Callable[[str], bool]
     if len(_TOKEN_RE.findall(joined)) > len(_TOKEN_RE.findall(command)) and _RANK[verdict.kind] < _RANK["unknown"]:
         return Verdict("unknown", [Call("ssh", "", "unknown", _GLUED_WHY)], _GLUED_WHY)   # a word joins into ssh
     other = _classify(joined, parse, quiet_path)
-    if _RANK[other.kind] <= _RANK[verdict.kind]:
-        return verdict
-    kind = "deny" if other.kind == "deny" else "unknown"
+    if other.kind == verdict.kind and [(c.tool, c.host, c.kind) for c in other.calls] == [
+            (c.tool, c.host, c.kind) for c in verdict.calls]:
+        return verdict                           # the same calls: hosts with user and port, kinds (Gate A round 11, H1)
+    if verdict.kind in ("write", "unknown") and verdict.hosts == other.hosts and _RANK[other.kind] <= _RANK[
+            verdict.kind]:
+        return verdict                           # it asks already, for the same hosts
+    kind = "deny" if "deny" in (other.kind, verdict.kind) else "unknown"
     return Verdict(kind, [Call("ssh", "", kind, _GLUED_WHY)] + other.calls, _GLUED_WHY)
 
 

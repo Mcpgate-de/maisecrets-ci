@@ -240,6 +240,19 @@ class GluedContinuationTests(unittest.TestCase):
         self.assertEqual(kind('echo "ss' + n + 'h" is a word'), "unknown")   # a word that joins into ssh asks
         self.assertEqual(kind("true &&" + n + "ssh web9.example uptime"), "read")   # as the one-line form
 
+    def test_a_join_that_changes_a_host_a_user_a_port_or_an_option_asks(self):
+        # Gate A round 11, H1: bash connects to web19, not to web1
+        n = self.N
+        for command in ("ssh web1" + n + "9 'systemctl restart x'", "ssh ro" + n + "ot@web9.example uptime",
+                        "ssh lb" + n + "1 uptime", "ssh -p 22" + n + "22 web9.example uptime",
+                        "ssh -4" + n + "t web9.example uptime"):
+            with self.subTest(command):
+                self.assertEqual(kind(command), "unknown")
+
+    def test_a_join_that_makes_a_denied_command_stays_denied(self):
+        # Gate A round 11, L1 (R4): the joined text is denied, so the command is denied, not only asked
+        self.assertEqual(kind("ssh lb1 'uptime\nmk" + self.N + "fs.ext4 /dev/sda'"), "deny")
+
     def test_a_later_shell_that_joins_the_word_asks(self):
         # Gate B round 10, R10-1: a later shell removes the pair in the text it gets, also in single quotes and in a
         # heredoc body; the joined text is classified too
@@ -295,7 +308,9 @@ class GluedContinuationTests(unittest.TestCase):
         # as a read on the next line); an odd run joins `a\\ssh` into one word, an argument of echo
         for command, want in (("echo a\\\\\nssh web9.example uptime", "read"),
                               ("echo a\\\\" + self.N + "ssh web9.example 'rm -rf /tmp/x'", "none"),   # a\\ssh
-                              ("ls # a note" + self.N + "ssh web9.example uptime", "read"),   # no join: ssh runs
+                              # bash does not join in a comment (ssh runs as a read); the conservative pass joins
+                              # there too, so the command asks
+                              ("ls # a note" + self.N + "ssh web9.example uptime", "unknown"),
                               ("ls " + self.N + "x", "none")):
             with self.subTest(command):
                 self.assertEqual(kind(command), want)
@@ -310,7 +325,9 @@ class HeredocSubstitutionTests(unittest.TestCase):
             for body in ("$(ssh web9.example ls)", "`ssh web9.example ls`", "a ${X:-$(ssh web9.example ls)} b",
                          "$(echo x; ssh web9.example ls)", '$(echo ")"; ssh web9.example uptime)',
                          "$(echo ')'; ssh web9.example uptime)", "$(true # )\nssh web9.example uptime)",
-                         "$(case x in x) ssh web9.example uptime;; esac)", "$(printf '(') ssh web9.example ls"):
+                         "$(case x in x) ssh web9.example uptime;; esac)", "$(printf '(') ssh web9.example ls",
+                         '$(echo "a)b"; ssh web9.example uptime)', "$(echo ${x#)}; ssh web9.example uptime)",
+                         "$(echo ((; ssh web9.example uptime)"):
                 command = head + "\nlist: " + body + "\nEOF"
                 with self.subTest(command):
                     self.assertEqual(kind(command), "unknown")
@@ -488,6 +505,9 @@ class TargetAssignmentTests(unittest.TestCase):
                         "D=sub; cat > $D/a.md <<'EOF'\nDOCKER_HOST is $D\nEOF",              # used in the body
                         "D=sub; cat > $D/a.md <<'EOF'\nDOCKER_HOST is data\nEOF\ngrep x $D",
                         "D=sub; D=/tmp/x; cat > $D/a.md <<'EOF'" + body,                    # set twice
+                        "ls x || D=sub; cat > $D/a.md <<'EOF'" + body,                     # maybe not set (R14)
+                        "false && D=sub; cat > $D/a.md <<'EOF'" + body,
+                        "ls x | D=sub; cat > $D/a.md <<'EOF'" + body,
                         "D=sub; cat > $D/a.md <<'EOF'" + body + "\nD=other",
                         "D=sub; D+=/x; cat > $D/a.md <<'EOF'" + body,
                         "D+=sub; cat > $D/a.md <<'EOF'" + body,
