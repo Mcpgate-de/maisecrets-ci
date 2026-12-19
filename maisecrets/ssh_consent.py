@@ -88,7 +88,7 @@ _DENY = [
 # read, ...) are in _words_read below (#117); a process list stays off. Each command: its allowed options, and how its
 # other words are checked ("none", "paths", "systemctl").
 _READ: dict[str, tuple[set[str], str]] = {
-    "uptime": (set(), "none"),
+    "uptime": ({"-s"}, "none"),           # #231 (field data): -s prints the boot time
     "whoami": (set(), "none"),
     "id": (set(), "none"),
     "nproc": (set(), "none"),
@@ -145,7 +145,7 @@ _SYSTEMCTL_VERBS = {"is-active", "is-enabled", "is-failed", "list-units", "list-
 _UNIT_RE = re.compile(r"^[A-Za-z0-9@._:-]+$")
 _PATH_RE = re.compile(r"^/[A-Za-z0-9._/+@-]*$")
 # #141 (field data): the four /proc files cat may print; exact strings, every other /proc path stays sensitive
-_PROC_READS = {"/proc/loadavg", "/proc/meminfo", "/proc/cpuinfo", "/proc/uptime"}
+_PROC_READS = {"/proc/loadavg", "/proc/meminfo", "/proc/cpuinfo", "/proc/uptime", "/proc/version"}   # version: #231
 # a read of these prints a credential or a device; the output does reach the model
 _SENSITIVE = re.compile(r"^/(?:proc|dev|sys|root|run/secrets)(?:/|$)|/etc/(?:g?shadow|sudoers|ssl/private)|"
                         r"(?:^|/)\.(?:ssh|aws|kube|docker|gnupg|netrc|pgpass|git-credentials|npmrc|pypirc)(?:/|$)|"
@@ -368,20 +368,131 @@ def _quoted_newlines_kept(parse: Parser, calls_only: bool) -> Parser:
 # another way (#141)
 _LINE_JOINED = re.compile(r"\\\n")
 
+# #231 (field data): a `$(…)` or backtick substitution whose whole inner command is a read stands in the checks as this
+# word; it may only be an argument of echo, so its output is printed and never a command, a path or an option
+_SUBST_WORD = "__maisecrets_substitution__"
+_SUBST_DEPTH = 3
 
-def _read_only(remote: str, parse: Parser, tty: bool = False, local_dollar: bool = False, root: bool = False) -> bool:
+
+def _subst_end(text: str, i: int) -> int:
+    """The index of the `)` that closes the `$(` whose `(` is at i - 1; -1 when the text holds a backtick, an
+    arithmetic form or no closing parenthesis inside (the hook reads only the plain form)."""
+    depth, k, n = 1, i, len(text)
+    while k < n:
+        c = text[k]
+        if c == "\\":
+            k += 2
+            continue
+        if c == "'":
+            k = text.find("'", k + 1)
+            if k < 0:
+                return -1
+        elif c == '"':
+            k += 1
+            while k < n and text[k] != '"':
+                if text[k] == "\\":
+                    k += 1
+                elif text[k] == "`" or text.startswith("$(", k):
+                    return -1                # a substitution inside a quoted word inside a substitution: not read
+                k += 1
+            if k >= n:
+                return -1
+        elif c == "`":
+            return -1
+        elif c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0:
+                return k
+        k += 1
+    return -1
+
+
+def _substituted(remote: str, parse: Parser, tty: bool, local_dollar: bool, root: bool,
+                 depth: int) -> "tuple[str | None, str]":
+    """#231: the remote text with each top-level `$(…)` and backtick substitution replaced by _SUBST_WORD, when its
+    whole inner command is a read by the same rules (to _SUBST_DEPTH levels). (None, reason) when one is not."""
+    if "$(" not in remote and "`" not in remote:
+        return remote, ""
+    if _SUBST_WORD in remote:
+        return None, f"the word {_SUBST_WORD} (the hook's own stand-in for a substitution)"
+    if local_dollar:
+        return None, "it uses $ or a backtick (a variable, or a command inside it)"
+    out, k, n, dq = [], 0, len(remote), False
+    while k < n:
+        c = remote[k]
+        if c == "\\":
+            out.append(remote[k:k + 2])
+            k += 2
+            continue
+        if c == "'" and not dq:
+            end = remote.find("'", k + 1)
+            if end < 0:
+                return None, "its quotes cannot be read"
+            out.append(remote[k:end + 1])
+            k = end + 1
+            continue
+        if c == '"':
+            dq = not dq
+        if c == "$" and remote.startswith("$(", k) or c == "`":
+            if remote.startswith("$((", k):
+                return None, "it uses $ or a backtick (a variable, or a command inside it)"
+            start = k + (2 if c == "$" else 1)
+            end = _subst_end(remote, start) if c == "$" else remote.find("`", start)
+            inner = remote[start:end] if end >= 0 else ""
+            if end < 0 or c == "`" and "\\" in inner:
+                return None, "a substitution the hook cannot read"
+            if depth >= _SUBST_DEPTH:
+                return None, f"a substitution nested deeper than {_SUBST_DEPTH} levels"
+            if not _read_only(inner, parse, tty, local_dollar, root, depth + 1):
+                return None, "in the substitution: " + _why_not_read(inner, parse, tty, local_dollar, root, depth + 1)
+            out.append(_SUBST_WORD)
+            k = end + 1
+            continue
+        out.append(c)
+        k += 1
+    return "".join(out), ""
+
+
+def _subst_placed(words: list[str]) -> bool:
+    """A part with a substitution: only `echo` with it in its arguments (#231 field form `echo "… $(uname -r) …"`)."""
+    return words[0] == "echo" if any(_SUBST_WORD in w for w in words) else True
+
+
+def _bare_dollar(remote: str, ctxs: list[str]) -> bool:
+    """Whether a `$` expands: any `$` but `\\$` inside double quotes, which bash and fish print as it is (#231, field
+    form `dpkg-query -f="\\${Version}"`). A word that keeps it is no path (_PATH_RE), so csh, which expands it, reads
+    no other file."""
+    for i, ch in enumerate(remote):
+        if ch != "$":
+            continue
+        slashes = 0
+        while i - 1 - slashes >= 0 and remote[i - 1 - slashes] == "\\":
+            slashes += 1
+        if not (ctxs[i] == "dq" and slashes % 2 == 1):
+            return True
+    return False
+
+
+def _read_only(remote: str, parse: Parser, tty: bool = False, local_dollar: bool = False, root: bool = False,
+               depth: int = 0) -> bool:
     """Whether every part of a remote command line is on the read list: no expansion, no redirection,
     no subshell; named options only; literal absolute paths that are not sensitive (#117: also the reads of content,
     since C2 masks the output with or without a yes). #126: the code of `sudo -n su - root -c "…"` is read as a
-    command line of its own, each part a read under root. #141: a plain newline separates parts like `;`."""
+    command line of its own, each part a read under root. #141: a plain newline separates parts like `;`. #231: a
+    substitution whose inner command is a read, as an argument of echo."""
     if _AWK_WORD in remote:
         return False                         # the stand-in word is a program name the host may have (Gate B)
     if "\r" in remote:
         return False                         # a backslash-newline leaves a newline in a word: refused below
+    remote = _substituted(remote, parse, tty, local_dollar, root, depth)[0]
+    if remote is None:
+        return False
     remote = _awk_fields(_HARMLESS_REDIRECT.sub("", remote), parse, local_dollar)
     segs, ctxs = _quoted_newlines_kept(parse, calls_only=False)(remote)
     unquoted = _marks(remote, segs, ctxs)
-    if any(c in unquoted for c in "><()&`$*?[]{}~") or "`" in remote or "$" in remote:
+    if any(c in unquoted for c in "><()&`$*?[]{}~") or "`" in remote or _bare_dollar(remote, ctxs):
         return False
     texts = [_part_text(remote, sg, ctxs) for sg in segs]
     if None in texts:
@@ -395,6 +506,8 @@ def _read_only(remote: str, parse: Parser, tty: bool = False, local_dollar: bool
     for sg, text, words, cwd in zip(segs, texts, words_of, _cd_dirs(remote, segs, words_of)):
         if not words:
             continue                         # a line that is only a comment
+        if not _subst_placed(words):
+            return False                     # the output of a substitution would be a command, a path or an option
         code = None if root else _su_code(words, tty)      # one level: no su inside the code of su
         if code is None and any("\n" in w for w in words):
             return False                     # csh and tcsh end a quote at the newline and run the next line (Gate B)
@@ -411,7 +524,7 @@ _PLAIN_WORD = re.compile(r"[A-Za-z0-9._-]{1,32}")
 
 
 def _why_not_read(remote: str, parse: Parser, tty: bool = False, local_dollar: bool = False,
-                  root: bool = False) -> str:
+                  root: bool = False, depth: int = 0) -> str:
     """The first reason _read_only gives no: for the person who approves, so the question names what to look at. The
     same checks in the same order; a command word that is no plain name is not shown."""
     if _AWK_WORD in remote:
@@ -420,10 +533,13 @@ def _why_not_read(remote: str, parse: Parser, tty: bool = False, local_dollar: b
         return "a carriage return (a CRLF line end; the remote shell keeps it in the word)"
     if _LINE_JOINED.search(remote):
         return "a backslash at the end of a line (the remote shell joins the two lines into one command)"
-    remote = _awk_fields(_HARMLESS_REDIRECT.sub("", remote), parse, local_dollar)
+    substituted, why = _substituted(remote, parse, tty, local_dollar, root, depth)
+    if substituted is None:
+        return why
+    remote = _awk_fields(_HARMLESS_REDIRECT.sub("", substituted), parse, local_dollar)
     segs, ctxs = _quoted_newlines_kept(parse, calls_only=False)(remote)
     unquoted = _marks(remote, segs, ctxs)
-    if "$" in remote or "`" in remote:
+    if "$" in unquoted or "`" in remote or _bare_dollar(remote, ctxs):
         return "it uses $ or a backtick (a variable, or a command inside it)"
     if "<<" in unquoted:
         return "a heredoc or here-string (<<) in the remote command"
@@ -442,6 +558,9 @@ def _why_not_read(remote: str, parse: Parser, tty: bool = False, local_dollar: b
     for sg, text, words, cwd in zip(segs, texts, words_of, _cd_dirs(remote, segs, words_of)):
         if not words:
             continue
+        if not _subst_placed(words):
+            return ("it uses $ or a backtick outside the arguments of echo (the output of a substitution would be a "
+                    "command, a path or an option)")
         code = None if root else _su_code(words, tty)
         if code is not None and "\\" in (text or ""):
             return "a backslash in the call of su -c"
@@ -607,7 +726,7 @@ _GIT_EQ = ("--format=", "--pretty=", "--since=", "--until=", "--after=", "--befo
 _GIT_WORD = re.compile(r"^[A-Za-z0-9._/@:^+-]+$")
 # the command words _words_read reads; a word outside it is named in the question as it is
 _READ_WORDS = set(_READ) | set(_FILE_FLAGS) | {"grep", "egrep", "fgrep", "cd", "find", "docker", "git"} | \
-    set(_FILTERS) | {"ss", "netstat", "iptables", "nft", "readlink", "sed", "__awk_print_fields__"}
+    set(_FILTERS) | {"ss", "netstat", "iptables", "nft", "readlink", "sed", "__awk_print_fields__", "dpkg-query"}
 
 
 def _valued(args: list[str], k: int, opt: str) -> "tuple[str | None, int]":
@@ -953,6 +1072,19 @@ def _sed_ok(args: list[str], piped: bool, cwd: "str | None" = None) -> bool:
     return all(_file_ok(_at(p, cwd), False) for p in files) if files else piped
 
 
+# #231 (field data): `dpkg-query -W -f=FORMAT PACKAGE`, the version of an installed package
+_DPKG_PACKAGE = re.compile(r"^[a-z0-9][a-z0-9.+-]{0,127}$")
+
+
+def _dpkg_query_ok(args: list[str]) -> bool:
+    if not args or args[0] not in ("-W", "--show"):
+        return False
+    rest = args[1:]
+    if rest and (rest[0].startswith("-f=") or rest[0].startswith("--showformat=")) and "\n" not in rest[0]:
+        rest = rest[1:]
+    return all(_DPKG_PACKAGE.fullmatch(a) for a in rest)
+
+
 def _words_read(words: list[str], piped: bool, root: bool = False, tty: bool = False,
                 cwd: "str | None" = None) -> bool:
     """Whether one simple remote command only reads: a command of the read list, behind `sudo -n` or `sudo` at most.
@@ -995,6 +1127,8 @@ def _words_read(words: list[str], piped: bool, root: bool = False, tty: bool = F
         return _sed_ok(args, piped, cwd)
     if cmd == _AWK_WORD:
         return piped and not args
+    if cmd == "dpkg-query":
+        return _dpkg_query_ok(args)
     return False
 
 
