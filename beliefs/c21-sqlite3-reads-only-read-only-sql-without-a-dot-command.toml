@@ -1,0 +1,28 @@
+# c21-sqlite3-reads-only-read-only-sql-without-a-dot-command: an invariant belief. One goal, two directions; each mutation removes one and must turn at least one owning test red, and each owning test must be red under at least one mutation.
+belief = "c21-sqlite3-reads-only-read-only-sql-without-a-dot-command"
+kind = "invariant"
+control = "C21"
+serves = ["M3.4"]
+statement = "With ssh_consent on, sqlite3 on a host is a read only on a database opened read-only (-readonly, or a file: URI with mode=ro) with display options and one SQL text as an argument; without the read-only open, without SQL, with -cmd or -init, a dot command, ATTACH, VACUUM, PRAGMA, load_extension, writefile, readfile or edit( it keeps the ask (#231, field case 8)."
+runner = [
+  "tests/test_ssh_consent.py::SqliteReadOnlyOfIssue231Tests::test_the_field_command_is_a_read",
+  "tests/test_ssh_consent.py::SqliteReadOnlyOfIssue231Tests::test_a_query_that_can_write_run_or_read_a_file_keeps_the_ask",
+]
+
+[[proof]]
+path = "no sqlite3 query is read"
+file = "maisecrets/ssh_consent.py"
+find = "        return _sqlite_ok(args, root, cwd)"
+replace = "        return False"
+
+[[proof]]
+path = "a database opened for writes is read"
+file = "maisecrets/ssh_consent.py"
+find = "    if not uri and \"-readonly\" not in opts:"
+replace = "    if False:"
+
+[[proof]]
+path = "a dot command or a file function is read"
+file = "maisecrets/ssh_consent.py"
+find = "    return _file_ok(_at(uri.group(1) if uri else db, cwd), root) and not _SQLITE_BAD.search(sql)"
+replace = "    return _file_ok(_at(uri.group(1) if uri else db, cwd), root)"

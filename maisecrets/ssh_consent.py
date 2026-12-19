@@ -646,7 +646,9 @@ _MODE_WHY = {"date": "date with an option or operand outside the display forms (
              "[": "[ with more than one file test, a path that is not literal or is sensitive, or ] not last",
              # #231
              "awk": "awk with an option other than -F, or a program that runs a command, reads one (getline) or "
-                    "writes with print > or |"}
+                    "writes with print > or |",
+             "sqlite3": "sqlite3 without -readonly or mode=ro, without one SQL text, or with a dot command, ATTACH, "
+                        "VACUUM, PRAGMA or a function that reads or writes a file"}
 
 
 def _args_ok(cmd: str, args: list[str], opts: set[str], mode: str, cwd: "str | None" = None) -> bool:
@@ -777,7 +779,7 @@ _GIT_WORD = re.compile(r"^[A-Za-z0-9._/@:^+-]+$")
 _READ_WORDS = set(_READ) | set(_FILE_FLAGS) | {"grep", "egrep", "fgrep", "zgrep", "zegrep", "zfgrep", "cd", "find",
                                                "docker", "git"} | \
     set(_FILTERS) | {"ss", "netstat", "iptables", "nft", "readlink", "sed", "__awk_print_fields__", "dpkg-query",
-                                                "awk", "gawk", "mawk"}
+                                                "awk", "gawk", "mawk", "sqlite3"}
 
 
 def _valued(args: list[str], k: int, opt: str) -> "tuple[str | None, int]":
@@ -1158,6 +1160,34 @@ def _awk_ok(args: list[str], piped: bool, root: bool = False, cwd: "str | None" 
     return all(_file_ok(_at(p, cwd), root) for p in files) if files else piped
 
 
+# #231 (field data): sqlite3 on a database opened read-only (-readonly, or a file: URI with mode=ro) with one SQL text
+# as an argument. No dot command (.shell, .system, .output, .once, .import, .save, .backup, .read, .load), no ATTACH (a
+# second database it could write), no VACUUM (VACUUM INTO writes a file from a read-only database), no PRAGMA, and none
+# of the functions of the shell that read or write a file or load code
+_SQLITE_FLAGS = {"-readonly", "-header", "-noheader", "-csv", "-json", "-line", "-list", "-column", "-box", "-markdown",
+                 "-table", "-batch", "-bail", "-safe"}
+_SQLITE_URI = re.compile(r"file:(/[A-Za-z0-9._/+@-]*)\?mode=ro")
+_SQLITE_BAD = re.compile(r"\battach\b|\bdetach\b|\bvacuum\b|\bpragma\b|load_extension|writefile|readfile|"
+                         r"\bedit\s*\(|fts3_tokenizer|(?:^|;)\s*\.", re.I)
+
+
+def _sqlite_ok(args: list[str], root: bool = False, cwd: "str | None" = None) -> bool:
+    opts, k = set(), 0
+    while k < len(args) and args[k].startswith("-"):
+        a = args[k][1:] if args[k].startswith("--") else args[k]
+        if a not in _SQLITE_FLAGS:
+            return False
+        opts.add(a)
+        k += 1
+    if len(args) - k != 2:
+        return False                         # no SQL: it reads stdin, the local one ssh forwards
+    db, sql = args[k], args[k + 1]
+    uri = _SQLITE_URI.fullmatch(db)
+    if not uri and "-readonly" not in opts:
+        return False
+    return _file_ok(_at(uri.group(1) if uri else db, cwd), root) and not _SQLITE_BAD.search(sql)
+
+
 def _dpkg_query_ok(args: list[str]) -> bool:
     if not args or args[0] not in ("-W", "--show"):
         return False
@@ -1224,6 +1254,8 @@ def _words_read(words: list[str], piped: bool, root: bool = False, tty: bool = F
         return _dpkg_query_ok(args)
     if cmd in ("awk", "gawk", "mawk"):
         return _awk_ok(args, piped, root, cwd)
+    if cmd == "sqlite3":
+        return _sqlite_ok(args, root, cwd)
     return False
 
 

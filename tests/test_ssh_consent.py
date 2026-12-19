@@ -2324,5 +2324,38 @@ class AwkProgramOfIssue231Tests(unittest.TestCase):
         _asks(self, ("awk '{system(\"id\")}' /etc/hosts",), "a program that runs a command")
 
 
+class SqliteReadOnlyOfIssue231Tests(unittest.TestCase):
+    """#231 rule f (field case 8): sqlite3 on a database opened read-only (-readonly, or a file: URI with mode=ro) with
+    one SQL text as an argument is a read. Without the read-only open, without SQL, with a dot command, ATTACH,
+    VACUUM, PRAGMA or a function of the shell that reads or writes a file or loads code, it keeps the ask."""
+
+    FIELD = ("ssh -p 2323 root@web2 'sqlite3 -readonly /var/lib/app/data.sqlite \"select first_seen, "
+             "count(distinct id) from t group by 1\"'")
+
+    def test_the_field_command_is_a_read(self):
+        self.assertEqual(_calls(self.FIELD), [("root@web2:2323", "read")])
+
+    def test_a_read_only_query_is_a_read(self):
+        _reads(self, ("sqlite3 -readonly /srv/a.db 'select count(*) from t'",
+                      "sqlite3 -readonly -header -csv /srv/a.db 'select * from t limit 5'",
+                      "sqlite3 'file:/srv/a.db?mode=ro' 'select 1'", "sqlite3 --readonly /srv/a.db 'select 1'",
+                      "sudo -n sqlite3 -readonly /srv/a.db 'select name from sqlite_master'"))
+
+    def test_a_query_that_can_write_run_or_read_a_file_keeps_the_ask(self):
+        _asks(self, ("sqlite3 /srv/a.db 'select 1'", "sqlite3 -readonly /srv/a.db '.shell id'",
+                     "sqlite3 -readonly /srv/a.db 'select 1; .system id'",
+                     "sqlite3 -readonly /srv/a.db \"ATTACH '/tmp/b.db' AS b\"",
+                     "sqlite3 -readonly /srv/a.db \"select writefile('/tmp/x', 'y')\"",
+                     "sqlite3 -readonly /srv/a.db \"select readfile('/etc/shadow')\"",
+                     "sqlite3 -readonly /srv/a.db \"select load_extension('/tmp/x.so')\"",
+                     "sqlite3 -readonly /srv/a.db \"select edit('x')\"",
+                     "sqlite3 -readonly /srv/a.db \"vacuum into '/tmp/copy.db'\"",
+                     "sqlite3 -readonly /srv/a.db 'pragma journal_mode=wal'", "sqlite3 -readonly /srv/a.db",
+                     "sqlite3 -readonly -cmd '.shell id' /srv/a.db 'select 1'", "sqlite3 -readonly /srv/a.db 'a' 'b'",
+                     "sqlite3 'file:/srv/a.db?mode=rw' 'select 1'", "sqlite3 -readonly /srv/.env 'select 1'",
+                     "sqlite3 -readonly -init /tmp/x /srv/a.db 'select 1'"), "")
+        _asks(self, ("sqlite3 -readonly /srv/a.db '.shell id'",), "a dot command")
+
+
 if __name__ == "__main__":
     unittest.main()
