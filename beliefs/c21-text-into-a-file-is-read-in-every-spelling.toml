@@ -1,0 +1,37 @@
+# c21-text-into-a-file-is-read-in-every-spelling: an invariant belief. Each mutation must turn at least one owning test red, and each owning test must be red under at least one mutation.
+belief = "c21-text-into-a-file-is-read-in-every-spelling"
+kind = "invariant"
+control = "C21"
+serves = ["M3.4"]
+statement = "Text that part D lets into a file, a commit message or a request body is read with names_critical as well as sets_critical: a critical name set anywhere, as a JSON key or set to an ssh:// address asks; and no route of part D holds in a line that also talks to a remote (git push, rsync, scp) (Gate B round 5, R5-3)."
+runner = ["tests/test_ssh_templates.py::CriticalTextTests::test_a_json_env_or_a_setting_in_any_spelling_asks", "tests/test_ssh_data_text.py::FieldCaseTests::test_each_form_that_can_run_or_set_the_text_asks"]
+
+[[proof]]
+path = "a file takes a JSON env"
+file = "maisecrets/inert_text.py"
+find = '''    return not critical_text(body) and _quiet_target(path, base)'''
+replace = '''    return not sets_critical(body) and _quiet_target(path, base)'''
+
+[[proof]]
+path = "a commit body takes a setting"
+file = "maisecrets/ssh_consent.py"
+find = '''        if not _python(cmd) and _inert().critical_text(body):
+            return False'''
+replace = '''        if False:
+            return False'''
+
+[[proof]]
+path = "a request body takes a setting"
+file = "maisecrets/ssh_consent.py"
+find = '''    if _inert().critical_text(value):
+        return False'''
+replace = '''    if False:
+        return False'''
+
+[[proof]]
+path = "a line that pushes keeps part D"
+file = "maisecrets/ssh_consent.py"
+find = '''    if any(_talks_to_a_remote(sg) for sg in segs):
+        return False'''
+replace = '''    if False:
+        return False'''

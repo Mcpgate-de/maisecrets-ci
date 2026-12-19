@@ -14,8 +14,6 @@ from maisecrets import hooks, inert_text, ssh_consent  # noqa: E402
 parse = hooks._parse_for_consent
 
 FIELD = {
-    "a: git commit -F - body": "git commit -q -F - <<'EOF'\nfix(ssh): DOCKER_HOST=ssh://x and core.sshCommand are "
-                               "data\n\nGIT_SSH_COMMAND and ~/.ssh/config as text.\nEOF",
     "b: cat >> a text file": "cat >> docs/notes.md <<'EOF'\n- DOCKER_HOST, docker_host and sshCommand set the program "
                              "of git.\n- ~/.ssh/config decides the host.\nEOF",
     "b: cat > a text file": "cat > /tmp/brief-231.txt <<'EOF'\nGIT_SSH and GIT_SSH_COMMAND, ~/.ssh/config\nEOF",
@@ -36,6 +34,15 @@ FIELD = {
     "f: glab note": "glab mr note 1 -m 'GIT_SSH_COMMAND is data'",
 }
 ASK = {
+    # Gate B round 5: a setting in any spelling asks also in a commit message or a request body, and no route of
+    # part D holds in a line that also talks to a remote (git push, rsync …)
+    "a: git commit -F - body": "git commit -q -F - <<'EOF'\nfix(ssh): DOCKER_HOST=ssh://x and core.sshCommand are "
+                               "data\n\nGIT_SSH_COMMAND and ~/.ssh/config as text.\nEOF",
+    "Gate B r2: curl -d with -K": "curl -K cfg.txt -d 'DOCKER_HOST=ssh://web9' https://example.invalid/x",
+    "Gate B r2: git commit -m then push": "git commit -m 'use sshCommand' && git push",
+    # field case b: a .py file is never a quiet target since Gate B round 5 (the next python or pytest runs it)
+    "b: cat into a .py file that only edits": "cat > tools/fix.py <<'EOF'\np = 'docs/a.md'\n"
+                                              "open(p, 'w').write('set GIT_SSH_COMMAND in ~/.ssh/config')\nEOF",
     "python runs git with ssh": "python3 - <<'EOF'\nimport subprocess\n"
                                 "subprocess.run(['git', 'push'], env={'GIT_SSH': 'x'})"
                                 "\nEOF",
@@ -63,8 +70,6 @@ ASK = {
 
 
 FIELD.update({
-    "b: cat into a .py file that only edits": "cat > tools/fix.py <<'EOF'\np = 'docs/a.md'\n"
-                                              "open(p, 'w').write('set GIT_SSH_COMMAND in ~/.ssh/config')\nEOF",
     "echo into a text file": "echo '- DOCKER_HOST and ~/.ssh/config are data' >> docs/notes.md",
     "d: F5 without a baseline": "python3 - <<'EOF'\nfrom pathlib import Path\np = Path('docs/setup.md')\n"
                                 "t = p.read_text().replace('KEYFILE', '~/.ssh/config')\np.write_text(t)\nEOF",
@@ -133,8 +138,6 @@ FIELD.update({
     "Gate A L1: printf into a text file": "printf '%s\\n' 'GIT_SSH_COMMAND is data' > notes.txt",
     "Gate B r2: echo piped into curl": "echo 'ssh web1' | curl --data @- https://example.invalid/x",
     "Gate B r2: gh api -f": "gh api repos/a/b/issues -f body='ssh web1 uptime'",
-    "Gate B r2: curl -d with -K": "curl -K cfg.txt -d 'DOCKER_HOST=ssh://web9' https://example.invalid/x",
-    "Gate B r2: git commit -m then push": "git commit -m 'use sshCommand' && git push",
 })
 H, E, G = "python3 - <<'EOF'\n", "\nEOF", "GIT_SSH_COMMAND"
 RUN = f"import os; os.environ['{G}'] = 'ssh -o ProxyCommand=nc'; os.system('git push')"
@@ -220,8 +223,6 @@ ROUTES = {
     "a pipe into curl": ("printf 'DOCKER_HOST' | curl -d @- https://e.x", "printf 'DOCKER_HOST' | pbcopy"),
     "a Python edit": (H + "open('a.md', 'w').write('DOCKER_HOST')" + E,
                       H + "import pdb\nopen('a.md', 'w').write('DOCKER_HOST')" + E),
-    "a .py file written by cat": ("cat > a.py <<'EOF'\nprint('DOCKER_HOST')\nEOF",
-                                  "cat > a.py <<'EOF'\nimport os\nos.system('DOCKER_HOST=x docker ps')\nEOF"),
 }
 
 
@@ -259,8 +260,8 @@ class FieldCaseTests(unittest.TestCase):
 class PythonEditTests(unittest.TestCase):
     def test_a_program_that_only_edits_files_names_them(self):
         ok, files = inert_text.python_only_edits(
-            "from pathlib import Path\np = Path('docs') / 'a.md'\np.write_text(p.read_text().replace('a', 'b'))\n"
-            "with open('out/b.txt', 'w') as f:\n    f.write('{}')\n")
+            "from pathlib import Path\np = Path('docs/a.md')\np.write_text(p.read_text().replace('a', 'b'))\n"
+            "open('out/b.txt', 'w').write('{}')\n")
         self.assertTrue(ok)
         self.assertEqual(sorted(files), ["docs/a.md", "out/b.txt"])
 

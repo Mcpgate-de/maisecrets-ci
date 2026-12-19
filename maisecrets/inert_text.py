@@ -1,68 +1,18 @@
 """Part D of #231: text that a program keeps as data and never runs, for C21 (maisecrets/ssh_consent.py).
 
 A config word (DOCKER_HOST, GIT_SSH_COMMAND, sshCommand) or a path below ~/.ssh in such text sets nothing and starts
-nothing. Two checks live here: whether a Python program on stdin only reads and edits files (an allow list of modules
-and calls, Gate B round 2), and whether a file that a command writes is a text file that nothing runs or reads as
-settings. Each check answers False when it cannot tell: the caller then asks as before."""
+nothing. Two checks live here: whether a Python program on stdin is made only of the statement templates of the field
+cases (a closed list, matched by the exact shape of each statement, never by what a name means), and whether a file
+that a command writes is a text file that nothing runs or reads as settings, also after its links are resolved. Each
+check answers False when it cannot tell: the caller then asks as before."""
 from __future__ import annotations
 
 import ast
-import itertools
+import builtins
 import os
 import re
-import string
 
-# the modules a file edit may import, and the only names it may use from each. No name is a module except os.path:
-# os.path.os, textwrap.re or json.codecs would reach a module off the list (Gate B round 3, R3-1)
-_MODULES: dict[str, set[str]] = {
-    "pathlib": {"Path", "PurePath", "PosixPath", "PurePosixPath"},
-    "os": {"path", "getcwd", "listdir", "makedirs", "walk", "sep", "linesep", "fspath"},
-    "os.path": {"join", "exists", "isfile", "isdir", "dirname", "basename", "splitext", "abspath", "normpath",
-                "relpath", "split", "getsize", "sep"},
-    "re": {"compile", "sub", "subn", "search", "match", "fullmatch", "findall", "finditer", "split", "escape", "error",
-           "I", "M", "S", "X", "A", "IGNORECASE", "MULTILINE", "DOTALL", "VERBOSE", "ASCII"},
-    "json": {"load", "loads", "dump", "dumps", "JSONDecodeError"},
-    "textwrap": {"dedent", "indent", "fill", "wrap", "shorten"},
-    "difflib": {"unified_diff", "context_diff", "ndiff", "SequenceMatcher"},
-    "string": {"ascii_letters", "ascii_lowercase", "ascii_uppercase", "digits", "hexdigits", "octdigits",
-               "punctuation", "printable", "whitespace"},
-    "io": {"StringIO", "BytesIO", "open"},
-    "sys": {"argv", "stdin", "stdout", "stderr", "exit"},
-}
-_BUILTINS = {"open", "print", "len", "str", "int", "float", "bool", "bytes", "list", "dict", "set", "frozenset",
-             "tuple", "sorted", "reversed", "enumerate", "zip", "range", "min", "max", "sum", "any", "all",
-             "isinstance", "repr", "abs", "round", "ord", "chr", "hex", "format", "SystemExit", "True", "False",
-             "None", "slice", "divmod", "hash", "NotImplemented", "Ellipsis"}
-_EXCEPTION = re.compile(r"[A-Z]\w*(?:Error|Exception|Warning)\Z")
-_WRITES = {"write_text", "write_bytes", "touch", "mkdir"}
-# the keywords a write or an open may take; any other keyword asks (opener=…, Gate B round 4, R4-1/R4-3)
-_KEYWORDS = {"open": {"file", "mode", "encoding", "errors", "newline", "buffering"},
-             "Path.open": {"mode", "encoding", "errors", "newline", "buffering"},
-             "write_text": {"data", "encoding", "errors", "newline"}, "write_bytes": {"data"},
-             "touch": {"exist_ok"}, "mkdir": {"parents", "exist_ok"}}
-# the only methods a program may call on a value that is no module (Gate B round 4, R4-2: Path.copy, move and
-# move_into of Python 3.14 were on no list). A name that a method of str, bytes, list, dict, set, an open file, a
-# match, a SequenceMatcher or a Path has, and that reads or changes only that value or the file it writes
-_METHODS = {
-    # str and bytes
-    "strip", "lstrip", "rstrip", "split", "rsplit", "splitlines", "join", "lower", "upper", "title", "capitalize",
-    "casefold", "swapcase", "startswith", "endswith", "find", "rfind", "index", "rindex", "count", "partition",
-    "rpartition", "ljust", "rjust", "center", "zfill", "expandtabs", "removeprefix", "removesuffix", "encode",
-    "decode", "isdigit", "isdecimal", "isnumeric", "isalpha", "isalnum", "isspace", "isupper", "islower", "istitle",
-    "isidentifier", "isascii", "hex",
-    # list, dict and set
-    "append", "extend", "insert", "pop", "remove", "sort", "reverse", "clear", "get", "keys", "values", "items",
-    "setdefault", "update", "popitem", "add", "discard", "union", "intersection", "difference", "issubset",
-    "issuperset",
-    # an open file, StringIO and a match
-    "read", "readline", "readlines", "write", "writelines", "close", "flush", "seek", "tell", "getvalue", "group",
-    "groups", "groupdict", "start", "end", "span", "sub", "subn", "search", "match", "fullmatch", "findall",
-    "finditer", "ratio", "get_opcodes", "get_matching_blocks",
-    # Path: read, test and build names (the writes are in _WRITES and open)
-    "read_text", "read_bytes", "exists", "is_file", "is_dir", "is_symlink", "iterdir", "glob", "rglob", "walk",
-    "stat", "lstat", "resolve", "absolute", "expanduser", "relative_to", "is_relative_to", "with_name",
-    "with_suffix", "with_stem", "joinpath", "as_posix", "samefile", "full_match"}
-# a file that nothing runs: its last part ends in one of these (.py only with a content check, or for an edit)
+# a file that nothing runs: its last part ends in one of these (never .py: the next python or pytest runs it)
 _TEXT_EXT = re.compile(r"\.(?:md|markdown|txt|rst|adoc|csv|tsv|log|html?|patch|diff)\Z", re.I)
 # a file that a program runs or reads as settings, also when its name looks like text (Gate B round 2, R2-2): a dot
 # folder or dot file, /etc or an ssh folder anywhere in the path; a startup, build or settings file as the last part
@@ -79,7 +29,8 @@ CRITICAL_NAME = (r"(?:PATH|GIT_SSH\w*|GIT_\w*COMMAND\w*|GIT_CONFIG\w*|GIT_EXEC_P
                  r"SSH_\w+|\w*_SSH\w*|\w*SSH_COMMAND\w*|sshCommand|RSYNC_RSH|CVS_RSH|LD_\w+|DYLD_\w+|BASH_ENV|ENV|"
                  r"HOME|ZDOTDIR|XDG_CONFIG_HOME|PROMPT_COMMAND|IFS|PS4|SHELLOPTS|BASHOPTS|CDPATH|PYTHON\w*|"
                  r"NODE_OPTIONS|PERL5\w*|RUBY\w*|PAGER|EDITOR|VISUAL|KUBECONFIG)")
-_SET_PREFIX = r"(?:export\s+|declare\s+-x\s+|setenv\s+|[\w.-]*\.)?"
+# a git config key has a few dotted parts (core.sshCommand); the bound keeps the search linear on a long word
+_SET_PREFIX = r"(?:export\s+|declare\s+-x\s+|setenv\s+|(?:[\w-]{1,64}\.){1,4})?"
 # a line of a text file that sets such a name in shell or git config form (export X=…, X=…, core.sshCommand = …),
 # or that sets any name to an ssh:// or rsync:// address. A name in prose (`PATH=` in backticks) sets nothing there
 _SETS_CRITICAL = re.compile(r"(?:^|[;&|]|&&)[ \t]*" + _SET_PREFIX + CRITICAL_NAME + r"[ \t]*=|"
@@ -95,13 +46,19 @@ _NAMES_CRITICAL = re.compile(r"(?<![\w.])" + _SET_PREFIX + CRITICAL_NAME + r"[ \
 
 
 def sets_critical(text: str) -> bool:
-    """A line of text that sets a critical name: such text into a file asks (it can be sourced or read as settings)."""
+    """A line of text that sets a critical name in shell or git config form, in any case (core.sshcommand = …)."""
     return bool(_SETS_CRITICAL.search(text))
 
 
 def names_critical(text: str) -> bool:
-    """A program text that sets a critical name in any spelling (Gate B round 3: the whole Python body, R3-1, R3-2)."""
+    """A text that sets a critical name in any spelling (NAME=…, =ssh://…) or holds one as a key (env['NAME'] = …,
+    {"NAME": …}): Gate B rounds 3 and 4. Read for the whole body of a Python program and for each text into a file."""
     return bool(_NAMES_CRITICAL.search(text))
+
+
+def critical_text(text: str) -> bool:
+    """Text that a file must not take without a question: names_critical or sets_critical (Gate B round 5, R5-3)."""
+    return names_critical(text) or sets_critical(text)
 
 
 def _ssh_reads(path: str) -> bool:
@@ -112,280 +69,289 @@ def _ssh_reads(path: str) -> bool:
         return True
 
 
-def _quiet_target(path: str, py: bool = False) -> bool:
-    """A file a command may write text into: no variable, no folder or file that a program runs or reads as settings
-    (no dot folder or dot file, no startup, env, build or script file, nothing in /etc), not one ssh reads through the
-    ssh files baseline or PATH, and a text file by its name (or a .py file when py is set)."""
-    if not path or re.search(r"[$`*?\[{]", path) or _RUN_LATER.search(path.replace("\\", "/")):
-        return False
-    if not (_TEXT_EXT.search(path) or py and path.endswith(".py")):
-        return False
-    return not _ssh_reads(path)
+def _quiet_name(path: str) -> bool:
+    """A path as a text file by its name: no variable, no folder or file that a program runs or reads as settings (no
+    dot folder or dot file, no startup, env, build or script file, nothing in /etc), a text ending, never .py."""
+    return bool(path) and not re.search(r"[$`*?\[{]", path) and not _RUN_LATER.search(path.replace("\\", "/")) \
+        and bool(_TEXT_EXT.search(path))
 
 
-def text_file(path: str, body: str = "") -> bool:
-    """A file that a command may write `body` into without a question: a quiet target (a .py file only when its program
-    only edits files), and no text that sets a name which changes what ssh or git run."""
+def _quiet_target(path: str, base: "str | None" = None) -> bool:
+    """A file a command may write text into: its name as written and the path its links resolve to at hook time
+    (relative to base, the folder the command works in after its cd) are each a quiet name, the file is no link, and
+    ssh reads neither through the ssh files baseline or PATH (Gate B round 5, R5-3: notes.md -> .claude/…)."""
+    if not _quiet_name(path):
+        return False
+    full = os.path.normpath(os.path.join(base or os.getcwd(), os.path.expanduser(path)))
+    try:
+        if os.path.islink(full):
+            return False
+        real = os.path.realpath(full)
+    except OSError:
+        return False
+    return _quiet_name(real) and not _ssh_reads(full) and not _ssh_reads(real)
+
+
+def text_file(path: str, body: str = "", base: "str | None" = None) -> bool:
+    """A file that a command may write `body` into without a question: a quiet target, and no critical text."""
     path = path.replace("\\", "")
     if path in ("/dev/null", "/dev/stdout", "/dev/stderr"):
         return True
-    if sets_critical(body) or not _quiet_target(path, py=True):
-        return False
-    return python_only_edits(body)[0] if path.endswith(".py") else True
+    return not critical_text(body) and _quiet_target(path, base)
 
 
-class _Edit:
-    """One pass over a parsed program: the allow list of names and calls, and the files it writes."""
+# --- the Python templates (#231 part D, revised after Gate B round 5) ----------------------------------------------
+# The only imports: `import re` and `from pathlib import Path`, as written. Every other statement must have one of the
+# shapes below; anything else asks as on origin/next. A template that a gate finds a hole in is removed, not patched.
+#   T1  NAME = 'text'  (a string constant or a + of them)
+#   T2  NAME = Path(PATH)
+#   T3  NAME = TEXT, where TEXT is open(PATH).read(), Path(PATH).read_text(), P.read_text() (P from T2), a name that
+#       holds text, a string constant, TEXT.replace(STR, STR) or re.sub(STR, STR, TEXT), also chained
+#   T4  assert A == B or A != B [, MSG] of constants, names, N.count(STR) and N[:k]
+#   T5  open(PATH, 'w').write(TEXT), Path(PATH).write_text(TEXT), P.write_text(TEXT)
+#   T6  print(constants and names)
+#   T7  def NAME(a, b, …): a helper of plain parameters whose body is T1 to T6; it is used only by calls
+#       NAME('…', '…') with one string constant per parameter
+# A name is a local variable: no store to a builtin, to Path, re or a helper, and no other kind of store (no attribute
+# or subscript target, no annotation, no for, with, lambda, comprehension, class or decorator).
+_RESERVED = frozenset(dir(builtins)) | {"Path", "re", "__name__", "__file__"}
 
+
+class _Program:
     def __init__(self, tree: ast.Module):
         self.tree = tree
-        self.parent: dict[ast.AST, ast.AST] = {}
-        for node in ast.walk(tree):
-            for child in ast.iter_child_nodes(node):
-                self.parent[child] = node
-        self.modules: dict[str, str] = {}        # local name -> module
-        self.imported: set[str] = set()          # names taken with from … import
-        self.funcs = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
-        self.stores: dict[str, int] = {}
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
-                self.stores[node.id] = self.stores.get(node.id, 0) + 1
+        self.helpers: dict[str, ast.FunctionDef] = {}
+        self.imported: set[str] = set()
         self.written: list[str] = []
+        self.calls: dict[str, list[ast.Call]] = {}
+        self.module: dict[str, str] = {}             # a module-level name -> str, path or text
+        self.const: dict[str, ast.AST] = {}          # a name bound once by T1 or T2 -> its value
 
-    # --- the values of a path --------------------------------------------------------------------------------
-    def values(self, node: ast.AST | None, depth: int = 0) -> list[str] | None:
-        """Every string a path expression can have, built from constants: a name bound once at module level, a
-        parameter of a local function whose every call passes constants, a join, expanduser, Path(…) and its /."""
-        if node is None or depth > 12:
-            return None
-        if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            return [node.value]
-        if isinstance(node, ast.Name):
-            func = self._function_of(node)
-            if func is not None and node.id in [a.arg for a in func.args.posonlyargs + func.args.args]:
-                return self._param_values(func, node.id, depth)
-            if self.stores.get(node.id) == 1:
-                for top in self.tree.body:
-                    if isinstance(top, ast.Assign) and len(top.targets) == 1 and isinstance(top.targets[0], ast.Name) \
-                            and top.targets[0].id == node.id:
-                        return self.values(top.value, depth + 1)
-            return None
-        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Div)):
-            a, b = self.values(node.left, depth + 1), self.values(node.right, depth + 1)
-            if a is None or b is None or len(a) * len(b) > 64:
-                return None
-            return [x + y if isinstance(node.op, ast.Add) else os.path.join(x, y) for x, y in itertools.product(a, b)]
-        if isinstance(node, ast.Call) and not node.keywords:
-            name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
-            if name in ("Path", "PurePath", "PosixPath", "join"):
-                parts = [self.values(a, depth + 1) for a in node.args]
-                if any(p is None for p in parts) or not parts:
-                    return None
-                combos = list(itertools.islice(itertools.product(*parts), 65))
-                return None if len(combos) > 64 else [os.path.join(*c) for c in combos]
-            if name in ("expanduser", "abspath", "normpath", "resolve", "absolute") and len(node.args) <= 1:
-                return self.values(node.args[0] if node.args else getattr(node.func, "value", None), depth + 1)
-        return None
-
-    def _function_of(self, node: ast.AST) -> ast.FunctionDef | None:
-        while node in self.parent:
-            node = self.parent[node]
+    # --- the whole program ------------------------------------------------------------------------------------
+    def check(self) -> bool:
+        body = self.tree.body
+        for node in body:
             if isinstance(node, ast.FunctionDef):
+                if node.name in _RESERVED or node.name in self.helpers or not self._plain_params(node):
+                    return False
+                self.helpers[node.name] = node
+        for node in ast.walk(self.tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in self.helpers:
+                self.calls.setdefault(node.func.id, []).append(node)
+        stores = self._stores(body)
+        for node in body:
+            if isinstance(node, ast.Import):
+                if [(a.name, a.asname) for a in node.names] != [("re", None)]:
+                    return False
+                self.imported.add("re")
+            elif isinstance(node, ast.ImportFrom):
+                if node.level or node.module != "pathlib" or [(a.name, a.asname) for a in node.names] != [
+                        ("Path", None)]:
+                    return False
+                self.imported.add("Path")
+            elif isinstance(node, ast.FunctionDef):
+                continue
+            elif not self._statement(node, self.module, stores, None):
+                return False
+        for name, func in self.helpers.items():
+            calls = self.calls.get(name, [])
+            if not calls or not all(self._helper_call(c, func) for c in calls):
+                return False                         # a helper used as a value, or called with other arguments
+            scope = {a.arg: "param" for a in func.args.args}
+            local = self._stores(func.body)
+            if any(n in scope for n in local) or not all(self._statement(s, scope, local, func) for s in func.body):
+                return False
+        return True
+
+    @staticmethod
+    def _plain_params(func: ast.FunctionDef) -> bool:
+        a = func.args
+        return not (func.decorator_list or func.returns or a.posonlyargs or a.vararg or a.kwonlyargs or a.kwarg
+                    or a.defaults or a.kw_defaults or any(p.annotation for p in a.args)
+                    or any(p.arg in _RESERVED for p in a.args))
+
+    @staticmethod
+    def _stores(body: list[ast.stmt]) -> dict[str, int]:
+        out: dict[str, int] = {}
+        for node in body:
+            if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+                out[node.targets[0].id] = out.get(node.targets[0].id, 0) + 1
+        return out
+
+    def _helper_call(self, call: ast.Call, func: ast.FunctionDef) -> bool:
+        return isinstance(self._parent_expr(call), ast.Expr) and not call.keywords and len(call.args) == len(
+            func.args.args) and all(isinstance(a, ast.Constant) and isinstance(a.value, str) for a in call.args)
+
+    def _parent_expr(self, call: ast.Call) -> "ast.AST | None":
+        for node in ast.walk(self.tree):
+            if isinstance(node, ast.Expr) and node.value is call:
                 return node
         return None
 
-    def _param_values(self, func: ast.FunctionDef, name: str, depth: int) -> list[str] | None:
-        """A positional parameter (also one before /): every call of the function passes a constant there, and the
-        function is used only by calls (no *args or **kwargs, no other use of its name, the parameter is not set again
-        in its body). A keyword-only parameter is never followed; another one beside it does not matter (Gate A round
-        4, M1)."""
-        if func.args.vararg or func.args.kwarg or any(
-                isinstance(n, ast.Name) and n.id == name and not isinstance(n.ctx, ast.Load) for n in ast.walk(func)):
-            return None
-        positional = [a.arg for a in func.args.posonlyargs + func.args.args]
-        index = positional.index(name)
-        by_keyword = index >= len(func.args.posonlyargs)
-        defaults = func.args.defaults
-        default = defaults[index - (len(positional) - len(defaults))] if index >= len(positional) - len(
-            defaults) else None
-        out: list[str] = []
-        for node in ast.walk(self.tree):
-            if isinstance(node, ast.Name) and node.id == func.name and isinstance(node.ctx, ast.Load):
-                call = self.parent.get(node)
-                if not (isinstance(call, ast.Call) and call.func is node):
-                    return None                          # the function used as a value
-                if any(isinstance(a, ast.Starred) for a in call.args) or any(k.arg is None for k in call.keywords):
-                    return None
-                arg = call.args[index] if index < len(call.args) else next(
-                    (k.value for k in call.keywords if k.arg == name and by_keyword), default)
-                got = self.values(arg, depth + 1)
-                if got is None:
-                    return None
-                out += got
-        return out or None
+    # --- one statement ----------------------------------------------------------------------------------------
+    def _statement(self, node: ast.stmt, scope: dict[str, str], stores: dict[str, int],
+                   func: "ast.FunctionDef | None") -> bool:
+        if isinstance(node, ast.Assign):                                          # T1, T2, T3
+            if len(node.targets) != 1 or not isinstance(node.targets[0], ast.Name):
+                return False
+            name, value = node.targets[0].id, node.value
+            if name in _RESERVED or name in self.helpers or scope.get(name) == "param":
+                return False
+            if self._str(value):
+                kind = "str"
+            elif self._path_call(value, scope, func):
+                kind = "path"
+            elif self._text(value, scope, func):
+                kind = "text"
+            else:
+                return False
+            old = scope.get(name)
+            if old == "path" or (old and kind == "path"):
+                return False                         # a path name is bound once and holds a path only
+            scope[name] = kind if old is None else "text"
+            if stores.get(name) == 1 and kind in ("str", "path"):
+                self.const[name if func is None else f"{func.name}.{name}"] = value
+            return True
+        if isinstance(node, ast.Assert):                                          # T4
+            return self._compare(node.test, scope) and (node.msg is None or self._operand(node.msg, scope))
+        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Call):
+            call = node.value
+            if isinstance(call.func, ast.Name) and call.func.id in self.helpers and func is None:
+                return True                                                       # T7, checked with its def
+            if isinstance(call.func, ast.Name) and call.func.id == "print" and "print" not in scope:   # T6
+                return not call.keywords and all(self._operand(a, scope) for a in call.args)
+            return self._write(call, scope, func)                                 # T5
+        return False
 
-    # --- the allow list --------------------------------------------------------------------------------------
-    def _module_of(self, node: ast.AST) -> str | None:
-        if isinstance(node, ast.Name):
-            return self.modules.get(node.id)
-        if isinstance(node, ast.Attribute):
-            inner = self._module_of(node.value)
-            if inner and f"{inner}.{node.attr}" in _MODULES:
-                return f"{inner}.{node.attr}"
+    # --- the expressions the templates name, by exact shape ---------------------------------------------------
+    @staticmethod
+    def _str(node: ast.AST) -> bool:
+        if isinstance(node, ast.Constant):
+            return isinstance(node.value, str)
+        return isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add) and _Program._str(node.left) \
+            and _Program._str(node.right)
+
+    def _name(self, node: ast.AST, scope: dict[str, str], kinds: tuple[str, ...]) -> bool:
+        return isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and scope.get(node.id) in kinds
+
+    def _str_arg(self, node: ast.AST, scope: dict[str, str]) -> bool:
+        return self._str(node) or self._name(node, scope, ("str", "text", "param"))
+
+    def _path_call(self, node: ast.AST, scope: dict[str, str], func) -> bool:
+        """Path(PATH), with Path imported as written and never stored."""
+        return isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "Path" \
+            and "Path" in self.imported and not node.keywords and len(node.args) == 1 \
+            and self._str_arg(node.args[0], scope)
+
+    def _call0(self, node: ast.AST, attr: str) -> "ast.AST | None":
+        """X.attr() with no arguments: X, else None."""
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == attr \
+                and not node.args and not node.keywords:
+            return node.func.value
         return None
 
-    def _target(self, node: ast.AST | None, content: ast.AST | None) -> bool:
-        """A write into the file node names. A .py file a program writes asks unless the text is a constant that
-        passes this check too: the next python or pytest runs it (Gate B round 3, R3-2)."""
-        got = self.values(node)
-        if not got:
+    def _text(self, node: ast.AST, scope: dict[str, str], func) -> bool:
+        if self._str(node) or self._name(node, scope, ("str", "text", "param")):
+            return True
+        inner = self._call0(node, "read")                                         # open(PATH).read()
+        if inner is not None:
+            return isinstance(inner, ast.Call) and isinstance(inner.func, ast.Name) and inner.func.id == "open" \
+                and "open" not in scope and not inner.keywords and len(inner.args) == 1 \
+                and self._str_arg(inner.args[0], scope)
+        inner = self._call0(node, "read_text")                     # Path(PATH).read_text(), P.read_text()
+        if inner is not None:
+            return self._path_call(inner, scope, func) or self._name(inner, scope, ("path",))
+        if isinstance(node, ast.Call) and not node.keywords and isinstance(node.func, ast.Attribute):
+            f = node.func
+            if f.attr == "replace" and len(node.args) == 2:                       # TEXT.replace(STR, STR)
+                return self._text(f.value, scope, func) and all(self._str_arg(a, scope) for a in node.args)
+            if f.attr == "sub" and isinstance(f.value, ast.Name) and f.value.id == "re" and "re" in self.imported \
+                    and len(node.args) == 3:                                      # re.sub(STR, STR, TEXT)
+                return self._str_arg(node.args[0], scope) and self._str_arg(node.args[1], scope) \
+                    and self._text(node.args[2], scope, func)
+        return False
+
+    def _operand(self, node: ast.AST, scope: dict[str, str]) -> bool:
+        if isinstance(node, ast.Constant) and isinstance(node.value, (str, int)):
+            return True
+        if self._name(node, scope, ("str", "text", "param")):
+            return True
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "count" \
+                and not node.keywords and len(node.args) == 1:                    # N.count(STR)
+            return self._name(node.func.value, scope, ("str", "text", "param")) and self._str_arg(node.args[0], scope)
+        if isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Slice):  # N[:k]
+            s = node.slice
+            return self._name(node.value, scope, ("str", "text", "param")) and s.lower is None and s.step is None \
+                and isinstance(s.upper, ast.Constant) and isinstance(s.upper.value, int)
+        return False
+
+    def _compare(self, node: ast.AST, scope: dict[str, str]) -> bool:
+        return isinstance(node, ast.Compare) and len(node.ops) == 1 and isinstance(node.ops[0], (ast.Eq, ast.NotEq)) \
+            and self._operand(node.left, scope) and self._operand(node.comparators[0], scope)
+
+    def _write(self, call: ast.Call, scope: dict[str, str], func) -> bool:
+        if call.keywords or len(call.args) != 1 or not isinstance(call.func, ast.Attribute):
             return False
-        if any(g.lower().endswith(".py") for g in got) and not (
-                isinstance(content, ast.Constant) and isinstance(content.value, str)
-                and python_only_edits(content.value)[0]):
+        f, text = call.func, call.args[0]
+        if not self._text(text, scope, func):
+            return False
+        if f.attr == "write":                                                     # open(PATH, 'w').write(TEXT)
+            o = f.value
+            if not (isinstance(o, ast.Call) and isinstance(o.func, ast.Name) and o.func.id == "open"
+                    and "open" not in scope and not o.keywords and len(o.args) == 2
+                    and isinstance(o.args[1], ast.Constant) and o.args[1].value == "w"):
+                return False
+            return self._target(o.args[0], scope, func)
+        if f.attr == "write_text":                                                # Path(PATH).write_text(TEXT)
+            if self._path_call(f.value, scope, func):
+                return self._target(f.value.args[0], scope, func)
+            if self._name(f.value, scope, ("path",)):
+                return self._target(f.value, scope, func)
+        return False
+
+    # --- the files a program writes ---------------------------------------------------------------------------
+    def _values(self, node: ast.AST, func, depth: int = 0) -> "list[str] | None":
+        """Every string a target can have: a constant, a + of constants, a name bound once by T1 or T2, Path(…) of
+        them, or a helper parameter that every call passes a constant."""
+        if depth > 8:
+            return None
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return [node.value]
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            a, b = self._values(node.left, func, depth + 1), self._values(node.right, func, depth + 1)
+            return None if a is None or b is None or len(a) * len(b) > 64 else [x + y for x in a for y in b]
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "Path" \
+                and len(node.args) == 1:
+            return self._values(node.args[0], func, depth + 1)
+        if isinstance(node, ast.Name):
+            if func is not None:
+                params = [a.arg for a in func.args.args]
+                if node.id in params:
+                    i = params.index(node.id)
+                    return [c.args[i].value for c in self.calls.get(func.name, [])] or None
+                bound = self.const.get(f"{func.name}.{node.id}")
+            else:
+                bound = self.const.get(node.id)
+            return None if bound is None else self._values(bound, func, depth + 1)
+        return None
+
+    def _target(self, node: ast.AST, scope: dict[str, str], func) -> bool:
+        got = self._values(node, func)
+        if not got:
             return False
         self.written += got
         return True
 
-    def _written_text(self, opened: ast.AST) -> ast.AST | None:
-        """The one argument of a .write() called straight on an open file: open(p, "w").write(TEXT)."""
-        attr = self.parent.get(opened)
-        call = self.parent.get(attr) if isinstance(attr, ast.Attribute) and attr.attr == "write" else None
-        return call.args[0] if isinstance(call, ast.Call) and call.func is attr and len(call.args) == 1 else None
 
-    def check(self) -> bool:
-        for node in ast.walk(self.tree):
-            if isinstance(node, (ast.ClassDef, ast.AsyncFunctionDef, ast.Await, ast.AsyncWith, ast.AsyncFor,
-                                 ast.Global, ast.Nonlocal)):
-                return False
-            if isinstance(node, ast.FunctionDef) and node.decorator_list:
-                return False
-            if isinstance(node, ast.Import):
-                for a in node.names:
-                    if a.name not in _MODULES:
-                        return False
-                    self.modules[a.asname or a.name.split(".")[0]] = a.name if a.asname else a.name.split(".")[0]
-            elif isinstance(node, ast.ImportFrom):
-                if node.level or node.module not in _MODULES:
-                    return False
-                for a in node.names:
-                    if a.name == "*" or a.name not in _MODULES[node.module]:
-                        return False
-                    full = f"{node.module}.{a.name}"
-                    if full in _MODULES:
-                        self.modules[a.asname or a.name] = full
-                    else:
-                        self.imported.add(a.asname or a.name)
-        bound = set(self.stores) | set(self.funcs) | self.imported | set(self.modules) | {
-            n.arg for n in ast.walk(self.tree) if isinstance(n, ast.arg)} | {
-            n.name for n in ast.walk(self.tree) if isinstance(n, ast.ExceptHandler) and n.name}
-        for node in ast.walk(self.tree):
-            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id not in bound \
-                    and node.id not in _BUILTINS and not _EXCEPTION.match(node.id) and node.id != "__name__":
-                return False                             # a builtin off the list: exec, getattr, globals, input …
-            if isinstance(node, ast.Attribute):
-                if node.attr.startswith("_"):
-                    return False
-                mod = self._module_of(node.value)
-                if mod is not None and node.attr not in _MODULES[mod]:
-                    return False
-            if isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load) \
-                    and self._module_of(node) is not None:
-                up = self.parent.get(node)                # a module only before a dot: x = os.path; x.os … asks
-                if not (isinstance(up, ast.Attribute) and up.value is node):
-                    return False
-            if isinstance(node, ast.Call) and not self._call(node):
-                return False
-        return True
-
-    def _call(self, node: ast.Call) -> bool:
-        f = node.func
-        if isinstance(f, ast.Name):
-            if f.id in self.funcs or f.id in self.imported and f.id != "open":
-                return True
-            if f.id == "open":
-                return self._open(node)
-            return f.id in _BUILTINS or bool(_EXCEPTION.match(f.id))
-        if not isinstance(f, ast.Attribute):
-            return False
-        mod = self._module_of(f.value)
-        if mod is not None:
-            if f"{mod}.{f.attr}" in ("io.open",):
-                return self._open(node)
-            if f"{mod}.{f.attr}" == "os.makedirs":
-                return self._target(node.args[0] if node.args else None, ast.Constant(""))
-            return True                                  # the attribute check allowed it
-        if f.attr == "replace":
-            return len(node.args) == 2 and not node.keywords   # str.replace(old, new); Path.replace(target) asks
-        if f.attr == "copy":
-            return not node.args and not node.keywords   # list, dict, set .copy(); Path.copy(target) asks
-        if f.attr == "format":
-            return self._format(f.value)
-        if f.attr in _WRITES:
-            most = 1 if f.attr in ("write_text", "write_bytes") else 0
-            if not self._keywords(node, f.attr) or len(node.args) > most:
-                return False
-            text = ast.Constant("")
-            if f.attr in ("write_text", "write_bytes"):
-                text = node.args[0] if node.args else next((k.value for k in node.keywords if k.arg == "data"), None)
-            return self._target(f.value, text)
-        if f.attr == "open":                             # Path(…).open("w")
-            if not self._keywords(node, "Path.open") or len(node.args) > 1:
-                return False
-            mode = node.args[0] if node.args else next((k.value for k in node.keywords if k.arg == "mode"), None)
-            return self._mode(mode, f.value, node)
-        return f.attr in _METHODS
-
-    @staticmethod
-    def _keywords(node: ast.Call, name: str) -> bool:
-        """No *args, no **kwargs, and only the keywords on the list of name: else the call can name a file, a mode or
-        an opener this check does not see (Gate B round 4, R4-1/R4-3)."""
-        return not any(isinstance(a, ast.Starred) for a in node.args) and all(
-            k.arg in _KEYWORDS[name] for k in node.keywords)
-
-    @staticmethod
-    def _format(value: ast.AST) -> bool:
-        """str.format on a constant whose fields name no attribute and no item: '{0.__class__}' reads attributes."""
-        if not (isinstance(value, ast.Constant) and isinstance(value.value, str)):
-            return False
-        try:
-            return all(not field or not re.search(r"[.\[]", field) for _, field, _, _ in string.Formatter().parse(
-                value.value))
-        except ValueError:
-            return False
-
-    def _open(self, node: ast.Call) -> bool:
-        if not self._keywords(node, "open") or len(node.args) > 3:
-            return False
-        mode = node.args[1] if len(node.args) > 1 else next((k.value for k in node.keywords if k.arg == "mode"), None)
-        target = node.args[0] if node.args else next((k.value for k in node.keywords if k.arg == "file"), None)
-        return target is not None and self._mode(mode, target, node)
-
-    def _mode(self, mode: ast.AST | None, target: ast.AST | None, opened: ast.AST) -> bool:
-        if mode is None:
-            return True                                  # no mode: open() reads (the keywords are checked)
-        m = mode.value if isinstance(mode, ast.Constant) and isinstance(mode.value, str) else None
-        # a mode as open() takes it, in any order (rb+ = r+b = br+): one of r w a x, at most one of b t, at most one +
-        if m is None or not set(m) <= set("rwaxbt+") or len(set(m)) != len(m) or sum(c in "rwax" for c in m) != 1 \
-                or "b" in m and "t" in m:
-            return False
-        return "r" in m and "+" not in m or self._target(target, self._written_text(opened))
-
-
-def python_only_edits(body: str) -> tuple[bool, list[str]]:
-    """(True, written files) when the Python program only reads and edits files: it imports only pathlib, os.path,
-    re, json, textwrap, io, sys, difflib and string, calls only allowed names, local functions and methods of what they
-    return, and each file it writes is a quiet target whose name it builds from constants. (False, []) when it cannot
-    tell or the body does not parse (#231 field case d; Gate B round 2, R2-1)."""
+def python_only_edits(body: str, base: "str | None" = None) -> tuple[bool, list[str]]:
+    """(True, written files) when every statement of the Python program is one of the templates above and each file
+    it writes is a quiet target (relative to base); (False, []) otherwise or when the body does not parse (#231)."""
     try:
         if names_critical(body):
             return False, []                         # GIT_SSH_COMMAND=… in any string: Gate B round 3, R3-1, R3-2
-        tree = ast.parse(body)
-        edit = _Edit(tree)
-        if not edit.check():
+        program = _Program(ast.parse(body))
+        if not program.check() or not all(_quiet_target(w, base) for w in program.written):
             return False, []
-        if not all(_quiet_target(w, py=True) for w in edit.written):
-            return False, []
-        return True, edit.written
+        return True, program.written
     except Exception:  # noqa: BLE001 - a program this check cannot read asks as before
         return False, []

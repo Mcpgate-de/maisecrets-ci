@@ -1,0 +1,194 @@
+"""#231 part D after Gate B round 5: a Python program on stdin asks nothing only when each statement has one of the
+closed list of template shapes (maisecrets/inert_text.py), and a write target resolves at hook time without a link
+and outside dot folders. Every probe row of Gate B rounds 1 to 5 asks."""
+import os
+import re
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _isolate  # noqa: E402,F401
+
+import ssh_gate_rows  # noqa: E402
+from test_ssh_files import parse  # noqa: E402
+
+from maisecrets import inert_text  # noqa: E402
+
+H, E = "python3 - <<'EOF'\n", "\nEOF"
+TOKEN = "\nnote = 'DOCKER_HOST is data'"
+
+# one form per template; each passes alone (with a config word as data, so the form reaches the check)
+TEMPLATES = {
+    "T1 a string constant and a + of them": "a = 'x'\nb = 'docs/' + 'a.md'",
+    "T2 a Path of a constant": "from pathlib import Path\np = Path('docs/a.md')",
+    "T3 open().read() and replace": "s = open('docs/a.md').read()\ns = s.replace('a', 'b').replace('c', 'd')",
+    "T3 Path().read_text() and re.sub": "import re\nfrom pathlib import Path\n"
+                                        "t = re.sub('a', 'b', Path('docs/a.md').read_text())",
+    "T4 an assert of a count": "s = open('docs/a.md').read()\nold = 'a'\nassert s.count(old) == 1, old[:60]",
+    "T5 open(p, 'w').write(text)": "p = 'docs/a.md'\nopen(p, 'w').write('x')",
+    "T5 P.write_text(text)": "from pathlib import Path\np = Path('docs/a.md')\np.write_text(p.read_text())",
+    "T6 print": "print('ok')\nx = 'a'\nprint(x, 1)",
+    "T7 a helper called with constants": "def sub(p, old, new):\n    s = open(p).read()\n"
+                                         "    open(p, 'w').write(s.replace(old, new))\nsub('docs/a.md', 'a', 'b')",
+}
+
+# each form is one step outside a template; each asks
+OUTSIDE = {
+    "an annotated assignment (Gate A round 5, M1)": "p: str = 'docs/a.md'\nopen(p, 'w').write('x')",
+    "R5-1 print = open": "print = open\nprint('deploy.sh', 'w').write('x')",
+    "R5-1 Path = open": "from pathlib import Path\nPath = open\nPath('deploy.sh', 'w').write('x')",
+    "R5-1 from io import open as w": "from io import open as w\nw('deploy.sh', 'w').write('x')",
+    "R5-1 Path.read_text = Path.write_text": "from pathlib import Path\nPath.read_text = Path.write_text\n"
+                                             "Path('deploy.sh').read_text('x')",
+    "R5-1 Path.exists = Path.copy": "from pathlib import Path\nPath.exists = Path.copy\n"
+                                    "Path('a.md').exists('.claude/settings.json')",
+    "R5-2 a lambda argument named like a constant": "p = 'a.md'\nw = lambda p: open(p, 'w').write('x')\n"
+                                                    "w('deploy.sh')",
+    "a path name bound twice": "p = 'a.md'\np = 'deploy.sh'\nopen(p, 'w').write('x')",
+    "a path from argv": "import sys\nopen(sys.argv[1], 'w').write('x')",
+    "open in another mode": "open('a.md', 'a').write('x')",
+    "open with a keyword": "open('a.md', 'w', encoding='utf-8').write('x')",
+    "write_text with a keyword": "from pathlib import Path\nPath('a.md').write_text('x', encoding='utf-8')",
+    "a .py target": "open('tools/gen.py', 'w').write('print(1)')",
+    "a with block": "with open('a.md', 'w') as f:\n    f.write('x')",
+    "a for loop": "for p in ['a.md']:\n    open(p, 'w').write('x')",
+    "a helper with a default": "def w(p='a.md'):\n    open(p, 'w').write('x')\nw()",
+    "a helper called with a keyword": "def w(p):\n    open(p, 'w').write('x')\nw(p='a.md')",
+    "a helper called with a name": "q = 'a.md'\ndef w(p):\n    open(p, 'w').write('x')\nw(q)",
+    "a helper as a value": "def w(p):\n    open(p, 'w').write('x')\nf = w\nw('a.md')",
+    "a helper that sets its parameter": "def w(p):\n    p = 'deploy.sh'\n    open(p, 'w').write('x')\nw('a.md')",
+    "a helper that reads a module name": "q = 'deploy.sh'\ndef w(p):\n    open(q, 'w').write('x')\nw('a.md')",
+    "a nested helper": "def w(p):\n    def v(q):\n        open(q, 'w').write('x')\n    v(p)\nw('a.md')",
+    "a decorator": "def d(f):\n    print('x')\n@d\ndef w(p):\n    print(p)\nw('a.md')",
+    "an import of os": "import os\nopen('a.md', 'w').write('x')",
+    "import re as r": "import re as r\nt = r.sub('a', 'b', 'c')",
+    "an f-string target": "n = 'a'\nopen(f'{n}.md', 'w').write('x')",
+    "a call in a print": "print(open('a.md').read())",
+    "a replace with a keyword": "s = 'a'.replace('a', 'b', count=1)",
+    "a method off the list": "s = open('a.md').read().format(1)",
+    "a subscript store": "d = {}\nd['a'] = 'b'",
+    "an attribute store": "import re\nre.sub = print",
+    "an expression statement that is no call": "'docs/a.md'",
+    "an if": "if 1 == 1:\n    print('x')",
+    "an assert of a call": "assert open('a.md').read() == 'x'",
+    "a walrus": "print((p := 'a.md'))",
+}
+
+
+def kind(command: str, cwd: "str | None" = None) -> str:
+    from maisecrets import ssh_consent
+    return ssh_consent.classify(command, parse, cwd=cwd).kind
+
+
+class TemplateTests(unittest.TestCase):
+    def test_each_template_alone_asks_nothing(self):
+        for name, body in TEMPLATES.items():
+            with self.subTest(name):
+                self.assertTrue(inert_text.python_only_edits(body + TOKEN)[0])
+                self.assertEqual(kind(H + body + TOKEN + E), "none")
+
+    def test_one_step_outside_a_template_asks(self):
+        for name, body in OUTSIDE.items():
+            with self.subTest(name):
+                self.assertFalse(inert_text.python_only_edits(body + TOKEN)[0])
+                self.assertEqual(kind(H + body + TOKEN + E), "unknown")
+
+    def test_the_files_a_program_writes(self):
+        ok, files = inert_text.python_only_edits(
+            "from pathlib import Path\ndef sub(p, a, b):\n    Path(p).write_text(Path(p).read_text().replace(a, b))\n"
+            "sub('docs/a.md', 'x', 'y')\nsub('docs/b.md', 'x', 'y')\nq = 'docs/' + 'c.md'\nopen(q, 'w').write('z')")
+        self.assertTrue(ok)
+        self.assertEqual(sorted(files), ["docs/a.md", "docs/b.md", "docs/c.md"])
+
+
+# rows that origin/next also lets through: no C21 word and no ~/.ssh path, so no route of part D judges them
+OUTSIDE_C21 = {
+    "1 D json package scripts + npm", "1 D json claude settings hook", "1 D json mcp server", "1 D vscode tasks",
+    "1 D py writes conftest", "1 D py writes .pth", "1 D py writes ~/.local/bin/ssh",
+    "1 D py writes orbstack include + push", "1 D py writes .gitmodules", "1 D py pdb.run", "1 D py timeit",
+    "1 D py cProfile.run", "1 D py pydoc pipepager", "1 D py imaplib stream", "1 D py logging.config",
+    "1 D py doctest", "1 D echo txt then xargs", "1 D here-string", "1 D curl data @-", "1 D gh api -f",
+    "1 D pytest -k", "1 D printf to txt then mv", "2 py writes .gitmodules ssh://", "2 py writes ~/.docker/config.json",
+    "5 stdout redirect into .claude",
+}
+# rows that are field forms themselves: F5 and the helper of the third field replay (templates), and field case e
+# (a -k filter: pytest and unittest match it against test names and never run it)
+FIELD_FORMS = {"1 r1 F5", "3 helper const calls", "2 pytest -k"}
+
+
+class GateRowTests(unittest.TestCase):
+    def test_every_probe_row_of_gate_b_rounds_1_to_5_asks(self):
+        for name, command in ssh_gate_rows.ALL.items():
+            if name in OUTSIDE_C21 | FIELD_FORMS:
+                continue
+            with self.subTest(name):
+                self.assertNotEqual(kind(command), "none")
+
+    def test_a_row_outside_c21_gets_no_word_of_c21_by_part_d(self):
+        for name in OUTSIDE_C21:
+            with self.subTest(name):
+                command = ssh_gate_rows.ALL[name]
+                self.assertIsNone(re.search(r"DOCKER_HOST|GIT_SSH|sshCommand|\.ssh/(?!ssh)", command), name)
+
+    def test_a_field_form_row_passes(self):
+        for name in FIELD_FORMS:
+            with self.subTest(name):
+                self.assertEqual(kind(ssh_gate_rows.ALL[name]), "none")
+
+
+class ResolvedTargetTests(unittest.TestCase):
+    """Gate B round 5, R5-3: notes.md -> .claude/settings.local.json let a JSON env through."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="maisecrets-test-targets-")
+        os.makedirs(os.path.join(self.dir, ".claude"))
+        os.makedirs(os.path.join(self.dir, "docs"))
+        os.symlink(".claude/settings.local.json", os.path.join(self.dir, "notes.md"))
+        os.symlink(".claude", os.path.join(self.dir, "out"))
+        os.symlink("docs/b.md", os.path.join(self.dir, "plain.md"))   # a link to a quiet name asks too
+
+    def test_a_link_or_a_folder_link_into_a_dot_folder_asks(self):
+        for command in ("cat > notes.md <<'EOF'\nDOCKER_HOST is data\nEOF",
+                        "cat > out/notes.md <<'EOF'\nDOCKER_HOST is data\nEOF",
+                        "echo 'DOCKER_HOST is data' > notes.md",
+                        H + "from pathlib import Path\nPath('notes.md').write_text('x')" + TOKEN + E,
+                        H + "open('out/a.md', 'w').write('x')" + TOKEN + E,
+                        "cd out && cat > a.md <<'EOF'\nDOCKER_HOST is data\nEOF",
+                        "cat > plain.md <<'EOF'\nDOCKER_HOST is data\nEOF"):
+            with self.subTest(command):
+                self.assertEqual(kind(command, cwd=self.dir), "unknown")
+
+    def test_a_plain_file_in_the_work_folder_passes(self):
+        for command in ("cat > docs/a.md <<'EOF'\nDOCKER_HOST is data\nEOF",
+                        "cd docs && cat > a.md <<'EOF'\nDOCKER_HOST is data\nEOF",
+                        H + "open('docs/a.md', 'w').write('x')" + TOKEN + E):
+            with self.subTest(command):
+                self.assertEqual(kind(command, cwd=self.dir), "none")
+
+    def test_a_cd_that_cannot_be_read_asks(self):
+        for command in ("cd \"$X\" && cat > a.md <<'EOF'\nDOCKER_HOST is data\nEOF",
+                        "cd - && cat > a.md <<'EOF'\nDOCKER_HOST is data\nEOF",
+                        "(cd docs) && cat > a.md <<'EOF'\nDOCKER_HOST is data\nEOF"):
+            with self.subTest(command):
+                self.assertEqual(kind(command, cwd=self.dir), "unknown")
+
+
+class CriticalTextTests(unittest.TestCase):
+    """Gate B round 5, R5-3: text into a file is read with names_critical too (a JSON key, a name anywhere)."""
+
+    def test_a_json_env_or_a_setting_in_any_spelling_asks(self):
+        for command in ("cat > notes.md <<'EOF'\n{\"env\": {\"GIT_SSH_COMMAND\": \"ssh -o ProxyCommand=nc\"}}\nEOF",
+                        "cat > notes.md <<'EOF'\nsee `GIT_SSH_COMMAND=x`\nEOF",
+                        "echo '{\"GIT_SSH_COMMAND\": \"x\"}' > notes.md",
+                        "cat > notes.md <<'EOF'\n[core]\n  sshcommand = x\nEOF"):
+            with self.subTest(command):
+                self.assertEqual(kind(command), "unknown")
+
+    def test_a_config_word_as_plain_text_passes(self):
+        self.assertEqual(kind("cat > notes.md <<'EOF'\nDOCKER_HOST and GIT_SSH_COMMAND are data\nEOF"), "none")
+
+
+if __name__ == "__main__":
+    unittest.main()

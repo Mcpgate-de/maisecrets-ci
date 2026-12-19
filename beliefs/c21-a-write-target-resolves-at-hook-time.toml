@@ -1,0 +1,42 @@
+# c21-a-write-target-resolves-at-hook-time: an invariant belief. Each mutation must turn at least one owning test red, and each owning test must be red under at least one mutation.
+belief = "c21-a-write-target-resolves-at-hook-time"
+kind = "invariant"
+control = "C21"
+serves = ["M3.4"]
+statement = "Part D resolves each quiet write target at hook time from the folder the command works in after its cd (the payload's cwd): a link asks, a resolved path in a dot folder, a startup or settings file, a .py or .sh file asks, and a cd that cannot be read asks (Gate B round 5, R5-3: notes.md -> .claude/settings.local.json)."
+runner = ["tests/test_ssh_templates.py::ResolvedTargetTests::test_a_link_or_a_folder_link_into_a_dot_folder_asks", "tests/test_ssh_templates.py::ResolvedTargetTests::test_a_cd_that_cannot_be_read_asks", "tests/test_ssh_templates.py::ResolvedTargetTests::test_a_plain_file_in_the_work_folder_passes"]
+
+[[proof]]
+path = "a link is a quiet target"
+file = "maisecrets/inert_text.py"
+find = '''        if os.path.islink(full):
+            return False'''
+replace = '''        if os.path.islink(full):
+            pass'''
+
+[[proof]]
+path = "the resolved path is not judged"
+file = "maisecrets/inert_text.py"
+find = '''    return _quiet_name(real) and not _ssh_reads(full) and not _ssh_reads(real)'''
+replace = '''    return not _ssh_reads(full) and not _ssh_reads(real)'''
+
+[[proof]]
+path = "a cd is not followed"
+file = "maisecrets/ssh_consent.py"
+find = '''        d = os.path.normpath(os.path.join(d, os.path.expanduser(arg)))
+    return d'''
+replace = '''    return d'''
+
+[[proof]]
+path = "a cd that cannot be read is followed as the start folder"
+file = "maisecrets/ssh_consent.py"
+find = '''        if not arg or arg == "-" or re.search(r"[$`*?\[{\\]", arg):
+            return None'''
+replace = '''        if not arg or arg == "-" or re.search(r"[$`*?\[{\\]", arg):
+            continue'''
+
+[[proof]]
+path = "the folder of the command is ignored"
+file = "maisecrets/ssh_consent.py"
+find = '''    d = _CWD or os.getcwd()'''
+replace = '''    d = os.getcwd()'''

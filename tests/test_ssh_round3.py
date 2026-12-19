@@ -24,17 +24,6 @@ def kind(command: str) -> str:
 
 # the third field replay: the forms that asked although they change nothing
 FIELD = {
-    "replay 4: a subshell before a commit body": (
-        "M=/tmp/m230b; rm -rf \"$M\"; mkdir -p \"$M\"; cp -R pkg tests \"$M\"/; python3 - \"$M/pkg/x.py\" <<'EOF'\n"
-        "import sys\np = sys.argv[1]; s = open(p).read()\nold = ' and not printf'\nassert s.count(old) == 1\n"
-        "open(p, \"w\").write(s.replace(old, ':  # mut'))\nEOF\n(cd \"$M\" && python3 -m unittest tests.x -k docker "
-        "2>&1 | grep -E \"^(Ran|OK|FAILED)\")\ngit add -A && git commit -q -F - <<'EOF'\nfix(ssh): a printf -v that "
-        "sets DOCKER_HOST again still asks\n\n- M1: `export DOCKER_HOST=unix:///s; printf -v DOCKER_HOST %s://web1 "
-        "ssh; docker ps` passed.\nEOF"),
-    "replay 6: text appended to a plan": (
-        "cat >> /tmp/work/plan.md <<'EOF'\n\n## Revision\n\n1. KEEP: the redirect rule into ~/.ssh and the "
-        "`.ssh/config` mention rule.\n2. A change of the next pass, such as `PATH=` or `hash`, asks.\n3. One baseline "
-        "of ~/.ssh/config and its Include files.\nEOF"),
     "replay 7: a review brief after other parts": (
         "cd /repo && git status --porcelain | head -3; git log --oneline -1; D=/tmp/work/rv231; git -C $D/tree "
         "checkout -q --detach $(git rev-parse HEAD) && git -C $D/tree log --oneline -1; cat > $D/tree/REVIEW-R2.md "
@@ -46,10 +35,24 @@ FIELD = {
     "Gate B r3: a helper with constant calls": H + "import re\nfrom pathlib import Path\ndef sub(p, a, b):\n"
     "    t = Path(p).read_text()\n    Path(p).write_text(re.sub(a, b, t))\nsub('docs/a.md', 'X', '~/.ssh/config')\n"
     "sub('docs/b.md', 'Y', 'Z')" + E,
-    "Gate B r3: a .py file with checked constant text": H + "from pathlib import Path\n"
-    "Path('tools/gen.py').write_text(\"print('DOCKER_HOST is data')\\n\")" + E,
 }
 ASK = {
+    # Gate B round 5 decision: text into any file is read with names_critical, so `PATH=` in prose asks again
+    "replay 6: text appended to a plan": (
+        "cat >> /tmp/work/plan.md <<'EOF'\n\n## Revision\n\n1. KEEP: the redirect rule into ~/.ssh and the "
+        "`.ssh/config` mention rule.\n2. A change of the next pass, such as `PATH=` or `hash`, asks.\n3. One baseline "
+        "of ~/.ssh/config and its Include files.\nEOF"),
+    # a commit message that sets a name in prose: read with names_critical since Gate B round 5
+    "replay 4: a subshell before a commit body": (
+        "M=/tmp/m230b; rm -rf \"$M\"; mkdir -p \"$M\"; cp -R pkg tests \"$M\"/; python3 - \"$M/pkg/x.py\" <<'EOF'\n"
+        "import sys\np = sys.argv[1]; s = open(p).read()\nold = ' and not printf'\nassert s.count(old) == 1\n"
+        "open(p, \"w\").write(s.replace(old, ':  # mut'))\nEOF\n(cd \"$M\" && python3 -m unittest tests.x -k docker "
+        "2>&1 | grep -E \"^(Ran|OK|FAILED)\")\ngit add -A && git commit -q -F - <<'EOF'\nfix(ssh): a printf -v that "
+        "sets DOCKER_HOST again still asks\n\n- M1: `export DOCKER_HOST=unix:///s; printf -v DOCKER_HOST %s://web1 "
+        "ssh; docker ps` passed.\nEOF"),
+    # .py files are never quiet targets since Gate B round 5 (the next python or pytest runs them)
+    "Gate B r3: a .py file with constant text": H + "from pathlib import Path\n"
+    "Path('tools/gen.py').write_text(\"print('DOCKER_HOST is data')\\n\")" + E,
     # the third field replay: these keep their question
     "replay 0/2/3: a Python edit of a .py file": H + "p = \"pkg/x.py\"\ns = open(p).read()\n"
     "old = '''_LOCAL_DOCKER_HOST = "
@@ -136,55 +139,13 @@ class FieldCaseTests(unittest.TestCase):
                 self.assertEqual(ssh_consent.classify(command, parse).kind, "write")
 
 
-class PythonCheckTests(unittest.TestCase):
-    def test_a_module_reaches_only_its_listed_names(self):
-        for body in ("import os\nos.path.os.system('x')", "import os.path\nos.path.sys.exit()",
-                     "import json\njson.decoder", "import re\nre.enum",
-                     "import textwrap\ntextwrap.re.sub('a', 'b', 'c')",
-                     "import os\nx = os.path", "import os\nf(os)", "from os import path\np = [path]",
-                     "import os\nos.path.expanduser('~')", "import string\nstring.Template('x')",
-                     "from os import system\nsystem('x')", "from json import codecs\ncodecs.open('a.sh', 'w')"):
-            with self.subTest(body):
-                self.assertFalse(inert_text.python_only_edits(body)[0])
-        for body in ("import os\nos.path.join('a', 'b')", "import re\nre.sub('a', 'b', 'c', flags=re.I)",
-                     "import json\njson.dumps({})", "from os.path import join\njoin('a', 'b')",
-                     "import os.path as p\np.basename('a/b')"):
-            with self.subTest(body):
-                self.assertTrue(inert_text.python_only_edits(body)[0])
-
-    def test_a_method_that_changes_a_file_asks(self):
-        for body in ("from pathlib import Path\nPath('a.md').rename('a.sh')", "from pathlib import Path\n"
-                     "Path('a.md').chmod(0o755)", "from pathlib import Path\nPath('a.md').symlink_to('/bin/sh')"):
-            with self.subTest(body):
-                self.assertFalse(inert_text.python_only_edits(body)[0])
-
-    def test_a_py_file_takes_only_checked_constant_text(self):
-        ok = inert_text.python_only_edits
-        self.assertEqual(ok("open('tools/gen.py', 'w').write(\"print('x')\")"), (True, ["tools/gen.py"]))
-        self.assertTrue(ok("from pathlib import Path\nPath('pkg/__init__.py').touch()")[0])
-        for body in ("open('tools/gen.py', 'w').write(\"import os\\nos.system('x')\")",
-                     "open('tools/gen.py', 'w').write(open('a.md').read())",
-                     "from pathlib import Path\nPath('t.py').write_text('" + G + "=1')",
-                     "from pathlib import Path\nPath('t.py').write_text(\"x = 'ssh://web9'\")"):
-            with self.subTest(body):
-                self.assertFalse(ok(body)[0])
-
-    def test_a_program_that_names_a_critical_setting_asks(self):
-        for body in (f"print(\"{G}='x' git push\")", "x = 'RSYNC_RSH=ssh'", "x = 'url=ssh://web9/x'"):
-            with self.subTest(body):
-                self.assertFalse(inert_text.python_only_edits(body)[0])
-        for body in ("path = 'docs/a.md'", "home = 'x'", "x = 'DOCKER_HOST is data'", "x = 1\nx == 2"):
-            with self.subTest(body):
-                self.assertTrue(inert_text.python_only_edits(body)[0])
-
-
 class RunLaterTests(unittest.TestCase):
     def test_an_rc_or_profile_file_is_known_by_its_last_part(self):
-        for path, ok in (("src/notes.md", True), ("src/main.py", True), ("docs/profile/a.md", True),
+        for path, ok in (("src/notes.md", True), ("src/main.py", False), ("docs/profile/a.md", True),
                          ("rc/a.md", True), ("src/bashrc", False), ("home/zshrc", False), ("x/bash_profile", False),
                          ("etc/a.md", False), ("a/.config/b.md", False)):
             with self.subTest(path):
-                self.assertEqual(inert_text._quiet_target(path, py=True), ok)
+                self.assertEqual(inert_text._quiet_name(path), ok)
 
 
 class SourcedFileTests(_Home):

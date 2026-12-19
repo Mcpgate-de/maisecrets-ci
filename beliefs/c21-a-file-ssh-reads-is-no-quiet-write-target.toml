@@ -7,5 +7,5 @@ runner = ["tests/test_ssh_round2.py::WriteTargetTests::test_a_text_file_that_ssh
 
 [proof]
 file = "maisecrets/inert_text.py"
-find = '''    return not _ssh_reads(path)'''
-replace = '''    return True'''
+find = '''    return _quiet_name(real) and not _ssh_reads(full) and not _ssh_reads(real)'''
+replace = '''    return _quiet_name(real)'''

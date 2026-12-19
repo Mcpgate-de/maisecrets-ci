@@ -1,5 +1,6 @@
 """#231 review round 4: Gate A (M1 to M3, L1 to L3) and Gate B (R4-1 to R4-4), in synthetic text."""
 import os
+import shutil
 import subprocess
 import sys
 import unittest
@@ -65,54 +66,6 @@ class PythonRound4Tests(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(kind(command), "unknown")
 
-    def test_a_helper_with_a_parameter_before_the_slash_or_a_keyword_only_option(self):
-        for body in ("def save(p, /):\n    open(p, 'w').write('x')\nsave('notes.md')",
-                     "def save(p, q, /, r='a.md'):\n    open(q, 'w').write('x')\nsave('a', 'notes.md')",
-                     "def save(p, *, enc='utf-8'):\n    open(p, 'w', encoding=enc).write('x')\nsave('notes.md')"):
-            with self.subTest(body):
-                self.assertTrue(edits(body))
-                self.assertEqual(kind(H + body + "\nnote = 'DOCKER_HOST is data'" + E), "none")
-        for body in ("def save(*, p):\n    open(p, 'w').write('x')\nsave(p='notes.md')",
-                     "def save(p, /):\n    open(p, 'w').write('x')\nsave('deploy.sh')",
-                     "def save(p, /, *a):\n    open(p, 'w').write('x')\nsave('notes.md')",
-                     # Python passes no keyword to a parameter before /: the call fails, and the check follows Python
-                     "def save(p, /):\n    open(p, 'w').write('x')\nsave(p='notes.md')"):
-            with self.subTest(body):
-                self.assertFalse(edits(body))
-
-    def test_equivalent_modes_are_one_mode(self):
-        for mode in ("r", "rb", "rt", "w", "wb", "bw", "r+b", "rb+", "b+r", "+r", "tw", "a+", "xb"):
-            with self.subTest(mode):
-                self.assertTrue(edits(f"open('a.md', '{mode}').write('x')"))
-                self.assertTrue(edits(f"from pathlib import Path\nPath('a.md').open('{mode}')"))
-        for mode in ("rw", "wq", "bt", "wbt", "ww", "r++", "", "U"):
-            with self.subTest(mode):
-                self.assertFalse(edits(f"open('a.md', '{mode}').write('x')"))
-        for mode in ("rb+", "r+b", "w", "bw"):     # a write mode on a file that runs asks in every spelling
-            with self.subTest(mode):
-                self.assertFalse(edits(f"open('deploy.sh', '{mode}').write('x')"))
-
-    def test_open_and_writes_take_only_listed_keywords(self):
-        for body in ("open('a.md')", "open('a.md', encoding='utf-8').read()", "open(file='a.md', mode='w').write('x')",
-                     "open('a.md', 'w', newline='').write('x')",
-                     "from pathlib import Path\nPath('a.md').write_text(data='x', encoding='utf-8')",
-                     "from pathlib import Path\nPath('a.md').open(mode='w', encoding='utf-8').write('x')",
-                     "from pathlib import Path\nPath('a.md').touch(exist_ok=True)",
-                     "x = [1]\ny = x.copy()\nd = {}\ne = d.copy()", "s = 'a b'.replace('a', 'b')",
-                     "print('{0} {name}'.format(1, name=2))"):
-            with self.subTest(body):
-                self.assertTrue(edits(body))
-        for body in ("open()", "open('a.md', 'r', 1, 'utf-8')", "open('a.md', closefd=False)",
-                     "from pathlib import Path\nPath('a.md').write_text('x', 'utf-8', 'strict', '', 1)",
-                     "from pathlib import Path\nPath('a.md').touch(mode=0o755)",
-                     "from pathlib import Path\nPath('a.md').open(*['w'])", "x = [1]\nx.copy(1)",
-                     "from pathlib import Path\nPath('a.md').open(**{'mode': 'w'})",
-                     "from pathlib import Path\nPath('a.md').replace('b.md')",
-                     "from pathlib import Path\nPath('t/a.py').write_text(data='import os\\nos.system(\\'x\\')')",
-                     "fmt = '{0}'\nprint(fmt.format(1))", "print('{0[a]}'.format({'a': 1}))"):
-            with self.subTest(body):
-                self.assertFalse(edits(body))
-
     def test_a_module_reached_past_its_list_asks_also_where_a_method_has_the_name(self):
         # os.remove has the name of list.remove: the module list, not the method list, stops it
         for body in ("import os\nos.path.os.remove('a.md')", "import os\nos.remove('a.md')",
@@ -140,11 +93,14 @@ class SourcedRound4Tests(_Home):
         from maisecrets import ssh_consent
         Path(self.home, ".env.ok").write_text("A=1\n")
         Path(self.home, ".env.bad").write_text("A=$(id)\n")
-        mentions = "; ".join(f"cat > n{i}.md <<'EOF'\nDOCKER_HOST is data {i}\nEOF\n" for i in range(6))
+        # each heredoc ends its line, so the parts follow each other with no separator (Gate A round 5, M2)
+        mentions = "".join(f"cat > n{i}.md <<'EOF'\nDOCKER_HOST is data {i}\nEOF\n" for i in range(6))
         real = ssh_consent._read_env_file
         for name, want in ((".env.ok", "none"), (".env.bad", "unknown")):
             with self.subTest(name), mock.patch.object(ssh_consent, "_read_env_file", side_effect=real) as read:
-                command = f"source ~/{name}; {mentions}"
+                command = f"source ~/{name}\n{mentions}"
+                if shutil.which("bash"):
+                    self.assertEqual(subprocess.run(["bash", "-n"], input=command, text=True).returncode, 0)
                 self.assertEqual(ssh_consent.classify(command, parse, quiet_path=ssh_files.quiet_path).kind, want)
                 self.assertEqual(read.call_count, 1)
                 ssh_consent.classify(command, parse, quiet_path=ssh_files.quiet_path)

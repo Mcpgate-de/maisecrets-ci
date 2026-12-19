@@ -1377,7 +1377,8 @@ def _ssh_consent(payload: dict, cfg: dict, command: str) -> dict | None:
     if not cfg.get("ssh_consent"):
         return None
     from . import consent_store, ssh_consent, ssh_files
-    v = ssh_consent.classify(command, _parse_for_consent, quiet_path=ssh_files.quiet_path)
+    v = ssh_consent.classify(command, _parse_for_consent, quiet_path=ssh_files.quiet_path,
+                             cwd=str(payload.get("cwd") or "") or None)
     files = _ssh_files_changed()
     if v.kind == "deny" or (v.kind in ("none", "read") and not files):
         return None if v.kind != "deny" else {"kind": "deny", "hosts": [], "named": [], "why": v.why,

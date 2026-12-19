@@ -3019,6 +3019,8 @@ def _inert_text(command: str, segs: list[dict], ctxs: list[str], pos: int) -> bo
     body of git commit -F -, text into a text file (cat, tee, echo, printf), a request body of curl or gh, a -k test
     filter, or a Python program on stdin that only edits files. A write target is never data. Not in a line that runs
     text it gets (gh issue view 1 | sh, $_, eval, a function or alias it defines): the text can come back as code."""
+    if any(_talks_to_a_remote(sg) for sg in segs):
+        return False
     if "$_" in command or re.search(r"\w\s*\(\s*\)\s*\{|(?:^|[\s;&|(])(?:function|alias)\s", command) or any(
             _dynamic_word(command, sg) or (_base(sg.get("cmd", "")) in _SHELLS | _RUN_TEXT | {"xargs", "parallel"}
                                            or _runs_its_input(sg)) and _sourced(sg) != 0 for sg in segs):
@@ -3047,21 +3049,24 @@ def _inert_text(command: str, segs: list[dict], ctxs: list[str], pos: int) -> bo
         piped = k + 1 < len(segs) and bool(segs[k + 1].get("piped"))
         wrote = _expand_targets(command, owner["start"], [w for w in _writes_of(command, ctxs, owner)
                                                           if not w.startswith("<<")], ctxs)     # tee FILE <<'EOF'
-        if _runs_a_file_of(segs, b, wrote):
+        base = _work_dir(command, segs, ctxs, owner["start"])
+        if _runs_a_file_of(segs, b, wrote) or base is None and (wrote or _python(cmd)):
             return False
+        if not _python(cmd) and _inert().critical_text(body):
+            return False                         # a setting in any spelling, also as a JSON key (Gate B round 5)
         if cmd == "git":
             return not piped and not wrote and words[1:2] == ["commit"] and bool(re.search(
                 r"(?:^|\s)(?:-F\s*-|--file[=\s]-)(?:\s|$)", " ".join(words[1:])))
         if cmd in ("cat", "tee"):
             if piped:
                 return cmd == "cat" and not wrote and _sent_on(segs, k)
-            return bool(wrote) and all(_inert().text_file(w, body) for w in wrote)
+            return bool(wrote) and all(_inert().text_file(w, body, base) for w in wrote)
         if _python(cmd):
             if piped or ctx == "hd" and "$" in body or not all(
                     w in _PY_STDIN_OPTS for w in words[1:] if not w.startswith("<<") and w not in wrote
-                    and not re.fullmatch(r"\d?>>?|&>>?", w)) or not all(_inert().text_file(w) for w in wrote):
+                    and not re.fullmatch(r"\d?>>?|&>>?", w)) or not all(_inert().text_file(w, "", base) for w in wrote):
                 return False
-            ok, files = _inert().python_only_edits(body)
+            ok, files = _inert().python_only_edits(body, base)
             return ok and not _runs_a_file_of(segs, b, files)
         return False
     seg = next((sg for sg in segs if sg["start"] <= pos < sg["end"]), None)
@@ -3081,6 +3086,8 @@ def _inert_text(command: str, segs: list[dict], ctxs: list[str], pos: int) -> bo
     prefix = command[t:a - 1] if ctx else ""
     if re.search(r"[`]|\$\(", value) and ctx != "sq" or ctx == "" and re.search(r"[$'\"\\]", value):
         return False
+    if _inert().critical_text(value):
+        return False                             # a commit message, a request body: a setting in any spelling asks
     words, cmd, k = seg.get("words") or [], _base(seg.get("cmd", "")), segs.index(seg)
     if cmd in ("echo", "printf", "jq"):
         if cmd == "printf" and any(w.startswith("-v") for w in words[1:]):
@@ -3089,9 +3096,10 @@ def _inert_text(command: str, segs: list[dict], ctxs: list[str], pos: int) -> bo
         # each argument as a line of the file, \n as printf and echo -e write it: the check of a critical setting
         text = "\n".join(words[1:]).replace("\\n", "\n")
         if wrote:
+            base = _work_dir(command, segs, ctxs, seg["start"])
             return not (k + 1 < len(segs) and segs[k + 1].get("piped")) and not _runs_a_file_of(
                 segs, seg["end"], wrote) and all(
-                _inert().text_file(w, text) for w in wrote)
+                _inert().text_file(w, text, base) for w in wrote) and base is not None
         return _sent_on(segs, k)
     before = re.search(r"(\S+)\s+$", command[seg["start"]:t])
     opt = prefix[:-1] if prefix.endswith("=") and prefix.startswith("-") else before.group(1) if before else ""
@@ -3114,17 +3122,62 @@ def _inert():
     return inert_text
 
 
-def classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | None" = None) -> Verdict:
+_REMOTE_GIT = {"push", "pull", "fetch", "clone", "ls-remote", "remote", "submodule"}
+
+
+def _talks_to_a_remote(sg: dict) -> bool:
+    """A part that can start ssh with no ssh word: a git remote operation, rsync, scp, sftp or mosh (Gate B round 5:
+    `git commit -m 'use sshCommand' && git push`)."""
+    words = sg.get("words") or []
+    cmd = _base(sg.get("cmd", ""))
+    if cmd in ("rsync", "scp", "sftp", "mosh"):
+        return True
+    if cmd != "git":
+        return False
+    k = 1
+    while k < len(words) and words[k].startswith("-"):
+        k += 2 if words[k] in ("-C", "-c") else 1
+    return k < len(words) and words[k] in _REMOTE_GIT
+
+
+def _work_dir(command: str, segs: list[dict], ctxs: list[str], before: int) -> "str | None":
+    """The folder that a part at `before` works in: the start folder, then each cd or pushd of a literal path before it
+    (a $NAME that the line sets once to a literal counts). None when a cd before it cannot be read: a variable, cd -,
+    popd, or a cd inside a subshell (Gate B round 5, R5-3: a target resolves at hook time from this folder)."""
+    d = _CWD or os.getcwd()
+    for sg in segs:
+        if sg["start"] >= before:
+            break
+        cmd = _base(sg.get("cmd", ""))
+        if cmd not in ("cd", "pushd", "popd", "chdir"):
+            continue
+        words = sg.get("words") or []
+        if cmd == "popd" or len(words) > 2 or re.search(r"\(\s*\Z", command[:sg["start"]]):
+            return None
+        arg = _expand_targets(command, sg["start"], words[1:2] or ["~"], ctxs)[0]
+        if not arg or arg == "-" or re.search(r"[$`*?\[{\\]", arg):
+            return None
+        d = os.path.normpath(os.path.join(d, os.path.expanduser(arg)))
+    return d
+
+
+_CWD: "str | None" = None                   # the folder the command starts in, for one classify() call
+
+
+def classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | None" = None,
+             cwd: "str | None" = None) -> Verdict:
     """quiet_path (#231): whether a path below ~/.ssh decides nothing about where ssh connects (ssh_files.quiet_path);
-    None keeps every mention of ~/.ssh a question. A sourced file is read once per call (Gate A round 4, M2)."""
-    global _ENV_CACHE
+    None keeps every mention of ~/.ssh a question. cwd: the folder the command starts in (the hook payload's cwd; the
+    hook's own folder when None), against which a write target is resolved. A sourced file is read once per spelling
+    of its path in one call (Gate A round 4, M2)."""
+    global _ENV_CACHE, _CWD
     if _ENV_CACHE is not None:                   # a loop of the same command classifies its parts with the same cache
         return _classify(command, parse, quiet_path)
-    _ENV_CACHE = {}
+    _ENV_CACHE, _CWD = {}, cwd
     try:
         return _classify(command, parse, quiet_path)
     finally:
-        _ENV_CACHE = None
+        _ENV_CACHE, _CWD = None, None
 
 
 def _classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | None" = None) -> Verdict:
