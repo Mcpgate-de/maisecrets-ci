@@ -2439,6 +2439,139 @@ def _data_mention(command: str, ctxs: list[str], pos: int, data_part: bool) -> b
     return False
 
 
+# #231 D: the options whose value a program sends or keeps as text, per program
+_TEXT_OPTS = {"curl": re.compile(r"--data(?:-raw|-binary|-urlencode|-ascii)?|-d|--json"),
+              "gh": re.compile(r"-b|--body|-t|--title|-f|--raw-field|-F|--field"),
+              "glab": re.compile(r"-m|--message|-d|--description|-t|--title|-f|--raw-field|-F|--field"),
+              "git": re.compile(r"-m|--message")}
+_PY_STDIN_OPTS = {"-", "-u", "-I", "-B", "-E", "-s", "-S", "-q"}
+
+
+def _python(cmd: str) -> bool:
+    return bool(re.fullmatch(r"python(?:3(?:\.\d+)?)?", cmd))
+
+
+def _sends_stdin(sg: dict) -> bool:
+    """curl or gh sends what it reads on stdin as a request body: --data @-, --input -."""
+    words = sg.get("words") or []
+    cmd, rest = _base(sg.get("cmd", "")), " ".join(words[1:])
+    if cmd == "curl":
+        return bool(re.search(r"(?:^|\s)(?:--data(?:-raw|-binary|-urlencode|-ascii)?|-d|--json)[=\s]?@-(?:\s|$)", rest))
+    if cmd in ("gh", "glab") and len(words) > 1 and words[1] not in _GH_RUNS:
+        return bool(re.search(r"(?:^|\s)(?:--input|--body-file|-F|--field)[=\s](?:\w+=)?@?-(?:\s|$)", rest))
+    return False
+
+
+def _sent_on(segs: list[dict], k: int) -> bool:
+    """The part k pipes its text through text filters into curl or gh, which send it as a request body."""
+    chain, j = [], k
+    while j + 1 < len(segs) and segs[j + 1].get("piped"):
+        j += 1
+        chain.append(segs[j])
+    return bool(chain) and _sends_stdin(chain[-1]) and all(
+        _base(x.get("cmd", "")) in _TEXT_SAFE_CMDS | {"jq"} and not x.get("heredoc") for x in chain[:-1])
+
+
+def _runs_a_file_of(segs: list[dict], after: int, files: list[str]) -> bool:
+    names = {os.path.basename(f) for f in files if f}
+    return any(os.path.basename(w) in names for sg in segs if sg["start"] > after for w in (sg.get("words") or []))
+
+
+def _inert_text(command: str, segs: list[dict], ctxs: list[str], pos: int) -> bool:
+    """#231 D (field data: 13 of 25 ssh questions in one day): the text at pos is data that its program never runs: the
+    body of git commit -F -, text into a text file (cat, tee, echo, printf), a request body of curl or gh, a -k test
+    filter, or a Python program on stdin that only edits files. A write target is never data. Not in a line that runs
+    text it gets (gh issue view 1 | sh, $_, eval, a function or alias it defines): the text can come back as code."""
+    if "$_" in command or re.search(r"\w\s*\(\s*\)\s*\{|(?:^|[\s;&|(])(?:function|alias)\s", command) or any(
+            _dynamic_word(command, sg) or _base(sg.get("cmd", "")) in _SHELLS | _RUN_TEXT | {"xargs", "parallel"}
+            or _runs_its_input(sg) for sg in segs):
+        return False
+    ctx = ctxs[pos] if pos < len(ctxs) else ""
+    if ctx in ("hd", "hdq"):
+        if not _hooks().heredoc_is_sure(command, ctxs, pos):
+            return False
+        a, b = pos, pos
+        while a > 0 and ctxs[a - 1] in ("hd", "hdq"):
+            a -= 1
+        while b < len(ctxs) and ctxs[b] in ("hd", "hdq"):
+            b += 1
+        body = command[a:b]
+        owner = None
+        for sg in segs:
+            if sg.get("heredoc") and sg["start"] < a:
+                owner = sg
+        words = (owner.get("words") or []) if owner else []
+        if owner is None or sum(w.startswith("<<") for w in words) != 1 or any("<<<" in w for w in words) \
+                or owner.get("env_split") or _HEAD_ASSIGN.match(command, owner["start"]):
+            return False
+        if ctx == "hd" and re.search(r"[`\\]|\$\(", body):
+            return False
+        k, cmd = segs.index(owner), _base(owner.get("cmd", ""))
+        piped = k + 1 < len(segs) and bool(segs[k + 1].get("piped"))
+        wrote = _writes_of(command, ctxs, owner)
+        if _runs_a_file_of(segs, b, wrote):
+            return False
+        if cmd == "git":
+            return not piped and not wrote and words[1:2] == ["commit"] and bool(re.search(
+                r"(?:^|\s)(?:-F\s*-|--file[=\s]-)(?:\s|$)", " ".join(words[1:])))
+        if cmd in ("cat", "tee"):
+            if piped:
+                return cmd == "cat" and not wrote and _sent_on(segs, k)
+            return bool(wrote) and all(_inert().text_file(w, body) for w in wrote)
+        if _python(cmd):
+            if piped or ctx == "hd" and "$" in body or not all(
+                    w in _PY_STDIN_OPTS for w in words[1:] if not w.startswith("<<") and w not in wrote
+                    and not re.fullmatch(r"\d?>>?|&>>?", w)) or not all(_inert().text_file(w) for w in wrote):
+                return False
+            ok, files = _inert().python_only_edits(body)
+            return ok and not _runs_a_file_of(segs, b, files)
+        return False
+    seg = next((sg for sg in segs if sg["start"] <= pos < sg["end"]), None)
+    if seg is None or ctx not in ("sq", "dq", "") or seg.get("env_split") or _HEAD_ASSIGN.match(command, seg["start"]):
+        return False
+    a, b = pos, pos
+    while a > seg["start"] and ctxs[a - 1] == ctx and not (ctx == "" and command[a - 1].isspace()):
+        a -= 1
+    while b < seg["end"] and ctxs[b] == ctx and not (ctx == "" and command[b].isspace()):
+        b += 1
+    if ctx and b > a and command[b - 1] == command[a - 1]:
+        b -= 1                               # the closing quote carries the context of the quoted text
+    value = command[a:b]
+    t = a - 1 if ctx else a
+    while t > seg["start"] and ctxs[t - 1] == "" and not command[t - 1].isspace():
+        t -= 1
+    prefix = command[t:a - 1] if ctx else ""
+    if re.search(r"[`]|\$\(", value) and ctx != "sq" or ctx == "" and re.search(r"[$'\"\\]", value):
+        return False
+    words, cmd, k = seg.get("words") or [], _base(seg.get("cmd", "")), segs.index(seg)
+    if cmd in ("echo", "printf", "jq"):
+        if cmd == "printf" and any(w.startswith("-v") for w in words[1:]):
+            return False
+        wrote = _writes_of(command, ctxs, seg)
+        if wrote:
+            return not (k + 1 < len(segs) and segs[k + 1].get("piped")) and not _runs_a_file_of(
+                segs, seg["end"], wrote) and all(
+                _inert().text_file(w) for w in wrote)
+        return _sent_on(segs, k)
+    before = re.search(r"(\S+)\s+$", command[seg["start"]:t])
+    opt = prefix[:-1] if prefix.endswith("=") and prefix.startswith("-") else before.group(1) if before else ""
+    data = value if not prefix or prefix.startswith("-") else prefix + value
+    if opt == "-k" and (_python(cmd) and re.search(r"\s-m\s+(?:unittest|pytest)\b", command[seg["start"]:t])
+                        or cmd in ("pytest", "py.test")):
+        return True                          # pytest and unittest match the filter, they never run it
+    rule = _TEXT_OPTS.get(cmd)
+    if not rule or not rule.fullmatch(opt) or re.match(r"[\w.-]*=?@", data):
+        return False
+    if cmd == "git":
+        return words[1:2] == ["commit"]
+    return cmd == "curl" or len(words) > 1 and words[1] not in _GH_RUNS
+
+
+def _inert():
+    from . import inert_text
+    return inert_text
+
+
 def classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | None" = None) -> Verdict:
     """quiet_path (#231): whether a path below ~/.ssh decides nothing about where ssh connects (ssh_files.quiet_path);
     None keeps every mention of ~/.ssh a question."""
@@ -2627,6 +2760,8 @@ def classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | N
         sg = next((x for x in segs if x["start"] <= m.start() < x["end"]), None)
         if sg and sg.get("cmd", "").lower() in ("ssh", "autossh", "mosh") and any(a <= m.start() < b for a, b in spans):
             continue                         # an option value (-i ~/.ssh/key) or a path on the remote side
+        if _inert_text(command, segs, ctxs, m.start()):
+            continue                         # #231 D: text that its program keeps as data (field data)
         if quiet_path and not calls and not _TOKEN_RE.search(command) and not _may_start_ssh(segs) \
                 and _data_mention(command, ctxs, m.start(), bool(sg) and data_only(sg)) \
                 and quiet_path(_ssh_rest(command, m.start())):
@@ -2676,6 +2811,8 @@ def classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | N
     for m in _TOKEN_RE.finditer(command):
         if any(a <= m.start() < b for a, b in spans):
             continue                         # a call read above
+        if _inert_text(command, segs, ctxs, m.start()):
+            continue                         # #231 D: a commit message, a request body, a text file (field data)
         why = _starts_here(command, segs, ctxs, m, parse, fed_by_heredoc, piped_on, data_only)
         if why:
             calls.append(Call(m.group(0), "", "unknown", why))

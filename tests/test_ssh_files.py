@@ -33,6 +33,8 @@ CONFIG = "Host web1\n  HostName 192.0.2.10\n  User deploy\n\nInclude hosts_extra
 # F5, as the agent wrote it (the file and the key name are synthetic)
 F5 = ("python3 - <<'EOF'\nfrom pathlib import Path\np = Path('docs/setup.md')\n"
       "t = p.read_text().replace('KEYFILE', '~/.ssh/id_ed25519')\np.write_text(t)\nEOF")
+# a key path as text that no program keeps as data (part D does not cover it): the key name rule decides
+KEYTEXT = "cat <<'EOF'\nAdd ~/.ssh/id_ed25519 to the agent.\nEOF"
 # F3, as the agent wrote it (the venv and host are synthetic)
 F3 = "export PATH=~/.venvs/tools/bin:$PATH; python -m pytest -q tests/x; ssh web1 'uptime'"
 
@@ -107,23 +109,25 @@ class MentionOfASshPathTests(_Home):
 
     def test_field_case_f5_asks_nothing_with_a_baseline(self):
         self.assertTrue(self.start())
-        self.assertEqual(self.kind(F5), "none")
-        self.assertEqual(self.decision(self.pre(F5)), "none")
+        for command in (F5, KEYTEXT):
+            self.assertEqual(self.kind(command), "none")
+            self.assertEqual(self.decision(self.pre(command)), "none")
 
     def test_without_a_baseline_the_mention_asks_as_before(self):
-        self.assertEqual(self.kind(F5), "unknown")
-        self.assertEqual(self.decision(self.pre(F5)), "ask")
+        self.assertEqual(self.kind(KEYTEXT), "unknown")
+        self.assertEqual(self.decision(self.pre(KEYTEXT)), "ask")
+        self.assertEqual(self.kind(F5), "none", "part D: a Python program that only edits a repository file")
 
     def test_the_config_an_include_file_and_an_include_pattern_keep_asking(self):
         self.start()
         for path in ("~/.ssh/config", "~/.ssh/config.d/x", "~/.ssh/hosts_extra", "~/.ssh/hosts.d/new",
                      "~/.ssh/hosts.d", "~/.ssh/", "~/.ssh/*", "~/.ssh/../.bashrc", "$HOME/.ssh/$K"):
             with self.subTest(path):
-                self.assertNotEqual(self.kind(F5.replace("~/.ssh/id_ed25519", path)), "none")
+                self.assertNotEqual(self.kind(KEYTEXT.replace("~/.ssh/id_ed25519", path)), "none")
 
     def test_a_mention_beside_an_ssh_call_or_outside_quotes_keeps_asking(self):
         self.start()
-        for command in (F5 + "\nssh web1 uptime", "cp /tmp/k ~/.ssh/id_ed25519", "rm ~/.ssh/id_ed25519",
+        for command in (KEYTEXT + "\nssh web1 uptime", "cp /tmp/k ~/.ssh/id_ed25519", "rm ~/.ssh/id_ed25519",
                         "python3 -c 'print(1)' ~/.ssh/id_ed25519"):
             with self.subTest(command):
                 self.assertEqual(self.kind(command), "unknown")
@@ -144,16 +148,18 @@ class MentionOfASshPathTests(_Home):
                         "cp /tmp/x \"$HOME/.ssh/HOSTS.D/id_x\"", "echo \"$HOME/.ssh/HOSTS_EXTRA\"",
                         "echo \"$HOME/.ssh/id_cm-u@h\"", "echo \"$HOME/.ssh/rc\"", "echo \"$HOME/.ssh/environment\"",
                         "echo \"$HOME/.ssh/notes.txt\"",
-                        F5 + "\ngit push origin main", F5 + "\nmake deploy", F5 + "\n./deploy.sh",
-                        F5.replace("id_ed25519", "known_hosts"), F5.replace("id_ed25519", "authorized_keys"),
-                        F5.replace("id_ed25519", "config.d/id_x"), F5.replace("id_ed25519", "authorized_keys.pub"),
-                        F5.replace("id_ed25519", "known_hosts.pem"), "echo '~/.ssh/id_x' | xargs rm"):
+                        KEYTEXT + "\ngit push origin main", KEYTEXT + "\nmake deploy", KEYTEXT + "\n./deploy.sh",
+                        "echo '~/.ssh/id_x'\ngit push origin main",
+                        KEYTEXT.replace("id_ed25519", "known_hosts"), KEYTEXT.replace("id_ed25519", "authorized_keys"),
+                        KEYTEXT.replace("id_ed25519", "config.d/id_x"),
+                        KEYTEXT.replace("id_ed25519", "authorized_keys.pub"),
+                        KEYTEXT.replace("id_ed25519", "known_hosts.pem"), "echo '~/.ssh/id_x' | xargs rm"):
             with self.subTest(command):
                 self.assertEqual(self.kind(command), "unknown")
 
     def test_key_file_names_as_text_pass(self):
         self.start()
-        for command in (F5, F5.replace("id_ed25519", "deploy.pub"), F5.replace("id_ed25519", "ID_RSA"),
+        for command in (KEYTEXT, KEYTEXT.replace("id_ed25519", "deploy.pub"), KEYTEXT.replace("id_ed25519", "ID_RSA"),
                         "echo 'add ~/.ssh/id_ed25519.pub to the server'"):
             with self.subTest(command):
                 self.assertEqual(self.kind(command), "none")
