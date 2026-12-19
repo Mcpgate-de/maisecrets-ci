@@ -199,11 +199,20 @@ def _deny_hit(text: str) -> str | None:
 # #231 (field data, `zgrep … /var/log/apt/history.log*`): a `*` or `?` outside quotes stands in the words as these
 # characters, so only a check that knows them (_glob_ok) passes such a word
 _GLOB_MARK = {"*": "\x01", "?": "\x02"}
-# the names a pattern may reach in a directory the name rule passes; fnmatch against the last part of the pattern
+# the names a pattern may reach in a directory the name rule passes: fnmatch against the last part of the pattern, and
+# each completion of a name the literal part begins (`pass*` → password, `ssh_host_*` → ssh_host_rsa_key) is put
+# through _SENSITIVE (Gate B)
 _GLOB_SENSITIVE_NAMES = ("shadow", "gshadow", "sudoers", "id_rsa", "id_ecdsa", "id_ed25519", "id_dsa",
                          "authorized_keys", "known_hosts", "credentials", "secrets", "token", "auth.json",
                          "config.json", "wp-config.php", "master.key", "private.key", "server.key", ".env", ".netrc",
-                         ".pgpass", ".git-credentials")
+                         ".pgpass", ".git-credentials", "password", "passwd", "htpasswd", "private", "secret",
+                         "credential", "kubernetes", "rancher", "wireguard", "mysql", "environment", "redis", "openvpn",
+                         "gitlab", "grafana", "netplan", "NetworkManager", "sss", "cloud", "docker", "msmtprc",
+                         "ssh_host_rsa_key", "ssh_host_ed25519_key", "x.pem", "x.key", "x.p12", "x.pfx", "x.jks",
+                         "x.kdbx", "x.keytab", "x.ovpn")
+# Gate B: only `*`, as a literal stem and a trailing `*`, or a `*` and a suffix of this list (`*.log`, `app-*.log.gz`)
+_GLOB_SUFFIXES = (".log", ".gz", ".log.gz")
+_GLOB_LAST = re.compile(r"([A-Za-z0-9_+@-][A-Za-z0-9._+@-]*)?\x01((?:\.[A-Za-z0-9]+)*)")
 
 
 def _has_glob(word: str) -> bool:
@@ -211,19 +220,30 @@ def _has_glob(word: str) -> bool:
 
 
 def _glob_ok(p: str) -> bool:
-    """#231: a pattern a read may name: a literal absolute directory the name rule passes, then one last part with
-    `*` or `?` and at least three literal characters, that does not start with a dot and that no sensitive name
-    matches. A pattern that matches no file stays a literal word, which the read does not find."""
+    """#231: a pattern a read may name: a literal absolute directory the name rule passes, then one last part of a
+    literal stem of at least three characters and a trailing `*`, or a stem (also none) with `*` and a suffix of
+    _GLOB_SUFFIXES. No `?`, no pattern in a directory part, and no sensitive name whose first three or more characters
+    the stem ends with (or whose last three or more the suffix starts with). A pattern that matches no file stays a
+    literal word, which the read does not find. A trailing `*` can still add any ending (`.pem`): the ordinary agent
+    of C21 bounds that."""
     d, _, last = p.rpartition("/")
-    if not p.startswith("/") or not d or _has_glob(d) or not _path_ok(d) or last.startswith("."):
+    if "\x02" in p or not p.startswith("/") or not d or _has_glob(d) or not _path_ok(d):
         return False
-    literal = last.replace("\x01", "").replace("\x02", "")
-    pattern = last.replace("\x01", "*").replace("\x02", "?")
-    if len(literal) < 3 or not re.fullmatch(r"[A-Za-z0-9._+@-]*", literal):
+    m = _GLOB_LAST.fullmatch(last)
+    if not m:
         return False
-    if any(fnmatch.fnmatchcase(name, pattern) for name in _GLOB_SENSITIVE_NAMES):
+    stem, suffix = m.group(1) or "", m.group(2)
+    if suffix and suffix not in _GLOB_SUFFIXES or not suffix and len(stem) < 3:
         return False
-    return not any(_SENSITIVE.search(d + "/" + last.replace("\x01", f).replace("\x02", f)) for f in ("", "x"))
+    if any(fnmatch.fnmatchcase(name, stem + "*" + suffix) for name in _GLOB_SENSITIVE_NAMES):
+        return False
+    low_stem, low_suffix = stem.lower(), suffix.lower()
+    fillers = {"", "x"} | {
+        name[k:] for name in _GLOB_SENSITIVE_NAMES for k in range(3, len(name) + 1)
+        if low_stem.endswith(name[:k].lower())} | {
+        name[:k] for name in _GLOB_SENSITIVE_NAMES for k in range(len(name) - 2)
+        if low_suffix and low_suffix.startswith(name[k:].lower())}
+    return not any(_SENSITIVE.search(d + "/" + stem + f + suffix) for f in fillers)
 
 
 def _globs_marked(remote: str, unquoted: str) -> str:
@@ -604,8 +624,8 @@ def _why_not_read(remote: str, parse: Parser, tty: bool = False, local_dollar: b
             return ("it uses $ or a backtick outside the arguments of echo (the output of a substitution would be a "
                     "command, a path or an option)")
         if not all(_glob_ok(w) for w in words if _has_glob(w)):
-            return ("* or ? outside quotes outside the last part of a literal absolute path, with fewer than three "
-                    "literal characters, after a dot, or where a sensitive name matches")
+            return ("* or ? outside quotes in another form than STEM* or *.log, *.gz, *.log.gz at the end of a "
+                    "literal absolute path, or where it can reach a sensitive name")
         code = None if root else _su_code(words, tty)
         if code is not None and "\\" in (text or ""):
             return "a backslash in the call of su -c"
@@ -1293,6 +1313,8 @@ def _words_read(words: list[str], piped: bool, root: bool = False, tty: bool = F
     if cmd in _FILE_FLAGS:
         return _file_reader_ok(cmd, args, piped, root, cwd)
     if cmd in ("grep", "egrep", "fgrep", "zgrep", "zegrep", "zfgrep"):     # z: #231 (field data), compressed logs
+        if cmd[0] == "z" and any(_has_glob(a) and not a.startswith("/var/log/") for a in args):
+            return False             # zgrep before gzip 1.12 writes files from crafted names (CVE-2022-1271)
         return _grep_ok(args, piped, root, cwd)
     if cmd in _FILTERS:
         return piped and all(_FILTERS[cmd].fullmatch(a) for a in args)

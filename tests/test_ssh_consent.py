@@ -2230,10 +2230,11 @@ class SubstitutionOfIssue231Tests(unittest.TestCase):
 
 
 class GlobOfIssue231Tests(unittest.TestCase):
-    """#231 rule b (field case 2): a `*` or `?` in a path argument of a read expands on the host, and a read stays a
-    read: in the last part of a literal absolute path that the name rule passes, with at least three literal
-    characters, not after a dot, and where no sensitive name matches. A pattern in a redirect target, in another place
-    or that can reach a sensitive name keeps the ask."""
+    """#231 rule b (field case 2): a `*` in a path argument of a read expands on the host, and a read stays a read.
+    Gate B: only in the last part of a literal absolute path, as a stem of three or more characters and a trailing
+    `*`, or as `*` with a suffix of a short list (.log, .gz, .log.gz); no `?`, no pattern in a directory part, and no
+    stem that begins a sensitive name. zgrep takes a pattern only below /var/log (CVE-2022-1271: zgrep before gzip
+    1.12 writes files from crafted names)."""
 
     FIELD = ("ssh web1 'zgrep -h \"runner\" /var/log/apt/history.log* 2>/dev/null | grep -E \"Upgrade|Start-Date\" | "
              "tail -3'")
@@ -2242,9 +2243,9 @@ class GlobOfIssue231Tests(unittest.TestCase):
         self.assertEqual(_calls(self.FIELD), [("web1", "read")])
 
     def test_a_pattern_in_the_last_part_of_a_path_of_a_read_is_a_read(self):
-        _reads(self, ("ls -l /var/log/syslog*", "cat /var/log/app/*.log", "tail -n 5 /var/log/nginx/access.log.?",
-                      "grep -c error /var/log/app/app-*.log", "zgrep -h x /var/log/dpkg.log.*.gz", "wc -l /srv/a/*.csv",
-                      "sudo -n head /var/log/kern.log*"))
+        _reads(self, ("ls -l /var/log/syslog*", "cat /var/log/app/*.log", "tail -n 5 /var/log/nginx/access.log.*",
+                      "grep -c error /var/log/app/app-*.log", "zgrep -h x /var/log/dpkg.log.*.gz",
+                      "sudo -n head /var/log/kern.log*", "grep x /srv/app/logs/*.log.gz", "cat /srv/app/backup*"))
 
     def test_a_pattern_in_a_redirect_target_or_another_place_keeps_the_ask(self):
         _asks(self, ("cat /var/log/x.log > /etc/*.conf", "echo x > /tmp/out*", "cat /var/*/syslog", "cat /*/x.log",
@@ -2253,7 +2254,22 @@ class GlobOfIssue231Tests(unittest.TestCase):
                      "cat /etc/sudo*", "cat /srv/app/*.pem", "cat /srv/app/id_*", "cat /srv/app/.env*",
                      "cat /srv/app/*.env", "cat /root/*.log", "cat /var/lib/docker/*.json", "grep x* /var/log/syslog",
                      "cat *.log", "echo *", "cat /var/log/[ab].log", "cat /srv/app/*secret*", "rm /tmp/old*.log",
-                     "cat /srv/app/conf*.json"), "")
+                     "cat /srv/app/conf*.json", "wc -l /srv/a/*.csv", "cat /var/log*/syslog", "cat /var/log*/syslog*",
+                     "zgrep x /srv/app/*.gz", "zgrep x /home/u/notes*"), "")
+
+    def test_the_gate_b_patterns_keep_the_ask(self):
+        _asks(self, ("cat /srv/app/*.pe?", "cat /srv/app/*.ke?", "cat /srv/app/server.p1?", "cat /srv/app/*.kdb?",
+                     "ls /etc/ssl/privat?", "cat /etc/kubernete?/admin.conf", "cat /home/u/*.kdb?",
+                     "cat /srv/app/*.keyta?", "cat /etc/redi?", "cat /etc/environmen?", "cat /srv/x/wp-config.ph?",
+                     "cat /srv/x/auth.jso?", "cat /home/u/ssh_host_*", "cat /etc/ssh/ssh_host_*_ke?",
+                     "cat /etc/ssh/ssh_host_*", "cat /srv/app/htpasswd*", "cat /srv/app/pass*",
+                     "cat /etc/ssh/ssh_host_ed25519_k?y", "cat /var/lib/clou?", "cat /etc/gitlab-runne?",
+                     "cat /home/u/.ssh/au*", "cat /srv/app/master.ke?", "cat /srv/app/*.ovp?", "cat /etc/openvp?",
+                     "cat /srv/app/*.crt", "cat /srv/app/*.sqlite", "sudo -n cat /etc/ssh/ssh_host_*",
+                     "sudo -n cat /etc/ssh/ssh_host_*_ke?", "cat /var/lib/clou*", "cat /etc/redi*", "cat /etc/openvp*",
+                     "cat /etc/environmen*", "ls /etc/ssl/privat*", "cat /srv/app/privat*", "cat /srv/app/secre*",
+                     "cat /srv/app/creden*", "cat /srv/app/conf*", "cat /srv/app/secre*.log",
+                     "cat /srv/app/pass*.log.gz"), "")
 
 
 class DiskUsageOfIssue231Tests(unittest.TestCase):
