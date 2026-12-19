@@ -17,6 +17,7 @@ import base64
 import collections
 import os
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -173,7 +174,7 @@ class OnlyAddTests(unittest.TestCase):
         """A key in a JSON string, a rule of your own on its second line: the parts before and after it start and end
         at base64, not at the `\\n` escape."""
         rsa = lines_of(synthetic(random.Random(411))["rsa-pkcs8"])
-        rule = user_rule("line-two", "SECRET", "(" + rsa[1][:30].replace("+", "[+]") + ")", secret_group=1)
+        rule = user_rule("line-two", "SECRET", "(" + re.escape(rsa[1]) + ")", secret_group=1)   # the whole line
 
         class Given(Sources):
             def user_rules(self):
