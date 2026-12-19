@@ -312,7 +312,8 @@ class LineRound7Tests(unittest.TestCase):
     def test_gate_a_round_7_forms_ask(self):
         # Gate A round 7: B1 $[ and a backtick in a here-string, B2 PS4 with set -x, B3 an assignment under set -a,
         # H1 /dev/tcp as a word or an input, a program from a path, file, more and less
-        for part in ("echo $[ $(ln -s .claude d) ]", "cat <<< `sh notes.md`", "echo ${x:-`sh notes.md`}",
+        for part in ("echo $[ $(ln -s .claude d) ]", "echo $[x + 1]", "cat <<< `sh notes.md`",
+                     "echo ${x:-`sh notes.md`}",
                      "PS4='$(sh notes.md)'; set -x; true", "set -a; GIT_TEMPLATE_DIR=sub",
                      "set -a; SHELL=sub/sh", "set -a; X=1", "set -a; GIT_CONFIG_COUNT=1",
                      "cat /dev/tcp/192.0.2.1/80", "cat < /dev/tcp/192.0.2.1/80", "./cat a.md", "/bin/ls",

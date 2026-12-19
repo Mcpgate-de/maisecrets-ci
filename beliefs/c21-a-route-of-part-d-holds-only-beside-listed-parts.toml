@@ -43,8 +43,8 @@ replace = '''    return cmd in _LINE_READS'''
 [[proof]]
 path = "a substitution in a listed part"
 file = "maisecrets/ssh_consent.py"
-find = '''    if _wrapped(command, segs, k) or sg.get("env_split") or re.search(r"[`]|\$[({\[]|/dev/(?:tcp|udp)/", text):'''
-replace = '''    if _wrapped(command, segs, k) or sg.get("env_split"):'''
+find = '''    if _wrapped(command, segs, k) or re.search(r"[`]|\$[({\[]|/dev/(?:tcp|udp)/", text):'''
+replace = '''    if _wrapped(command, segs, k):'''
 
 [[proof]]
 path = "any redirect on a listed part"

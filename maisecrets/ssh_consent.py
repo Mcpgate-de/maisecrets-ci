@@ -3223,7 +3223,7 @@ def _line_part_ok(command: str, segs: list[dict], ctxs: list[str], k: int, route
     (so `<(` and `>(` ask as redirects)."""
     sg = segs[k]
     words, cmd, text = sg.get("words") or [], _base(sg.get("cmd", "")), command[sg["start"]:sg["end"]]
-    if _wrapped(command, segs, k) or sg.get("env_split") or re.search(r"[`]|\$[({\[]|/dev/(?:tcp|udp)/", text):
+    if _wrapped(command, segs, k) or re.search(r"[`]|\$[({\[]|/dev/(?:tcp|udp)/", text):
         return False
     plain = _plain(command, ctxs, sg)
     for m in _LINE_REDIRECT_OK.finditer(plain):
