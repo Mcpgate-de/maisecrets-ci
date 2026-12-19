@@ -501,13 +501,10 @@ def _der_key_total(raw) -> int | None:
 
 def _der_private_key_ok(v: str) -> bool:
     """A base64 run whose bytes start as a private key, with no PEM header around it (_der_key_total). Only the first
-    400 characters are decoded; a short run that holds more bytes than its structure is no single key."""
+    400 characters are decoded; _der_key_end refuses a short run that holds more bytes than its structure."""
     flat = "".join(v.replace("\\r", "").replace("\\n", "").split())
     raw = _b64_head(flat)
-    total = _der_key_total(raw)
-    if total is None:
-        return False
-    return not (total > 0 and len(flat) <= 400 and len(raw) > total)
+    return _der_key_total(raw) is not None
 
 
 _NEED_CAP = 16384   # base64 characters of one key at most: an RSA key of 8192 bits in PKCS#8 has about 6,500
@@ -526,7 +523,7 @@ def _b64_lines_to(text: str, end: int, width: int, have: int, need: int) -> int:
         n = len(m.group(2)) if m else 0
         if not m or n > width or have + n > need:
             r = _B64_RUN_RE.match(text, end)
-            if r and need - have <= min(width, len(r.group(2))):
+            if r and need - have <= len(r.group(2)):
                 end = r.start(2) + need - have
             break
         if n < width:

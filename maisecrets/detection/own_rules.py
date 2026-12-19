@@ -350,9 +350,10 @@ OWN_RULES: list[dict] = [
     # line the body of a key after X_PRIVATE_KEY_PEM=): base64 whose decoded bytes start a private key (PKCS#8,
     # encrypted PKCS#8, PKCS#1, SEC1, openssh-key-v1; value_checks._der_key_total). A public key and a certificate stay
     # text. The structure gives the length, so the further lines end where the key ends (value_checks._der_key_end). It
-    # may start right after `NAME=`. `late`: it runs after every other step and adds only where no hit is (core.scan)
+    # may start right after an equals sign (`NAME=`). `late`: it runs after every other step and adds only where no hit
+    # is (late_rules.py)
     {"id": "private-key-der-base64", "type": "SECRET", "validator": "der_private_key", "late": True,
-     "regex": r"(?:(?<![A-Za-z0-9+/=])|(?<=\\n)|(?<=[\w.-]=))"
+     "regex": r"(?:(?<![A-Za-z0-9+/=])|(?<=\\n)|(?<==))"
               r"(?:M[A-I][A-Za-z0-9+/]{58,}|b3BlbnNzaC1rZXktdjE[A-Za-z0-9+/]{41,})={0,2}(?![A-Za-z0-9+/=])"},
     # token formats whose literal prefix is shorter than four characters, so not in rules/prefixes.txt (0.6.20). The
     # character after the prefix is checked by a lookbehind written after the prefix, so the regex still starts with

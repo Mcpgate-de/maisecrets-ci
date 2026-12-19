@@ -99,6 +99,8 @@ class OnlyAddTests(unittest.TestCase):
         for t in new:
             self.assertEqual(t[2:], (RULE, "SECRET"))
         others = sorted(base) + new
+        if base == sorted(base):
+            self.assertEqual(head, sorted(head), "the hits come in order")
         for t in new:
             self.assertFalse(any(o != t and o[0] < t[1] and t[0] < o[1] for o in others), f"{t} overlaps a hit")
         return new
@@ -149,6 +151,37 @@ class OnlyAddTests(unittest.TestCase):
         mine = [t for t in base if t[2] == "user:deploy-key-head"]
         self.assertEqual([t[0] for t in mine], [0])
         self.assertEqual([(a, b) for a, b, _k, _t in new], [(mine[0][1], len(text) - 1)])
+
+    def test_a_rule_of_your_own_inside_a_key_leaves_two_parts_without_line_breaks(self):
+        rsa = lines_of(synthetic(random.Random(409))["rsa-pkcs8"])
+        rule = user_rule("line-two", "SECRET", "(" + rsa[1][:30].replace("+", "[+]") + ")", secret_group=1)
+
+        class Given(Sources):
+            def user_rules(self):
+                return [rule]
+        det = Detector(regions=Active(regions=("generic",), languages=("en",), source="t"), sources=Given(),
+                       references=NO_REFERENCES, host=Host(user="t", year=2026))
+        text = "\n".join(rsa) + "\n"
+        new = self.assert_adds(lambda: det.findings(text, channel="tool"))
+        base, _head = base_and_head(lambda: det.findings(text, channel="tool"))
+        mine = [t for t in base if t[2] == "user:line-two"]
+        self.assertEqual([t[0] for t in mine], [len(rsa[0]) + 1])
+        self.assertEqual([(a, b) for a, b, _k, _t in new], [(0, len(rsa[0])), (mine[0][1] + 1, len(text) - 1)]
+                         if text[mine[0][1]] == "\n" else [(0, len(rsa[0])), (mine[0][1], len(text) - 1)])
+
+    def test_overlapping_hits_cover_a_key_part_together(self):
+        """Hits may overlap (the rows of a password export add): [0,100) covers [50,60) also with [10,20) inside."""
+        Hit = collections.namedtuple("Hit", "start end")
+        text = "A" * 120
+        self.assertEqual(late_rules.pieces(text, [Hit(0, 100), Hit(10, 20)], [Hit(50, 60)]), [])
+        got = late_rules.pieces(text, [Hit(10, 20), Hit(0, 100)], [Hit(90, 110)])
+        self.assertEqual([(a, b) for _m, a, b in got], [(100, 110)])
+
+    def test_a_scan_of_other_rules_adds_no_key_part(self):
+        body = "\n".join(lines_of(synthetic(random.Random(410))["rsa-pkcs8"]))
+        self.assertEqual([m for m in detect.scan(body, enabled={"generic-api-key"}, channel="tool") if m.kind == RULE],
+                         [])
+        self.assertTrue([m for m in detect.scan(body, enabled={RULE}, channel="tool") if m.kind == RULE])
 
     def test_a_mixed_corpus_keeps_every_base_tuple(self):
         """Lines of a key body, labels, BEGIN lines and passwords in random order, in both channels."""
@@ -320,6 +353,17 @@ class CapTests(unittest.TestCase):
                 found = self.key_hits(text)
                 self.assertTrue(found)
                 self.assertLessEqual(max(b64_count(text, m) for m in found), 16384)
+
+
+    def test_an_openssh_head_with_no_length_takes_no_short_word_after_it(self):
+        raw = b"openssh-key-v1\0" + b"\xff" * 4 + rnd(random.Random(433), 600)
+        body = "\n".join(wrap(raw, 64)[:-1])
+        for word in ("DEBUG", "done", "NEXTLINE"):
+            text = body + "\n" + word + "\n"
+            with self.subTest(word=word):
+                found = self.key_hits(text)
+                self.assertTrue(found)
+                self.assertEqual(max(m.end for m in found), len(body))
 
 
 class LinearTests(unittest.TestCase):
