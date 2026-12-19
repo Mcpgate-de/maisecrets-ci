@@ -495,7 +495,7 @@ def _substituted(remote: str, parse: Parser, tty: bool, local_dollar: bool, root
             dq = not dq
         if c == "$" and remote.startswith("$(", k) or c == "`":
             if remote.startswith("$((", k):
-                return None, "it uses $ or a backtick (a variable, or a command inside it)"
+                return None, "it uses an arithmetic expansion $((...))"
             start = k + (2 if c == "$" else 1)
             end = _subst_end(remote, start) if c == "$" else remote.find("`", start)
             inner = remote[start:end] if end >= 0 else ""
@@ -2706,8 +2706,9 @@ def classify(command: str, parse: Parser) -> Verdict:
         if cmd == "autossh":
             # -M is autossh's monitor port, not ssh's -M (Gate B: `autossh -M 0` asked every time)
             words = [w for k, w in enumerate(words) if not (w.startswith("-M") or (k and words[k - 1] == "-M"))]
-        # a `$` the local shell expands (outside single quotes) may change the remote text after this check (#126)
-        local_dollar = any(ch == "$" and cx != "sq" for ch, cx in zip(text, ctxs[sg["start"]:sg["end"]]))
+        # a `$` or a backtick the local shell expands (outside single quotes) may change the remote text after this
+        # check (#126; the backtick since #231: its output goes into the remote text)
+        local_dollar = any(ch in "$`" and cx != "sq" for ch, cx in zip(text, ctxs[sg["start"]:sg["end"]]))
         if cmd == "ssh":
             call = _ssh_call(words, fed, parse, masked, local_dollar)
         elif cmd == "autossh":

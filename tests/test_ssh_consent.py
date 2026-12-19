@@ -2222,6 +2222,14 @@ class SubstitutionOfIssue231Tests(unittest.TestCase):
         _asks(self, ('echo "a $(echo "b $(hostname)")"', "echo `cat \\/etc\\/hostname`",
                      'echo "\\\\$HOME"', 'echo "\\\\$(id > /tmp/x)"'), "")
         _asks(self, ("echo __maisecrets_substitution__ $(uname)",), "stand-in for a substitution")
+        _asks(self, ("echo $((1+2))", "echo $(( $(id) ))"), "arithmetic expansion")
+
+    def test_a_substitution_the_local_shell_runs_keeps_the_ask(self):
+        # in local double quotes the local shell runs the substitution, and its output becomes remote shell text
+        for cmd in ('ssh web1 "echo `uname`"', 'ssh web1 "echo $(uname -r)"', 'ssh web1 "echo \\`uname\\`"',
+                    'ssh web1 "echo \\$(uname -r)"', "ssh web1 echo `uname`"):
+            with self.subTest(cmd):
+                self.assertEqual(_calls(cmd), [("web1", "write")])
 
     def test_a_substitution_outside_the_arguments_of_echo_keeps_the_ask(self):
         _asks(self, ("$(echo uname)", "cat $(echo /var/log/syslog)", "ls $(echo -la)",

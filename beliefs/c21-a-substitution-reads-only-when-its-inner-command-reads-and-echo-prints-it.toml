@@ -10,6 +10,7 @@ runner = [
   "tests/test_ssh_consent.py::SubstitutionOfIssue231Tests::test_a_substitution_outside_the_arguments_of_echo_keeps_the_ask",
   "tests/test_ssh_consent.py::SubstitutionOfIssue231Tests::test_three_levels_of_substitution_are_a_read_and_four_ask",
   "tests/test_ssh_consent.py::SubstitutionOfIssue231Tests::test_the_forms_the_hook_does_not_read_keep_the_ask",
+  "tests/test_ssh_consent.py::SubstitutionOfIssue231Tests::test_a_substitution_the_local_shell_runs_keeps_the_ask",
 ]
 
 [[proof]]
@@ -47,3 +48,15 @@ path = "an escaped backslash before $ in quotes is text"
 file = "maisecrets/ssh_consent.py"
 find = "        if not (ctxs[i] == \"dq\" and slashes % 2 == 1):"
 replace = "        if not (ctxs[i] == \"dq\" and slashes >= 1):"
+
+[[proof]]
+path = "a backtick the local shell runs is a remote substitution"
+file = "maisecrets/ssh_consent.py"
+find = "        local_dollar = any(ch in \"$`\" and cx != \"sq\" for ch, cx in zip(text, ctxs[sg[\"start\"]:sg[\"end\"]]))"
+replace = "        local_dollar = any(ch == \"$\" and cx != \"sq\" for ch, cx in zip(text, ctxs[sg[\"start\"]:sg[\"end\"]]))"
+
+[[proof]]
+path = "an arithmetic expansion is read"
+file = "maisecrets/ssh_consent.py"
+find = "            if remote.startswith(\"$((\", k):\n                return None, \"it uses an arithmetic expansion $((...))\""
+replace = "            if False:\n                return None, \"it uses an arithmetic expansion $((...))\""
