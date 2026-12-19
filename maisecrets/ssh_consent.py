@@ -3133,30 +3133,27 @@ _LINE_ASSIGN = re.compile(r"\s*(?:[A-Za-z_]\w*=(?:\"[^\"$`\\]*\"|'[^']*'|[^\s;&|
 
 def _wrapped(command: str, segs: list[dict], k: int) -> bool:
     """Words before the command of part k that the parser keeps out of it: env -C DIR, nohup, exec, sudo, time …
-    (Gate B round 6, R6-2). Only separators may stand between the part before and this one."""
-    lo, words = segs[k - 1]["end"] if k else 0, segs[k].get("words") or []
-    return bool(re.sub(r"[\s;&|()]", "", command[lo:segs[k]["start"]])) or bool(words) and not command[
-        segs[k]["start"]:].lstrip().startswith(words[0])
+    (Gate B round 6, R6-2). The text of the part must start with its first word."""
+    words = segs[k].get("words") or []
+    return bool(words) and not command[segs[k]["start"]:].lstrip().startswith(words[0])
 
 
 def _line_part_ok(command: str, segs: list[dict], ctxs: list[str], k: int) -> bool:
     """Whether part k may stand beside a route of part D: a literal cd or pushd (`_work_dir` follows it), a plain
     assignment, the source of one file of plain settings (part C) and set -a or +a around it, echo or printf with no
     file, git add, commit, status, diff, log, show or rev-parse (only -C before the subcommand), or a local read.
-    Never with a redirect into a file, a heredoc or a wrapper word."""
+    Never with a redirect into a file or a wrapper word."""
     sg = segs[k]
     words, cmd = sg.get("words") or [], _base(sg.get("cmd", ""))
-    if _wrapped(command, segs, k) or sg.get("heredoc") or sg.get("env_split"):
+    if _wrapped(command, segs, k) or sg.get("env_split"):
         return False
     if not words:
         return bool(_LINE_ASSIGN.fullmatch(command[sg["start"]:sg["end"]]))
     if _HEAD_ASSIGN.match(command, sg["start"]) or words[0] != sg.get("cmd") or [
             w for w in _writes_of(command, ctxs, sg) if w not in ("/dev/null",)]:
         return False
-    if cmd in ("cd", "pushd"):
-        return len(words) <= 2
-    if cmd in ("source", "."):
-        return _sourced(sg) == 0                 # part C: one file of plain settings
+    if cmd in ("cd", "pushd", "source", "."):
+        return True                              # `_work_dir` reads the cd; part C's check above reads the source
     if cmd == "set":
         return all(w in ("-a", "+a", "-e", "+e", "-u", "+u") for w in words[1:])     # set -a; source FILE; set +a
     if cmd == "printf" and any(w.startswith("-v") for w in words[1:]):

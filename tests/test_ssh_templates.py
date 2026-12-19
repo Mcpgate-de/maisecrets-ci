@@ -181,7 +181,9 @@ class LineTests(unittest.TestCase):
         body = "cat > a.md <<'EOF'\nDOCKER_HOST is data\nEOF"
         for before in ("ln -s .claude d; ", "mkdir -p d && ", "mv a b; ", "cp a b; ", "touch x; ", "rm -f x; ",
                        "git -c core.pager=cat log; ", "git checkout x; ", "git push; ", "make; ", "popd; ",
-                       "echo x > b.md; ", "sudo true; ", "find . -delete; ", "less a.md; "):
+                       "echo x > b.md; ", "sudo true; ", "find . -delete; ", "less a.md; ",
+                       "X=$(touch y); ", "GIT_DIR=x git status; ", "set -o posix; ", "printf -v PATH %s /tmp/x; ",
+                       "git log --output=x.md; ", "git diff -o x.md; "):
             with self.subTest(before):
                 self.assertEqual(kind(before + body), "unknown")
         for after in ("; git push", " && git fetch", "; git --git-dir .git push", "; gh pr checkout 1",
