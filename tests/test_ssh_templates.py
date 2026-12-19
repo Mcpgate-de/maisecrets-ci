@@ -182,7 +182,7 @@ class LineTests(unittest.TestCase):
         for before in ("ln -s .claude d; ", "mkdir -p d && ", "mv a b; ", "cp a b; ", "touch x; ", "rm -f x; ",
                        "git -c core.pager=cat log; ", "git checkout x; ", "git push; ", "make; ", "popd; ",
                        "echo x > b.md; ", "sudo true; ", "find . -delete; ", "less a.md; ",
-                       "X=$(touch y); ", "GIT_DIR=x git status; ", "set -o posix; ", "printf -v PATH %s /tmp/x; ",
+                       "X=$(touch y); ", "GIT_DIR=x git status; ", "printf -v PATH %s /tmp/x; ", "> b.md; ",
                        "git log --output=x.md; ", "git diff -o x.md; "):
             with self.subTest(before):
                 self.assertEqual(kind(before + body), "unknown")

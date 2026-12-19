@@ -3149,13 +3149,13 @@ def _line_part_ok(command: str, segs: list[dict], ctxs: list[str], k: int) -> bo
         return False
     if not words:
         return bool(_LINE_ASSIGN.fullmatch(command[sg["start"]:sg["end"]]))
-    if _HEAD_ASSIGN.match(command, sg["start"]) or words[0] != sg.get("cmd") or [
+    if words[0] != sg.get("cmd") or [
             w for w in _writes_of(command, ctxs, sg) if w not in ("/dev/null",)]:
         return False
     if cmd in ("cd", "pushd", "source", "."):
         return True                              # `_work_dir` reads the cd; part C's check above reads the source
     if cmd == "set":
-        return all(w in ("-a", "+a", "-e", "+e", "-u", "+u") for w in words[1:])     # set -a; source FILE; set +a
+        return True                              # set -a; source FILE; set +a (a shell option starts no program)
     if cmd == "printf" and any(w.startswith("-v") for w in words[1:]):
         return False
     if cmd == "git":

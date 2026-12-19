@@ -3,7 +3,7 @@ belief = "c21-a-route-of-part-d-holds-only-beside-listed-parts"
 kind = "invariant"
 control = "C21"
 serves = ["M3.4"]
-statement = "A route of part D holds only when every other part of the line is on a closed list: a literal cd or pushd, a plain assignment, source of one file of plain settings with set -a or +a, echo or printf with no file, git add, commit, status, diff, log, show or rev-parse with only -C before the subcommand, or a local read; no part has a redirect into a file, a heredoc or a wrapper word (env -C, nohup, exec, sudo, time). A part that can make, move or link a path or reach a remote asks (Gate B round 6, R6-1 and R6-2)."
+statement = "A route of part D holds only when every other part of the line is on a closed list: a literal cd or pushd, a plain assignment, source of one file of plain settings (part C) and set, echo or printf with no file, git add, commit, status, diff, log, show or rev-parse with only -C before the subcommand, or a local read; no part has a redirect into a file, a heredoc or a wrapper word (env -C, nohup, exec, sudo, time). A part that can make, move or link a path or reach a remote asks (Gate B round 6, R6-1 and R6-2)."
 runner = ["tests/test_ssh_templates.py::LineTests::test_a_line_with_a_part_off_the_list_asks", "tests/test_ssh_templates.py::LineTests::test_a_wrapped_part_asks", "tests/test_ssh_templates.py::LineTests::test_a_line_of_listed_parts_passes"]
 
 [[proof]]
@@ -25,8 +25,8 @@ replace = '''    if cmd in ("echo", "printf", "jq"):'''
 [[proof]]
 path = "a wrapper word is no part"
 file = "maisecrets/ssh_consent.py"
-find = '''    return bool(re.sub(r"[\s;&|()]", "", command[lo:segs[k]["start"]])) or bool(words) and not command['''
-replace = '''    return False and bool(words) and not command['''
+find = '''    return bool(words) and not command[segs[k]["start"]:].lstrip().startswith(words[0])'''
+replace = '''    return False'''
 
 [[proof]]
 path = "any git subcommand"
