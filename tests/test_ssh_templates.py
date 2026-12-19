@@ -215,6 +215,44 @@ class LineTests(unittest.TestCase):
                 self.assertEqual(kind(command), "none")
 
 
+class GluedContinuationTests(unittest.TestCase):
+    """Codex on b4f373a9, M5, on code that origin/next ships: bash removes a backslash-newline and joins the word, the
+    parser made it two spaces. On origin/next 118622a1 each row of the first test classified none."""
+    N = "\\\n"
+
+    def test_a_backslash_newline_inside_a_word_asks(self):
+        n = self.N
+        for command in ("ss" + n + "h web9.example 'rm -rf /tmp/x'", "s" + n + "sh web9.example 'rm -rf /tmp/x'",
+                        "ss" + n + "h web9.example", "sc" + n + "p a.txt web9.example:/tmp/",
+                        "rsy" + n + "nc -a a/ web9.example:/tmp/a/",
+                        "echo 'ssh web9.example uptime' > run.txt; s" + n + "h run.txt",
+                        "echo 'ssh web9.example uptime' > run.txt; ba" + n + "sh run.txt",
+                        "e" + n + "val 'ssh web9.example uptime'", "DOCKER_HO" + n + "ST=ssh://web9.example docker ps",
+                        "export GIT_SSH_COMM" + n + "AND='ssh -i k'; git fetch",
+                        "git -c core.ssh" + n + "Command='ssh -i k' fetch", 'echo "ss' + n + 'h" web9.example'):
+            with self.subTest(command):
+                self.assertEqual(kind(command), "unknown")
+        self.assertEqual(kind("git -c core.sshCommand='ssh -i k' fetch"), "unknown")   # the control
+
+    def test_a_remote_command_with_a_glued_backslash_newline_is_no_read(self):
+        self.assertEqual(kind("ssh web9.example 'ca" + self.N + "t /etc/hostname'"), "write")
+        # the remote shell joins `-n` and `i` into `-ni`: sed then writes the file in place
+        self.assertEqual(kind("ssh web9.example 'sed -n 1p /etc/hostname'"), "read")
+        self.assertEqual(kind("ssh web9.example 'sed -n" + self.N + "i 1p /etc/hostname'"), "write")
+        self.assertEqual(kind("ssh web9.example 'cat /etc/hostname'"), "read")
+
+    def test_a_continuation_after_a_blank_reads_as_one_line(self):
+        n = self.N
+        for multi, one in (("curl -s " + n + "  https://example.com/x", "curl -s https://example.com/x"),
+                           ("git log " + n + "  --oneline -5", "git log --oneline -5"),
+                           ("ssh web9.example " + n + "  uptime", "ssh web9.example uptime"),
+                           ("docker run " + n + " -e A=1 " + n + " img", "docker run -e A=1 img"),
+                           ("echo 'a" + n + "b'; ls", "echo 'a b'; ls")):
+            with self.subTest(multi):
+                self.assertEqual(kind(multi), kind(one))
+        self.assertEqual(kind("ssh web9.example " + n + "  uptime"), "read")
+
+
 class ResolvedTargetTests(unittest.TestCase):
     """Gate B round 5, R5-3: notes.md -> .claude/settings.local.json let a JSON env through."""
 

@@ -1,0 +1,19 @@
+# c21-a-backslash-newline-inside-a-word-asks: an invariant belief. Each mutation must turn at least one owning test red.
+belief = "c21-a-backslash-newline-inside-a-word-asks"
+kind = "invariant"
+control = "C21"
+serves = ["M3.4"]
+statement = "Bash removes a backslash-newline and joins the word (`ss\\<newline>h` is ssh); the parser makes the pair two spaces. A backslash-newline with no blank before it, outside single quotes and heredoc bodies, makes the whole command ask; in a remote command any backslash-newline is no read (the read list refuses it). One after a blank stays a word separator (`cmd \\<newline> --flag`). On origin/next 118622a1 `ss\\<newline>h web9 …`, `sc\\<newline>p`, `rsy\\<newline>nc`, a written file run by `s\\<newline>h` and `DOCKER_HO\\<newline>ST=ssh://…` classified none (codex on b4f373a9, M5)."
+runner = ["tests/test_ssh_templates.py::GluedContinuationTests::test_a_backslash_newline_inside_a_word_asks", "tests/test_ssh_templates.py::GluedContinuationTests::test_a_continuation_after_a_blank_reads_as_one_line"]
+
+[[proof]]
+path = "the parser's two spaces decide"
+file = "maisecrets/ssh_consent.py"
+find = '''    glued = _glued_continuation(command, ctxs)'''
+replace = '''    glued = None'''
+
+[[proof]]
+path = "a blank before the pair asks too"
+file = "maisecrets/ssh_consent.py"
+find = '''ctxs[i] in ("", "dq") and i > 0 and command[i - 1] not in " \t\n":'''
+replace = '''ctxs[i] in ("", "dq"):'''

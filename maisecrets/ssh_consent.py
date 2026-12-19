@@ -3324,6 +3324,21 @@ def classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | N
         _ENV_CACHE, _CWD = None, None
 
 
+_GLUED_WHY = "a backslash and a line break inside a word (bash joins the word; this hook does not read it)"
+
+
+def _glued_continuation(command: str, ctxs: list[str]) -> "int | None":
+    """The offset of a backslash-newline that bash removes inside a word (`ss\\<newline>h` is ssh), outside single
+    quotes and heredoc bodies; None when each one has a blank or a line start before it (`cmd \\<newline> --flag`,
+    a word separator as the parser reads it). Codex on b4f373a9, M5: the parser makes the pair two spaces, so
+    `ss\\<newline>h web9 …` was none, on origin/next 118622a1 too."""
+    for m in re.finditer(r"(?<!\\)(?:\\\\)*\\\n", command):
+        i = m.end() - 2
+        if i < len(ctxs) and ctxs[i] in ("", "dq") and i > 0 and command[i - 1] not in " \t\n":
+            return i
+    return None
+
+
 def _classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | None" = None) -> Verdict:
     parse = _quoted_newlines_kept(parse, calls_only=True)
     if len(command) <= MAX_READ and _TOKEN_RE.search(command):
@@ -3342,6 +3357,9 @@ def _classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | 
                            f"a command over {MAX_READ} characters that names ssh")
         return Verdict("none")
     segs, ctxs = parse(command)
+    glued = _glued_continuation(command, ctxs)
+    if glued is not None:
+        return Verdict("unknown", [Call("ssh", "", "unknown", _GLUED_WHY)], _GLUED_WHY)
     calls: list[Call] = []
     spans: list[tuple[int, int]] = []
     quiet: list[tuple[int, int]] = []        # ssh -G HOST and ssh -V: they print and connect nowhere
