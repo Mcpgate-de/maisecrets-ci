@@ -715,8 +715,9 @@ Four sources, one scanner (`maisecrets/detection/core.py`):
   key, also inside a line: the lines after it are not taken, two keys in a row are two hits, and
   a line with text or more base64 after it gives its base64 up to the end of the key, its
   padding included. A shorter last line is part of the
-  key when it ends the key exactly, or when it has 16 characters and more (an output cut inside
-  a line). One key holds at most 16,384 base64 characters, also when its structure claims more,
+  key when it ends the key exactly, or when it has 16 characters and more, looks like base64 (a
+  digit, + or /, and both cases) and ends its line, a string or a field (an output cut inside a
+  line); a word or a field name after a cut key stays text. One key holds at most 16,384 base64 characters, also when its structure claims more,
   and a line inside a body found before is not read again, so a run of such lines scans in
   linear time. A public key, a certificate, a CSR, a CRL, a PKCS#7 bundle, an OpenSSH public key
   line, a JWT and random base64 stay text (`tests/test_private_key_body_negatives.py`). A JSON
