@@ -126,7 +126,7 @@ _READ: dict[str, tuple[set[str], str]] = {
     "last": (set(), "last"),
 }
 # last: options that only print, and names (a user, reboot, shutdown, a tty). Not -f FILE (reads another file)
-_LAST_FLAGS = re.compile(r"^-[xFwiaRdo]+$|^-\d+$")
+_LAST_FLAGS = re.compile(r"^-[xFwiaRd]+$|^-\d+$")
 _FILE_TESTS = {"-e", "-f", "-d", "-r", "-s", "-x", "-L", "-h"}
 # not `set -u` alone: fish lists its variables with it, $history too
 _SET_FORMS = (["-e"], ["-eu"], ["-o", "pipefail"], ["-euo", "pipefail"])
@@ -2899,7 +2899,18 @@ _ENV_LINE = re.compile(r"[ \t]*(?:export[ \t]+)?([A-Za-z_]\w*)=('[^']*'|\"[^\"$`
                        r"[^\s'\"$`\\;&|<>()]*)(?:[ \t]+#[^\r]*)?[ \t]*")
 
 
+_ENV_CACHE: "dict[str, int] | None" = None   # the verdict per sourced file, for one classify() call
+
+
 def _plain_env_file(word: str) -> int:
+    if _ENV_CACHE is not None:
+        if word not in _ENV_CACHE:
+            _ENV_CACHE[word] = _read_env_file(word)
+        return _ENV_CACHE[word]
+    return _read_env_file(word)
+
+
+def _read_env_file(word: str) -> int:
     """#231 round 2 (#225): 0 when the file a line sources holds only blank lines, comments and plain settings (see
     _ENV_LINE) of names that change neither what ssh or git run nor where they look (CRITICAL_NAME); else the number
     of the first other line, or a negative code of _ENV_WHY. The file is read at the PreToolUse: a change between the
@@ -3105,7 +3116,18 @@ def _inert():
 
 def classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | None" = None) -> Verdict:
     """quiet_path (#231): whether a path below ~/.ssh decides nothing about where ssh connects (ssh_files.quiet_path);
-    None keeps every mention of ~/.ssh a question."""
+    None keeps every mention of ~/.ssh a question. A sourced file is read once per call (Gate A round 4, M2)."""
+    global _ENV_CACHE
+    if _ENV_CACHE is not None:                   # a loop of the same command classifies its parts with the same cache
+        return _classify(command, parse, quiet_path)
+    _ENV_CACHE = {}
+    try:
+        return _classify(command, parse, quiet_path)
+    finally:
+        _ENV_CACHE = None
+
+
+def _classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | None" = None) -> Verdict:
     parse = _quoted_newlines_kept(parse, calls_only=True)
     if len(command) <= MAX_READ and _TOKEN_RE.search(command):
         unrolled = _fixed_host_loop(command, parse)
