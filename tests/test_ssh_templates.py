@@ -317,7 +317,9 @@ class LineRound7Tests(unittest.TestCase):
         for part in ("uniq a.md b.md", "sort -o b.md a.md", "file -C -m a.md", "file a.md -C", "diff --output=x a b",
                      "cat -X a.md", "head --follow a.md", "git diff --ext-diff", "git show --textconv HEAD",
                      "git add --chmod=+x a.md", "git log --output=x.md", "git diff -O.claude/x", "git status -o x",
-                     "git --exec-path=docs status", "git -C . -c core.fsmonitor=x status", "pkill x", "tee a.md"):
+                     "git --exec-path=docs status", "git -C . -c core.fsmonitor=x status", "pkill x", "tee a.md",
+                     "git --git-dir=sub/.git status", "git --paginate log", "git --work-tree=sub status",
+                     "git --icase-pathspecs status"):
             with self.subTest(part):
                 self.assertEqual(kind(part + "; " + self.ROUTE), "unknown")
 
