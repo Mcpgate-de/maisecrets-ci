@@ -704,9 +704,41 @@ Four sources, one scanner (`maisecrets/detection/core.py`):
   and a PASETO token (`v4.local.…`, `v4.public.…`). A public nkey and a PASERK public key or
   key id stay text. A PASERK key ends at its last base64url character, never on a period of the
   sentence around it.
+- A private key body without its BEGIN line (#236, `private-key-der-base64`): a base64 run of 60
+  characters and more is a secret when its bytes start a private key, for example a line of an
+  `.env` file that a command printed in part, alone or right after `NAME=`. The rule decodes the
+  bytes and checks the structure, not only the text: PKCS#8 (the version, a key algorithm such
+  as RSA, EC, Ed25519, DSA, DH, ML-DSA or ML-KEM, then an OCTET STRING), PKCS#1 RSA and DSA
+  (version 0 or 1, then an integer of 64 bytes and more), SEC1 EC (version 1, then 20 to 72 key
+  bytes), an encrypted PKCS#8 (a PBES1, PBES2 or PKCS#12 algorithm, then an OCTET STRING) and
+  `openssh-key-v1`. The DER length, or the length fields of an OpenSSH key, give the end of the
+  key, also inside a line: the lines after it are not taken, two keys in a row are two hits, and
+  a line with text or more base64 after it gives its base64 up to the end of the key, its
+  padding included. A shorter last line is part of the
+  key when it ends the key exactly, or when it has 16 characters and more, looks like base64 (a
+  digit, + or /, and an upper and a lower letter) and ends its line, a string or a field (an output cut inside a
+  line); a word or a field name after a cut key stays text. One key holds at most 16,384 base64 characters, also when its structure claims more,
+  and a line inside a body found before is not read again, so a run of such lines scans in
+  linear time. A public key, a certificate, a CSR, a CRL, a PKCS#7 bundle, an OpenSSH public key
+  line, a JWT and random base64 stay text (`tests/test_private_key_body_negatives.py`). A JSON
+  `\n` escape counts as a line break. A middle line of a key that is shown alone has no
+  structure to check and stays text.
 - Order: the rules that read a label and a literal value (`label-pw-literal`,
   `label-secret-literal`, `label-weak-key`, `label-otp-seed`) run after every other rule and
-  take only a span no other rule took. The list rule, the four token formats, the
+  take only a span no other rule took. The private key body rule is marked `late`: the ordinary
+  steps skip it, and each entry point adds the parts of its hits that no other finding covers as
+  its very last step: `scan()` after the titles, `findings()` after the field names and the
+  check of the fixtures, and `findings_by_leaf()` per string after the copies and the spread of
+  a value over a record (`maisecrets/detection/late_rules.py`). So every other finding keeps its
+  span, rule and type. `findings_with()` and the hook's name layer send the key parts to the
+  name service as filler, as they send a finding (with `mask=False` the service gets the text as
+  it is). They read the answer against the other findings, as before the rule, so a name over a
+  key keeps its span, and the key parts fill only the rest after the answer.
+  Limit: this holds for the built-in remote detector and for a detector whose `ask()` names a
+  `hide` parameter. Any other detector (a subclass with the `ask()` of an older release, an
+  `ask()` with only `**kwargs`, a detector of the caller) gets the call of the last release:
+  the same occupied spans and the same answer, and it sees the key text, as before the rule.
+  The list rule, the four token formats, the
   Elasticsearch `ApiKey` rule and the AWS session token rule are own secret rules: they take
   their spans in the secret stage, before detect-secrets and betterleaks.
 - Prefixes newer than the vendored rulesets live in

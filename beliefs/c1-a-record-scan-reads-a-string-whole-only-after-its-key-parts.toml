@@ -1,0 +1,11 @@
+# c1-a-record-scan-reads-a-string-whole-only-after-its-key-parts: the test owns the check; this file names it and the mutation that must turn it red.
+belief = "c1-a-record-scan-reads-a-string-whole-only-after-its-key-parts"
+control = "C1"
+serves = ["M1.3"]
+statement = "When the deadline cuts a record scan of findings_by_leaf(), a string that can hold a private key body is not in ScanIncomplete.read: its key parts come in the last step, which did not run, so its findings are not complete (Gate A round 2 of the #236 core: the first record's key string was reported read with no finding)."
+runner = ["tests/test_private_key_body_add_only.py::LateStepTests::test_a_record_cut_by_the_deadline_reads_no_string_whose_key_parts_did_not_run"]
+
+[proof]
+file = "maisecrets/detection/leaves.py"
+find = '''                e.read = [x for x in e.read if not _late.hinted(x.value)]'''
+replace = '''                e.read = list(e.read)'''

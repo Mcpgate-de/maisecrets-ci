@@ -1,0 +1,11 @@
+# c1-a-blank-at-the-end-of-a-key-line-does-not-end-the-key: the test owns the check; this file names it and the mutation that must turn it red.
+belief = "c1-a-blank-at-the-end-of-a-key-line-does-not-end-the-key"
+control = "C1"
+serves = ["M1.3"]
+statement = "A space or a tab at the end of a line of a private key body without its BEGIN line does not end the key: the next line is still part of it, also after CRLF (Gate B round 3 of the #236 core: one space after line 3 left 1,368 of 1,624 characters clear)."
+runner = ["tests/test_private_key_body_add_only.py::LineEndTests::test_a_blank_at_the_end_of_a_key_line_does_not_end_the_key"]
+
+[proof]
+file = "maisecrets/detection/value_checks.py"
+find = '''_KEY_NEXT_RE = _LazyRx(r"[ \t]{0,256}(?:\r?\n|(?:\\r)?\\n)([ \t]{0,256})([A-Za-z0-9+/]{1,16385}={0,2})")'''
+replace = '''_KEY_NEXT_RE = _LazyRx(r"(?:\r?\n|(?:\\r)?\\n)([ \t]{0,256})([A-Za-z0-9+/]{1,16385}={0,2})")'''

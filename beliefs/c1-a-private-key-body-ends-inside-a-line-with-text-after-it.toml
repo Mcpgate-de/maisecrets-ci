@@ -1,0 +1,46 @@
+# c1-a-private-key-body-ends-inside-a-line-with-text-after-it: an invariant belief. Each mutation must turn at least one owning test red, and each owning test must be red under at least one mutation.
+belief = "c1-a-private-key-body-ends-inside-a-line-with-text-after-it"
+kind = "invariant"
+control = "C1"
+serves = ["M1.3"]
+statement = "When the structure of a private key body says that the key ends inside a line, the hit ends there, on every line, the first line too: a line with text after it (`<body> # k`, a field, base64 glued to it) gives its first characters up to the key end, its padding included, and the rule's hit is never stretched over the token characters after it (Gate B round 3 of #236; Gate A round 4: a padded last line before a comment stayed clear, and a first line with more bytes was refused; Gate A round 2 of the core: the same in the width walk of an OpenSSH head whose length cannot be read; Gate B round 3: a full key line with text after it ended the key before it, so `<line> # note` stayed clear: the line is taken and the text ends the key there)."
+runner = ["tests/test_private_key_body_add_only.py::StructureEndTests::test_a_padded_last_line_with_text_after_it_is_masked_whole", "tests/test_private_key_body.py::BodyWithoutHeaderTests::test_a_key_with_more_bytes_glued_to_it_ends_where_its_structure_ends", "tests/test_private_key_body_add_only.py::StructureEndTests::test_a_last_line_with_text_after_it_gives_its_base64_up_to_the_key_end", "tests/test_private_key_body_add_only.py::CapTests::test_one_line_that_claims_16_mb_holds_at_most_16_kb", "tests/test_private_key_body_add_only.py::LineEndTests::test_a_key_line_with_text_after_it_is_masked_and_ends_the_key"]
+
+[[proof]]
+path = "a last line with more base64 glued to it is not taken"
+file = "maisecrets/detection/value_checks.py"
+find = '''            if m and need - have <= n:
+                end = m.start(2) + need - have
+'''
+replace = ""
+
+[[proof]]
+path = "the token characters after the key end are taken"
+file = "maisecrets/detection/core.py"
+find = '''            if rule.type == "SECRET" and "der-key-end" not in filters:'''
+replace = '''            if rule.type == "SECRET":'''
+
+[[proof]]
+path = "the line after the last full line takes no padding"
+file = "maisecrets/detection/value_checks.py"
+find = '''_KEY_NEXT_RE = _LazyRx(r"[ \t]{0,256}(?:\r?\n|(?:\\r)?\\n)([ \t]{0,256})([A-Za-z0-9+/]{1,16385}={0,2})")'''
+replace = '''_KEY_NEXT_RE = _LazyRx(r"[ \t]{0,256}(?:\r?\n|(?:\\r)?\\n)([ \t]{0,256})([A-Za-z0-9+/]{1,16385})")'''
+
+[[proof]]
+path = "a first line with more bytes than its structure is refused"
+file = "maisecrets/detection/value_checks.py"
+find = '''    if width >= need:
+        return start + need
+'''
+replace = '''    if width > need and width <= 400 and total is not None:
+        return None
+    if width >= need:
+        return start + need
+'''
+
+[[proof]]
+path = "a line with text after its base64 is no key line (the old lookahead)"
+file = "maisecrets/detection/value_checks.py"
+find = '''_KEY_NEXT_RE = _LazyRx(r"[ \t]{0,256}(?:\r?\n|(?:\\r)?\\n)([ \t]{0,256})([A-Za-z0-9+/]{1,16385}={0,2})")'''
+replace = '''_KEY_NEXT_RE = _LazyRx(r"[ \t]{0,256}(?:\r?\n|(?:\\r)?\\n)([ \t]{0,256})([A-Za-z0-9+/]{1,16385}={0,2})"
+                       r"(?=[ \t]{0,256}(?:\r?\n|$)|[\"',;]|\\[rn])")'''
