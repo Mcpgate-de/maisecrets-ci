@@ -2154,6 +2154,8 @@ _PATH_PROGRAMS = {"ssh", "scp", "sftp", "rsync", "git", "mosh", "mosh-client", "
                   "nice", "sudo", "doas", "nohup", "setsid", "stdbuf", "xargs"}
 # a command that puts programs into a directory on its own (pip into a venv's bin): with one, a new entry asks
 _INSTALLS = re.compile(r"(?:^|[\s;&|(])(?:\S*/)?(?:pip[0-9.]*|pipx|uv|npm|pnpm|yarn|cargo|brew|virtualenv|gem|"
+                       r"conda|mamba|micromamba|pixi|poetry|pdm|hatch|rye|pipenv|nix|nix-env|asdf|mise|"
+                       r"make\s+(?:\S+\s+)*install|"
                        r"python[0-9.]*\s+-m\s+(?:pip|venv|virtualenv|ensurepip)|go\s+(?:install|get))(?=[\s;&|)]|\Z)")
 
 
@@ -2408,11 +2410,29 @@ def _ssh_rest(command: str, pos: int) -> str:
     return "/".join(p for p in m.group(1).split("/") if p not in ("", "."))
 
 
-def _data_mention(command: str, ctxs: list[str], pos: int) -> bool:
-    """pos stands in text the shell does not run: a quoted word, or the body of a heredoc whose end is sure (#231)."""
+# a part that can start ssh after the check, with no ssh word in the line: git and rsync over ssh, a build or a script,
+# a nested shell (Gate B of #231: a same-line write and then git push lost its question)
+_LATER_SSH = {"git", "rsync", "scp", "sftp", "mosh", "ansible", "ansible-playbook", "make", "sh", "bash", "zsh", "dash",
+              "ksh", "fish", "eval", "source", ".", "xargs", "env", "sudo", "doas", "npm", "npx", "pnpm", "yarn",
+              "just", "task", "docker", "podman", "terraform", "vagrant", "fab", "exec", "nohup", "timeout"}
+
+
+def _may_start_ssh(segs: list[dict]) -> bool:
+    """The line has a part that can start ssh later: a program of _LATER_SSH, a script by its path, a *.sh."""
+    for sg in segs:
+        cmd = (sg.get("cmd") or "").lower()
+        if _base(cmd) in _LATER_SSH or "/" in cmd or cmd.endswith(".sh"):
+            return True
+    return False
+
+
+def _data_mention(command: str, ctxs: list[str], pos: int, data_part: bool) -> bool:
+    """pos stands in text that no command writes or runs (#231): a quoted word of a part that only prints data
+    (data_part), or the body of a heredoc whose end is sure. A quoted argument of cp, ln, rm, tee or python -c is no
+    data (Gate B of #231)."""
     cx = ctxs[pos]
     if cx in ("sq", "dq"):
-        return True
+        return data_part
     if cx in ("hd", "hdq"):
         from .shell_commands import heredoc_is_sure
         return heredoc_is_sure(command, ctxs, pos)
@@ -2607,9 +2627,10 @@ def classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | N
         sg = next((x for x in segs if x["start"] <= m.start() < x["end"]), None)
         if sg and sg.get("cmd", "").lower() in ("ssh", "autossh", "mosh") and any(a <= m.start() < b for a, b in spans):
             continue                         # an option value (-i ~/.ssh/key) or a path on the remote side
-        if quiet_path and not calls and not _TOKEN_RE.search(command) and _data_mention(command, ctxs, m.start()) \
+        if quiet_path and not calls and not _TOKEN_RE.search(command) and not _may_start_ssh(segs) \
+                and _data_mention(command, ctxs, m.start(), bool(sg) and data_only(sg)) \
                 and quiet_path(_ssh_rest(command, m.start())):
-            continue                         # #231 F5: a key path as text in a heredoc; ssh_files checks the config
+            continue                         # #231 F5: a key file name as text in a heredoc
         if not sg or sg.get("cmd", "").lower() not in _READ_LOCAL:
             calls.append(Call("ssh", "", "unknown", "a command that can change ~/.ssh, where ssh looks up hosts"))
             break

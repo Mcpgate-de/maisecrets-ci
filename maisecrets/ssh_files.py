@@ -6,7 +6,9 @@ program ssh runs. A command can change them in a form the line does not show (a 
 writes them), and a later ssh start reads them, also one that git push or rsync makes.
 
 So maisecrets keeps one baseline per user: for each file its path, size, mtime, ctime, a hash of its content, and a
-salted digest per Host or Match block and directive that decides the target or runs a program. No file content.
+salted digest per Host or Match block and directive that decides the target or runs a program. In plain text it keeps
+the paths, the Host and Match labels, the first program word of each command directive, the Include and ControlPath
+patterns (fingerprint() lists them); no directive value and no other line of a file.
 Before each Bash command it compares the files with the baseline; a difference asks (Claude Code) or refuses
 (Codex), with a reason that names the file, the directive kinds and the Host patterns, never a directive's value.
 
@@ -52,9 +54,13 @@ SENTENCE_RE = re.compile(r"maisecrets:\s*accept\s+ssh\s+files|accept\s+ssh\s+fil
 
 
 def home() -> str:
-    """The person's home directory as ssh reads it. MAISECRETS_SSH_HOME is for the tests only (tests/_isolate.py):
-    a test never reads the real ~/.ssh."""
-    return os.environ.get("MAISECRETS_SSH_HOME") or os.path.expanduser("~")
+    """The person's home directory as ssh reads it. MAISECRETS_SSH_HOME counts only in a test process that
+    tests/_isolate.py set up (its marker equals the vault home), so a settings file cannot point the check elsewhere."""
+    test = os.environ.get("MAISECRETS_SSH_HOME")
+    mark = os.environ.get("MAISECRETS_TEST_HOME_OWNED")
+    if test and mark and mark == os.environ.get("MAISECRETS_HOME"):
+        return test
+    return os.path.expanduser("~")
 
 
 def user_config() -> str:
@@ -62,13 +68,14 @@ def user_config() -> str:
 
 
 def system_configs() -> list[str]:
-    """The system ssh_config files that the person can write: the one beside the ssh on PATH (a Homebrew prefix) and
-    /etc/ssh/ssh_config. A root-owned file is out of reach of the agent and is not checked."""
+    """The system ssh_config files that the person can write: the one at the prefix of the ssh on PATH, as found and
+    with links resolved (Homebrew links bin/ssh into its Cellar, and its ssh reads <prefix>/etc/ssh/ssh_config), and
+    /etc/ssh/ssh_config. A file the person cannot write is out of reach of the agent and is not checked."""
     cands = []
     ssh = shutil.which("ssh")
     if ssh:
-        prefix = os.path.dirname(os.path.dirname(os.path.realpath(ssh)))
-        cands.append(os.path.join(prefix, "etc", "ssh", "ssh_config"))
+        for p in (ssh, os.path.realpath(ssh)):
+            cands.append(os.path.join(os.path.dirname(os.path.dirname(p)), "etc", "ssh", "ssh_config"))
     cands.append("/etc/ssh/ssh_config")
     out = []
     for c in dict.fromkeys(cands):
@@ -102,11 +109,54 @@ def _words(rest: str) -> list[str]:
     return out
 
 
+_SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "fish"}
+_META = re.compile(r"[;&|`\n]|\$\(")
+
+
+def _program(words: list[str], depth: int = 0) -> str | None:
+    """The program a ProxyCommand, LocalCommand, KnownHostsCommand or Match exec starts through PATH, past exec,
+    command, nohup, env and `sh -c 'code'`; None when it cannot be told (a shell with a script or code the check cannot
+    split, a list of commands)."""
+    k = 0
+    while k < len(words):
+        w = words[k]
+        b = os.path.basename(w)
+        if b in ("exec", "command", "nohup"):
+            k += 1
+            while k < len(words) and words[k].startswith("-"):
+                k += 1
+            continue
+        if b == "env":
+            k += 1
+            while k < len(words) and (words[k].startswith("-") or "=" in words[k]):
+                k += 1
+            continue
+        if b in _SHELLS:
+            rest = words[k + 1:]
+            for j, o in enumerate(rest):
+                if o.startswith("-") and not o.startswith("--") and "c" in o[1:] and j + 1 < len(rest) and depth < 3:
+                    import shlex
+                    try:
+                        code = shlex.split(" ".join(rest[j + 1:]))[0] if rest[j + 1][:1] == "'" else rest[j + 1]
+                        if _META.search(code):
+                            return None
+                        return _program(shlex.split(code), depth + 1)
+                    except (ValueError, IndexError):
+                        return None
+                if not o.startswith("-"):
+                    return None
+            return None
+        return w
+    return None
+
+
 def _parse(text: str):
-    """(block label, directive, value) for each directive of DIRECTIVES and each Match exec; the Include patterns."""
+    """(block label, directive, value) for each directive of DIRECTIVES and each Match exec; the Include patterns; the
+    ControlPath patterns."""
     label = ""
     found: list[tuple[str, str, str]] = []
     includes: list[str] = []
+    controls: list[str] = []
     for raw in text.splitlines():
         line = raw.strip()
         if not line or line.startswith("#"):
@@ -131,11 +181,13 @@ def _parse(text: str):
             else:
                 label = "Host " + " ".join(words)
             continue
+        if key == "controlpath":
+            controls.extend(_words(rest)[:1])
         if key in DIRECTIVES:
             found.append((label or "(top)", key, rest))
             if key == "include":
                 includes.extend(_words(rest))
-    return found, includes
+    return found, includes, controls
 
 
 def _expand(pattern: str, base: str) -> str:
@@ -150,81 +202,115 @@ def _digest(salt: str, value: str) -> str:
     return hashlib.sha256(f"{salt}\0{value}".encode()).hexdigest()[:32]
 
 
+def _read(path: str) -> bytes:
+    with open(path, "rb") as f:
+        return f.read(MAX_BYTES + 1)
+
+
+MAX_DEPTH = 16                       # ssh's own limit of nested Includes (READCONF_MAX_DEPTH)
+# the kinds of limit, in words the model may read (no file name)
+_LIMITS = {"loop": "an Include loop", "depth": f"Includes nested deeper than {MAX_DEPTH} levels",
+           "files": f"more than {MAX_FILES} files", "size": f"a file larger than {MAX_BYTES >> 20} MiB"}
+
+
 def fingerprint(salt: str, previous: dict | None = None) -> dict:
-    """The files as they are now. A file whose size and mtime equal its entry in `previous` takes that entry (no
-    hash). A loop of Includes, a symlink loop and more than MAX_FILES files set `limit`: that counts as changed."""
+    """The files as they are now. A file whose size, mtime and ctime equal its entry in `previous` takes that entry
+    (no read). A file included twice is read once. An Include loop (a file that includes itself through the chain of
+    open Includes, as ssh sees it), nesting deeper than ssh's limit, more than MAX_FILES files and a file over
+    MAX_BYTES set `limit` (the kind) and `limit_text` (with the file, for the person): a new limit counts as changed.
+
+    What the result keeps in plain text: the path of each file, its size, mtime and ctime, the Host and Match labels of
+    its blocks (as keys of `blocks`), the first program word of each ProxyCommand, LocalCommand, KnownHostsCommand and
+    Match exec (`runs`), its Include patterns as expanded paths (`includes`, `patterns`) and its ControlPath patterns
+    (`controls`). Every directive value is kept only as a salted digest, and the rest of a file only as its sha256."""
     prev_files = (previous or {}).get("files") or {}
     files: dict[str, dict] = {}
+    real_of: dict[str, str] = {}
     patterns: list[str] = []
-    limit = False
-    todo: list[tuple[str, str]] = [(user_config(), os.path.join(home(), ".ssh"))]
-    for sc in system_configs():
-        todo.append((sc, os.path.dirname(sc)))
-    seen_real: set[str] = set()
-    while todo:
-        path, base = todo.pop(0)
+    lim = {"kind": "", "text": ""}
+
+    def note(kind: str, text: str) -> None:
+        if not lim["kind"]:
+            lim["kind"], lim["text"] = kind, text
+
+    def visit(path: str, base: str, chain: tuple, depth: int) -> None:
         if path in files:
-            limit = True                                 # included twice: an Include loop (ssh stops there too)
-            continue
+            if real_of.get(path) in chain:
+                note("loop", f"an Include loop through {display(path)}")
+            return                                       # included twice, no loop: read once
+        if depth > MAX_DEPTH:
+            note("depth", f"Includes nested deeper than {MAX_DEPTH} levels at {display(path)}")
+            return
         if len(files) >= MAX_FILES:
-            limit = True
-            break
+            note("files", f"more than {MAX_FILES} files")
+            return
         try:
             st = os.stat(path)
         except FileNotFoundError:
             files[path] = {"absent": True}
-            continue
+            return
         except OSError as exc:
-            if getattr(exc, "errno", None) == errno.ELOOP:    # a symlink loop
-                limit = True
+            if getattr(exc, "errno", None) == errno.ELOOP:
+                note("loop", f"a link loop at {display(path)}")
             files[path] = {"unreadable": True}
-            continue
+            return
         if not stat.S_ISREG(st.st_mode):
             files[path] = {"unreadable": True}
-            continue
+            return
         real = os.path.realpath(path)
-        if real in seen_real:
-            limit = True                                 # two names of one file: an Include loop
-            continue
-        seen_real.add(real)
+        if real in chain:
+            note("loop", f"an Include loop through {display(path)}")
+            return
+        real_of[path] = real
         old = prev_files.get(path) or {}
-        entry: dict
         if old.get("size") == st.st_size and old.get("mtime_ns") == st.st_mtime_ns \
                 and old.get("ctime_ns") == st.st_ctime_ns and "sha256" in old:     # touch -d resets no ctime
             entry = old
         else:
             try:
-                with open(path, "rb") as f:
-                    data = f.read(MAX_BYTES + 1)
+                data = _read(path)
             except OSError:
                 files[path] = {"unreadable": True}
-                continue
+                return
             entry = {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "ctime_ns": st.st_ctime_ns,
-                     "sha256": hashlib.sha256(data).hexdigest(), "blocks": {}, "includes": [], "runs": []}
+                     "sha256": hashlib.sha256(data).hexdigest(), "blocks": {}, "includes": [], "runs": [],
+                     "controls": []}
             if len(data) > MAX_BYTES:
-                limit = True
+                entry["big"] = True
             else:
-                found, includes = _parse(data.decode("utf-8", "replace"))
+                found, includes, controls = _parse(data.decode("utf-8", "replace"))
                 for lab, key, value in found:
                     k = f"{lab}\0{key}"
                     entry["blocks"][k] = _digest(salt, entry["blocks"].get(k, "") + value)
                     if key in RUNS:
-                        first = _words(value)[:1]
-                        if first:
-                            entry["runs"].append(first[0])
+                        prog = None if _META.search(value) else _program(_words(value))
+                        if prog is None:
+                            entry["runs_unknown"] = True
+                        else:
+                            entry["runs"].append(prog)
                 entry["includes"] = [_expand(p, base) for p in includes]
+                entry["controls"] = [_expand(p, base) for p in controls]
+        if entry.get("big"):
+            note("size", f"{display(path)} is larger than {MAX_BYTES >> 20} MiB, so its Includes were not read")
         files[path] = entry
         for pat in entry.get("includes", []):
             patterns.append(pat)
             if glob.has_magic(pat):
-                hits = sorted(glob.glob(pat))
+                import itertools
+                hits = sorted(itertools.islice(glob.iglob(pat), MAX_FILES + 1))
                 if len(hits) > MAX_FILES:
-                    limit = True
+                    note("files", f"more than {MAX_FILES} files match the Include {display(pat)}")
                     hits = hits[:MAX_FILES]
-                todo.extend((h, base) for h in hits)
             else:
-                todo.append((pat, base))
-    return {"files": files, "patterns": sorted(set(patterns)), "limit": limit}
+                hits = [pat]
+            for h in hits:
+                visit(h, base, chain + (real,), depth + 1)
+
+    roots = [(user_config(), os.path.join(home(), ".ssh"))] + [(sc, os.path.dirname(sc)) for sc in system_configs()]
+    for path, base in roots:
+        visit(path, base, (), 1)
+    return {"files": files, "patterns": sorted(set(patterns)), "roots": [p for p, _b in roots],
+            "limit": lim["kind"], "limit_text": lim["text"]}
 
 
 def _same(a: dict | None, b: dict | None) -> bool:
@@ -237,18 +323,21 @@ def _same(a: dict | None, b: dict | None) -> bool:
 
 
 def changes(base: dict, cur: dict, hosts: bool = True) -> list[str]:
-    """What changed from the baseline, one phrase per file; [] when nothing did. With hosts=False no Host pattern is
-    named (a refusal the model reads)."""
-    if cur.get("limit"):
-        return [f"the files that decide where ssh connects could not all be read (an Include loop, a link loop or "
-                f"more than {MAX_FILES} files)"]
+    """What changed from the baseline, one phrase per file; [] when nothing did. With hosts=False (a refusal the
+    model reads) no Host pattern and no Include file is named. A limit that the baseline holds too (the person
+    accepted it) is no change by itself."""
     out = []
+    if cur.get("limit") and (cur.get("limit"), cur.get("limit_text")) != (base.get("limit"), base.get("limit_text")):
+        out.append(("the files that decide where ssh connects hit a limit of the check: "
+                    + (cur.get("limit_text") or "") if hosts else
+                    f"the files that decide where ssh connects hit a limit of the check ({_LIMITS[cur['limit']]})"))
+    roots = set(cur.get("roots") or []) | set(base.get("roots") or [])
     bf, cf = base.get("files") or {}, cur.get("files") or {}
     for path in sorted(set(bf) | set(cf)):
         b, c = bf.get(path), cf.get(path)
         if _same(b, c):
             continue
-        name = display(path)
+        name = display(path) if hosts or path in roots else "an Include file"
         if not b or b.get("absent"):
             out.append(f"{name} is new")
             continue
@@ -273,7 +362,7 @@ def changes(base: dict, cur: dict, hosts: bool = True) -> list[str]:
             parts.append(f"{label}: {_NAMES.get(key, key)} {how}" if hosts else f"{_NAMES.get(key, key)} {how}")
         parts = list(dict.fromkeys(parts))
         out.append(f"{name} changed ({'; '.join(parts[:6])}{'; …' if len(parts) > 6 else ''})")
-    return out
+    return list(dict.fromkeys(out))
 
 
 def _path():
@@ -318,15 +407,38 @@ def note_session_start(payload: dict) -> bool:
     return True
 
 
+def _refresh_meta(cur: dict) -> None:
+    """The files equal the baseline, but some have a new size, mtime or ctime with the same content (touch): the
+    baseline takes their new entries, so the next command reads them no more. Only an entry whose sha256 still equals
+    the stored one is taken; nothing else moves."""
+    with _lock_for(HOME / ".ssh-files.lock"):
+        data = _load()
+        base = data.get("baseline")
+        if not isinstance(base, dict) or not isinstance(base.get("files"), dict):
+            return
+        moved = False
+        for path, c in (cur.get("files") or {}).items():
+            b = base["files"].get(path) or {}
+            if "sha256" in c and b.get("sha256") == c["sha256"] and any(
+                    b.get(f) != c.get(f) for f in ("size", "mtime_ns", "ctime_ns")):
+                base["files"][path] = c
+                moved = True
+        if moved:
+            _save(data)
+
+
 def check() -> tuple[dict, list[str], list[str]] | None:
     """None when there is no baseline (the rules of classify alone hold) or the files equal it; else (the current
-    fingerprint, the changes for the person, the changes without Host patterns)."""
+    fingerprint, the changes for the person, the changes without Host patterns and Include file names)."""
     base = baseline()
     if base is None:
         return None
     cur = fingerprint(base["salt"], base)
     found = changes(base, cur)
     if not found:
+        if any("sha256" in c and any(c.get(f) != (base["files"].get(p) or {}).get(f)
+                                     for f in ("size", "mtime_ns", "ctime_ns")) for p, c in cur["files"].items()):
+            _refresh_meta(cur)
         return None
     return cur, found, changes(base, cur, hosts=False)
 
@@ -336,9 +448,11 @@ def _h(s: str) -> str:
 
 
 def _commit_fp(data: dict, fp: dict) -> None:
+    """The fingerprint the person accepted is the baseline, a limit too (it then asks again only when it changes)."""
     base = data.get("baseline") or {}
-    data["baseline"] = {"salt": base.get("salt") or secrets.token_hex(16),
-                        "files": fp.get("files") or {}, "patterns": fp.get("patterns") or [], "limit": False}
+    data["baseline"] = {"salt": base.get("salt") or secrets.token_hex(16), "files": fp.get("files") or {},
+                        "patterns": fp.get("patterns") or [], "roots": fp.get("roots") or [],
+                        "limit": fp.get("limit") or "", "limit_text": fp.get("limit_text") or ""}
 
 
 def pend(call: str, fp: dict) -> None:
@@ -355,8 +469,7 @@ def pend(call: str, fp: dict) -> None:
 
 def commit(call: str) -> bool:
     """PostToolUse or PostToolUseFailure of a call that asked: its fingerprint becomes the baseline. A call that
-    asked nothing, or whose question the person declined (no Post), commits nothing. A fingerprint that hit a limit
-    is never committed."""
+    asked nothing, or whose question the person declined (no Post), commits nothing."""
     data = _load()
     rec = (data.get("pending") or {}).get(_h(call))
     if not isinstance(rec, dict):
@@ -364,8 +477,7 @@ def commit(call: str) -> bool:
     with _lock_for(HOME / ".ssh-files.lock"):
         data = _load()
         rec = (data.get("pending") or {}).pop(_h(call), None)
-        if not isinstance(rec, dict) or rec.get("until", 0) <= time.time() or not isinstance(rec.get("fp"), dict) \
-                or rec["fp"].get("limit"):
+        if not isinstance(rec, dict) or rec.get("until", 0) <= time.time() or not isinstance(rec.get("fp"), dict):
             _save(data)
             return False
         _commit_fp(data, rec["fp"])
@@ -373,30 +485,32 @@ def commit(call: str) -> bool:
     return True
 
 
-def new_code(session: str, fp: dict) -> str:
-    """Codex: a code for the sentence that accepts the files this refusal named; six digits, ten minutes, one use."""
+def new_code(session: str, fp: dict, seen: list[str]) -> str:
+    """Codex: a code for the sentence that accepts the files this refusal named; six digits, ten minutes, one use.
+    `seen` is what changed, with Host patterns: the reply to the sentence shows it to the person."""
     code = f"{secrets.randbelow(10 ** 6):06d}"
     now = time.time()
     with _lock_for(HOME / ".ssh-files.lock"):
         data = _load()
         codes = {k: v for k, v in (data.get("codes") or {}).items() if isinstance(v, dict) and v.get("until", 0) > now}
-        codes[_h(f"{session}|{code}")] = {"session": _h(session), "fp": fp, "until": now + CODE_SECONDS}
+        codes[_h(f"{session}|{code}")] = {"session": _h(session), "fp": fp, "seen": list(seen),
+                                          "until": now + CODE_SECONDS}
         data["codes"] = codes
         _save(data)
     return code
 
 
-def grant_by_code(session: str, code: str) -> bool:
-    """The person typed the sentence with the code of a refusal of this session: its fingerprint is the baseline."""
+def grant_by_code(session: str, code: str) -> list[str] | None:
+    """The person typed the sentence with the code of a refusal of this session: its fingerprint is the baseline.
+    The changes it accepted, for the reply the person reads; None when the code is not valid."""
     with _lock_for(HOME / ".ssh-files.lock"):
         data = _load()
         rec = (data.get("codes") or {}).pop(_h(f"{session}|{code}"), None)
-        ok = isinstance(rec, dict) and rec.get("until", 0) > time.time() and isinstance(rec.get("fp"), dict) \
-            and not rec["fp"].get("limit")
+        ok = isinstance(rec, dict) and rec.get("until", 0) > time.time() and isinstance(rec.get("fp"), dict)
         if ok:
             _commit_fp(data, rec["fp"])
         _save(data)
-    return ok
+    return [str(x) for x in rec.get("seen") or []] if ok else None
 
 
 def drop_codes(session: str) -> None:
@@ -412,28 +526,42 @@ def drop_codes(session: str) -> None:
         _save(data)
 
 
+# a key file by its name: id_*, *.pub, *.pem, *.key; never a file ssh or sshd reads for where or how to connect
+_KEY_NAME = re.compile(r"(?:id_[\w.@+-]*|[\w.@+-]+\.(?:pub|pem|key))", re.I)
+_NEVER_QUIET = re.compile(r"(?:authorized_keys|known_hosts|rc\Z|environment\Z|config)", re.I)
+
+
 def quiet_path(rest: str) -> bool:
-    """A path below ~/.ssh (the part after `.ssh/`) that decides nothing about where ssh connects: there is a
-    baseline, and the path is no config file (config, config.d, …), names no file of the baseline or a folder of one,
-    and matches no Include pattern. Without a baseline nothing is quiet (C21 part 55 as before)."""
+    """A path below ~/.ssh (the part after `.ssh/`) whose mention as text data may go without a question (#231 F5):
+    there is a baseline, its last part is a key file name, no part names a config, and it is no file or folder of the
+    baseline, matches no Include pattern and no ControlPath (a socket ssh would use). Compared without case, as on
+    APFS. Without a baseline nothing is quiet (C21 as before)."""
     base = baseline()
-    if base is None or not rest or rest.lower().startswith("config"):
+    if base is None or not rest:
         return False
-    if ".." in rest.split("/") or re.search(r"[*?\[{$`\\]", rest):
+    parts = rest.split("/")
+    if ".." in parts or re.search(r"[*?\[{$`\\%]", rest):
         return False
-    target = os.path.normpath(os.path.join(home(), ".ssh", rest))
-    for p in list(base.get("files") or {}) + list(base.get("patterns") or []):
-        p = os.path.normpath(p)
+    if not _KEY_NAME.fullmatch(parts[-1]) or any(_NEVER_QUIET.match(p) for p in parts):
+        return False
+    target = os.path.normpath(os.path.join(home(), ".ssh", rest)).lower()
+    files = base.get("files") or {}
+    pats = [os.path.normpath(p).lower() for p in base.get("patterns") or []]
+    # a ControlPath as a glob: %C is a hex hash, every other token any text
+    controls = [re.sub(r"%.", "*", os.path.normpath(c).replace("%C", "[0-9a-f]")).lower()
+                for e in files.values() for c in e.get("controls", [])]
+    for p in [os.path.normpath(p).lower() for p in files] + pats + controls:
         if target == p or p.startswith(target + "/") or target.startswith(p + "/"):
             return False
     import fnmatch
-    return not any(fnmatch.fnmatchcase(target, p) for p in base.get("patterns") or [])
+    return not any(fnmatch.fnmatchcase(target, p) for p in pats + controls)
 
 
 def config_programs() -> "set[str] | None":
-    """The first words of ProxyCommand, LocalCommand, KnownHostsCommand and Match exec in the files as they are now
-    (ssh runs them with $SHELL -c, so through PATH); None when the files cannot all be read."""
+    """The programs that ProxyCommand, LocalCommand, KnownHostsCommand and Match exec start through PATH in the files
+    as they are now (ssh runs them with $SHELL -c); None when the files cannot all be read or a program cannot be told
+    (a shell with a script, a list of commands)."""
     fp = fingerprint(secrets.token_hex(4))
-    if fp.get("limit") or any(e.get("unreadable") for e in fp["files"].values()):
+    if fp.get("limit") or any(e.get("unreadable") or e.get("runs_unknown") for e in fp["files"].values()):
         return None
     return {w for e in fp["files"].values() for w in e.get("runs", [])}

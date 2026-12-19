@@ -691,10 +691,12 @@ def user_prompt(payload: dict) -> dict:
     if cfg.get("ssh_consent") and session and not (files_grant and not payload.get("agent_id")):
         ssh_files.drop_codes(session)
     elif files_grant and session:
-        ok = ssh_files.grant_by_code(session, files_grant.group(1))
+        seen = ssh_files.grant_by_code(session, files_grant.group(1))
+        # the person sees here what the AI's relay of the refusal left out: the files, directive kinds and hosts
         return {"decision": "block", "reason": (
-            "maisecrets: the files that decide where ssh connects are accepted as they were when the refusal named "
-            "them. This prompt was not sent to the AI; send your next request." if ok else
+            "maisecrets: you accepted these changes of the files that decide where ssh connects: "
+            f"{'; '.join(seen) or 'none named'}. If you did not make them, change the files back: the next command "
+            "then asks again. This prompt was not sent to the AI; send your next request." if seen is not None else
             f"maisecrets: this code is not valid (used, or older than {ssh_files.CODE_SECONDS // 60} minutes). "
             "Nothing was accepted; this prompt was not sent."),
             "hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "suppressOriginalPrompt": True}}
@@ -1426,7 +1428,7 @@ def _consent_codex_refusal(payload: dict, c: dict) -> str:
             return (f"maisecrets: the files that decide where ssh connects changed ({why}). The command did not run. "
                     "Tell the user.")
         from . import ssh_files
-        code = ssh_files.new_code(payload["session_id"], c["files"][0])
+        code = ssh_files.new_code(payload["session_id"], c["files"][0], c["files"][1])
         return (f"maisecrets: the files that decide where ssh connects changed since the user last accepted them "
                 f"({why}), and ssh consent is on. The command did not run. If the user made that change, they type "
                 f"exactly this, alone, as the next prompt (valid for {ssh_files.CODE_SECONDS // 60} minutes): "

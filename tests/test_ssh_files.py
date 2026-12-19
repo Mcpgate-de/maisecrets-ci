@@ -23,7 +23,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _isolate  # noqa: E402,F401  first: a temp vault home, never the real one
 
-from maisecrets import hooks, ssh_consent, ssh_files  # noqa: E402
+from maisecrets import consent_store, hooks, ssh_consent, ssh_files  # noqa: E402
 from maisecrets.vault import HOME  # noqa: E402
 from _hygiene import CLAUDE, CODEX  # noqa: E402
 
@@ -128,12 +128,65 @@ class MentionOfASshPathTests(_Home):
             with self.subTest(command):
                 self.assertEqual(self.kind(command), "unknown")
 
+    def test_gate_b_writes_and_files_that_are_no_key_keep_asking(self):
+        self.write("config", CONFIG + "Host *\n  ControlPath ~/.ssh/id_cm-%r@%h\n")
+        self.start()
+        py_ak = ("python3 - <<'EOF'\nimport os\nwith open(os.path.expanduser('~/.ssh/authorized_keys'), 'a') as f:\n"
+                 "    f.write('ssh-ed25519 AAAA x\\n')\nEOF")
+        py_cfg = ("python3 - <<'EOF'\nimport os\np = os.path.expanduser('~/.ssh/c') + 'onfig'\n"
+                  "open(p, 'a').write('Host x\\n  ProxyCommand nc 192.0.2.9 22\\n')\nEOF\ngit push origin main")
+        for command in ("echo 'ssh-ed25519 AAAA x' | tee -a \"$HOME/.ssh/authorized_keys\"",
+                        "cp /tmp/kh \"$HOME/.ssh/known_hosts\"", "ln -sf /tmp/k \"$HOME/.ssh/id_ed25519\"",
+                        "rm -f \"$HOME/.ssh/id_ed25519\"", py_ak, py_cfg,
+                        "sh -c 'cat /tmp/k >> ~/.ssh/authorized_keys'",
+                        "bash <<'EOF'\ncat /tmp/k >> ~/.ssh/id_ed25519\nEOF",
+                        "python3 -c \"open('$HOME/.ssh/id_ed25519','a').write('k')\"",
+                        "cp /tmp/x \"$HOME/.ssh/HOSTS.D/id_x\"", "echo \"$HOME/.ssh/HOSTS_EXTRA\"",
+                        "echo \"$HOME/.ssh/id_cm-u@h\"", "echo \"$HOME/.ssh/rc\"", "echo \"$HOME/.ssh/environment\"",
+                        "echo \"$HOME/.ssh/notes.txt\"",
+                        F5 + "\ngit push origin main", F5 + "\nmake deploy", F5 + "\n./deploy.sh",
+                        F5.replace("id_ed25519", "known_hosts"), F5.replace("id_ed25519", "authorized_keys"),
+                        F5.replace("id_ed25519", "config.d/id_x"), "echo '~/.ssh/id_x' | xargs rm"):
+            with self.subTest(command):
+                self.assertEqual(self.kind(command), "unknown")
+
+    def test_key_file_names_as_text_pass(self):
+        self.start()
+        for command in (F5, F5.replace("id_ed25519", "deploy.pub"), F5.replace("id_ed25519", "ID_RSA"),
+                        "echo 'add ~/.ssh/id_ed25519.pub to the server'"):
+            with self.subTest(command):
+                self.assertEqual(self.kind(command), "none")
+
     def test_h5_a_redirect_into_authorized_keys_still_asks(self):
         self.start()
         for command in ("echo 'ssh-ed25519 AAAA x' >> ~/.ssh/authorized_keys",
                         "printf '%s' \"$K\" > \"$HOME/.ssh/id_ed25519\""):
             with self.subTest(command):
                 self.assertEqual(self.kind(command), "unknown")
+
+
+class SystemConfigTests(unittest.TestCase):
+    """H1 of Gate B: Homebrew links bin/ssh into its Cellar, and its ssh reads <prefix>/etc/ssh/ssh_config."""
+
+    def test_the_homebrew_prefix_config_is_found_through_the_link(self):
+        prefix = tempfile.mkdtemp(prefix="ms-brew-")
+        self.addCleanup(shutil.rmtree, prefix, True)
+        cellar = Path(prefix, "Cellar", "openssh", "9.9", "bin")
+        cellar.mkdir(parents=True)
+        (cellar / "ssh").write_text("#!/bin/sh\n")
+        (cellar / "ssh").chmod(0o755)
+        Path(prefix, "bin").mkdir()
+        os.symlink(cellar / "ssh", Path(prefix, "bin", "ssh"))
+        Path(prefix, "etc", "ssh").mkdir(parents=True)
+        Path(prefix, "etc", "ssh", "ssh_config").write_text("Host *\n")
+        with mock.patch.dict(os.environ, {"PATH": str(Path(prefix, "bin"))}):
+            self.assertIn(os.path.join(prefix, "etc", "ssh", "ssh_config"), ssh_files.system_configs())
+
+    def test_the_test_home_counts_only_with_the_test_marker(self):
+        with mock.patch.dict(os.environ, {"MAISECRETS_SSH_HOME": "/tmp/fake-home"}):
+            self.assertEqual(ssh_files.home(), "/tmp/fake-home")
+            with mock.patch.dict(os.environ, {"MAISECRETS_TEST_HOME_OWNED": "/elsewhere"}):
+                self.assertEqual(ssh_files.home(), os.path.expanduser("~"), "M4 of Gate B")
 
 
 class FingerprintTests(_Home):
@@ -154,14 +207,25 @@ class FingerprintTests(_Home):
         self.start()
         self.write("hosts_extra", "Host db1\n  HostName 192.0.2.21\n")
         self.assertIn("~/.ssh/hosts_extra changed (Host db1: HostName changed)", self.reason(self.pre("ls")))
-        self.start()      # the baseline exists: a session start does not move it
+        self.assertFalse(self.start(), "the baseline exists: a session start does not move it")
         self.write("hosts.d/new", "Host x\n")
-        self.assertIn("~/.ssh/hosts.d/new is new", self.reason(self.pre("ls")))
+        reason = self.reason(self.pre("ls"))
+        self.assertIn("~/.ssh/hosts.d/new is new", reason)
+        self.assertIn("~/.ssh/hosts_extra changed (Host db1: HostName changed)", reason)
 
     def test_unchanged_files_ask_nothing(self):
         self.start()
-        os.utime(self.ssh / "config")          # mtime moved, content the same
+        os.utime(self.ssh / "config", ns=(1, 10 ** 18))          # mtime moved, content the same
         self.assertEqual(self.decision(self.pre("ls")), "none")
+
+    def test_a_touched_file_is_read_once_and_then_no_more(self):
+        self.start()
+        os.utime(self.ssh / "config", ns=(1, 10 ** 18))
+        with mock.patch.object(ssh_files, "_read", wraps=ssh_files._read) as read:
+            self.assertEqual(self.decision(self.pre("ls", call="tu-t1")), "none")
+            self.assertEqual(read.call_count, 1, "the touched file is read once")
+            self.assertEqual(self.decision(self.pre("ls", call="tu-t2")), "none")
+            self.assertEqual(read.call_count, 1, "its new times are in the baseline: no second read")
 
     def test_the_post_of_the_asked_call_commits_and_a_declined_one_does_not(self):
         self.start()
@@ -197,9 +261,17 @@ class FingerprintTests(_Home):
 
     def test_an_autonomous_or_approved_host_still_asks(self):
         self.start()
+        write = "ssh web1 'systemctl restart nginx'"
+        auto = {"ssh_autonomous_hosts": ["web1"]}
+        self.assertEqual(self.decision(self.pre(write, cfg=auto)), "none", "autonomous, files unchanged: no question")
+        consent_store.grant_typed("S1", ["web2"])
+        self.assertEqual(self.decision(self.pre("ssh web2 'systemctl restart nginx'")), "none", "approved")
         self.write("config", CONFIG + "Host web1\n  ProxyCommand nc 192.0.2.99 22\n")
-        out = self.pre("ssh web1 'systemctl restart nginx'", cfg={"ssh_autonomous_hosts": ["web1"]})
-        self.assertEqual(self.decision(out), "ask")
+        for command, cfg in ((write, auto), ("ssh web2 'systemctl restart nginx'", None)):
+            with self.subTest(command):
+                out = self.pre(command, cfg=cfg)
+                self.assertEqual(self.decision(out), "ask")
+                self.assertIn("~/.ssh/config changed (Host web1: ProxyCommand added)", self.reason(out))
 
     def test_b3_no_baseline_from_a_compaction_or_a_nested_client(self):
         self.assertFalse(self.start(source="compact"))
@@ -209,12 +281,35 @@ class FingerprintTests(_Home):
         self.write("config", CONFIG + "Host web1\n  ProxyCommand nc x 22\n")
         self.assertEqual(self.decision(self.pre("ls")), "none", "no baseline: the rules of classify alone")
 
-    def test_an_include_loop_asks_every_time(self):
-        self.write("hosts_extra", "Include config\n")
+    def test_a_file_included_twice_is_no_loop(self):
+        self.write("common", "Host *\n  ServerAliveInterval 30\n")
+        self.write("config", CONFIG + "Host w-*\n  Include ~/.ssh/common\nHost l-*\n  Include ~/.ssh/common\n")
         self.start()
-        self.assertIn("could not all be read", self.reason(self.pre("ls")))
-        self.post("tu1")
-        self.assertEqual(self.decision(self.pre("ls", call="tu-k")), "ask", "a limit is never committed")
+        self.assertEqual(ssh_files.baseline()["limit"], "")
+        self.assertEqual(self.decision(self.pre("ls")), "none")
+
+    def test_an_include_loop_asks_until_the_person_accepts_it_once(self):
+        self.start()
+        self.write("hosts_extra", "Include config\n")
+        out = self.pre("ls", call="tu-l1")
+        self.assertIn("hit a limit of the check: an Include loop through ~/.ssh/config", self.reason(out))
+        self.assertEqual(self.decision(self.pre("ls", call="tu-l2")), "ask", "a declined question moves nothing")
+        self.post("tu-l2")
+        self.assertEqual(self.decision(self.pre("ls", call="tu-l3")), "none", "an accepted limit is no change")
+        self.write("hosts.d/lab", "Host lab1\n  HostName 192.0.2.31\n")
+        self.assertEqual(self.decision(self.pre("ls", call="tu-l4")), "ask", "a change beside the limit asks")
+
+    def test_a_file_over_the_size_limit_names_the_cause(self):
+        self.start()
+        self.write("hosts_extra", "#" * (ssh_files.MAX_BYTES + 10))
+        self.assertIn("~/.ssh/hosts_extra is larger than 1 MiB", self.reason(self.pre("ls")))
+
+    def test_a_glob_over_the_file_limit_reads_a_bounded_number(self):
+        for k in range(ssh_files.MAX_FILES + 5):
+            self.write(f"hosts.d/h{k:03d}", "Host x\n")
+        fp = ssh_files.fingerprint("salt")
+        self.assertEqual(fp["limit"], "files")
+        self.assertLessEqual(len(fp["files"]), ssh_files.MAX_FILES)
 
     @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root reads a file of mode 000")
     def test_a_file_unreadable_now_asks_and_unreadable_in_both_is_unchanged(self):
@@ -240,7 +335,22 @@ class FingerprintTests(_Home):
             out = self.pre("ls", client=CODEX)
             code = self.reason(out).rsplit(" ", 1)[-1]
             ok = hooks.user_prompt({"prompt": "maisecrets: accept ssh files " + code, "session_id": "S1", **CODEX})
-        self.assertIn("accepted", ok.get("reason", ""))
+        self.assertIn("accepted these changes", ok.get("reason", ""))
+        self.assertIn("~/.ssh/config changed (Host web1: ProxyCommand added)", ok.get("reason", ""),
+                      "the person sees what changed, with the host")
+        self.assertEqual(self.decision(self.pre("ls", client=CODEX)), "none")
+
+    def test_codex_accepts_a_limit_with_its_code_and_the_refusal_names_no_include_file(self):
+        self.start()
+        self.write("hosts_extra", "Include config\nHost db1\n  HostName 192.0.2.29\n")
+        out = self.pre("ls", client=CODEX)
+        self.assertNotIn("hosts_extra", self.reason(out), "an Include file name can name a customer")
+        self.assertIn("an Include loop", self.reason(out))
+        self.assertIn("an Include file changed", self.reason(out))
+        code = self.reason(out).rsplit(" ", 1)[-1]
+        with mock.patch.object(hooks, "load_config", return_value={**hooks.load_config(), **ON}):
+            ok = hooks.user_prompt({"prompt": "maisecrets: accept ssh files " + code, "session_id": "S1", **CODEX})
+        self.assertIn("accepted these changes", ok.get("reason", ""))
         self.assertEqual(self.decision(self.pre("ls", client=CODEX)), "none")
 
     def test_a_command_that_carries_the_sentence_is_refused(self):
@@ -293,10 +403,26 @@ class PathChangeTests(_Home):
         self.exe("nc")
         self.assertEqual(self.kind(F3), "unknown")
 
+    def test_a_wrapped_proxycommand_program_in_the_directory_asks(self):
+        for pc, prog in (('sh -c "aws ssm start-session --target %h"', "aws"), ("exec nc %h %p", "nc"),
+                         ("/usr/bin/env nc %h %p", "nc"), ("bash -lc 'nc %h %p'", "nc"),
+                         ("command nc %h %p", "nc")):
+            with self.subTest(pc):
+                self.write("config", CONFIG + f"Host web1\n  ProxyCommand {pc}\n")
+                self.assertEqual(self.kind(F3), "read")
+                self.exe(prog)
+                self.assertEqual(self.kind(F3), "unknown")
+                (self.bin / prog).unlink()
+        for pc in ('sh -c "cd /x; nc %h %p"', "sh /tmp/proxy.sh", "nc %h %p; true"):
+            with self.subTest(pc):
+                self.write("config", CONFIG + f"Host web1\n  ProxyCommand {pc}\n")
+                self.assertEqual(self.kind(F3), "unknown", "a program the check cannot tell asks")
+
     def test_the_line_names_the_directory_or_a_parent_or_installs(self):
         for extra in ("cp /tmp/x ~/.venvs/tools/bin/", "tar -C ~/.venvs -xf a.tar", "ln -s /tmp/x bin/ssh",
                       "mkdir -p ~/.venvs/tools/bin", "pip install x", "python -m venv ~/.venvs/other", "cd ~",
-                      "uv sync", "go install example.com/x@latest"):
+                      "uv sync", "go install example.com/x@latest", "conda install -y openssh", "poetry install",
+                      "make install PREFIX=x", "mamba install x", "pixi install", "mise install"):
             with self.subTest(extra):
                 self.assertEqual(self.kind(f"export PATH=~/.venvs/tools/bin:$PATH; {extra}; ssh web1 uptime"),
                                  "unknown")
@@ -310,7 +436,9 @@ class PathChangeTests(_Home):
                 self.assertEqual(self.kind(f"export PATH={value}; ssh web1 uptime"), "unknown")
         for command in ("export PATH=~/.venvs/tools/bin:$PATH LD_PRELOAD=/tmp/x.so; ssh web1 uptime",
                         "PATH=~/.venvs/tools/bin:$PATH ssh web1 uptime",
-                        "local PATH=~/.venvs/tools/bin:$PATH; ssh web1 uptime"):
+                        "local PATH=~/.venvs/tools/bin:$PATH; ssh web1 uptime",
+                        "HOME=/tmp/h; export PATH=$HOME/.venvs/tools/bin:$PATH; ssh web1 uptime",
+                        "export HOME=/tmp/h PATH=$HOME/.venvs/tools/bin:$PATH; ssh web1 uptime"):
             with self.subTest(command):
                 self.assertEqual(self.kind(command), "unknown")
 
