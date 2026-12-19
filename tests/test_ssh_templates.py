@@ -233,10 +233,43 @@ class GluedContinuationTests(unittest.TestCase):
                         "echo 'ssh web9.example uptime' > run.txt; ba" + n + "sh run.txt",
                         "e" + n + "val 'ssh web9.example uptime'", "DOCKER_HO" + n + "ST=ssh://web9.example docker ps",
                         "export GIT_SSH_COMM" + n + "AND='ssh -i k'; git fetch",
-                        "git -c core.ssh" + n + "Command='ssh -i k' fetch", 'echo "ss' + n + 'h" web9.example'):
+                        "git -c core.ssh" + n + "Command='ssh -i k' fetch"):
             with self.subTest(command):
                 self.assertEqual(kind(command), "unknown")
         self.assertEqual(kind("git -c core.sshCommand='ssh -i k' fetch"), "unknown")   # the control
+        self.assertEqual(kind('echo "ss' + n + 'h" is a word'), "unknown")   # a word that joins into ssh asks
+        self.assertEqual(kind("true &&" + n + "ssh web9.example uptime"), "read")   # as the one-line form
+
+    def test_a_later_shell_that_joins_the_word_asks(self):
+        # Gate B round 10, R10-1: a later shell removes the pair in the text it gets, also in single quotes and in a
+        # heredoc body; the joined text is classified too
+        n = self.N
+        for command in ("echo `ss" + n + "h web9.example uptime`", "bash -c 'ss" + n + "h web9.example uptime'",
+                        "sh -c 'ss" + n + "h web9.example uptime'", "eval 'ss" + n + "h web9.example uptime'",
+                        "ls | xargs sh -c 'ss" + n + "h web9.example uptime'",
+                        "find . -exec sh -c 'ss" + n + "h web9.example uptime' \\;",
+                        "watch 'ss" + n + "h web9.example uptime'",
+                        "sh <<'EOF'\nss" + n + "h web9.example uptime\nEOF",
+                        "bash <<EOF\nss" + n + "h web9.example uptime\nEOF",
+                        "cat <<EOF | sh\nss" + n + "h web9.example uptime\nEOF",
+                        "bash <<< 'ss" + n + "h web9.example uptime'",
+                        "python3 -c 'import os; os.system(\"ss" + n + "h web9.example uptime\")'",
+                        "printf 'ss" + n + "h web9.example uptime' > run.txt; sh run.txt",
+                        "sh -c $'ss" + n + "h web9.example ls'", "printf 'ss" + n + "h web9.example ls' | sh",
+                        "echo 'ss" + n + "h web9.example ls' | sh",
+                        "echo " + "x" * 9000 + "; ss" + n + "h web9.example uptime"):
+            with self.subTest(command[:60]):
+                self.assertEqual(kind(command), "unknown")
+
+    def test_a_joined_text_with_no_ssh_start_passes(self):
+        # Gate B round 10, LOW: no ssh start, setting or run in the joined text
+        n = self.N
+        for command in ('echo "line one' + n + 'line two"', 'git commit -m "Fix' + n + 'more"', "ls;" + n + "ls",
+                        "ls x" + n, "make a &&" + n + "make b", "echo a" + n + "b", 'echo "abc' + n + 'def"',
+                        "ls /usr/lo" + n + "cal", "curl -s https://e.invalid/a" + n + "b",
+                        'python3 -c "print(1)' + n + '"'):
+            with self.subTest(command):
+                self.assertEqual(kind(command), "none")
 
     def test_a_remote_command_with_a_glued_backslash_newline_is_no_read(self):
         self.assertEqual(kind("ssh web9.example 'ca" + self.N + "t /etc/hostname'"), "write")
@@ -257,16 +290,35 @@ class GluedContinuationTests(unittest.TestCase):
                 self.assertEqual(kind(multi), want)
                 self.assertEqual(kind(one), want)
 
-    def test_the_rule_reads_the_text_conservatively(self):
-        # codex round 10, L2: an even run of backslashes ends in a literal backslash and a real line break; an odd run
-        # joins. After an operator and at the end the rule asks too, where bash joins nothing harmful; in a comment
-        # bash joins nothing (the backslash is text and the line break ends the comment), and the rule does not ask
+    def test_an_even_run_of_backslashes_keeps_the_line_break(self):
+        # codex round 10, L2: an even run of backslashes ends in a literal backslash and a real line break (ssh runs
+        # as a read on the next line); an odd run joins `a\\ssh` into one word, an argument of echo
         for command, want in (("echo a\\\\\nssh web9.example uptime", "read"),
-                              ("echo a\\\\\\\nssh web9.example uptime", "unknown"),
-                              ("ls;" + self.N + "ls", "unknown"), ("ls # a note" + self.N + "ls", "none"),
-                              ("ls x" + self.N, "unknown"), ("ls " + self.N + "x", "none")):
+                              ("echo a\\\\" + self.N + "ssh web9.example 'rm -rf /tmp/x'", "none"),   # a\\ssh
+                              ("ls # a note" + self.N + "ls", "none"), ("ls " + self.N + "x", "none")):
             with self.subTest(command):
                 self.assertEqual(kind(command), want)
+
+
+class HeredocSubstitutionTests(unittest.TestCase):
+    """Gate A round 10, H2, on code that origin/next ships: bash runs `$(…)` and backticks in an unquoted heredoc
+    body. On origin/next 118622a1 these rows classified none."""
+
+    def test_a_substitution_in_an_unquoted_heredoc_asks(self):
+        for head in ("cat <<EOF", "echo x <<EOF", "tee notes.md <<EOF", "cat > notes.md <<EOF", "cat <<-EOF"):
+            for body in ("$(ssh web9.example ls)", "`ssh web9.example ls`", "a ${X:-$(ssh web9.example ls)} b",
+                         "$(echo x; ssh web9.example ls)"):
+                command = head + "\nlist: " + body + "\nEOF"
+                with self.subTest(command):
+                    self.assertEqual(kind(command), "unknown")
+
+    def test_the_same_text_in_a_quoted_heredoc_or_outside_a_substitution_is_text(self):
+        for command in ("cat <<'EOF'\nlist: $(ssh web9.example ls)\nEOF",
+                        'cat <<"EOF"\nlist: `ssh web9.example ls`\nEOF',
+                        "cat <<EOF\nrun ssh web9.example ls by hand, cost $(date)\nEOF",
+                        "cat <<EOF\n\\$(ssh web9.example ls) stays text\nEOF"):
+            with self.subTest(command):
+                self.assertEqual(kind(command), "none")
 
 
 class ResolvedTargetTests(unittest.TestCase):
@@ -422,10 +474,19 @@ class SourceAfterRouteTests(_Home):
         self.assertEqual(kind("set -a; source ~/s.env; set +a\ngit commit -m 'DOCKER_HOST is data'"), "none")
         self.assertEqual(kind("set -a; source ~/s.env; X=1\ngit commit -m 'DOCKER_HOST is data'"), "unknown")
 
+    def test_the_field_form_of_225_with_a_config_folder_of_curl_asks(self):
+        # Gate B round 10, R10-2: CURL_HOME made the real curl read DIR/.curlrc and write its output elsewhere
+        from test_ssh_round2 import CURL
+        Path(self.home, ".env.x").write_text("TOKEN=my-test-token\nexport PROJECT='x y'\nURL=\"https://gitlab.example\"\n")
+        self.assertEqual(kind(CURL.format(env="~/.env.x")), "none")
+        Path(self.home, ".env.x").write_text("TOKEN=my-test-token\nexport CURL_HOME=sub\n")
+        self.assertEqual(kind(CURL.format(env="~/.env.x")), "unknown")
+
     def test_a_sourced_file_that_sets_a_name_git_or_a_tool_reads_asks(self):
         # Gate A round 8, M2: set -a exports each name of the file to git and the tools it starts
         for line in ("GIT_TRACE=/tmp/x", "GIT_TEMPLATE_DIR=sub", "LESSOPEN='|sh notes.md'", "JAVA_TOOL_OPTIONS=x",
-                     "LD_PRELOAD=x", "DYLD_INSERT_LIBRARIES=x"):
+                     "LD_PRELOAD=x", "DYLD_INSERT_LIBRARIES=x", "CURL_HOME=sub", "WGETRC=x", "GH_CONFIG_DIR=x",
+                     "GNUPGHOME=x", "GCONV_PATH=x", "HOSTALIASES=x", "LOCALDOMAIN=x", "RES_OPTIONS=x", "NETRC=x"):
             with self.subTest(line):
                 Path(self.home, "g.env").write_text("A=1\n" + line + "\n")
                 self.assertEqual(kind("set -a; source ~/g.env; set +a\ngit commit -m 'DOCKER_HOST is data'"),

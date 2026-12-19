@@ -2159,6 +2159,31 @@ def _loop_passes(command: str, var: str, parse: Parser) -> "str | None":
     return "" if set(head.group(2).split()) <= _LOOP_WORDS else None
 
 
+def _in_substitution(command: str, ctxs: list[str], pos: int) -> bool:
+    """True when pos is inside `$(…)` or a backtick pair of the unquoted heredoc body that holds it: bash runs it
+    when it reads the body (Gate A round 10, H2: `cat <<EOF⏎$(ssh web9 ls)⏎EOF` was none on origin/next too)."""
+    a = pos
+    while a > 0 and ctxs[a - 1] == "hdx":     # the parser marks such a body hdx (it holds `$(` or a backtick)
+        a -= 1
+    depth, tick, i = 0, False, a
+    while i < pos:
+        ch = command[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == "`":
+            tick = not tick
+        elif command.startswith("$(", i):
+            depth += 1
+            i += 1
+        elif ch == "(" and depth:
+            depth += 1
+        elif ch == ")" and depth:
+            depth -= 1
+        i += 1
+    return tick or depth > 0
+
+
 def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match", parse: Parser, fed: bool,
                  piped_on, data_only) -> str:
     """Why the word at m starts an ssh-family program, or "" when it is a mention that starts nothing."""
@@ -2184,6 +2209,8 @@ def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match",
     if ctx in ("hd", "hdq", "hdx"):
         if not _hooks().heredoc_is_sure(command, ctxs, pos):
             return f"'{raw}' in a heredoc whose end this hook cannot be sure of"
+        if ctx == "hdx" and _in_substitution(command, ctxs, pos):
+            return f"'{raw}' in a substitution that bash runs in an unquoted heredoc"
         owner = None
         for sg in segs:
             if sg.get("heredoc") and sg["start"] < pos:
@@ -3311,29 +3338,40 @@ def classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | N
     of its path in one call (Gate A round 4, M2)."""
     global _ENV_CACHE, _CWD
     if _ENV_CACHE is not None:                   # a loop of the same command classifies its parts with the same cache
-        return _classify(command, parse, quiet_path)
+        return _with_joined(command, parse, quiet_path)
     _ENV_CACHE, _CWD = {}, cwd
     try:
-        return _classify(command, parse, quiet_path)
+        return _with_joined(command, parse, quiet_path)
     finally:
         _ENV_CACHE, _CWD = None, None
 
 
-_GLUED_WHY = "a backslash and a line break inside a word (bash joins the word; this hook does not read it)"
+def _with_joined(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | None") -> Verdict:
+    """The verdict of the text, and of the text with each backslash-newline removed (_joined) when that one is worse or
+    holds more ssh-family words (`python3 -c '…"ss\\<newline>h …"'`, code no rule reads): then the command asks
+    (codex on b4f373a9, M5; Gate B round 10, R10-1). Both texts pass the length limit: a long one skips nothing."""
+    verdict = _classify(command, parse, quiet_path)
+    joined = _joined(command)
+    if joined == command:
+        return verdict
+    if len(_TOKEN_RE.findall(joined)) > len(_TOKEN_RE.findall(command)) and _RANK[verdict.kind] < _RANK["unknown"]:
+        return Verdict("unknown", [Call("ssh", "", "unknown", _GLUED_WHY)], _GLUED_WHY)   # a word joins into ssh
+    other = _classify(joined, parse, quiet_path)
+    if _RANK[other.kind] <= _RANK[verdict.kind]:
+        return verdict
+    kind = "deny" if other.kind == "deny" else "unknown"
+    return Verdict(kind, [Call("ssh", "", kind, _GLUED_WHY)] + other.calls, _GLUED_WHY)
 
 
-def _glued_continuation(command: str, ctxs: list[str]) -> "int | None":
-    """The offset of a backslash-newline that is not preceded by a blank or a line start, outside single quotes and
-    heredoc bodies; None when each one is (`cmd \\<newline> --flag`, a word separator as the parser reads it). A
-    conservative rule on the text: it also takes such a pair after an operator (`a;\\<newline>b`) and at the end of
-    the command, where bash joins nothing harmful; a comment is no plain or double-quoted text, so a pair there (text
-    to bash) does not count. Codex on b4f373a9, M5: bash joins the word
-    (`ss\\<newline>h` is ssh) and the parser made the pair two spaces, so it was none, on origin/next 118622a1 too."""
-    for m in re.finditer(r"(?<!\\)(?:\\\\)*\\\n", command):
-        i = m.end() - 2
-        if i < len(ctxs) and ctxs[i] in ("", "dq") and i > 0 and command[i - 1] not in " \t\n":
-            return i
-    return None
+_GLUED_WHY = "a backslash and a line break that bash removes join words into an ssh start or a setting"
+_CONTINUED = re.compile(r"(?<!\\)((?:\\\\)*)\\\n")
+
+
+def _joined(command: str) -> str:
+    """The text with each backslash-newline removed, in every context (Gate B round 10, R10-1). Bash removes the pair
+    outside single quotes and joins the word (`ss\\<newline>h` is ssh); a later shell does it in the text it gets
+    (`bash -c '…'`, `eval`, a heredoc into sh, a file it runs). A pair after an even run of backslashes stays."""
+    return _CONTINUED.sub(lambda m: m.group(1), command) if "\\\n" in command else command
 
 
 def _classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | None" = None) -> Verdict:
@@ -3354,9 +3392,6 @@ def _classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | 
                            f"a command over {MAX_READ} characters that names ssh")
         return Verdict("none")
     segs, ctxs = parse(command)
-    glued = _glued_continuation(command, ctxs)
-    if glued is not None:
-        return Verdict("unknown", [Call("ssh", "", "unknown", _GLUED_WHY)], _GLUED_WHY)
     calls: list[Call] = []
     spans: list[tuple[int, int]] = []
     quiet: list[tuple[int, int]] = []        # ssh -G HOST and ssh -V: they print and connect nowhere

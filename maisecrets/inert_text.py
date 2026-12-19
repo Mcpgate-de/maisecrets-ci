@@ -27,7 +27,8 @@ _RUN_LATER = re.compile(r"(?:^|/)(?:\.(?!\.?(?:/|\Z))[^/]*|etc|ssh|ssh_config(?:
 CRITICAL_NAME = (r"(?:PATH|(?-i:GIT_\w+)|DOCKER_HOST|DOCKER_CONTEXT|DOCKER_CONFIG|"
                  r"SSH_\w+|\w*_SSH\w*|\w*SSH_COMMAND\w*|sshCommand|RSYNC_RSH|CVS_RSH|LD_\w+|DYLD_\w+|BASH_ENV|ENV|"
                  r"HOME|ZDOTDIR|XDG_CONFIG_HOME|PROMPT_COMMAND|IFS|PS4|SHELLOPTS|BASHOPTS|CDPATH|PYTHON\w*|"
-                 r"(?-i:NODE_OPTIONS|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|JDK_JAVA_OPTIONS|LESS(?:OPEN|CLOSE|KEY\w*|SECURE)?)|PERL5\w*|RUBY\w*|PAGER|EDITOR|VISUAL|KUBECONFIG)")
+                 r"(?-i:CURL_HOME|WGETRC|GH_CONFIG_DIR|GNUPGHOME|GCONV_PATH|HOSTALIASES|LOCALDOMAIN|RES_OPTIONS|NETRC|"
+                 r"NODE_OPTIONS|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|JDK_JAVA_OPTIONS|LESS(?:OPEN|CLOSE|KEY\w*|SECURE)?)|PERL5\w*|RUBY\w*|PAGER|EDITOR|VISUAL|KUBECONFIG)")
 # a git config key has a few dotted parts (core.sshCommand); the bound keeps the search linear on a long word
 _SET_PREFIX = r"(?:export\s+|declare\s+-x\s+|setenv\s+|(?:[\w-]{1,64}\.){1,4})?"
 # a line of a text file that sets such a name in shell or git config form (export X=…, X=…, core.sshCommand = …),
