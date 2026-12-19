@@ -96,7 +96,7 @@ from .value_checks import (  # noqa: F401
     _IBAN_GROUP_SEP_UPSTREAM, PRESIDIO_GROUP_SEP, token_count, digit_label, more_careful,
     _de_tax_id_ok, _de_social_security_ok, _de_health_insurance_ok, _de_lanr_ok, _de_vat_id_ok, _B64_PEM_PRIVATE_RE,
     _OPENSSH_MAGIC, _pem_body_ok, _B64_LINE_RE, _B64_PEM_STARTS, _b64_needles, _PRIVATE_KEY_NEEDLES, _PEM_END_RE,
-    _pem_ended, _base64_wrapped_end, _base64_pem_ok, _der_private_key_ok, _der_key_end, _pem_banner,
+    _pem_ended, _base64_wrapped_end, _base64_pem_ok, _der_key_end, _pem_banner,
     _us_ssn_ok, _DS_TEMPLATED, _DS_INDIRECT,
     _DS_REFERENCE, _FORMAT_ONLY_RE, _SHORT_WORDS, _CAMEL_RE, _LABEL_SHAPE, _NAME_LABEL_RE, _GENERIC_TYPE, _VERSION_RE,
     _PART_TEMPLATE_RE, _SHELL_EXPANSION_RE, _ANCHOR_OR_TAG_RE, _PATH_IN_VALUE_RE, _ESCAPED_TAIL_RE, _SUBSCRIPT_RE,
@@ -595,7 +595,6 @@ VALIDATORS = {
     "xprv": checksums.xprv_ok,
     "discord_bot_token": checksums.discord_bot_token_ok,
     "base64_pem": _base64_pem_ok,
-    "der_private_key": _der_private_key_ok,
     # a token of a short public prefix (cio, oy2, AVNS_) whose body reads as words is an identifier
     "token_not_words": lambda v: _wordlike(v[3:]) < 0.5,
 }
@@ -1710,16 +1709,18 @@ class Detector(_LabelNumbers):
         own timeout (one budget for several texts); for a long text the one end of all its pieces, each of which waits
         at most the detector's timeout."""
         from .remote import OFF, Result
+        last = lambda f: self._run(_late.final, text, f, channel, path, deadline)   # noqa: E731 after the service
         with _timing.counted(text) as done:   # where the time went (#114)
-            found = self.findings(text, channel, path, fields=fields, deadline=deadline)
+            with _late.held():
+                found = self.findings(text, channel, path, fields=fields, deadline=deadline)
             if remote is None:
-                return Result(found, done(len(text)) or OFF)
+                return Result(last(found), done(len(text)) or OFF)
             spans, status = remote.ask(text, [(m.start, m.end) for m in found], deadline)
             done(getattr(status, "checked_to", 0))   # a remote of the caller may give its own status
         allowed = self.allow_list()[0] if spans else ()   # an exact value of the allow list, as for a rule
         extra = [Match("remote:" + remote.format, t, text[s:e], s, e, score) for s, e, t, score in spans
                  if text[s:e] not in allowed]
-        return Result(sorted(found + extra, key=lambda m: (m.start, m.end)) if extra else found, status)
+        return Result(last(sorted(found + extra, key=lambda m: (m.start, m.end)) if extra else found), status)
 
     def rules(self) -> list[Rule]:
         """The rule list of this detector, sorted by rank (detect.rules)."""
@@ -3357,16 +3358,11 @@ def findings(text: str, channel: str = "prompt", path: str = "", *, fields=None,
     outer = not _IN_SCAN.get()
     try:
         from .text_index import field_spans
-        held = _IN_SCAN.set(True)
-        try:
+        with _late.held():
             with field_spans(text, [(sp[0], sp[1]) for sp in spans]):   # an export that starts a field starts a line
                 hits = scan(text, channel=channel, path=path)   # the call of before: a caller may wrap detect.scan
             if spans:
                 hits = _fields.added(text, hits, spans, lambda t: scan(t, channel=channel, path=""), same_scan=not path)
-        finally:
-            _IN_SCAN.reset(held)
-        if outer:
-            hits = _late.added(text, hits, None, None, channel, path)   # last: after the fields (#236)
     except ScanIncomplete as e:
         hits, cut = e.findings, e
     finally:
@@ -3374,7 +3370,7 @@ def findings(text: str, channel: str = "prompt", path: str = "", *, fields=None,
     kept = [m for m in hits if not is_fixture(m, text, path)]
     if cut is not None:
         raise ScanIncomplete(kept, cut.reason)
-    return kept
+    return _late.final(text, kept, channel, path, deadline) if outer else kept   # last of all (#236)
 
 
 def explain_allowed(value: str) -> str | None:

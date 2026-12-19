@@ -499,17 +499,11 @@ def _der_key_total(raw) -> int | None:
     return outer[0] + i if ok else None
 
 
-def _der_private_key_ok(v: str) -> bool:
-    """A base64 run whose bytes start as a private key, with no PEM header around it (_der_key_total). Only the first
-    400 characters are decoded; _der_key_end refuses a short run that holds more bytes than its structure."""
-    flat = "".join(v.replace("\\r", "").replace("\\n", "").split())
-    raw = _b64_head(flat)
-    return _der_key_total(raw) is not None
-
-
 _NEED_CAP = 16384   # base64 characters of one key at most: an RSA key of 8192 bits in PKCS#8 has about 6,500
-# the base64 run at the start of the next line, with any text after it
-_B64_RUN_RE = _LazyRx(r"(?:\r?\n|(?:\\r)?\\n)([ \t]*)([A-Za-z0-9+/]+)")
+# the base64 run at the start of the next line, its padding too, with any text after it
+_B64_RUN_RE = _LazyRx(r"(?:\r?\n|(?:\\r)?\\n)([ \t]*)([A-Za-z0-9+/]+={0,2})")
+# the first line of a key body: one character past _NEED_CAP is enough to know that the line passes it
+_KEY_LINE_RE = _LazyRx(r"[A-Za-z0-9+/]{0,16385}={0,2}")
 
 
 def _b64_lines_to(text: str, end: int, width: int, have: int, need: int) -> int:
@@ -520,10 +514,10 @@ def _b64_lines_to(text: str, end: int, width: int, have: int, need: int) -> int:
     `need`. Any other text ends the value early (a cut output). Never more than `need`."""
     while have < need:
         m = _B64_LINE_RE.match(text, end)
-        n = len(m.group(2)) if m else 0
+        n = m.end(2) - m.start(2) if m else 0
         if not m or n > width or have + n > need:
             r = _B64_RUN_RE.match(text, end)
-            if r and need - have <= len(r.group(2)):
+            if r and need - have <= r.end(2) - r.start(2):
                 end = r.start(2) + need - have
             break
         if n < width:
@@ -539,11 +533,12 @@ def _lines_head(text: str, start: int, end: int, width: int, limit: int = 2000):
     parts, size, pos = [text[start:min(end, start + limit)]], end - start, end
     while size < limit:
         m = _B64_LINE_RE.match(text, pos)
-        if not m or len(m.group(2)) > width:
+        n = m.end(2) - m.start(2) if m else 0
+        if not m or n > width:
             break
-        parts.append(m.group(2))
-        size, pos = size + len(m.group(2)), m.end(2)
-        if len(m.group(2)) < width:
+        parts.append(text[m.start(2):m.start(2) + min(n, limit - size)])
+        size, pos = size + n, m.end(2)
+        if n < width:
             break
     s = "".join(parts)[:limit]
     try:
@@ -583,20 +578,20 @@ def _openssh_total(raw):
 
 
 def _der_key_end(text: str, start: int, end: int):
-    """The end of a private key body whose first line is text[start:end], or None when the line starts no private key
-    (#236). The decoded DER length, or the fields of an OpenSSH key, give the number of base64 characters, so the next
-    line of other text or the next key is never taken; an OpenSSH head cut before its fields ends by the line width.
-    Every path holds at most _NEED_CAP base64 characters, the first line too (core skips the matches inside a body
-    found, so a run of many lines scans in linear time)."""
-    total = _der_key_total(_b64_head(text[start:end]))
+    """The end of a private key body that starts at `start`, or None when the base64 there starts no private key (#236;
+    `end`, the end of the rule's match, is not read: the first line is measured here). The decoded DER length, or the
+    fields of an OpenSSH key, give the number of base64 characters, and the key ends there, also inside a line: the
+    next line of other text, the next key and base64 glued to the key are never taken. An OpenSSH head cut before its
+    fields ends by the line width. Every path reads and holds at most _NEED_CAP base64 characters, the first line too
+    (core skips the matches inside a body found, so a run of many lines scans in linear time)."""
+    end = _KEY_LINE_RE.match(text, start).end()
+    total = _der_key_total(_b64_head(text[start:min(end, start + 400)]))
     if total is None:
         return None
     width = end - start
     if total < 0:
         total = _openssh_total(_lines_head(text, start, end, width))
     need = _NEED_CAP if total is None else min(-(-total // 3) * 4, _NEED_CAP)
-    if width > need and width <= 400 and total is not None:
-        return None   # a short line that holds more bytes than its structure is no single key (_der_private_key_ok)
     if width >= need:
         return start + need
     return _b64_lines_to(text, end, width, width, need) if total is not None else _b64_width_end(text, end, width)
@@ -611,14 +606,14 @@ def _b64_width_end(text: str, end: int, width: int) -> int:
         m = _B64_LINE_RE.match(text, out)
         if not m:
             return out
-        line = m.group(2)
-        n = len(line)
+        n = m.end(2) - m.start(2)
         if have + n > _NEED_CAP:
             return out
-        if n == width and not line.endswith("="):
+        padded = text[m.end(2) - 1] == "="
+        if n == width and not padded:
             out, have = m.end(2), have + n
             continue
-        if n <= width and (have + n) % 4 == 0 and (line.endswith("=") or n >= 16):
+        if n <= width and (have + n) % 4 == 0 and (padded or n >= 16):
             out = m.end(2)
         return out
 

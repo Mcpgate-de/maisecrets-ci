@@ -164,18 +164,29 @@ class BodyWithoutHeaderTests(unittest.TestCase):
                     self.assertFalse(any(k in NEW_RULES for k, _v in secret_hits(body + "\n")))
 
     def test_a_structure_that_is_no_private_key_stays_text(self):
-        """Version 0 before a small number, an algorithm that is no key algorithm, a key followed by other bytes."""
+        """Version 0 before a small number, an algorithm that is no key algorithm."""
         r = random.Random(240)
 
         def rnd(n: int) -> bytes:
             return bytes(r.getrandbits(8) for _ in range(n))
         sha256 = "608648016503040201"
         for name, der in (("small integers", seq(V0, tlv(0x02, b"\x05"), tlv(0x04, rnd(60)))),
-                          ("digest algorithm", seq(V0, seq(oid(sha256)), tlv(0x04, rnd(60)))),
-                          ("key and more bytes", synthetic(random.Random(1))["ed25519-pkcs8"] + rnd(30))):
+                          ("digest algorithm", seq(V0, seq(oid(sha256)), tlv(0x04, rnd(60))))):
             v = base64.b64encode(der).decode()
             with self.subTest(shape=name):
                 self.assertFalse(any(k in NEW_RULES for k, _v in secret_hits(v + "\n")))
+
+    def test_a_key_with_more_bytes_glued_to_it_ends_where_its_structure_ends(self):
+        """One policy for a key that ends inside a line, its first line too (M1 of Gate A round 4): the hit ends at the
+        key end, and the bytes glued to it stay text."""
+        r = random.Random(240)
+        der = synthetic(random.Random(1))["ed25519-pkcs8"]
+        need = -(-len(der) // 3) * 4
+        for more in (30, 300, 3000):
+            v = base64.b64encode(der + bytes(r.getrandbits(8) for _ in range(more))).decode()
+            with self.subTest(more=more):
+                self.assertEqual([(m.start, m.end) for m in detect.scan(v + "\n", channel="tool")
+                                  if m.kind in NEW_RULES], [(0, need)])
 
     def test_random_base64_that_starts_as_der_stays_text(self):
         r = random.Random(238)

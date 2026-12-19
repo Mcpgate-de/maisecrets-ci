@@ -1,9 +1,12 @@
-"""The rules marked `late` (#236): the ordinary steps of core._scan_steps skip them, and the outermost core.scan() or
-core.findings() adds the parts of their hits that no other hit covers, after every other step (the fields, the rules
-of your own, the titles). So no hit of another rule changes its span, rule or type."""
+"""The rules marked `late` (#236): the ordinary steps of core._scan_steps skip them, and each public entry point adds
+the parts of their hits that no other hit covers as its last step, against its final findings: core.scan() after the
+titles, core.findings() after the fields and the check of the fixtures, Detector.findings_with() after the service,
+leaves.findings_by_leaf() per string after the copies, the sentences and the spread. So no hit of another rule changes
+its span, rule or type."""
 from __future__ import annotations
 
 import bisect
+import contextlib
 import contextvars
 
 from .lazy_regex import LazyRx as _LazyRx
@@ -13,6 +16,33 @@ LATE_IDS = frozenset(d["id"] for d in OWN_RULES if d.get("late"))
 LATE_PASS = contextvars.ContextVar("maisecrets_late_pass", default=False)   # the late rules run, and only they
 IN_SCAN = contextvars.ContextVar("maisecrets_in_scan", default=False)       # a scan() or findings() holds the step
 _HINT_RE = _LazyRx(r"M[A-I][A-Za-z0-9+/]{58}|b3BlbnNzaC1rZXktdjE")         # the starts of private-key-der-base64
+
+
+def hinted(text: str) -> bool:
+    """Whether a late rule can fire in the text (a fast test before a scan)."""
+    return bool(_HINT_RE.search(text))
+
+
+@contextlib.contextmanager
+def held():
+    """A block whose scans add no late hits: the entry point around it adds them last (final)."""
+    token = IN_SCAN.set(True)
+    try:
+        yield
+    finally:
+        IN_SCAN.reset(token)
+
+
+def final(text: str, hits: list, channel: str, path: str, deadline=None) -> list:
+    """The last step of an entry point: `added` with every late rule of the detector, under the deadline (past it,
+    ScanIncomplete with `hits`). No late rule is a label rule, so the check of the fixtures (core.is_fixture) never
+    takes a late part, and findings() runs it before this step."""
+    from . import core
+    token = core._deadline.set_for(deadline)
+    try:
+        return added(text, hits, None, None, channel, path)
+    finally:
+        core._deadline.reset(token)
 
 
 def added(text: str, hits: list, enabled, rule_list, channel: str, path: str) -> list:

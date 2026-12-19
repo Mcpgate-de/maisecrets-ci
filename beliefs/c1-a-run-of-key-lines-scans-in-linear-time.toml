@@ -3,8 +3,8 @@ belief = "c1-a-run-of-key-lines-scans-in-linear-time"
 kind = "invariant"
 control = "C1"
 serves = ["M1.3"]
-statement = "A run of lines that each start a private key body scans in linear time: a match inside a body walked before is skipped, and one key holds at most 16,384 base64 characters on every path (the first line too), also when its structure claims 16 MB (Gate B round 2 of #236: 16,000 lines took 56 s; Gate A round 3: a line of 20,064 characters)."
-runner = ["tests/test_private_key_body_add_only.py::LinearTests::test_each_line_of_a_run_is_walked_once", "tests/test_private_key_body_add_only.py::CapTests::test_one_line_that_claims_16_mb_holds_at_most_16_kb"]
+statement = "A run of lines that each start a private key body scans in linear time: a match inside a body walked before is skipped, and one key holds at most 16,384 base64 characters on every path (the first line too), also when its structure claims 16 MB, and the rule reads no more: its match is the 60 characters of a key start, and the structure check decodes at most 400 characters (Gate B round 2 of #236: 16,000 lines took 56 s; Gate A rounds 3 and 4: a line of 20,064 characters was cut only in the span it gave)."
+runner = ["tests/test_private_key_body_add_only.py::LinearTests::test_each_line_of_a_run_is_walked_once", "tests/test_private_key_body_add_only.py::CapTests::test_one_line_that_claims_16_mb_holds_at_most_16_kb", "tests/test_private_key_body_add_only.py::CapTests::test_a_long_line_is_read_in_bounded_slices"]
 
 [[proof]]
 path = "a match inside a walked body is walked again"
@@ -19,3 +19,15 @@ path = "a key takes as much text as its structure claims"
 file = "maisecrets/detection/value_checks.py"
 find = '''_NEED_CAP = 16384'''
 replace = '''_NEED_CAP = 1 << 30'''
+
+[[proof]]
+path = "the structure check decodes the whole first line"
+file = "maisecrets/detection/value_checks.py"
+find = '''    total = _der_key_total(_b64_head(text[start:min(end, start + 400)]))'''
+replace = '''    total = _der_key_total(_b64_head(text[start:end] if True else ""))'''
+
+[[proof]]
+path = "the rule's match takes the whole run"
+file = "maisecrets/detection/own_rules.py"
+find = '''r"(?:M[A-I][A-Za-z0-9+/]{58}|b3BlbnNzaC1rZXktdjE[A-Za-z0-9+/]{41})"},'''
+replace = '''r"(?:M[A-I][A-Za-z0-9+/]{58,}|b3BlbnNzaC1rZXktdjE[A-Za-z0-9+/]{41,})"},'''

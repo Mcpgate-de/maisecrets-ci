@@ -352,9 +352,9 @@ OWN_RULES: list[dict] = [
     # text. The structure gives the length, so the further lines end where the key ends (value_checks._der_key_end). It
     # may start right after an equals sign (`NAME=`). `late`: it runs after every other step and adds only where no hit
     # is (late_rules.py)
-    {"id": "private-key-der-base64", "type": "SECRET", "validator": "der_private_key", "late": True,
+    {"id": "private-key-der-base64", "type": "SECRET", "late": True,
      "regex": r"(?:(?<![A-Za-z0-9+/=])|(?<=\\n)|(?<==))"
-              r"(?:M[A-I][A-Za-z0-9+/]{58,}|b3BlbnNzaC1rZXktdjE[A-Za-z0-9+/]{41,})={0,2}(?![A-Za-z0-9+/=])"},
+              r"(?:M[A-I][A-Za-z0-9+/]{58}|b3BlbnNzaC1rZXktdjE[A-Za-z0-9+/]{41})"},   # the end: der-key-end
     # token formats whose literal prefix is shorter than four characters, so not in rules/prefixes.txt (0.6.20). The
     # character after the prefix is checked by a lookbehind written after the prefix, so the regex still starts with
     # its literal and the engine skips a text without it. Sources: crates.io and NuGet from Nosey Parker (Apache-2.0),

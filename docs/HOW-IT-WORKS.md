@@ -712,8 +712,9 @@ Four sources, one scanner (`maisecrets/detection/core.py`):
   (version 0 or 1, then an integer of 64 bytes and more), SEC1 EC (version 1, then 20 to 72 key
   bytes), an encrypted PKCS#8 (a PBES1, PBES2 or PKCS#12 algorithm, then an OCTET STRING) and
   `openssh-key-v1`. The DER length, or the length fields of an OpenSSH key, give the end of the
-  key: the lines after it are not taken, two keys in a row are two hits, and a last line with
-  text after it gives its base64 up to the end of the key. A shorter last line is part of the
+  key, also inside a line: the lines after it are not taken, two keys in a row are two hits, and
+  a line with text or more base64 after it gives its base64 up to the end of the key, its
+  padding included. A shorter last line is part of the
   key when it ends the key exactly, or when it has 16 characters and more (an output cut inside
   a line). One key holds at most 16,384 base64 characters, also when its structure claims more,
   and a line inside a body found before is not read again, so a run of such lines scans in
@@ -724,9 +725,11 @@ Four sources, one scanner (`maisecrets/detection/core.py`):
 - Order: the rules that read a label and a literal value (`label-pw-literal`,
   `label-secret-literal`, `label-weak-key`, `label-otp-seed`) run after every other rule and
   take only a span no other rule took. The private key body rule is marked `late`: the ordinary
-  steps skip it, and the outermost scan adds the parts of its hits that no other hit covers as
-  its last step, after the field names, the rules of your own and every other step
-  (`maisecrets/detection/late_rules.py`). So every other hit keeps its span, rule and type.
+  steps skip it, and each entry point adds the parts of its hits that no other finding covers as
+  its very last step: `scan()` after the titles, `findings()` after the field names and the
+  check of the fixtures, `findings_with()` after the name service, and `findings_by_leaf()` per
+  string after the copies and the spread of a value over a record
+  (`maisecrets/detection/late_rules.py`). So every other finding keeps its span, rule and type.
   The list rule, the four token formats, the
   Elasticsearch `ApiKey` rule and the AWS session token rule are own secret rules: they take
   their spans in the secret stage, before detect-secrets and betterleaks.

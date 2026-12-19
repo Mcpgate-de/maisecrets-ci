@@ -3,13 +3,13 @@ belief = "c1-a-private-key-body-ends-inside-a-line-with-text-after-it"
 kind = "invariant"
 control = "C1"
 serves = ["M1.3"]
-statement = "When the structure of a private key body says that the key ends inside a line, the hit ends there: a last line with text after it (`<body> # k`, a field, base64 glued to it) gives its first characters up to the key end, and the rule's hit is never stretched over the token characters after it (Gate B round 3 of #236)."
-runner = ["tests/test_private_key_body_add_only.py::StructureEndTests::test_a_last_line_with_text_after_it_gives_its_base64_up_to_the_key_end", "tests/test_private_key_body_add_only.py::CapTests::test_one_line_that_claims_16_mb_holds_at_most_16_kb"]
+statement = "When the structure of a private key body says that the key ends inside a line, the hit ends there, on every line, the first line too: a line with text after it (`<body> # k`, a field, base64 glued to it) gives its first characters up to the key end, its padding included, and the rule's hit is never stretched over the token characters after it (Gate B round 3 of #236; Gate A round 4: a padded last line before a comment stayed clear, and a first line with more bytes was refused)."
+runner = ["tests/test_private_key_body_add_only.py::StructureEndTests::test_a_padded_last_line_with_text_after_it_is_masked_whole", "tests/test_private_key_body.py::BodyWithoutHeaderTests::test_a_key_with_more_bytes_glued_to_it_ends_where_its_structure_ends", "tests/test_private_key_body_add_only.py::StructureEndTests::test_a_last_line_with_text_after_it_gives_its_base64_up_to_the_key_end", "tests/test_private_key_body_add_only.py::CapTests::test_one_line_that_claims_16_mb_holds_at_most_16_kb"]
 
 [[proof]]
 path = "a last line with text after it is not taken"
 file = "maisecrets/detection/value_checks.py"
-find = '''            if r and need - have <= len(r.group(2)):
+find = '''            if r and need - have <= r.end(2) - r.start(2):
                 end = r.start(2) + need - have
 '''
 replace = ""
@@ -19,3 +19,21 @@ path = "the token characters after the key end are taken"
 file = "maisecrets/detection/core.py"
 find = '''            if rule.type == "SECRET" and "der-key-end" not in filters:'''
 replace = '''            if rule.type == "SECRET":'''
+
+[[proof]]
+path = "the line after the last full line takes no padding"
+file = "maisecrets/detection/value_checks.py"
+find = '''_B64_RUN_RE = _LazyRx(r"(?:\r?\n|(?:\\r)?\\n)([ \t]*)([A-Za-z0-9+/]+={0,2})")'''
+replace = '''_B64_RUN_RE = _LazyRx(r"(?:\r?\n|(?:\\r)?\\n)([ \t]*)([A-Za-z0-9+/]+)")'''
+
+[[proof]]
+path = "a first line with more bytes than its structure is refused"
+file = "maisecrets/detection/value_checks.py"
+find = '''    if width >= need:
+        return start + need
+'''
+replace = '''    if width > need and width <= 400 and total is not None:
+        return None
+    if width >= need:
+        return start + need
+'''

@@ -3,8 +3,8 @@ belief = "c1-the-private-key-body-rule-only-adds"
 kind = "invariant"
 control = "C1"
 serves = ["M1.3"]
-statement = "The private key body rule only adds: the outermost scan() or findings() adds the parts of its hits that no other hit covers as its last step, after the field names, the rules of your own and every other step. Each other hit keeps its start, end, rule and type, also a password that a field name labels (Gate A round 3 of #236: [0,76) became [0,64))."
-runner = ["tests/test_private_key_body_add_only.py::OnlyAddTests::test_a_value_with_password_field_metadata_keeps_its_hit", "tests/test_private_key_body_add_only.py::OnlyAddTests::test_a_key_body_inside_a_longer_password_keeps_the_password_hit", "tests/test_private_key_body_add_only.py::OnlyAddTests::test_a_mixed_corpus_keeps_every_base_tuple"]
+statement = "The private key body rule only adds: each public entry point adds the parts of its hits that no finding covers as its very last step, against its final findings. scan() adds them after the titles, findings() after the field names and the check of the fixtures, findings_with() after the service, and findings_by_leaf() per string after the copies, the sentences and the spread of a record. Each other finding keeps its start, end, rule and type, also a password that a field name labels (Gate A round 3 of #236: [0,76) became [0,64)) and a password repeated in a record (Gate A round 4: the key hit in the copy stopped the spread). The comparison is with the findings of the base, origin/next at 118622a1 (tests/data/private_key_body_base.json)."
+runner = ["tests/test_private_key_body_add_only.py::OnlyAddTests::test_a_value_with_password_field_metadata_keeps_its_hit", "tests/test_private_key_body_add_only.py::OnlyAddTests::test_a_key_body_inside_a_longer_password_keeps_the_password_hit", "tests/test_private_key_body_add_only.py::BaseSnapshotTests::test_every_base_tuple_stays_and_each_new_tuple_is_a_key_part", "tests/test_private_key_body_add_only.py::BaseSnapshotTests::test_a_password_repeated_in_a_record_keeps_its_spread", "tests/test_private_key_body_add_only.py::LateStepTests::test_findings_with_adds_the_key_parts_after_the_service"]
 
 [[proof]]
 path = "the key rule takes its spans in the ordinary steps"
@@ -15,11 +15,11 @@ find = '''        if rule.id in _LATE_IDS and not _LATE_PASS.get():   # scan() a
 replace = ""
 
 [[proof]]
-path = "findings() adds the key parts before the field names"
-file = "maisecrets/detection/core.py"
-find = '''        held = _IN_SCAN.set(True)
+path = "the scans inside an entry point add the key parts before its own steps"
+file = "maisecrets/detection/late_rules.py"
+find = '''    token = IN_SCAN.set(True)
 '''
-replace = '''        held = _IN_SCAN.set(False)
+replace = '''    token = IN_SCAN.set(False)
 '''
 
 [[proof]]
@@ -27,3 +27,17 @@ path = "a key hit is added whole over the other hits"
 file = "maisecrets/detection/late_rules.py"
 find = '''core.Match(m.kind, m.type, text[a:b], a, b) for m, a, b in pieces(text, hits, late)'''
 replace = '''core.Match(m.kind, m.type, m.value, m.start, m.end) for m in late'''
+
+[[proof]]
+path = "findings_by_leaf adds the key parts inside each segment, before the spread"
+file = "maisecrets/detection/leaves.py"
+find = '''        late = isinstance(detector, core.Detector)   # its late rules run last, per string (_late_last)'''
+replace = '''        late = False'''
+
+[[proof]]
+path = "findings_with adds the key parts before the service"
+file = "maisecrets/detection/core.py"
+find = '''            with _late.held():
+                found = self.findings(text, channel, path, fields=fields, deadline=deadline)'''
+replace = '''            if True:
+                found = self.findings(text, channel, path, fields=fields, deadline=deadline)'''
