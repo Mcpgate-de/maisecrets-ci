@@ -507,10 +507,17 @@ _KEY_NEXT_RE = _LazyRx(r"[ \t]{0,256}(?:\r?\n|(?:\\r)?\\n)([ \t]{0,256})([A-Za-z
 _KEY_LINE_RE = _LazyRx(r"[A-Za-z0-9+/]{0,16385}={0,2}")
 
 
+def _b64_like(run: str) -> bool:
+    """Whether a run looks like base64 and not like a word: a digit, + or /, and both cases. A cut line of a key holds
+    them nearly always; `ConfigurationFile` or `CongratulationsOnSuccess` after a cut key holds no digit (Gate A)."""
+    return any(c.isdigit() or c in "+/" for c in run) and not run.isupper() and not run.islower()
+
+
 def _b64_lines_to(text: str, end: int, width: int, have: int, need: int) -> int:
     """The end of a base64 value of `need` characters whose first line (`width` characters, `have` of the value) ends
     at `end`. Each further line holds base64 alone and is no wider than the first. A shorter line is the last one: it
-    is taken when it ends the value exactly, or when it has 16 characters or more (an output cut inside a line). A line
+    is taken when it ends the value exactly, or when it has 16 characters or more and looks like base64 (an output cut
+    inside a line, _b64_like). A line
     that holds the rest of the value and more (`<body>xyz`, base64 glued to it) gives its first characters up to
     `need`. Text after the base64 of a line (`<line> # k`, a field) ends the value after that line; any other line ends
     it before (a cut output). Never more than `need`."""
@@ -522,7 +529,7 @@ def _b64_lines_to(text: str, end: int, width: int, have: int, need: int) -> int:
                 end = m.start(2) + need - have
             break
         if n < width:
-            if have + n == need or n >= 16:
+            if have + n == need or (n >= 16 and _b64_like(m.group(2))):
                 end = m.end(2)
             break
         end, have = m.end(2), have + n
@@ -604,9 +611,9 @@ def _der_key_end(text: str, start: int, end: int):
 
 def _b64_width_end(text: str, end: int, width: int) -> int:
     """The end of a base64 value with no length of its own whose first line (`width` characters) ends at `end`: each
-    further line has that width; a shorter last line ends on padding, or has at least 16 characters and a length that
-    keeps the value whole. Text after the base64 of a line (`<body> # k`) ends the value after that line. At most
-    _NEED_CAP base64 characters: the line that would pass it is not taken."""
+    further line has that width; a shorter last line ends on padding, or has at least 16 characters that look like
+    base64 (_b64_like) and a length that keeps the value whole. Text after the base64 of a line (`<body> # k`) ends
+    the value after that line. At most _NEED_CAP base64 characters: the line that would pass it is not taken."""
     out, have = end, width
     while True:
         m = _KEY_NEXT_RE.match(text, out)
@@ -619,7 +626,7 @@ def _b64_width_end(text: str, end: int, width: int) -> int:
         if n == width and not padded:
             out, have = m.end(2), have + n
             continue
-        if n <= width and (have + n) % 4 == 0 and (padded or n >= 16):
+        if n <= width and (have + n) % 4 == 0 and (padded or (n >= 16 and _b64_like(m.group(2)))):
             out = m.end(2)
         return out
 

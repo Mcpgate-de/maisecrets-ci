@@ -265,6 +265,11 @@ class BaseSnapshotTests(unittest.TestCase):
         self.assertTrue(snap["commit"].startswith("118622a1") and len(snap["commit"]) == 40)
         self.assertEqual(snap["corpus_sha256"], corpus.corpus_digest(), "the corpus changed: write the snapshot again")
         self.assertEqual(sorted(self.base), sorted(self.head))
+        # Gate A round 4, L1: the cases per entry, so a run that drops out shows (with remote: 5 texts, 5 answers,
+        # 2 field forms, 2 channels, 2 detectors; layer: 5 answers, 2 channels, 2 detectors)
+        self.assertEqual(collections.Counter(k.rsplit("|", 1)[1] for k in self.base),
+                         {"findings": 352, "with": 352, "with remote": 200, "leaf json": 40, "leaf label": 40,
+                          "leaf lines": 40, "layer": 20, "wrapper leaf json": 20, "wrapper leaf lines": 20})
         self.assertEqual([t for rows in self.base.values() for t in rows if t[3] == RULE], [],
                          "a snapshot with the new rule is no base")
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -413,6 +418,11 @@ class StructureEndTests(unittest.TestCase):
                             self.assertEqual(max(ends), text.index(body) + len(body))
 
 
+def value_checks_total(lines: list):
+    from maisecrets.detection import value_checks
+    return value_checks._openssh_total(base64.b64decode("".join(lines)))
+
+
 class LineEndTests(unittest.TestCase):
     """Gate B round 3: what may stand at the end of a key line."""
 
@@ -444,14 +454,27 @@ class LineEndTests(unittest.TestCase):
                                       if m.kind == RULE], [(0, len(head))])
 
     def test_a_short_word_after_a_cut_key_is_no_key_line(self):
-        """A line shorter than 16 characters that does not end the key is no key line, also with text after it."""
-        lines = lines_of(synthetic(random.Random(452))["rsa-pkcs8"])
-        head = "\n".join(lines[:4])
-        for after in ("Thanks a lot", "Thanks", "Bye\tnow"):
-            text = head + "\n" + after + "\n"
-            with self.subTest(after=after):
-                self.assertEqual(max(m.end for m in detect.findings(text, channel="tool") if m.kind == RULE),
-                                 len(head))
+        """A line after a cut key that does not end it is a key line only when it looks like base64: 16 characters and
+        more with a digit, + or /, and both cases (Gate A round 4, M1: `ConfigurationFile: abc` added 18 characters).
+        The DER walk and the width walk of an OpenSSH head with no length."""
+        words = ("Thanks a lot", "Thanks", "Bye\tnow", "ConfigurationFile: abc", "CongratulationsOnSuccess!",
+                 "AuthenticationProviderSettings", "AuthenticationProviderSettings.", "UNTERSCHRIFTSBERECHTIGUNG",
+                 "configurationfileswithoutcase", "VerbindungsaufbauFehlgeschlagen (Zeile 3)")
+        rsa = lines_of(synthetic(random.Random(452))["rsa-pkcs8"])[:4]
+        ssh = lines_of(synthetic(random.Random(417))["openssh"])
+        self.assertIsNone(value_checks_total(ssh))
+        for kind, lines in (("der", rsa), ("openssh", ssh[:-1])):
+            head = "\n".join(lines)
+            for after in words:
+                text = head + "\n" + after + "\n"
+                with self.subTest(kind=kind, after=after):
+                    self.assertEqual(max(m.end for m in detect.findings(text, channel="tool") if m.kind == RULE),
+                                     len(head))
+            cut = "Zm9v" + "YmFy" + "K3xq" + "/9Tz" + "Qw"   # 18 characters of base64 with digits, + and /
+            text = head + "\n" + cut + "\n"
+            with self.subTest(kind=kind, after="a cut base64 line"):
+                found = [m for m in detect.findings(text, channel="tool") if m.kind == RULE]
+                self.assertEqual(max(m.end for m in found), len(head) + 1 + len(cut) if kind == "der" else len(head))
 
 
 class LateStepTests(unittest.TestCase):
@@ -597,6 +620,37 @@ class LateStepTests(unittest.TestCase):
         parts = late_rules.keys(text, found, "tool", "")
         self.assertTrue(parts)
         self.assertEqual({m.kind for m in parts}, {RULE})
+
+    def test_a_detector_with_the_older_ask_gets_the_key_parts_as_occupied_spans(self):
+        """Gate A round 4, H1: a subclass of RemoteDetector with the ask() of 118622a1 (no `hide`) raised TypeError on a
+        key text. Whether ask() takes `hide` is read from its signature; the older one gets the key parts as occupied
+        spans, so the request still holds filler, and nothing raises (findings_with and the hook layer)."""
+        import _key_body_corpus as corpus
+        from maisecrets import remote_layer as layer
+        from maisecrets.detection import remote as rm
+        sent = []
+
+        class Older(rm.RemoteDetector):
+            def ask(self, text, occupied, deadline=None, kind=None, cache=None):
+                return super().ask(text, occupied, deadline, kind, cache)
+        old = Older("http://127.0.0.1:9/", timeout=30)
+        old._request = corpus.service("all", sent)._request
+        self.assertFalse(late_rules.takes_hide(old))
+        self.assertTrue(late_rules.takes_hide(corpus.service("all", [])))
+        self.assertTrue(late_rules.takes_hide(type("Any", (), {"ask": lambda self, *a, **k: None})()))
+        self.assertFalse(late_rules.takes_hide(object()))
+        det = corpus._detectors()["plain"]
+        r, rsa, ec, one, tok, dashes = corpus._parts()
+        texts = corpus.remote_texts()
+        for name, text in texts.items():
+            with self.subTest(name=name):
+                self.assertTrue(det.findings_with(text, "tool", remote=old).findings)
+        with mock.patch.object(layer, "from_config", lambda *a, **k: (old, "")):
+            lay = layer._prepare({"remote_detector": {"url": "http://127.0.0.1:9/"}}, list(texts.values()),
+                                 lambda t: det.findings(t, "tool"), kind="tool")
+        self.assertTrue(lay.status.available)
+        self.assertEqual(len(sent), len(texts) + 1)
+        self.assertEqual([line for line in rsa + [one] for t in sent if line[8:40] in t], [])
 
     def test_no_late_rule_is_a_label_rule(self):
         """So the check of the fixtures, which drops only hits of label rules, never takes a late part."""

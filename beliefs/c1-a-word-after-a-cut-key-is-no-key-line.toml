@@ -1,0 +1,11 @@
+# c1-a-word-after-a-cut-key-is-no-key-line: the test owns the check; this file names it and the mutation that must turn it red.
+belief = "c1-a-word-after-a-cut-key-is-no-key-line"
+control = "C1"
+serves = ["M1.3"]
+statement = "A line after a private key body that is cut short, and that does not end the key by its structure, is part of the key only when it looks like base64: 16 characters and more with a digit, + or /, and both cases. A word or a field name such as `ConfigurationFile: abc` stays text, in the DER walk and in the width walk of an OpenSSH head (Gate A round 4 of the #236 core: it added 18 characters)."
+runner = ["tests/test_private_key_body_add_only.py::LineEndTests::test_a_short_word_after_a_cut_key_is_no_key_line"]
+
+[proof]
+file = "maisecrets/detection/value_checks.py"
+find = '''    return any(c.isdigit() or c in "+/" for c in run) and not run.isupper() and not run.islower()'''
+replace = '''    return True'''

@@ -43,8 +43,8 @@ replace = '''            if True:'''
 [[proof]]
 path = "the key parts keep a name of the service out"
 file = "maisecrets/detection/late_rules.py"
-find = '''        return remote.ask(text, occupied, deadline, hide=[(m.start, m.end) for m in parts], **kw)'''
-replace = '''        return remote.ask(text, occupied + [(m.start, m.end) for m in parts], deadline, **kw)'''
+find = '''        return occupied, {"hide": hidden}'''
+replace = '''        return occupied + hidden, {}'''
 
 [[proof]]
 path = "the key parts are added whole over a name of the service"

@@ -81,17 +81,40 @@ def keys(text: str, hits: list, channel: str, path: str, deadline=None) -> list:
     return [m for m in final(text, hits, channel, path, deadline) if (m.start, m.end, m.kind) not in have]
 
 
+_TAKES_HIDE: dict = {}
+
+
+def takes_hide(remote) -> bool:
+    """Whether the ask() of `remote` accepts `hide` (RemoteDetector since #236): a subclass or a detector of the caller
+    with the older signature does not, and gets the key parts as occupied spans instead. Cached per class."""
+    cls = type(remote)
+    got = _TAKES_HIDE.get(cls)
+    if got is None:
+        import inspect
+        try:
+            params = inspect.signature(remote.ask).parameters.values()
+            got = any(p.name == "hide" or p.kind is p.VAR_KEYWORD for p in params)
+        except (TypeError, ValueError, AttributeError):
+            got = False
+        _TAKES_HIDE[cls] = got
+    return got
+
+
+def ask_args(remote, occupied: list, hidden: list) -> tuple:
+    """(occupied, keyword arguments) for remote.ask(): the key parts as `hide` where ask() takes it, else as occupied
+    spans, which it masks as it masks a finding (a name over a key is then lost, as with any finding)."""
+    if not hidden:
+        return occupied, {}
+    if takes_hide(remote):
+        return occupied, {"hide": hidden}
+    return occupied + hidden, {}
+
+
 def ask(remote, text: str, hits: list, parts: list, deadline=None, **kw) -> tuple:
-    """remote.ask() with the key parts as filler: a RemoteDetector reads its answer against `hits` alone, as before
-    the rule (`hide`), so a name over a key keeps its span. Another detector of the caller gets the key parts as
-    occupied spans: it masks them as it masks a finding."""
-    from .remote import RemoteDetector
-    occupied = [(m.start, m.end) for m in hits]
-    if not parts:
-        return remote.ask(text, occupied, deadline, **kw)
-    if isinstance(remote, RemoteDetector):
-        return remote.ask(text, occupied, deadline, hide=[(m.start, m.end) for m in parts], **kw)
-    return remote.ask(text, occupied + [(m.start, m.end) for m in parts], deadline, **kw)
+    """remote.ask() with the key parts as filler. A detector whose ask() takes `hide` reads its answer against `hits`
+    alone, as before the rule, so a name over a key keeps its span (ask_args)."""
+    occupied, more = ask_args(remote, [(m.start, m.end) for m in hits], [(m.start, m.end) for m in parts])
+    return remote.ask(text, occupied, deadline, **kw, **more)
 
 
 def last(text: str, hits: list, parts: list) -> list:

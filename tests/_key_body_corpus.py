@@ -79,6 +79,8 @@ def remote_texts() -> dict:
 
 
 ANSWERS = ("overlap", "adjacent", "disjoint", "inside", "all")
+# the field names of the caller for a service text: none, and the whole text as the value of a password field
+REMOTE_FIELDS = {"": lambda text: None, " password field": lambda text: [(0, len(text), ("password",))]}
 
 
 def answer(kind: str, sent: str) -> list:
@@ -197,6 +199,7 @@ def corpus_digest() -> str:
     texts and answers, the config of each detector and the runs. No key is sorted: the order of a record's fields
     changes what a scan reads."""
     doc = [["texts", texts()], ["objects", objects()], ["remote", remote_texts()],
+           ["remote fields", {k: f("t" * 9) for k, f in REMOTE_FIELDS.items()}],
            ["answers", {k: {t: answer(k, v) for t, v in remote_texts().items()} for k in ANSWERS}],
            ["detectors", {n: config(d) for n, d in _detectors().items()}], ["runs", RUNS]]
     return hashlib.sha256(json.dumps(doc, ensure_ascii=False).encode()).hexdigest()
@@ -213,17 +216,17 @@ def tuples() -> dict:
     for dn, det in _detectors().items():
         for tn, (text, fields, path) in texts().items():
             for ch in ("tool", "prompt"):
-                runs = {"findings": lambda: det.findings(text, ch, path, fields=fields)}
-                if fields is None:
-                    runs["with"] = lambda: det.findings_with(text, ch, path).findings
+                runs = {"findings": lambda: det.findings(text, ch, path, fields=fields),
+                        "with": lambda: det.findings_with(text, ch, path, fields=fields).findings}
                 for rn, run in runs.items():
                     out[f"{dn}|{tn}|{ch}|{rn}"] = sorted(["", m.start, m.end, m.kind, m.type] for m in run())
         for tn, text in remote_texts().items():
             for ch in ("tool", "prompt"):
                 for kind in ANSWERS:
-                    found = det.findings_with(text, ch, remote=service(kind, [])).findings
-                    out[f"{dn}|remote {tn} {kind}|{ch}|with remote"] = sorted(
-                        ["", m.start, m.end, m.kind, m.type] for m in found)
+                    for fn, fields in REMOTE_FIELDS.items():
+                        found = det.findings_with(text, ch, remote=service(kind, []), fields=fields(text)).findings
+                        out[f"{dn}|remote {tn} {kind}{fn}|{ch}|with remote"] = sorted(
+                            ["", m.start, m.end, m.kind, m.type] for m in found)
         for ch in ("tool", "prompt"):
             for kind in ANSWERS:
                 out[f"{dn}|layer {kind}|{ch}|layer"] = layer_rows(det, kind, ch, [])
