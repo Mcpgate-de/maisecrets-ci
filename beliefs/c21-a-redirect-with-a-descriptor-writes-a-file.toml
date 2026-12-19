@@ -1,11 +1,19 @@
-# c21-a-redirect-with-a-descriptor-writes-a-file: the test owns the rule; this file names it and the mutation that must turn it red.
+# c21-a-redirect-with-a-descriptor-writes-a-file: an invariant belief. Each mutation must turn at least one owning test red.
 belief = "c21-a-redirect-with-a-descriptor-writes-a-file"
+kind = "invariant"
 control = "C21"
 serves = ["M3.4"]
-statement = "A redirect with a descriptor number or & writes a file as > does (1>, 2>, 3>, &>, 1>>, &>>, <>, >|), so `echo 'ssh …' 1>run.txt; sh run.txt` asks; a copy of a descriptor (2>&1, >&2) writes no file. On origin/next 1>, 2>, 3>, &> and >| were missed (Gate B round 7, R7-1)."
+statement = "A redirect with a descriptor number or & writes a file as > does (1>, 2>, 3>, &>, 1>>, &>>, <>, >|), and >&FILE or >& FILE writes FILE, so `echo 'ssh …' 1>run.txt; sh run.txt` asks; a copy or close of a descriptor (2>&1, >&2, >&-) writes no file. On origin/next 1>, 2>, 3>, &> and >| were missed (Gate B round 7, R7-1; round 8, R8-2: >&FILE)."
 runner = ["tests/test_ssh_templates.py::WriteRedirectTests::test_a_file_written_by_any_redirect_and_run_later_asks", "tests/test_ssh_templates.py::WriteRedirectTests::test_a_copy_of_a_descriptor_is_no_file"]
 
-[proof]
+[[proof]]
+path = "the descriptor forms"
 file = "maisecrets/ssh_consent.py"
 find = '''_WRITE_REDIRECT = re.compile(r"(?<![<>\d&])(?:\d+|&)?(?:<>|>>?\|?)")'''
 replace = '''_WRITE_REDIRECT = re.compile(r"(?<![<\d&])>>?\|?")'''
+
+[[proof]]
+path = ">&FILE"
+file = "maisecrets/ssh_consent.py"
+find = '''            rest = rest[1:].lstrip()                 # >&FILE, >& FILE write FILE; >&2 and >&- copy or close'''
+replace = '''            continue'''

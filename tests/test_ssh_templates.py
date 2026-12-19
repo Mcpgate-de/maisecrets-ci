@@ -345,7 +345,7 @@ class WriteRedirectTests(unittest.TestCase):
     On origin/next `echo 'ssh …' 1>run.txt; sh run.txt` asked nothing."""
 
     def test_a_file_written_by_any_redirect_and_run_later_asks(self):
-        for redirect in (">", "1>", "2>", "&>", "3>", ">|", "1>>", "&>>"):
+        for redirect in (">", "1>", "2>", "&>", "3>", ">|", "1>>", "&>>", ">&", ">& ", "1>&"):   # R8-2: >&FILE
             with self.subTest(redirect):
                 self.assertEqual(kind(f"echo 'ssh web9.example uptime' {redirect}run.txt; sh run.txt"), "unknown")
 
@@ -353,7 +353,8 @@ class WriteRedirectTests(unittest.TestCase):
         from maisecrets import ssh_consent
         for command, want in (("echo a 2>&1", []), ("echo a >&2", []), ("echo a 1>b.txt", ["b.txt"]),
                               ("echo a &>b.txt", ["b.txt"]), ("cat a 3<>b.txt", ["b.txt"]),
-                              ("echo a >|b.txt", ["b.txt"])):
+                              ("echo a >|b.txt", ["b.txt"]), ("echo a >&b.txt", ["b.txt"]),
+                              ("echo a >& b.txt", ["b.txt"]), ("echo a >&-", []), ("echo a 2>&1 >&2", [])):
             with self.subTest(command):
                 segs, ctxs = parse(command)
                 self.assertEqual(ssh_consent._writes_of(command, ctxs, segs[0]), want)

@@ -1890,6 +1890,10 @@ def _writes_of(command: str, ctxs: list[str], sg: dict) -> list[str]:
         rest = text[r.end():].lstrip()
         if not rest and r.group(0).endswith(">") and command[sg["start"] + r.end():].startswith("|"):
             rest = command[sg["start"] + r.end() + 1:].lstrip()   # >|FILE: the parser ends the part at the |
+        if rest[:1] == "&" and r.group(0).endswith(">"):
+            rest = rest[1:].lstrip()                 # >&FILE, >& FILE write FILE; >&2 and >&- copy or close
+            if re.match(r"(?:\d+|-)(?:[\s;&|)]|\Z)", rest):
+                continue
         if rest[:1] in ("'", '"'):
             end = rest.find(rest[0], 1)
             out.append(rest[1:end] if end > 0 else rest[1:])
