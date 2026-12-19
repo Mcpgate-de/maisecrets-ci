@@ -16,6 +16,7 @@ import ssh_gate_rows  # noqa: E402
 from test_ssh_files import _Home, parse  # noqa: E402
 
 from maisecrets import inert_text  # noqa: E402
+from maisecrets import ssh_consent  # noqa: E402
 
 H, E = "python3 - <<'EOF'\n", "\nEOF"
 TOKEN = "\nnote = 'DOCKER_HOST is data'"
@@ -248,6 +249,20 @@ class GluedContinuationTests(unittest.TestCase):
                         "ssh -4" + n + "t web9.example uptime"):
             with self.subTest(command):
                 self.assertEqual(kind(command), "unknown")
+
+    def test_a_join_that_drops_a_read_call_asks(self):
+        # Gate A round 12, L1: both texts read web9, the joined one with one call less; only ssh makes a read call, so
+        # a join cannot change the tool of a read call alone
+        self.assertEqual(kind("ssh web9.example uptime # x" + self.N + "ssh web9.example df"), "unknown")
+
+    def test_the_joined_text(self):
+        # codex round 12, LOW: the text the pass classifies
+        n = self.N
+        for text, want in (("ss" + n + "h web9", "ssh web9"), ("ls x" + n, "ls x"), ("a\\\\\nb", "a\\\\\nb"),
+                           ("a\\\\" + n + "b", "a\\\\b"), ("echo 'a" + n + "b'", "echo 'ab'"),
+                           ("ls # a" + n + "b", "ls # ab"), ("x" + n + n + "y", "xy"), ("plain", "plain")):
+            with self.subTest(text):
+                self.assertEqual(ssh_consent._joined(text), want)
 
     def test_a_join_that_makes_a_denied_command_stays_denied(self):
         # Gate A round 11, L1 (R4): the joined text is denied, so the command is denied, not only asked
@@ -492,6 +507,7 @@ class TargetAssignmentTests(unittest.TestCase):
                         "cd /repo; D=sub; cat > $D/a.md <<'EOF'" + self.BODY,
                         "D=/tmp/x && echo 'DOCKER_HOST is data' > $D/a.md",
                         "D=sub#1; cat > $D/a.md <<'EOF'" + self.BODY,
+                        "out=sub; cat > $out/a.md <<'EOF'" + self.BODY,
                         "D=/tmp/x; cat > $D/a.md <<'EOF'" + self.BODY.replace("EOF", "EOF\ngit status")):
             with self.subTest(command):
                 self.assertEqual(kind(command), "none")
@@ -517,6 +533,12 @@ class TargetAssignmentTests(unittest.TestCase):
                         "TMPDIR=docs; cat > $TMPDIR/a.md <<'EOF'" + body,                   # exported by the shell
                         "PWD=docs; cat > $PWD/a.md <<'EOF'" + body, "LC_ALL=docs; cat > $LC_ALL/a.md <<'EOF'" + body,
                         "SHELL=docs; cat > $SHELL/a.md <<'EOF'" + body,
+                        "DIR=sub; cat > $DIR/a.md <<'EOF'" + body,                          # upper case (round 12)
+                        "SHLVL=sub; cat > $SHLVL/a.md <<'EOF'" + body,
+                        "path=sub; cat > $path/a.md <<'EOF'" + body,                        # critical in any case
+                        "pager=sub; cat > $pager/a.md <<'EOF'" + body,
+                        "XDG_DATA_HOME=sub; cat > $XDG_DATA_HOME/a.md <<'EOF'" + body,
+                        "D=sub!1; cat > $D/a.md <<'EOF'" + body, "D=sub}1; cat > $D/a.md <<'EOF'" + body,
                         "set -a; D=sub; cat > $D/a.md <<'EOF'" + body,                      # exported
                         "D=sub; set -a; cat > $D/a.md <<'EOF'" + body,
                         "export D=sub; cat > $D/a.md <<'EOF'" + body,

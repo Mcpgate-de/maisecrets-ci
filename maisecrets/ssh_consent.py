@@ -2160,10 +2160,11 @@ def _loop_passes(command: str, var: str, parse: Parser) -> "str | None":
 
 
 def _in_substitution(command: str, ctxs: list[str], pos: int) -> bool:
-    """True when a `$(` or a backtick comes before pos in the unquoted heredoc body that holds it: bash runs it when it
-    reads the body (Gate A round 10, H2: `cat <<EOF⏎$(ssh web9 ls)⏎EOF` was none on origin/next too). A conservative
-    rule: the rest of the body counts as inside, since quotes, comments and `case x in x)` hide a `)` from a count
-    (Gate B round 11, R11-1); so `$(printf '(') ssh` asks too (codex round 11, M1, not taken)."""
+    """True when a `$(` or a backtick (a possible substitution opener) comes before pos in the unquoted heredoc body
+    that holds it: bash runs a substitution when it reads the body (Gate A round 10, H2: `cat <<EOF⏎$(ssh web9 ls)⏎EOF`
+    was none on origin/next too). A conservative rule: the rest of the body counts as inside, since quotes, comments
+    and `case x in x)` hide a `)` from a count (Gate B round 11, R11-1); so
+    `$(printf '(') ssh` asks too (codex round 11, M1, not taken)."""
     a = pos
     while a > 0 and ctxs[a - 1] == "hdx":     # the parser marks such a body hdx (it holds `$(` or a backtick)
         a -= 1
@@ -2204,7 +2205,7 @@ def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match",
         if not _hooks().heredoc_is_sure(command, ctxs, pos):
             return f"'{raw}' in a heredoc whose end this hook cannot be sure of"
         if ctx == "hdx" and _in_substitution(command, ctxs, pos):
-            return f"'{raw}' in a substitution that bash runs in an unquoted heredoc"
+            return f"'{raw}' after a possible substitution opener in an unquoted heredoc (conservative)"
         owner = None
         for sg in segs:
             if sg.get("heredoc") and sg["start"] < pos:
@@ -3290,13 +3291,13 @@ def _in_heredoc(command: str, ctxs: list[str], sg: dict) -> bool:
 
 _TARGET_ASSIGN = re.compile(r"[ \t]*([A-Za-z_]\w*)=([^\s;&|$`'\"()<>\\*?\[\]{}~!#][^\s;&|$`'\"()<>\\*?\[\]{}~!]*)"
                             r"[ \t]*(?:;|&&|\n)")       # a # inside the value is text (D=sub#1; codex round 11, M2)
-_SHELL_SET = re.compile(r"PWD|OLDPWD|TMPDIR|TMP|TEMP|SHELL|USER|LOGNAME|LANG|LC_\w+|TERM|IFS")
+_FOLDER_NAME = re.compile(r"[a-z_][a-z0-9_]*|[A-Z]")   # out, D: no name the shell or a tool may read
 
 
 def _target_assignment(command: str, segs: list[dict], ctxs: list[str], j: int, k: int) -> bool:
     """Part j is `NAME=literal` that sets a folder for a write target of the route at part k (#231 field form:
     `D=sub; cat > $D/a.md <<'EOF'`). All must hold: NAME is no critical name and
-    none the shell exports already (_SHELL_SET); the line sets it once, in a part of its
+    is lower case or one upper-case letter (_FOLDER_NAME; Gate A round 12, M1); the line sets it once, in a part of its
     own that runs before the route and after no && or ||; the value has no substitution, quote, glob or `$`; no `set`
     part is on the line (set -a exports); and NAME occurs only as $NAME or ${NAME} in the write targets of the route."""
     sg = segs[j]
@@ -3307,8 +3308,8 @@ def _target_assignment(command: str, segs: list[dict], ctxs: list[str], j: int, 
     if not m or command[:sg["start"]].rstrip(" \t")[-1:] not in ("", ";", "\n"):
         return False
     name = m.group(1)
-    if _inert().sets_critical(f"{name}={m.group(2)}") or _SHELL_SET.fullmatch(name):
-        return False                             # TMPDIR, PWD …: the shell exports them already (Gate B round 11)
+    if _inert().sets_critical(f"{name}={m.group(2)}") or not _FOLDER_NAME.fullmatch(name):
+        return False                             # TMPDIR, SHLVL, DIR …: the shell or a tool may read them
     between = "".join(c if cx == "" else " " for c, cx in zip(command[m.end():segs[k]["start"]],
                                                               ctxs[m.end():segs[k]["start"]]))
     if re.search(r"[)}]", between):
@@ -3376,10 +3377,11 @@ def classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | N
 
 
 def _with_joined(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | None") -> Verdict:
-    """The verdict of the text, and of the text with each backslash-newline removed (_joined) when that one differs in
-    its kind or in a call (`ssh web1\\<newline>9` connects to web19; Gate A round 11, H1) or holds more ssh-family
-    words (`python3 -c '…"ss\\<newline>h …"'`, code no rule reads): then the command asks (codex on b4f373a9,
-    M5; Gate B round 10, R10-1), unless it asks already for the same hosts. Both texts pass the length limit."""
+    """The verdict of the text, and of the text with each backslash-newline removed (_joined) when that one has a
+    different kind, or a call with a different tool, host (with user and port) or kind (`ssh web1\\<newline>9`
+    connects to web19; Gate A round 11, H1), or holds more ssh-family words (`python3 -c '…"ss\\<newline>h …"'`, code
+    no rule reads): then the command asks (codex on b4f373a9, M5; Gate B round 10, R10-1), unless it asks already
+    for the same hosts. Both texts pass the length limit."""
     verdict = _classify(command, parse, quiet_path)
     joined = _joined(command)
     if joined == command:
@@ -3397,7 +3399,8 @@ def _with_joined(command: str, parse: Parser, quiet_path: "Callable[[str], bool]
     return Verdict(kind, [Call("ssh", "", kind, _GLUED_WHY)] + other.calls, _GLUED_WHY)
 
 
-_GLUED_WHY = "a backslash and a line break that bash removes join words into an ssh start or a setting"
+_GLUED_WHY = ("with each backslash and line break removed (conservative: the hook joins also where bash does not), "
+              "the command starts another ssh call, host or kind")
 _CONTINUED = re.compile(r"(?<!\\)((?:\\\\)*)\\\n")
 
 
