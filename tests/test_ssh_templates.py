@@ -294,7 +294,10 @@ class LineRound7Tests(unittest.TestCase):
                 self.assertEqual(kind(part + "; " + self.ROUTE), "unknown")
 
     def test_an_assignment_of_a_critical_name_or_a_shell_option_asks(self):
-        for part in ("PATH+=:docs", "BASH_ENV+=notes.md", "PATH=docs", "BASH_ENV=notes.md", "ENV=notes.md", "GIT_EXEC_PATH=x", "git_ssh_command=x",
+        for part in ("PATH+=:docs", "BASH_ENV+=notes.md", "PATH=docs", "BASH_ENV=notes.md", "ENV=notes.md",
+                     "GIT_EXEC_PATH=x", "git_ssh_command=x", "PS4=x", "PROMPT_COMMAND=x", "IFS=x", "HOME=/tmp/x",
+                     "XDG_CONFIG_HOME=x", "GIT_CONFIG_PARAMETERS=x", "GIT_EXTERNAL_DIFF=x", "LD_PRELOAD=x",
+                     "DYLD_INSERT_LIBRARIES=x", "GIT_DIR=x",
                      "set -k", "set -o allexport", "set -T", "set -- a b", "X=1 PAGER=sh"):
             with self.subTest(part):
                 self.assertEqual(kind(part + "; " + self.ROUTE), "unknown")
@@ -306,6 +309,20 @@ class LineRound7Tests(unittest.TestCase):
         self.assertEqual(kind("cat > notes.md <<'EOF'\nDOCKER_HOST is data\nEOF\nsource notes.md"), "unknown")
         self.assertEqual(kind("cat > notes.md <<'EOF'\nDOCKER_HOST is data\nEOF\n. ./notes.md"), "unknown")
 
+    def test_gate_a_round_7_forms_ask(self):
+        # Gate A round 7: B1 $[ and a backtick in a here-string, B2 PS4 with set -x, B3 an assignment under set -a,
+        # H1 /dev/tcp as a word or an input, a program from a path, file, more and less
+        for part in ("echo $[ $(ln -s .claude d) ]", "cat <<< `sh notes.md`", "echo ${x:-`sh notes.md`}",
+                     "PS4='$(sh notes.md)'; set -x; true", "set -a; GIT_TEMPLATE_DIR=sub",
+                     "set -a; SHELL=sub/sh", "set -a; X=1", "set -a; GIT_CONFIG_COUNT=1",
+                     "cat /dev/tcp/192.0.2.1/80", "cat < /dev/tcp/192.0.2.1/80", "./cat a.md", "/bin/ls",
+                     "../ls", "file a.md", "more a.md", "less a.md", "test -f a.md", "uniq notes.md .git/config"):
+            with self.subTest(part):
+                self.assertEqual(kind(part + "; " + self.ROUTE), "unknown")
+        for part in ("set -a; set +a; X=1", "X=1; set +a"):
+            with self.subTest(part):
+                self.assertEqual(kind(part + "; " + self.ROUTE), "none")
+
 
 class SourceAfterRouteTests(_Home):
     """Gate B round 7: a file of plain settings at hook time that the route rewrites before a later source reads it."""
@@ -314,6 +331,12 @@ class SourceAfterRouteTests(_Home):
         Path(self.home, "n.md").write_text("A=1\n")
         self.assertEqual(kind("source ~/n.md\ncat > ~/n.md <<'EOF'\nDOCKER_HOST is data\nEOF"), "none")
         self.assertEqual(kind("cat > ~/n.md <<'EOF'\nDOCKER_HOST is data\nEOF\nsource ~/n.md"), "unknown")
+
+    def test_a_source_of_plain_settings_under_set_a_passes(self):
+        # the form C21 names: set -a; source F; set +a (part C), then the route
+        Path(self.home, "s.env").write_text("A=1\nB=two\n")
+        self.assertEqual(kind("set -a; source ~/s.env; set +a\ngit commit -m 'DOCKER_HOST is data'"), "none")
+        self.assertEqual(kind("set -a; source ~/s.env; X=1\ngit commit -m 'DOCKER_HOST is data'"), "unknown")
 
 
 class WriteRedirectTests(unittest.TestCase):

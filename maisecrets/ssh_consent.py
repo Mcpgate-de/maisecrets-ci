@@ -3130,7 +3130,8 @@ def _inert():
 # the other parts that a line with a route of part D may hold: parts that cannot make, move or link a path, start a
 # program from a file or reach a remote (Gate B round 6, R6-1). Each local read takes only the options on its list, in
 # any position (GNU tools take an option after an operand); none of them writes a file (Gate B round 7, R7-2: uniq
-# IN OUT writes OUT, file -C writes a .mgc file, so neither is here)
+# IN OUT writes OUT and file -C writes a .mgc file;
+# Gate A round 7, B5: neither is here)
 _N = r"\d+"
 _LINE_READS = {
     "cat": r"-[benstuvAET]+",
@@ -3140,7 +3141,6 @@ _LINE_READS = {
     "ls": r"-[A-Za-z1@]+",
     "wc": r"-[lwcmL]+",
     "stat": r"-[LFlqsrx]+|-[cf]",
-    "file": r"-[bLhiNkszpr]+",
     "diff": r"-[uqrNyiwBbaEtTs]+|-U\d+|--brief|--recursive|--unified(?:=\d+)?",
     "cmp": r"-[slb]+",
     "md5sum": r"-[bct]+|--check",
@@ -3202,17 +3202,28 @@ def _options_ok(words: list[str], allowed: str, leading_only: bool = False, take
     return True
 
 
+def _exporting(segs: list[dict], k: int) -> bool:
+    """Whether a `set -a` before part k is still on: each assignment then goes into the environment of every later
+    program (GIT_CONFIG_COUNT, GIT_TEMPLATE_DIR, SHELL; Gate A round 7, B3)."""
+    on = False
+    for sg in segs[:k]:
+        if _base(sg.get("cmd", "")) == "set":
+            on = (sg.get("words") or [])[1:] == ["-a"]
+    return on
+
+
 def _line_part_ok(command: str, segs: list[dict], ctxs: list[str], k: int, route: int) -> bool:
     """Whether part k may stand beside a route of part D that starts at `route` (an allow list, Gate B rounds 6 and 7):
     a literal cd or pushd (`_work_dir` follows it), an assignment of a name that is no critical name, `set -a` or `set
     +a`, before the route the source of one file of plain settings (part C), echo or printf with no file, git add,
     commit, status, diff, log, show or rev-parse with the options on their list (only -C DIR before the subcommand),
-    or a local read with the options on its list. No wrapper word, no substitution (`$(`, backtick, `${`)
+    or a local read with the options on its list. An assignment while `set -a` is on asks. No program from a path
+    (./cat), no wrapper word, no /dev/tcp or /dev/udp, no substitution (`$(`, `$[`, backtick, `${`)
     anywhere in the part, and no redirect but >/dev/null, 2>/dev/null, &>/dev/null, 2>&1 and <FILE of a text file
     (so `<(` and `>(` ask as redirects)."""
     sg = segs[k]
     words, cmd, text = sg.get("words") or [], _base(sg.get("cmd", "")), command[sg["start"]:sg["end"]]
-    if _wrapped(command, segs, k) or sg.get("env_split") or re.search(r"[`]|\$[({]", text):
+    if _wrapped(command, segs, k) or sg.get("env_split") or re.search(r"[`]|\$[({\[]|/dev/(?:tcp|udp)/", text):
         return False
     plain = _plain(command, ctxs, sg)
     for m in _LINE_REDIRECT_OK.finditer(plain):
@@ -3222,8 +3233,10 @@ def _line_part_ok(command: str, segs: list[dict], ctxs: list[str], k: int, route
         return False
     if not words:
         from .inert_text import CRITICAL_NAME
-        return bool(_LINE_ASSIGN.fullmatch(text)) and not any(
+        return bool(_LINE_ASSIGN.fullmatch(text)) and not _exporting(segs, k) and not any(
             re.fullmatch(CRITICAL_NAME, n) for n in re.findall(r"([A-Za-z_]\w*)=", plain))
+    if words[0] != cmd:
+        return False                             # ./cat, /bin/ls, ../ls: a program from a path, not the listed one
     args = words[1:]
     if cmd in ("cd", "pushd"):
         return True                              # `_work_dir` reads the folder
