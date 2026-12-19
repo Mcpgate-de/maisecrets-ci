@@ -941,8 +941,9 @@ resolve, output that prints the value shows the reference instead.
    binding on that gateway ends at once, in every client profile, and the
    login or logout command names each connector that it unbound. A
    renewal keeps the bindings, and so does a new login of the same
-   account when the gateway names it unmasked (a masked name such as
-   `ope…@example.com` can stand for two accounts). The
+   account when the gateway names it unmasked. A name with `…`, `•` or
+   `***` in it counts as masked (`ope…@example.com` can stand for two
+   accounts), and a new login with it ends the bindings. The
    connector pairs again after it shows a reference. A binding from a
    version before 0.9.66 has no such link and counts as not bound: the
    connector pairs again. With

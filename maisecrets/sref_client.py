@@ -745,8 +745,8 @@ def _check_server(rec: dict, found: dict) -> bool:
 
 
 def _hint(data: dict) -> str:
-    """The masked account a token belongs to (`account_hint`, Concept 0.7), when the answer has one of a sane form;
-    else "". Only shown: two accounts of one person resolve each other's references never (409 unknown)."""
+    """The account hint of a token (`account_hint`, Concept 0.7; a gateway may mask it), when the answer has one of
+    a sane form; else "". Only shown: two accounts of one person resolve each other's references never (409 unknown)."""
     hint = data.get("account_hint")
     if not isinstance(hint, str) or not 1 <= len(hint) <= 256 or "@" not in hint and hint != "\u2026":
         return ""
@@ -754,7 +754,7 @@ def _hint(data: dict) -> str:
 
 
 def account(backend, origin: str) -> str:
-    """The masked account of the stored login, or "" (an older login, or a gateway without the hint)."""
+    """The account hint of the stored login (_hint), or "" (an older login, or a gateway without the hint)."""
     hint = _load(backend, origin).get("account")
     return hint if isinstance(hint, str) else ""
 

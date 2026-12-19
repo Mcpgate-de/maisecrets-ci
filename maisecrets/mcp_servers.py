@@ -302,16 +302,24 @@ def same_mcp_url(a: object, b: object) -> bool:
     return (pa.path if pa.path != "/" else "", pa.query) == (pb.path if pb.path != "/" else "", pb.query)
 
 
-def config_servers_at(origin: object) -> dict[str, str]:
-    """name -> URL of each server of the client's config (no connector) on this origin."""
+def config_servers() -> dict[str, str]:
+    """name -> URL of each server of the client's config (no connector)."""
     bound = connectors()
-    return {n: u for n, u in user_servers().items() if n not in bound and origin and origin_of(u) == origin}
+    return {n: u for n, u in user_servers().items() if n not in bound}
 
 
-def config_server_of(url: object) -> str | None:
+def config_servers_at(origin: object, config: dict | None = None) -> dict[str, str]:
+    """name -> URL of each server of the client's config (no connector) on this origin. `config`: config_servers(),
+    when the caller read it once for many servers (the status)."""
+    config = config_servers() if config is None else config
+    return {n: u for n, u in config.items() if origin and origin_of(u) == origin}
+
+
+def config_server_of(url: object, config: dict | None = None) -> str | None:
     """The name of the server of the client's config with this very MCP URL (same_mcp_url): a connector of the same
     gateway uses its login (#234). None when there is none."""
-    return next((n for n, u in sorted(config_servers_at(origin_of(url)).items()) if same_mcp_url(u, url)), None)
+    return next((n for n, u in sorted(config_servers_at(origin_of(url), config).items()) if same_mcp_url(u, url)),
+                None)
 
 
 def login_holder(url: object) -> str | None:

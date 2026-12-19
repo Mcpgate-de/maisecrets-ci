@@ -502,6 +502,7 @@ class SharedGatewayTests(unittest.TestCase):
             def get(self, key):
                 if key.startswith(S._STORE_PREFIX):
                     reads.append(key)
+                    test.lefts.append(vault.store_time_left())
                     if slow:
                         left = vault.store_time_left()
                         __import__("time").sleep(min(3.0, max(0.0, left if left is not None else 3.0)))
@@ -512,6 +513,7 @@ class SharedGatewayTests(unittest.TestCase):
                 return getattr(self.inner, name)
         test.addCleanup(S._GEN_MEMO.clear)
         S._GEN_MEMO.clear()
+        test.lefts = []
         return mock.patch.object(vault, "make_backend", lambda cfg: Counting(real(cfg))), reads
 
     def test_a_connector_result_reads_the_login_store_once(self):
@@ -533,19 +535,36 @@ class SharedGatewayTests(unittest.TestCase):
             self.connector_result()
         self.assertEqual(reads, [])
 
-    def test_the_status_reads_each_login_a_few_times_not_once_per_pair_of_servers(self):
-        n = 6
+    def status_with(self, n: int) -> tuple:
+        """The status with n gateways, each a server S<i> of the config and a connector C<i> bound to it: (its
+        output, the login reads for generations, the calls of connectors()), counted in the CLI call only."""
+        cfg = json.loads((self.profile / ".claude.json").read_text())
         for i in range(n):
             origin = f"https://g{i}.example"
             S._keep(self.backend, origin, {"refresh": "r" * 20, "access": "a" * 20, "gen": f"{i}" * 32})
             mcp_servers._write_connectors(lambda mine, i=i, origin=origin: mine["bound"].update(
                 {f"C{i}": {"url": origin + "/mcp", "gen": f"{i}" * 32}}))
-        patch, reads = self.counting()
-        with patch, mock.patch.object(S, "discover_typed", lambda *a, **k: (None, "")), \
-                mock.patch.object(S, "discovery_failed", lambda: False):
-            self.assertEqual(len(mcp_servers.connectors()), n)
-            self.cli("status")
-        self.assertLessEqual(len(reads), n, reads)
+            cfg["mcpServers"][f"S{i}"] = {"type": "http", "url": origin + "/mcp"}
+        (self.profile / ".claude.json").write_text(json.dumps(cfg))
+        real = mcp_servers.connectors
+        patch, reads = self.counting()                          # a cold memo
+        with patch, mock.patch.object(S, "discover_typed", lambda cfg, url, **k: (
+                {**self.found, "origin": mcp_servers.origin_of(url)}, "")), \
+                mock.patch.object(S, "discovery_failed", lambda: False), \
+                mock.patch.object(mcp_servers, "connectors", side_effect=real) as calls:
+            code, out, _spy = self.cli("status")
+        return out, len(reads), calls.call_count
+
+    def test_the_status_reads_the_bindings_and_each_login_once_whatever_the_number_of_gateways(self):
+        _out, reads2, calls2 = self.status_with(2)
+        out, reads, calls6 = self.status_with(6)
+        for i in range(6):
+            self.assertIn(f"C{i} (g{i}.example): a claude.ai connector bound to the gateway of S{i}; it uses the login "
+                          f"of S{i}", out)
+        self.assertEqual(calls6, calls2)                        # no read of the bindings for each server
+        # the status's own reads grow with each server line (two lines per gateway, at most 4 reads each); a read
+        # for each pair of servers would add n * n
+        self.assertLessEqual(reads - reads2, 4 * 2 * (6 - 2))
 
     def test_the_generation_read_keeps_the_recording_deadline(self):
         self.login()
@@ -559,7 +578,8 @@ class SharedGatewayTests(unittest.TestCase):
             sref_notes.note_sent(call, start + 0.3)
             took = clock() - start
         self.assertTrue(reads)
-        self.assertLess(took, 1.5)
+        self.assertTrue(self.lefts and all(left is not None and 0 < left <= 0.3 for left in self.lefts), self.lefts)
+        self.assertLess(took, 1.5)                              # a guard against a hang, apart from the deadline
         self.assertEqual(S._GEN_MEMO, {})                       # a read that timed out is kept for nothing
 
     def test_a_real_renewal_keeps_the_binding(self):
