@@ -1,0 +1,19 @@
+# c21-an-ssh-files-limit-is-never-accepted-silently: an invariant belief. Each mutation must turn at least one owning test red, and each owning test must be red under at least one mutation.
+belief = "c21-an-ssh-files-limit-is-never-accepted-silently"
+kind = "invariant"
+control = "C21"
+serves = ["M3.4"]
+statement = "A baseline made at a session start with a limit of the check holds no accepted limit, so the first command asks; past an accepted file limit a digest of the whole Include listing still asks for a change (Gate B round 2, R2-3)."
+runner = ["tests/test_ssh_round2.py::LimitTests::test_a_baseline_made_with_a_limit_asks_at_the_first_command", "tests/test_ssh_round2.py::LimitTests::test_a_change_past_the_limit_still_asks"]
+
+[[proof]]
+path = "the baseline accepts a limit"
+file = "maisecrets/ssh_files.py"
+find = '''{"salt": salt, **fp, "limit": "", "limit_text": ""}'''
+replace = '''{"salt": salt, **fp}'''
+
+[[proof]]
+path = "the listing is not compared"
+file = "maisecrets/ssh_files.py"
+find = '''        if bl.get(pat) != cl.get(pat):'''
+replace = '''        if False:'''
