@@ -3,7 +3,7 @@ belief = "c21-a-substitution-in-an-unquoted-heredoc-runs"
 kind = "invariant"
 control = "C21"
 serves = ["M3.4"]
-statement = "Bash runs a `$(…)` or backtick substitution when it reads the body of an unquoted heredoc. An ssh-family word inside such a substitution asks, also when the heredoc feeds cat, echo or tee; in a quoted heredoc, outside a substitution or after a backslash it stays text. On origin/next 118622a1 `cat <<EOF⏎$(ssh web9 ls)⏎EOF` classified none (Gate A round 10, H2)."
+statement = "Bash runs a `$(…)` or backtick substitution when it reads the body of an unquoted heredoc. An ssh-family word inside such a substitution asks, also when the heredoc feeds cat, echo or tee; in a quoted heredoc, before the first substitution or after a backslash it stays text. After the first `$(` or backtick the rest of the body counts as inside (a conservative rule: quotes, comments and `case` hide a `)`; Gate B round 11, R11-1). On origin/next 118622a1 `cat <<EOF⏎$(ssh web9 ls)⏎EOF` classified none (Gate A round 10, H2)."
 runner = ["tests/test_ssh_templates.py::HeredocSubstitutionTests::test_a_substitution_in_an_unquoted_heredoc_asks", "tests/test_ssh_templates.py::HeredocSubstitutionTests::test_the_same_text_in_a_quoted_heredoc_or_outside_a_substitution_is_text"]
 
 [[proof]]
@@ -15,5 +15,21 @@ replace = '''        if False:'''
 [[proof]]
 path = "the whole body counts"
 file = "maisecrets/ssh_consent.py"
-find = '''    return tick or depth > 0'''
-replace = '''    return True'''
+find = '''        if command[i] == "`" or command.startswith("$(", i):
+            return True'''
+replace = '''        if command[i] == "`" or command.startswith("$(", i):
+            return False'''
+
+[[proof]]
+path = "the whole body counts"
+file = "maisecrets/ssh_consent.py"
+find = '''        i += 1
+    return False
+
+
+def _starts_here('''
+replace = '''        i += 1
+    return True
+
+
+def _starts_here('''

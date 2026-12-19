@@ -2160,28 +2160,22 @@ def _loop_passes(command: str, var: str, parse: Parser) -> "str | None":
 
 
 def _in_substitution(command: str, ctxs: list[str], pos: int) -> bool:
-    """True when pos is inside `$(…)` or a backtick pair of the unquoted heredoc body that holds it: bash runs it
-    when it reads the body (Gate A round 10, H2: `cat <<EOF⏎$(ssh web9 ls)⏎EOF` was none on origin/next too)."""
+    """True when a `$(` or a backtick comes before pos in the unquoted heredoc body that holds it: bash runs it when it
+    reads the body (Gate A round 10, H2: `cat <<EOF⏎$(ssh web9 ls)⏎EOF` was none on origin/next too). A conservative
+    rule: the rest of the body counts as inside, since quotes, comments and `case x in x)` hide a `)` from a count
+    (Gate B round 11, R11-1); so `$(printf '(') ssh` asks too (codex round 11, M1, not taken)."""
     a = pos
     while a > 0 and ctxs[a - 1] == "hdx":     # the parser marks such a body hdx (it holds `$(` or a backtick)
         a -= 1
-    depth, tick, i = 0, False, a
+    i = a
     while i < pos:
-        ch = command[i]
-        if ch == "\\":
+        if command[i] == "\\":
             i += 2
             continue
-        if ch == "`":
-            tick = not tick
-        elif command.startswith("$(", i):
-            depth += 1
-            i += 1
-        elif ch == "(" and depth:
-            depth += 1
-        elif ch == ")" and depth:
-            depth -= 1
+        if command[i] == "`" or command.startswith("$(", i):
+            return True
         i += 1
-    return tick or depth > 0
+    return False
 
 
 def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match", parse: Parser, fed: bool,
@@ -3218,7 +3212,7 @@ _LINE_GIT = {
     "commit": r"-[qasv]*[mF]?|--(?:quiet|all|amend|no-edit|signoff|allow-empty|verbose)|--message=.*|--file=.+",
 }
 # the redirects a listed part may carry: output and errors to /dev/null, errors to output, input from a text file
-_LINE_REDIRECT_OK = re.compile(r"(?:(?:[12&]?>\s*/dev/null|2>&1)(?=[\s<>]|$)|<\s*(?P<src>[^\s<>&|;()]+))")
+_LINE_REDIRECT_OK = re.compile(r"(?:(?:[12&]?>\s*/dev/null|2>&1)(?=[\s<>]|&>|$)|<\s*(?P<src>[^\s<>&|;()]+))")
 
 
 def _wrapped(command: str, segs: list[dict], k: int) -> bool:
@@ -3294,12 +3288,15 @@ def _in_heredoc(command: str, ctxs: list[str], sg: dict) -> bool:
         "hd", "hdq")
 
 
-_TARGET_ASSIGN = re.compile(r"[ \t]*([A-Za-z_]\w*)=([^\s;&|$`'\"()<>\\*?\[\]{}~!#]+)[ \t]*(?:;|&&|\n)")
+_TARGET_ASSIGN = re.compile(r"[ \t]*([A-Za-z_]\w*)=([^\s;&|$`'\"()<>\\*?\[\]{}~!#][^\s;&|$`'\"()<>\\*?\[\]{}~!]*)"
+                            r"[ \t]*(?:;|&&|\n)")       # a # inside the value is text (D=sub#1; codex round 11, M2)
+_SHELL_SET = re.compile(r"PWD|OLDPWD|TMPDIR|TMP|TEMP|SHELL|USER|LOGNAME|LANG|LC_\w+|TERM|IFS")
 
 
 def _target_assignment(command: str, segs: list[dict], ctxs: list[str], j: int, k: int) -> bool:
     """Part j is `NAME=literal` that sets a folder for a write target of the route at part k (#231 field form:
-    `D=sub; cat > $D/a.md <<'EOF'`). All must hold: NAME is no critical name; the line sets it once, in a part of its
+    `D=sub; cat > $D/a.md <<'EOF'`). All must hold: NAME is no critical name and
+    none the shell exports already (_SHELL_SET); the line sets it once, in a part of its
     own that runs before the route and after no && or ||; the value has no substitution, quote, glob or `$`; no `set`
     part is on the line (set -a exports); and NAME occurs only as $NAME or ${NAME} in the write targets of the route."""
     sg = segs[j]
@@ -3310,8 +3307,8 @@ def _target_assignment(command: str, segs: list[dict], ctxs: list[str], j: int, 
     if not m or command[:sg["start"]].rstrip(" \t")[-1:] not in ("", ";", "\n"):
         return False
     name = m.group(1)
-    if _inert().sets_critical(f"{name}={m.group(2)}"):
-        return False
+    if _inert().sets_critical(f"{name}={m.group(2)}") or _SHELL_SET.fullmatch(name):
+        return False                             # TMPDIR, PWD …: the shell exports them already (Gate B round 11)
     between = "".join(c if cx == "" else " " for c, cx in zip(command[m.end():segs[k]["start"]],
                                                               ctxs[m.end():segs[k]["start"]]))
     if re.search(r"[)}]", between):
@@ -3402,7 +3399,8 @@ _CONTINUED = re.compile(r"(?<!\\)((?:\\\\)*)\\\n")
 def _joined(command: str) -> str:
     """The text with each backslash-newline removed, in every context (Gate B round 10, R10-1). Bash removes the pair
     outside single quotes and joins the word (`ss\\<newline>h` is ssh); a later shell does it in the text it gets
-    (`bash -c '…'`, `eval`, a heredoc into sh, a file it runs). A pair after an even run of backslashes stays."""
+    (`bash -c '…'`, `eval`, a heredoc into sh, a file it runs). A conservative pass: it also joins in single quotes
+    and in comments, where bash does not. An even total number of consecutive backslashes keeps the newline."""
     return _CONTINUED.sub(lambda m: m.group(1), command) if "\\\n" in command else command
 
 

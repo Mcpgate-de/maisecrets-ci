@@ -47,7 +47,8 @@ _NAMES_CRITICAL = re.compile(r"(?<![\w.])" + _SET_PREFIX + CRITICAL_NAME + r"[ \
 
 def sets_critical(text: str) -> bool:
     """A line of text that sets a critical name in shell or git config form (core.sshcommand = …): in any case, except
-    GIT_…, NODE_OPTIONS, the JAVA options and the LESS names, which count in upper case only."""
+    GIT_…, CURL_HOME, WGETRC, GH_CONFIG_DIR, GNUPGHOME, GCONV_PATH, HOSTALIASES, LOCALDOMAIN, RES_OPTIONS, NETRC,
+    NODE_OPTIONS, the JAVA options and the LESS names, which count in upper case only."""
     return bool(_SETS_CRITICAL.search(text))
 
 

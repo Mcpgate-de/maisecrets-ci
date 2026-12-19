@@ -113,10 +113,14 @@ replace = '''            )'''
 [[proof]]
 path = "a critical name as a folder"
 file = "maisecrets/ssh_consent.py"
-find = '''    if _inert().sets_critical(f"{name}={m.group(2)}"):
-        return False'''
-replace = '''    if False:
-        return False'''
+find = '''    if _inert().sets_critical(f"{name}={m.group(2)}") or _SHELL_SET.fullmatch(name):'''
+replace = '''    if _SHELL_SET.fullmatch(name):'''
+
+[[proof]]
+path = "a name the shell exports as a folder"
+file = "maisecrets/ssh_consent.py"
+find = '''_SHELL_SET = re.compile(r"PWD|OLDPWD|TMPDIR|TMP|TEMP|SHELL|USER|LOGNAME|LANG|LC_\w+|TERM|IFS")'''
+replace = '''_SHELL_SET = re.compile(r"IFS")'''
 
 [[proof]]
 path = "an assignment under set -a"

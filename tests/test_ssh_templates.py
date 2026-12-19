@@ -295,7 +295,8 @@ class GluedContinuationTests(unittest.TestCase):
         # as a read on the next line); an odd run joins `a\\ssh` into one word, an argument of echo
         for command, want in (("echo a\\\\\nssh web9.example uptime", "read"),
                               ("echo a\\\\" + self.N + "ssh web9.example 'rm -rf /tmp/x'", "none"),   # a\\ssh
-                              ("ls # a note" + self.N + "ls", "none"), ("ls " + self.N + "x", "none")):
+                              ("ls # a note" + self.N + "ssh web9.example uptime", "read"),   # no join: ssh runs
+                              ("ls " + self.N + "x", "none")):
             with self.subTest(command):
                 self.assertEqual(kind(command), want)
 
@@ -307,7 +308,9 @@ class HeredocSubstitutionTests(unittest.TestCase):
     def test_a_substitution_in_an_unquoted_heredoc_asks(self):
         for head in ("cat <<EOF", "echo x <<EOF", "tee notes.md <<EOF", "cat > notes.md <<EOF", "cat <<-EOF"):
             for body in ("$(ssh web9.example ls)", "`ssh web9.example ls`", "a ${X:-$(ssh web9.example ls)} b",
-                         "$(echo x; ssh web9.example ls)"):
+                         "$(echo x; ssh web9.example ls)", '$(echo ")"; ssh web9.example uptime)',
+                         "$(echo ')'; ssh web9.example uptime)", "$(true # )\nssh web9.example uptime)",
+                         "$(case x in x) ssh web9.example uptime;; esac)", "$(printf '(') ssh web9.example ls"):
                 command = head + "\nlist: " + body + "\nEOF"
                 with self.subTest(command):
                     self.assertEqual(kind(command), "unknown")
@@ -375,7 +378,7 @@ class LineRound7Tests(unittest.TestCase):
 
     def test_a_listed_redirect_passes(self):
         for part in ("cat a.md >/dev/null 2>&1", "grep -c x < docs/a.md", "ls docs 2>/dev/null", "cat a.md>/dev/null",
-                     "cat a.md>/dev/null<docs/in.md", "cat a.md 2>&1>/dev/null",
+                     "cat a.md>/dev/null<docs/in.md", "cat a.md 2>&1>/dev/null", "cat a.md>/dev/null&>/dev/null",
                      "echo '$(date) and `id`'", "grep -c '${x}' a.md",
                      "wc -l a.md &>/dev/null"):
             with self.subTest(part):
@@ -471,6 +474,7 @@ class TargetAssignmentTests(unittest.TestCase):
                         "D=/tmp/x\necho 'DOCKER_HOST is data' > ${D}/a.md",
                         "cd /repo; D=sub; cat > $D/a.md <<'EOF'" + self.BODY,
                         "D=/tmp/x && echo 'DOCKER_HOST is data' > $D/a.md",
+                        "D=sub#1; cat > $D/a.md <<'EOF'" + self.BODY,
                         "D=/tmp/x; cat > $D/a.md <<'EOF'" + self.BODY.replace("EOF", "EOF\ngit status")):
             with self.subTest(command):
                 self.assertEqual(kind(command), "none")
@@ -490,6 +494,9 @@ class TargetAssignmentTests(unittest.TestCase):
                         "PATH=sub; cat > $PATH/a.md <<'EOF'" + body,                        # a critical name
                         "GIT_DIR=sub; cat > $GIT_DIR/a.md <<'EOF'" + body,
                         "HOME=sub; cat > $HOME/a.md <<'EOF'" + body,
+                        "TMPDIR=docs; cat > $TMPDIR/a.md <<'EOF'" + body,                   # exported by the shell
+                        "PWD=docs; cat > $PWD/a.md <<'EOF'" + body, "LC_ALL=docs; cat > $LC_ALL/a.md <<'EOF'" + body,
+                        "SHELL=docs; cat > $SHELL/a.md <<'EOF'" + body,
                         "set -a; D=sub; cat > $D/a.md <<'EOF'" + body,                      # exported
                         "D=sub; set -a; cat > $D/a.md <<'EOF'" + body,
                         "export D=sub; cat > $D/a.md <<'EOF'" + body,
@@ -582,7 +589,9 @@ class CriticalTextTests(unittest.TestCase):
     def test_the_names_of_round_8_are_exact_and_case_sensitive(self):
         # Gate B and Gate A round 9: LESS... and ..._OPTIONS are fixed lists; GIT_ and these names keep their case
         for line in ("LESSONS=3", "lessons=4", "JAVA_OPTIONS=-Xmx1g", "my_options=x", "git_trace=on", "node_options=x",
-                     "Node_Options=x", "lessopen=x", "Git_Trace=x", "java_tool_options=x"):
+                     "Node_Options=x", "lessopen=x", "Git_Trace=x", "java_tool_options=x", "curl_home=x", "Wgetrc=x",
+                     "gh_config_dir=x", "gnupghome=x", "gconv_path=x", "HostAliases=x", "localdomain=x",
+                     "res_options=x", "netrc=x"):
             with self.subTest(line):
                 self.assertEqual(kind("cat > notes.md <<'EOF'\nDOCKER_HOST is data\n" + line + "\nEOF"), "none")
         for line in ("LESSOPEN=x", "LESSKEYIN=x", "JAVA_TOOL_OPTIONS=x", "GIT_TRACE=/tmp/x", "NODE_OPTIONS=x"):
