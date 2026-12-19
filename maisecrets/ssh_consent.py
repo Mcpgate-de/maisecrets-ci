@@ -2503,8 +2503,8 @@ _ENV_WHY = {-1: "its path is no literal absolute or ~ path", -2: "this hook cann
             -3: "it is no regular file", -4: f"it is larger than {_ENV_LIMIT // 1024} KiB, the limit of this check"}
 # one setting: NAME=value or export NAME=value. The value is literal: 'single quoted' (no ' inside), "double quoted"
 # with no $, backtick, backslash or ", or bare with no blank, quote, $, backtick, backslash, ; & | < > ( ). A blank and
-# a # after the value start a comment (as in bash). A carriage return is no blank here: bash keeps it in the value
-_ENV_LINE = re.compile(r"[ \t]*(?:export[ \t]+)?([A-Za-z_]\w*)=('[^'\r]*'|\"[^\"$`\\\r]*\"|"
+# a # after the value start a comment (as in bash). A bare carriage return asks: bash keeps it in the value
+_ENV_LINE = re.compile(r"[ \t]*(?:export[ \t]+)?([A-Za-z_]\w*)=('[^']*'|\"[^\"$`\\]*\"|"
                        r"[^\s'\"$`\\;&|<>()]*)(?:[ \t]+#[^\r]*)?[ \t]*")
 
 

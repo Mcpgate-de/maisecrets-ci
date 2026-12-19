@@ -101,6 +101,10 @@ ASK = {
     "cat sshCommand gitconfig text": "cat > notes.md <<'EOF'\n[core]\n  sshCommand = ssh -o ProxyCommand=nc\nEOF",
     "cat an ssh url setting": "cat > notes.md <<'EOF'\nDOCKER_HOST notes\nurl = ssh://web9/x\nEOF",
     "printf two lines, the second sets a name": "printf 'DOCKER_HOST notes\\nexport GIT_DIR=/tmp/x\\n' > notes.txt",
+    # Gate B round 2, R2-2: a text file in a dot folder, and a startup file with checked constant text
+    "cat into a text file in a dot folder": "cat > .claude/notes.md <<'EOF'\nDOCKER_HOST is data\nEOF",
+    "a checked constant into conftest.py": H + "from pathlib import Path\nPath('conftest.py').write_text("
+    "\"print('DOCKER_HOST is data')\\n\")" + E,
     # Gate A round 3, M1: the rc rule still matches an rc file as the last part
     "cat into an rc file below src": "cat > src/bashrc <<'EOF'\nDOCKER_HOST\nEOF",
 }
@@ -138,7 +142,8 @@ class PythonCheckTests(unittest.TestCase):
                      "import json\njson.decoder", "import re\nre.enum",
                      "import textwrap\ntextwrap.re.sub('a', 'b', 'c')",
                      "import os\nx = os.path", "import os\nf(os)", "from os import path\np = [path]",
-                     "import os\nos.path.expanduser('~')", "import string\nstring.Template('x')"):
+                     "import os\nos.path.expanduser('~')", "import string\nstring.Template('x')",
+                     "from os import system\nsystem('x')", "from json import codecs\ncodecs.open('a.sh', 'w')"):
             with self.subTest(body):
                 self.assertFalse(inert_text.python_only_edits(body)[0])
         for body in ("import os\nos.path.join('a', 'b')", "import re\nre.sub('a', 'b', 'c', flags=re.I)",
@@ -198,7 +203,7 @@ class SourcedFileTests(_Home):
 
     def test_the_literal_forms(self):
         for text, code in (("A=1\nexport B='x y'\nC=\"z\"\n", 0), ("A=1 # a note\n", 0), ("  A=1\n# c\n\n", 0),
-                           ("A=a#b\n", 0), ("A=1\r\nB=2\r\n", 1), ("A=a\rssh web1\n", 1),
+                           ("A=a#b\n", 0), ("A=1\r\nB=2\r\n", 1), ("A=a\rssh web1\n", 1), ("A='a\rb'\n", 0),
                            ("A=\"a\\\"; ssh web1\"\n", 1), ("A=a\\\nssh web1\n", 1), ("A='a'b'\n", 1),
                            ("A=$(id)\n", 1), ("A=`id`\n", 1), ("A=a;b\n", 1), ("alias git='x'\n", 1),
                            ("A=1\nRSYNC_RSH=x\n", 2), ("GIT_DIR=/x\n", 1), ("XDG_CONFIG_HOME=/x\n", 1),
