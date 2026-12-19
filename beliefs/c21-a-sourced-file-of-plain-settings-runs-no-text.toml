@@ -15,5 +15,5 @@ replace = '''                                           or _runs_its_input(sg)) 
 [[proof]]
 path = "a critical name is a plain setting"
 file = "maisecrets/ssh_consent.py"
-find = '''        if not m or re.fullmatch(CRITICAL_NAME, m.group(1), re.I) or not ('''
-replace = '''        if not m or not ('''
+find = '''        if not m or re.fullmatch(CRITICAL_NAME, m.group(1), re.I):'''
+replace = '''        if not m:'''

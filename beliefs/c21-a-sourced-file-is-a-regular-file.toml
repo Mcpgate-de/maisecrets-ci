@@ -1,0 +1,13 @@
+# c21-a-sourced-file-is-a-regular-file: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c21-a-sourced-file-is-a-regular-file"
+control = "C21"
+serves = ["M3.4"]
+statement = "Part C reads a sourced file only when it is a regular file, opened without waiting: a FIFO or a link to /dev/null asks and names the cause (Gate B round 3, LOW)."
+runner = ["tests/test_ssh_round3.py::SourcedFileTests::test_a_link_a_fifo_and_a_file_it_cannot_read"]
+
+[proof]
+file = "maisecrets/ssh_consent.py"
+find = '''        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return -3'''
+replace = '''        if False:
+            return -3'''

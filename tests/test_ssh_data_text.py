@@ -183,6 +183,7 @@ ASK.update({
     "echo into a text file then into an rc": "echo 'export " + G + "=\"x\"' > n.txt && cat n.txt >> ~/.bashrc",
     "printf into a text file then sh -s": "printf 'ssh web1 uptime\\n' > a.md && sh -s < a.md",
     "tee into a text file then run": "echo 'ssh web1 uptime' | tee run.txt; chmod +x run.txt; ./run.txt",
+    "echo into a text file that a later part runs": "echo 'DOCKER_HOST notes' > run.txt; chmod +x run.txt; ./run.txt",
     "gh alias shell": "gh alias set --shell x 'ssh web1 uptime'",
     "a json file by name": "cat > out.json <<'EOF'\n{\"DOCKER_HOST\": \"ssh://web9\"}\nEOF",
     "round 2, 1: a helper called with a variable": SUBT.replace('sub("docs/notes.md"', 'sub(target'),

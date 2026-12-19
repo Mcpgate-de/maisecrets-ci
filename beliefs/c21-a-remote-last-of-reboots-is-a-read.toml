@@ -1,0 +1,12 @@
+# c21-a-remote-last-of-reboots-is-a-read: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c21-a-remote-last-of-reboots-is-a-read"
+control = "C21"
+serves = ["M3.4"]
+statement = "On the remote read list, last with options that print (-x, -n N, -F, -w, -i) and names is a read; last -f FILE or a time option asks (#231, third field replay)."
+runner = ["tests/test_ssh_round3.py::FieldCaseTests::test_a_remote_last_of_reboots_is_a_read"]
+
+[proof]
+file = "maisecrets/ssh_consent.py"
+find = '''    "last": (set(), "last"),
+'''
+replace = ''''''

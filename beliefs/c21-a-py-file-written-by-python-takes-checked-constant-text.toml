@@ -1,0 +1,11 @@
+# c21-a-py-file-written-by-python-takes-checked-constant-text: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c21-a-py-file-written-by-python-takes-checked-constant-text"
+control = "C21"
+serves = ["M3.4"]
+statement = "A .py file that a Python program writes asks unless the text is a constant that passes the same check; the next python or pytest runs it (Gate B round 3, R3-2)."
+runner = ["tests/test_ssh_round3.py::PythonCheckTests::test_a_py_file_takes_only_checked_constant_text", "tests/test_ssh_round3.py::FieldCaseTests::test_each_form_that_can_run_or_set_something_asks"]
+
+[proof]
+file = "maisecrets/inert_text.py"
+find = '''        if any(g.lower().endswith(".py") for g in got) and not ('''
+replace = '''        if False and not ('''
