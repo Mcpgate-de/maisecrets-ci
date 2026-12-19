@@ -86,11 +86,12 @@ _SETS_CRITICAL = re.compile(r"(?:^|[;&|]|&&)[ \t]*" + _SET_PREFIX + CRITICAL_NAM
                             r"(?:^|[;&|])[ \t]*" + _SET_PREFIX + r"[A-Za-z_][\w.-]*[ \t]*=[ \t]*[\"']?(?:ssh|rsync)://",
                             re.I | re.M)
 # the same anywhere: a program (Python) can pass such text to a process or into a file in any spelling
+# case kept: a Python name path or home is no PATH
 _NAMES_CRITICAL = re.compile(r"(?<![\w.])" + _SET_PREFIX + CRITICAL_NAME + r"[ \t]*=(?!=)|"
                              r"=[ \t]*[\"']?(?:ssh|rsync)://|"
                              # the name as a key: env['GIT_SSH_COMMAND'] = …, {"GIT_SSH_COMMAND": …} (Gate B round 4,
                              # R4-4). Not any quoted name: s.replace('DOCKER_HOST', …) is field case d
-                             r"[\"']" + CRITICAL_NAME + r"[\"'][ \t]*(?:\][ \t]*=(?!=)|:)")  # case kept: a Python name path or home is no PATH
+                             r"[\"']" + CRITICAL_NAME + r"[\"'][ \t]*(?:\][ \t]*=(?!=)|:)")
 
 
 def sets_critical(text: str) -> bool:
@@ -321,7 +322,8 @@ class _Edit:
         if f.attr == "format":
             return self._format(f.value)
         if f.attr in _WRITES:
-            if not self._keywords(node, f.attr) or len(node.args) > (1 if f.attr in ("write_text", "write_bytes") else 0):
+            most = 1 if f.attr in ("write_text", "write_bytes") else 0
+            if not self._keywords(node, f.attr) or len(node.args) > most:
                 return False
             text = ast.Constant("")
             if f.attr in ("write_text", "write_bytes"):
