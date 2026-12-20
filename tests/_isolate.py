@@ -196,3 +196,16 @@ def _install_hook_window_reset() -> None:
 
 
 _install_hook_window_reset()
+
+
+def _windows_mode() -> None:
+    """MAISECRETS_TEST_WINDOWS_MODE=1 (tests only): ssh_files.checks_here is False for the whole process, as on
+    Windows, so a Linux or macOS run shows what the Windows runner gets from the rules of C21 (#231). It cannot
+    show path separators or homes of Windows."""
+    if os.environ.get("MAISECRETS_TEST_WINDOWS_MODE") != "1":
+        return
+    from maisecrets import ssh_files
+    ssh_files.checks_here = lambda: False
+
+
+_windows_mode()

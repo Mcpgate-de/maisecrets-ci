@@ -121,6 +121,11 @@ index, the vault file and the key there (a fork's runner, 2026-10-12). Two guard
 (`tests/test_isolation_order.py`): `_isolate` refuses to start when the vault already names another
 home, and while a test run owns a home, the vault refuses the user's own home.
 
+`MAISECRETS_TEST_WINDOWS_MODE=1` makes `_isolate` set `ssh_files.checks_here` to False for the whole process. A
+Linux or macOS run then gets the C21 results of the Windows runner (#231): the classes that need the ssh file
+check skip, and a part D route that writes a file asks (`tests/_ssh_here.py`). It does not show Windows paths or
+homes. Run the ssh and hook test modules in this mode before a change to C21 goes to the Windows runner.
+
 ## A refactor of the rules
 
 A change that only moves the rules (a new data model, a loader rewritten, a filter renamed) must not change a hit.

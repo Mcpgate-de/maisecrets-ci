@@ -8,6 +8,7 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _isolate  # noqa: E402,F401
+from _ssh_here import as_with_the_check, assert_here  # noqa: E402
 
 from maisecrets import hooks, inert_text, ssh_consent  # noqa: E402
 
@@ -233,7 +234,8 @@ class RouteTests(unittest.TestCase):
 
 def _route_test(route, passes, asks):
     def test(self):
-        self.assertEqual(ssh_consent.classify(passes, parse).kind, "none", f"{route}: the route was removed")
+        assert_here(self, lambda: ssh_consent.classify(passes, parse).kind, "none", "unknown",
+                    f"{route}: the route was removed")
         self.assertEqual(ssh_consent.classify(asks, parse).kind, "unknown", f"{route}: the route was widened")
     return test
 
@@ -249,8 +251,9 @@ class FieldCaseTests(unittest.TestCase):
     def test_each_field_form_asks_nothing(self):
         for name, command in FIELD.items():
             with self.subTest(name):
-                v = ssh_consent.classify(command, parse)
-                self.assertEqual(v.kind, "none", v.why)
+                with as_with_the_check():
+                    why = ssh_consent.classify(command, parse).why
+                assert_here(self, lambda: ssh_consent.classify(command, parse).kind, "none", "unknown", why)
 
     def test_each_form_that_can_run_or_set_the_text_asks(self):
         for name, command in ASK.items():
@@ -260,9 +263,11 @@ class FieldCaseTests(unittest.TestCase):
 
 class PythonEditTests(unittest.TestCase):
     def test_a_program_that_only_edits_files_names_them(self):
-        ok, files = inert_text.python_only_edits(
-            "from pathlib import Path\np = Path('docs/a.md')\np.write_text(p.read_text().replace('a', 'b'))\n"
-            "open('out/b.txt', 'w').write('{}')\n")
+        body = ("from pathlib import Path\np = Path('docs/a.md')\np.write_text(p.read_text().replace('a', 'b'))\n"
+                "open('out/b.txt', 'w').write('{}')\n")
+        assert_here(self, lambda: inert_text.python_only_edits(body)[0], True, False)
+        with as_with_the_check():          # Windows: every file counts as one ssh reads, so nothing is an edit there
+            ok, files = inert_text.python_only_edits(body)
         self.assertTrue(ok)
         self.assertEqual(sorted(files), ["docs/a.md", "out/b.txt"])
 
@@ -287,7 +292,7 @@ class PythonEditTests(unittest.TestCase):
                          ("deploy.sh", False), ("~/.zshrc", False), ("~/.ssh/notes.md", False), ("run", False),
                          ("$OUT", False), ("ci.yml", False)):
             with self.subTest(path):
-                self.assertEqual(inert_text.text_file(path), ok)
+                assert_here(self, lambda: inert_text.text_file(path), ok, False)
 
 
 if __name__ == "__main__":

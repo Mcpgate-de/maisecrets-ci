@@ -9,6 +9,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _isolate  # noqa: E402,F401
 
+from _ssh_here import assert_here  # noqa: E402
 from test_ssh_files import _Home, parse  # noqa: E402
 
 from maisecrets import inert_text, ssh_files  # noqa: E402
@@ -124,7 +125,7 @@ class FieldCaseTests(unittest.TestCase):
     def test_each_field_form_asks_nothing(self):
         for name, command in FIELD.items():
             with self.subTest(name):
-                self.assertEqual(kind(command), "none")
+                assert_here(self, lambda: kind(command), "none", "unknown")
 
     def test_each_form_that_can_run_or_set_something_asks(self):
         for name, command in ASK.items():

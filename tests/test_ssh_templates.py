@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _isolate  # noqa: E402,F401
 
 import ssh_gate_rows  # noqa: E402
+from _ssh_here import as_with_the_check, assert_here  # noqa: E402
 from test_ssh_files import _Home, parse  # noqa: E402
 
 from maisecrets import inert_text  # noqa: E402
@@ -115,8 +116,8 @@ class TemplateTests(unittest.TestCase):
     def test_each_template_alone_asks_nothing(self):
         for name, body in TEMPLATES.items():
             with self.subTest(name):
-                self.assertTrue(inert_text.python_only_edits(body + TOKEN)[0])
-                self.assertEqual(kind(H + body + TOKEN + E), "none")
+                assert_here(self, lambda: inert_text.python_only_edits(body + TOKEN)[0], True, False)
+                assert_here(self, lambda: kind(H + body + TOKEN + E), "none", "unknown")
 
     def test_one_step_outside_a_template_asks(self):
         for name, body in OUTSIDE.items():
@@ -125,9 +126,12 @@ class TemplateTests(unittest.TestCase):
                 self.assertEqual(kind(H + body + TOKEN + E), "unknown")
 
     def test_the_files_a_program_writes(self):
-        ok, files = inert_text.python_only_edits(
-            "from pathlib import Path\ndef sub(p, a, b):\n    Path(p).write_text(Path(p).read_text().replace(a, b))\n"
-            "sub('docs/a.md', 'x', 'y')\nsub('docs/b.md', 'x', 'y')\nq = 'docs/' + 'c.md'\nopen(q, 'w').write('z')")
+        body = ("from pathlib import Path\ndef sub(p, a, b):\n"
+                "    Path(p).write_text(Path(p).read_text().replace(a, b))\n"
+                "sub('docs/a.md', 'x', 'y')\nsub('docs/b.md', 'x', 'y')\nq = 'docs/' + 'c.md'\nopen(q, 'w').write('z')")
+        assert_here(self, lambda: inert_text.python_only_edits(body)[0], True, False)
+        with as_with_the_check():          # Windows: every file counts as one ssh reads, so nothing is an edit there
+            ok, files = inert_text.python_only_edits(body)
         self.assertTrue(ok)
         self.assertEqual(sorted(files), ["docs/a.md", "docs/b.md", "docs/c.md"])
 
@@ -179,7 +183,7 @@ class GateRowTests(unittest.TestCase):
     def test_a_field_form_row_passes(self):
         for name in FIELD_FORMS:
             with self.subTest(name):
-                self.assertEqual(kind(ssh_gate_rows.ALL[name]), "none")
+                assert_here(self, lambda: kind(ssh_gate_rows.ALL[name]), "none", "unknown")
 
 
 class LineTests(unittest.TestCase):
@@ -217,7 +221,7 @@ class LineTests(unittest.TestCase):
                         "git -C docs log --oneline -1; git diff --stat; grep -c x a.md; "
                         "git commit -m 'DOCKER_HOST is data'"):
             with self.subTest(command):
-                self.assertEqual(kind(command), "none")
+                assert_here(self, lambda: kind(command), "none", "unknown")
 
 
 class GluedContinuationTests(unittest.TestCase):
@@ -384,7 +388,7 @@ class ResolvedTargetTests(unittest.TestCase):
                         "cd -- docs && cat > a.md <<'EOF'\nDOCKER_HOST is data\nEOF",
                         H + "open('docs/a.md', 'w').write('x')" + TOKEN + E):
             with self.subTest(command):
-                self.assertEqual(kind(command, cwd=self.dir), "none")
+                assert_here(self, lambda: kind(command, cwd=self.dir), "none", "unknown")
 
     def test_a_cd_that_cannot_be_read_asks(self):
         for command in ("cd \"$X\" && cat > a.md <<'EOF'\nDOCKER_HOST is data\nEOF",
@@ -510,7 +514,7 @@ class TargetAssignmentTests(unittest.TestCase):
                         "out=sub; cat > $out/a.md <<'EOF'" + self.BODY,
                         "D=/tmp/x; cat > $D/a.md <<'EOF'" + self.BODY.replace("EOF", "EOF\ngit status")):
             with self.subTest(command):
-                self.assertEqual(kind(command), "none")
+                assert_here(self, lambda: kind(command), "none", "unknown")
 
     def test_an_assignment_that_is_not_the_folder_of_a_target_asks(self):
         body = self.BODY
@@ -626,7 +630,8 @@ class CriticalTextTests(unittest.TestCase):
                 self.assertEqual(kind(command), "unknown")
 
     def test_a_config_word_as_plain_text_passes(self):
-        self.assertEqual(kind("cat > notes.md <<'EOF'\nDOCKER_HOST and GIT_SSH_COMMAND are data\nEOF"), "none")
+        assert_here(self, lambda: kind("cat > notes.md <<'EOF'\nDOCKER_HOST and GIT_SSH_COMMAND are data\nEOF"), "none",
+                    "unknown")
 
     def test_the_names_of_round_8_are_exact_and_case_sensitive(self):
         # Gate B and Gate A round 9: LESS... and ..._OPTIONS are fixed lists; GIT_ and these names keep their case
@@ -635,7 +640,8 @@ class CriticalTextTests(unittest.TestCase):
                      "gh_config_dir=x", "gnupghome=x", "gconv_path=x", "HostAliases=x", "localdomain=x",
                      "res_options=x", "netrc=x"):
             with self.subTest(line):
-                self.assertEqual(kind("cat > notes.md <<'EOF'\nDOCKER_HOST is data\n" + line + "\nEOF"), "none")
+                text = "cat > notes.md <<'EOF'\nDOCKER_HOST is data\n" + line + "\nEOF"
+                assert_here(self, lambda: kind(text), "none", "unknown")
         for line in ("LESSOPEN=x", "LESSKEYIN=x", "JAVA_TOOL_OPTIONS=x", "GIT_TRACE=/tmp/x", "NODE_OPTIONS=x"):
             with self.subTest(line):
                 self.assertEqual(kind("cat > notes.md <<'EOF'\nDOCKER_HOST is data\n" + line + "\nEOF"), "unknown")
