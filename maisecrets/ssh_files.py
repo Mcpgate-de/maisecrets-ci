@@ -46,6 +46,9 @@ CODE_SECONDS = 10 * 60
 RACY_NS = 2 * 10 ** 9
 
 
+_META_FIELDS = ("size", "mtime_ns", "ctime_ns", "seen_ns", "ino", "dev", "real")
+
+
 def _now() -> int:
     return time.time_ns()
 # the directives whose change moves an alias to another host or runs a local program; Match exec is a criterion
@@ -247,6 +250,8 @@ def fingerprint(salt: str, previous: dict | None = None) -> dict:
     real_of: dict[str, str] = {}
     patterns: list[str] = []
     listings: dict[str, str] = {}
+    listing_racy: dict[str, dict] = {}
+    listing_hashes: dict[str, dict] = {}
     lim = {"kind": "", "text": ""}
 
     def limit(kind: str, text: str) -> None:
@@ -282,6 +287,7 @@ def fingerprint(salt: str, previous: dict | None = None) -> dict:
         old = prev_files.get(path) or {}
         if old.get("size") == st.st_size and old.get("mtime_ns") == st.st_mtime_ns \
                 and old.get("ctime_ns") == st.st_ctime_ns and "sha256" in old \
+                and (old.get("ino"), old.get("dev"), old.get("real")) == (st.st_ino, st.st_dev, real) \
                 and max(st.st_mtime_ns, st.st_ctime_ns) < old.get("seen_ns", 0) - RACY_NS:  # touch -d resets no ctime
             entry = old
         else:
@@ -292,6 +298,7 @@ def fingerprint(salt: str, previous: dict | None = None) -> dict:
                 files[path] = {"unreadable": True}
                 return
             entry = {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "ctime_ns": st.st_ctime_ns, "seen_ns": seen,
+                     "ino": st.st_ino, "dev": st.st_dev, "real": real,             # a link repointed (Gate B round 13)
                      "sha256": hashlib.sha256(data).hexdigest(), "blocks": {}, "includes": [], "runs": [],
                      "controls": []}
             if len(data) > MAX_BYTES:
@@ -320,7 +327,8 @@ def fingerprint(salt: str, previous: dict | None = None) -> dict:
                 if len(hits) > MAX_FILES:
                     limit("files", f"more than {MAX_FILES} files match the Include {display(pat)}")
                     hits = hits[:MAX_FILES]
-                    listings[pat] = _listing(pat)
+                    listings[pat], listing_hashes[pat], listing_racy[pat] = _listing(
+                        pat, (previous or {}).get("listing_racy", {}).get(pat))
             else:
                 hits = [pat]
             for h in hits:
@@ -330,27 +338,49 @@ def fingerprint(salt: str, previous: dict | None = None) -> dict:
     for path, base in roots:
         visit(path, base, (), 1)
     return {"files": files, "patterns": sorted(set(patterns)), "roots": [p for p, _b in roots],
-            "limit": lim["kind"], "limit_text": lim["text"], "listings": listings}
+            "limit": lim["kind"], "limit_text": lim["text"], "listings": listings,
+            "listing_racy": listing_racy, "listing_hashes": listing_hashes}
 
 
 MAX_LISTING = 10000
 
 
-def _listing(pat: str) -> str:
+RACY_BUDGET = 8 << 20                # the bytes a listing reads of its files in the racy window, in total
+
+
+def _listing(pat: str, checked: dict | None = None) -> tuple[str, dict, dict]:
     """A digest of every name an Include glob matches past the file limit, with its size and times (no read): a change
-    to a file the check did not read still asks (Gate B round 2)."""
+    to a file the check did not read still asks (Gate B round 2). A file whose times lie within RACY_NS of the listing,
+    or that `checked` (the racy files of the stored listing) names, is hashed as well, as git does for a racy index
+    entry: a same-tick edit with the same size repeats the times (Gate B round 13). Returns the digest, every such hash
+    (to compare with `checked`) and the hashes of the files in the window now (to store); past RACY_BUDGET bytes a
+    file counts as changed ("?")."""
     import itertools
     h = hashlib.sha256()
+    now, budget, hashes, racy = _now(), RACY_BUDGET, {}, {}
     names = sorted(itertools.islice(glob.iglob(pat), MAX_LISTING + 1))
     for name in names[:MAX_LISTING]:
         try:
             st = os.stat(name)
-            h.update(f"{name}\0{st.st_size}\0{st.st_mtime_ns}\0{st.st_ctime_ns}\n".encode())
+            h.update(f"{name}\0{st.st_size}\0{st.st_mtime_ns}\0{st.st_ctime_ns}\0{st.st_ino}\n".encode())
         except OSError:
             h.update(f"{name}\0?\n".encode())
+            continue
+        in_window = max(st.st_mtime_ns, st.st_ctime_ns) >= now - RACY_NS
+        if in_window or name in (checked or {}):
+            if stat.S_ISREG(st.st_mode) and st.st_size <= min(budget, MAX_BYTES):
+                budget -= st.st_size
+                try:
+                    hashes[name] = hashlib.sha256(_read(name)).hexdigest()
+                except OSError:
+                    hashes[name] = "?"
+            else:
+                hashes[name] = "?"
+            if in_window:
+                racy[name] = hashes[name]
     if len(names) > MAX_LISTING:
         h.update(b"more")
-    return h.hexdigest()
+    return h.hexdigest(), hashes, racy
 
 
 def _same(a: dict | None, b: dict | None) -> bool:
@@ -372,8 +402,10 @@ def changes(base: dict, cur: dict, hosts: bool = True) -> list[str]:
                     + (cur.get("limit_text") or "") if hosts else
                     f"the files that decide where ssh connects hit a limit of the check ({_LIMITS[cur['limit']]})"))
     bl, cl = base.get("listings") or {}, cur.get("listings") or {}
+    br, cr = base.get("listing_racy") or {}, cur.get("listing_hashes") or {}
     for pat in sorted(set(bl) | set(cl)):
-        if bl.get(pat) != cl.get(pat):
+        if bl.get(pat) != cl.get(pat) or any(
+                v == "?" or (cr.get(pat) or {}).get(n) != v for n, v in (br.get(pat) or {}).items()):
             out.append(f"the files that the Include {display(pat)} names changed past the limit of the check" if hosts
                        else "the files that an Include pattern names changed past the limit of the check")
     roots = set(cur.get("roots") or []) | set(base.get("roots") or [])
@@ -465,9 +497,12 @@ def _refresh_meta(cur: dict) -> None:
         for path, c in (cur.get("files") or {}).items():
             b = base["files"].get(path) or {}
             if "sha256" in c and b.get("sha256") == c["sha256"] and any(
-                    b.get(f) != c.get(f) for f in ("size", "mtime_ns", "ctime_ns", "seen_ns")):
+                    b.get(f) != c.get(f) for f in _META_FIELDS):
                 base["files"][path] = c
                 moved = True
+        if base.get("listings") == cur.get("listings") and base.get("listing_racy") != cur.get("listing_racy"):
+            base["listing_racy"] = cur.get("listing_racy") or {}      # the racy files checked: equal content
+            moved = True
         if moved:
             _save(data)
 
@@ -482,8 +517,8 @@ def check() -> tuple[dict, list[str], list[str]] | None:
     found = changes(base, cur)
     if not found:
         if any("sha256" in c and any(c.get(f) != (base["files"].get(p) or {}).get(f)
-                                     for f in ("size", "mtime_ns", "ctime_ns", "seen_ns"))
-               for p, c in cur["files"].items()):
+                                     for f in _META_FIELDS)
+               for p, c in cur["files"].items()) or (cur.get("listing_racy") or {}) != (base.get("listing_racy") or {}):
             _refresh_meta(cur)
         return None
     return cur, found, changes(base, cur, hosts=False)
@@ -499,7 +534,7 @@ def _commit_fp(data: dict, fp: dict) -> None:
     data["baseline"] = {"salt": base.get("salt") or secrets.token_hex(16), "files": fp.get("files") or {},
                         "patterns": fp.get("patterns") or [], "roots": fp.get("roots") or [],
                         "limit": fp.get("limit") or "", "limit_text": fp.get("limit_text") or "",
-                        "listings": fp.get("listings") or {}}
+                        "listings": fp.get("listings") or {}, "listing_racy": fp.get("listing_racy") or {}}
 
 
 def pend(call: str, fp: dict) -> None:

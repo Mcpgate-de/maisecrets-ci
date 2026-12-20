@@ -15,5 +15,5 @@ replace = '''{"salt": salt, **fp}'''
 [[proof]]
 path = "the listing is not compared"
 file = "maisecrets/ssh_files.py"
-find = '''        if bl.get(pat) != cl.get(pat):'''
-replace = '''        if False:'''
+find = '''        if bl.get(pat) != cl.get(pat) or any('''
+replace = '''        if False and any('''

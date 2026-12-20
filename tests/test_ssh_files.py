@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import os
 import shutil
-import stat
 import sys
 import tempfile
 import time
@@ -248,10 +247,37 @@ class FingerprintTests(_Home):
             if str(p) != path:
                 return st
             return mock.Mock(st_mode=st.st_mode, st_size=old.st_size, st_mtime_ns=old.st_mtime_ns,
-                             st_ctime_ns=old.st_ctime_ns)
+                             st_ctime_ns=old.st_ctime_ns, st_ino=st.st_ino, st_dev=st.st_dev)   # an edit in place
         self.assertEqual(os.path.getsize(path), old.st_size)
         with mock.patch.object(ssh_files.os, "stat", side_effect=same_times):
             reason = self.reason(self.pre("ls"))
+        self.assertIn("~/.ssh/hosts_extra changed (Host db1: HostName changed)", reason)
+
+    def test_an_include_link_repointed_to_a_file_with_the_same_size_and_times_asks(self):
+        # Gate B round 13, R13-1: os.stat follows the link; the two files share one coarse clock tick on Linux. The
+        # stored hash counts only for the same inode, device and real path
+        later = time.time_ns() + 10 * 10 ** 9
+        good, other = os.path.join(self.home, "good.conf"), os.path.join(self.home, "other.conf")
+        Path(good).write_text("Host db1\n  HostName 192.0.2.21\n")
+        Path(other).write_text("Host db1\n  HostName 192.0.2.99\n")       # the same size
+        link = self.ssh / "hosts_extra"
+        link.unlink()
+        os.symlink(good, link)
+        g = os.stat(good)
+        real = os.stat
+
+        def same_tick(p, *a, **k):
+            st = real(p, *a, **k)
+            if os.path.realpath(str(p)) == os.path.realpath(other):
+                return mock.Mock(st_mode=st.st_mode, st_size=g.st_size, st_mtime_ns=g.st_mtime_ns,
+                                 st_ctime_ns=g.st_ctime_ns, st_ino=st.st_ino, st_dev=st.st_dev)
+            return st
+        with mock.patch.object(ssh_files, "_now", return_value=later):
+            self.start()
+            link.unlink()
+            os.symlink(other, link)
+            with mock.patch.object(ssh_files.os, "stat", side_effect=same_tick):
+                reason = self.reason(self.pre("ls", call="tu-l"))
         self.assertIn("~/.ssh/hosts_extra changed (Host db1: HostName changed)", reason)
 
     def test_a_file_read_again_after_the_racy_window_is_read_no_more(self):
@@ -373,6 +399,38 @@ class FingerprintTests(_Home):
         self.write("hosts_extra", "#" * (ssh_files.MAX_BYTES + 10))
         self.assertIn("~/.ssh/hosts_extra is larger than 1 MiB", self.reason(self.pre("ls")))
 
+    def test_a_same_tick_edit_past_the_file_limit_asks(self):
+        # Gate B round 13, LOW: a listing past the file limit reads no content, except for a file in the racy window,
+        # as git does; a same-size edit with the same times then changes its hash, and the next check reads it too
+        fresh = self.ssh / "hosts.d" / "fresh"
+        self.write("hosts.d/fresh", "Host x\n  HostName 192.0.2.50\n")
+        pat = str(self.ssh / "hosts.d" / "*")
+        old = os.stat(fresh)
+        digest, _hashes, racy = ssh_files._listing(pat)
+        self.assertIn(str(fresh), racy, "a file written just now is in the racy window")
+        base = {"listings": {pat: digest}, "listing_racy": {pat: racy}}
+        self.write("hosts.d/fresh", "Host x\n  HostName 192.0.2.51\n")           # the same size
+        real = os.stat
+
+        def same_times(p, *a, **k):
+            st = real(p, *a, **k)
+            if str(p) != str(fresh):
+                return st
+            return mock.Mock(st_mode=st.st_mode, st_size=old.st_size, st_mtime_ns=old.st_mtime_ns,
+                             st_ctime_ns=old.st_ctime_ns, st_ino=st.st_ino, st_dev=st.st_dev)
+        later = time.time_ns() + 10 * 10 ** 9                  # the next check comes after the window
+        with mock.patch.object(ssh_files.os, "stat", side_effect=same_times), \
+                mock.patch.object(ssh_files, "_now", return_value=later):
+            digest2, hashes2, racy2 = ssh_files._listing(pat, racy)
+        self.assertEqual(digest2, digest, "names, sizes and times repeat")
+        self.assertEqual(racy2, {}, "after the window no file is stored as racy")
+        cur = {"listings": {pat: digest2}, "listing_hashes": {pat: hashes2}}
+        self.assertTrue(ssh_files.changes(base, cur), "the stored racy file is read again and differs")
+        with mock.patch.object(ssh_files, "_now", return_value=later):
+            digest3, hashes3, _ = ssh_files._listing(pat, {str(fresh): hashes2[str(fresh)]})
+        self.assertEqual(ssh_files.changes({"listings": {pat: digest3}, "listing_racy": {pat: {str(fresh): hashes2[
+            str(fresh)]}}}, {"listings": {pat: digest3}, "listing_hashes": {pat: hashes3}}), [], "no edit: no change")
+
     def test_a_glob_over_the_file_limit_reads_a_bounded_number(self):
         for k in range(ssh_files.MAX_FILES + 5):
             self.write(f"hosts.d/h{k:03d}", "Host x\n")
@@ -380,14 +438,22 @@ class FingerprintTests(_Home):
         self.assertEqual(fp["limit"], "files")
         self.assertLessEqual(len(fp["files"]), ssh_files.MAX_FILES)
 
-    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root reads a file of mode 000")
     def test_a_file_unreadable_now_asks_and_unreadable_in_both_is_unchanged(self):
+        # the read refuses for this path (chmod 000 does not stop root, and CI runs as root); the touch makes the
+        # check read it again
         self.start()
-        (self.ssh / "hosts_extra").chmod(0)
-        self.addCleanup((self.ssh / "hosts_extra").chmod, stat.S_IRUSR | stat.S_IWUSR)
-        self.assertIn("can no longer be read", self.reason(self.pre("ls", call="tu-u")))
-        self.post("tu-u")
-        self.assertEqual(self.decision(self.pre("ls", call="tu-v")), "none")
+        path = str(self.ssh / "hosts_extra")
+        os.utime(path, ns=(1, 10 ** 18))
+        real = ssh_files._read
+
+        def refused(p):
+            if str(p) == path:
+                raise PermissionError(13, "Permission denied", p)
+            return real(p)
+        with mock.patch.object(ssh_files, "_read", side_effect=refused):
+            self.assertIn("can no longer be read", self.reason(self.pre("ls", call="tu-u")))
+            self.post("tu-u")
+            self.assertEqual(self.decision(self.pre("ls", call="tu-v")), "none")
 
     def test_codex_refuses_with_a_code_that_the_typed_sentence_redeems(self):
         self.start()
