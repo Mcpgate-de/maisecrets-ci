@@ -1,0 +1,33 @@
+# c21-text-that-can-still-run-or-set-something-keeps-its-question: an invariant belief. Each mutation must turn at least one owning test red, and each owning test must be red under at least one mutation.
+belief = "c21-text-that-can-still-run-or-set-something-keeps-its-question"
+kind = "invariant"
+control = "C21"
+serves = ["M3.4"]
+statement = "Part D of #231 keeps the question where the text can still run or set something: a line that runs text it gets (| sh, $_, eval, a function), a file a later part runs, curl @file, a pipe into another program, a Python program off the closed template list, a write into a dot folder, a startup, env, build, script or settings file, a file that is no text file by its name, and text that sets a name that changes what ssh or git run (Gate B round 2)."
+runner = ["tests/test_ssh_data_text.py::FieldCaseTests::test_each_form_that_can_run_or_set_the_text_asks", "tests/test_ssh_data_text.py::RouteTests::test_route_glab_body", "tests/test_ssh_data_text.py::PythonEditTests::test_a_program_that_can_run_or_set_something_is_not_an_edit", "tests/test_ssh_data_text.py::PythonEditTests::test_a_text_file_is_known_by_its_name"]
+
+[[proof]]
+path = "a line that runs text releases its data"
+file = "maisecrets/ssh_line.py"
+find = '''                                           or _runs_its_input(sg)) and _sourced(sg) != 0 for sg in segs):
+        return False'''
+replace = '''                                           or _runs_its_input(sg)) and _sourced(sg) != 0 for sg in segs):
+        pass'''
+
+[[proof]]
+path = "a dot folder or a settings file is a quiet target"
+file = "maisecrets/inert_text.py"
+find = ''' and not _RUN_LATER.search(path.replace("\\", "/")) \'''
+replace = ''' \'''
+
+[[proof]]
+path = "any file is a text file"
+file = "maisecrets/inert_text.py"
+find = '''        and bool(_TEXT_EXT.search(path))'''
+replace = '''        and True'''
+
+[[proof]]
+path = "a Python program off the templates is an edit"
+file = "maisecrets/inert_text.py"
+find = '''        if not program.check() or not all(_quiet_target(w, base) and not w.startswith("~") for w in program.written):'''
+replace = '''        if not all(_quiet_target(w, base) and not w.startswith("~") for w in program.written):'''

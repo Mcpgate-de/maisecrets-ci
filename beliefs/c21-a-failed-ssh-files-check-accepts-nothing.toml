@@ -1,0 +1,11 @@
+# c21-a-failed-ssh-files-check-accepts-nothing: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c21-a-failed-ssh-files-check-accepts-nothing"
+control = "C21"
+serves = ["M3.4"]
+statement = "When the check of the ssh files fails, the question says so and that a yes accepts nothing, and the Codex refusal offers no code (Gate A round 2, M1)."
+runner = ["tests/test_ssh_round2.py::FailedCheckTests::test_a_check_that_fails_says_so_and_accepts_nothing"]
+
+[proof]
+file = "maisecrets/hooks.py"
+find = '''    if c.get("files") and c["files"][0] is None:'''
+replace = '''    if False:'''

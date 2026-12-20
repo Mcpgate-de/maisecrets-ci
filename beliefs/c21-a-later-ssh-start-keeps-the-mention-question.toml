@@ -1,0 +1,11 @@
+# c21-a-later-ssh-start-keeps-the-mention-question: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c21-a-later-ssh-start-keeps-the-mention-question"
+control = "C21"
+serves = ["M3.4"]
+statement = "A mention below ~/.ssh keeps its question when the line has a part that can start ssh later (git push, make, a nested shell, a script path), since the check runs before the command (#231, Gate B B2)."
+runner = ["tests/test_ssh_files.py::MentionOfASshPathTests::test_gate_b_writes_and_files_that_are_no_key_keep_asking"]
+
+[proof]
+file = "maisecrets/ssh_consent.py"
+find = "        if quiet_path and not calls and not _TOKEN_RE.search(command) and not _may_start_ssh(segs) \\"
+replace = "        if quiet_path and not calls and not _TOKEN_RE.search(command) \\"

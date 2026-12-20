@@ -1,0 +1,19 @@
+# c21-a-sourced-file-of-plain-settings-runs-no-text: an invariant belief. Each mutation must turn at least one owning test red, and each owning test must be red under at least one mutation.
+belief = "c21-a-sourced-file-of-plain-settings-runs-no-text"
+kind = "invariant"
+control = "C21"
+serves = ["M3.4"]
+statement = "A line that sources a file of plain NAME=value lines (no name that changes what ssh or git run, a literal value) keeps part D; any other sourced file asks and names its line number, never a value (#225, #231 second replay, case 4)."
+runner = ["tests/test_ssh_round2.py::SourcedSettingsTests::test_a_file_of_plain_settings_runs_no_text", "tests/test_ssh_round2.py::SourcedSettingsTests::test_any_other_file_asks_and_names_the_line_not_the_value"]
+
+[[proof]]
+path = "a sourced file always runs text"
+file = "maisecrets/ssh_line.py"
+find = '''                                           or _runs_its_input(sg)) and _sourced(sg) != 0 for sg in segs):'''
+replace = '''                                           or _runs_its_input(sg)) for sg in segs):'''
+
+[[proof]]
+path = "a critical name is a plain setting"
+file = "maisecrets/ssh_line.py"
+find = '''        if not m or re.fullmatch(CRITICAL_NAME, m.group(1), re.I):'''
+replace = '''        if not m:'''

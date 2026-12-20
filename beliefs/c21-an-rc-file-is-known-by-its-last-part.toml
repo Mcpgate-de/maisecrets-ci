@@ -1,0 +1,11 @@
+# c21-an-rc-file-is-known-by-its-last-part: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c21-an-rc-file-is-known-by-its-last-part"
+control = "C21"
+serves = ["M3.4"]
+statement = "The rc and profile rule of the quiet write targets matches only the last part of a path by exact names, so a folder such as src is no rc file (Gate A round 3, M1)."
+runner = ["tests/test_ssh_round3.py::RunLaterTests::test_an_rc_or_profile_file_is_known_by_its_last_part"]
+
+[proof]
+file = "maisecrets/inert_text.py"
+find = '''_RUN_LATER = re.compile(r"(?:^|/)(?:\.(?!\.?(?:/|\Z))[^/]*|etc|ssh|'''
+replace = '''_RUN_LATER = re.compile(r"(?:^|/)(?:\.(?!\.?(?:/|\Z))[^/]*|[^/]*rc|etc|ssh|'''

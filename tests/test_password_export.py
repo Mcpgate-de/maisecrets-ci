@@ -155,12 +155,14 @@ class ExportTests(unittest.TestCase):
         from maisecrets import hooks
         Path(_isolate.HOME).mkdir(parents=True, exist_ok=True)
         Path(_isolate.HOME, "config.json").write_text('{"backend": "jsonfile", "allow_plaintext_store": true}')
-        p = pw()
-        content = f"password,comment\n{p},old router\n"   # a secret column alone: only the file name tells
         ctx = {"session_id": "S1", "prompt_id": "p1", "transcript_path": "", "cwd": tempfile.gettempdir()}
         for name, key, leaks in (("passwords.csv", "file_path", False), ("notes.csv", "file_path", True),
                                  ("passwords.csv", "path", False)):
             with self.subTest(name=name, key=key):
+                # #229: a value of its own. With one value the store held it after the first read, and notes.csv
+                # passed only while the cached "store is empty" answer of an earlier test was stale
+                p = pw()
+                content = f"password,comment\n{p},old router\n"   # a secret column alone: only the file name tells
                 path = os.path.join(tempfile.gettempdir(), name)
                 out = hooks.post_tool({"tool_name": "Read", **ctx, "tool_input": {key: path},
                                        "tool_response": {"type": "text",

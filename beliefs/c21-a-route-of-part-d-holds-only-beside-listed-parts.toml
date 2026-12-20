@@ -1,0 +1,143 @@
+# c21-a-route-of-part-d-holds-only-beside-listed-parts: an invariant belief. Each mutation must turn at least one owning test red, and each owning test must be red under at least one mutation.
+belief = "c21-a-route-of-part-d-holds-only-beside-listed-parts"
+kind = "invariant"
+control = "C21"
+serves = ["M3.4"]
+statement = "A route of part D holds only when every other part of the line is on a closed list, each with an allow list of its options: a literal cd or pushd, set -a or set +a (an assignment asks, whatever its name: Gate B round 9, except NAME=literal as the folder of a write target of the route: NAME is no critical name, the line sets it once, before the route, to a literal with no substitution, quote, glob or $, no set part is on the line, and NAME occurs only as $NAME in a write target of the route and nowhere else; #231 M2), before the route the source of one file of plain settings (part C), echo or printf with no file, git add, commit, status, diff, log, show or rev-parse with only -C DIR and --no-pager before the subcommand, or a local read (cat, head, grep, ls, wc, stat, diff …; not uniq or file). A listed part is no program from a path (./cat) and has no wrapper word, no /dev/tcp or /dev/udp, no substitution ($(, $[, backtick, <(, >(, ${) outside single quotes and no redirect but >/dev/null, 2>/dev/null, &>/dev/null, 2>&1 and <FILE of a text file (Gate B rounds 6 and 7, R6-1, R6-2, R7-1 to R7-4; Gate A round 7, B1 to B5, H1)."
+runner = ["tests/test_ssh_templates.py::LineTests::test_a_line_with_a_part_off_the_list_asks", "tests/test_ssh_templates.py::LineTests::test_a_wrapped_part_asks", "tests/test_ssh_templates.py::LineRound7Tests::test_a_redirect_off_the_list_asks", "tests/test_ssh_templates.py::LineRound7Tests::test_an_option_or_command_off_the_list_asks", "tests/test_ssh_templates.py::LineRound7Tests::test_a_substitution_in_a_listed_part_asks", "tests/test_ssh_templates.py::LineRound7Tests::test_an_assignment_of_a_critical_name_or_a_shell_option_asks", "tests/test_ssh_templates.py::LineRound7Tests::test_an_option_in_the_place_of_an_operand_passes", "tests/test_ssh_templates.py::SourceAfterRouteTests::test_a_source_of_the_written_file_after_the_route_asks", "tests/test_ssh_templates.py::LineRound7Tests::test_gate_a_round_7_forms_ask", "tests/test_ssh_templates.py::LineRound7Tests::test_an_option_with_no_value_cannot_hide_the_next_option", "tests/test_ssh_templates.py::LineRound7Tests::test_a_listed_redirect_passes", "tests/test_ssh_templates.py::TargetAssignmentTests::test_the_field_forms_pass", "tests/test_ssh_templates.py::TargetAssignmentTests::test_an_assignment_that_is_not_the_folder_of_a_target_asks"]
+
+[[proof]]
+path = "a heredoc route beside any part"
+file = "maisecrets/ssh_line.py"
+find = '''        if not _line_holds(command, segs, ctxs, k):
+            return False
+        piped = k + 1 < len(segs)'''
+replace = '''        piped = k + 1 < len(segs)'''
+
+[[proof]]
+path = "an argument route beside any part"
+file = "maisecrets/ssh_line.py"
+find = '''    if not _line_holds(command, segs, ctxs, k):
+        return False
+    if cmd in ("echo", "printf", "jq"):'''
+replace = '''    if cmd in ("echo", "printf", "jq"):'''
+
+[[proof]]
+path = "a wrapper word is no part"
+file = "maisecrets/ssh_line.py"
+find = '''    return bool(words) and not command[segs[k]["start"]:].lstrip().startswith(words[0])'''
+replace = '''    return False'''
+
+[[proof]]
+path = "any git subcommand"
+file = "maisecrets/ssh_line.py"
+find = '''        return j < len(args) and args[j] in _LINE_GIT and _options_ok('''
+replace = '''        return j < len(args) and args[j] in _LINE_GIT and True or _options_ok('''
+
+[[proof]]
+path = "any option of a local read"
+file = "maisecrets/ssh_line.py"
+find = '''    return cmd in _LINE_READS and _options_ok(args, _LINE_READS[cmd])'''
+replace = '''    return cmd in _LINE_READS'''
+
+[[proof]]
+path = "a substitution in a listed part"
+file = "maisecrets/ssh_line.py"
+find = '''    if _wrapped(command, segs, k) or re.search(r"[`]|\$[({\[]", live) or "/dev/tcp/" in text or "/dev/udp/" in text:'''
+replace = '''    if _wrapped(command, segs, k) or "/dev/tcp/" in text or "/dev/udp/" in text:'''
+
+[[proof]]
+path = "any redirect on a listed part"
+file = "maisecrets/ssh_line.py"
+find = '''    if re.search(r"[<>]", _LINE_REDIRECT_OK.sub(" ", plain)):
+        return False'''
+replace = '''    if False:
+        return False'''
+
+[[proof]]
+path = "any set option"
+file = "maisecrets/ssh_line.py"
+find = '''        return args in (["-a"], ["+a"])'''
+replace = '''        return True'''
+
+[[proof]]
+path = "a source after the route"
+file = "maisecrets/ssh_line.py"
+find = '''        return sg["start"] < route               # part C's check above reads the file; never a file the route wrote'''
+replace = '''        return True'''
+
+[[proof]]
+path = "an option in the place of an operand"
+file = "maisecrets/ssh_line.py"
+find = '''        if w == "--":
+            return True'''
+replace = '''        if False:
+            return True'''
+
+[[proof]]
+path = "a program from a path"
+file = "maisecrets/ssh_line.py"
+find = '''    if words[0] != cmd:
+        return False'''
+replace = '''    if False:
+        return False'''
+
+[[proof]]
+path = "an assignment beside a route"
+file = "maisecrets/ssh_line.py"
+find = '''        return False                             # an assignment: it may reach a later program (Gate B round 9)'''
+replace = '''        return True'''
+
+[[proof]]
+path = "single quotes hide nothing"
+file = "maisecrets/ssh_line.py"
+find = '''    live = "".join(" " if ctxs[i] == "sq" else command[i] for i in range(sg["start"], sg["end"]))'''
+replace = '''    live = text'''
+
+[[proof]]
+path = "any assignment as a folder of a target"
+file = "maisecrets/ssh_line.py"
+find = '''    sg = segs[j]
+    if sg.get("words") or sg.get("piped")'''
+replace = '''    sg = segs[j]
+    if not sg.get("words"):
+        return True
+    if sg.get("words") or sg.get("piped")'''
+
+[[proof]]
+path = "a folder name used in another part"
+file = "maisecrets/ssh_line.py"
+find = '''            and len(re.findall(word, command)) == 1 + used)'''
+replace = '''            )'''
+
+[[proof]]
+path = "a critical name as a folder"
+file = "maisecrets/ssh_line.py"
+find = '''    if _inert().sets_critical(f"{name}={m.group(2)}") or not _FOLDER_NAME.fullmatch(name):'''
+replace = '''    if not _FOLDER_NAME.fullmatch(name):'''
+
+[[proof]]
+path = "any name as a folder"
+file = "maisecrets/ssh_line.py"
+find = '''_FOLDER_NAME = re.compile(r"[a-z_][a-z0-9_]*|[A-Z]")'''
+replace = '''_FOLDER_NAME = re.compile(r"\w+")'''
+
+[[proof]]
+path = "an assignment under set -a"
+file = "maisecrets/ssh_line.py"
+find = ''' or any(_base(x.get("cmd", "")) == "set" for x in segs):'''
+replace = ''':'''
+
+[[proof]]
+path = "an assignment that no target uses"
+file = "maisecrets/ssh_line.py"
+find = '''    return (used > 0 '''
+replace = '''    return (True '''
+
+[[proof]]
+path = "no assignment as a folder of a target"
+file = "maisecrets/ssh_line.py"
+find = '''    sg = segs[j]
+    if sg.get("words") or sg.get("piped")'''
+replace = '''    sg = segs[j]
+    if True or sg.get("piped")'''

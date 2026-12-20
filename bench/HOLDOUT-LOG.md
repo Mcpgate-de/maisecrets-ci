@@ -246,3 +246,5 @@ are not published: the numbers of record come from the release baseline (`script
 | 2026-12-16 | maisecrets 0.9.61+fe5cd842 fe5cd842d14e553e5c8b01be01762c9491ff956d | holdout-v2 | 872 | 0.6594 | 0.9972 | 2 |
 | 2026-12-16 | maisecrets 0.9.62+26b8e4db 26b8e4db3617496e5626c0b5b6655b72fd6d078c | holdout-v2 | 872 | 0.6594 | 0.9972 | 2 |
 | 2026-12-17 | maisecrets 0.9.63+b15b14f9 b15b14f978f77b25f9b8c69dd336235ae093fc6e | holdout-v2 | 872 | 0.6594 | 0.9972 | 2 |
+| 2026-12-18 | maisecrets 0.9.64+71902fd7 71902fd7cef258a23c24e3b86a626851dce8e50d | holdout-v2 | 872 | 0.6594 | 0.9972 | 2 |
+| 2026-12-20 | maisecrets 0.9.65+f7c0962c f7c0962cda58c6e810f7debcf055ba2dd7a89a2a | holdout-v2 | 872 | 0.6594 | 0.9972 | 2 |

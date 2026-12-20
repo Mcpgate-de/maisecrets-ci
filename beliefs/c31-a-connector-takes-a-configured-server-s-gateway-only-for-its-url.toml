@@ -1,0 +1,22 @@
+# c31-a-connector-takes-a-configured-server-s-gateway-only-for-its-url: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c31-a-connector-takes-a-configured-server-s-gateway-only-for-its-url"
+control = "C31"
+serves = ["M3.3"]
+kind = "invariant"
+statement = "Since #234, a claude.ai connector is proposed and bound for a gateway that a server of the person's configuration holds only when it names that server's exact MCP URL (another path, query or address of the host is refused), and a bind there needs a pairing proof; a gateway that another connector holds stays refused."
+runner = ["tests/test_sref_shared_gateway.py::SharedGatewayTests::test_a_connector_of_a_configured_server_s_gateway_is_proposed_only_for_the_same_url",
+          "tests/test_sref_shared_gateway.py::SharedGatewayTests::test_a_proposal_of_another_address_on_the_server_s_host_is_refused_before_any_login"]
+
+[[proof]]
+path = "another address of the server's host is proposed"
+file = "maisecrets/mcp_servers.py"
+find = '''    if holder and not config_server_of(url):
+'''
+replace = '''    if False:
+'''
+
+[[proof]]
+path = "a bind there takes no pairing proof"
+file = "maisecrets/mcp_servers.py"
+find = ''' or held_reason(key, url) or (config_server_of(url) and not mac):'''
+replace = ''' or held_reason(key, url):'''

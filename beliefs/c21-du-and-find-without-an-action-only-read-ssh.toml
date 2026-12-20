@@ -1,0 +1,19 @@
+# c21-du-and-find-without-an-action-only-read-ssh: an invariant belief. Each mutation must turn at least one owning test red, and each owning test must be red under at least one mutation.
+belief = "c21-du-and-find-without-an-action-only-read-ssh"
+kind = "invariant"
+control = "C21"
+serves = ["M3.4"]
+statement = "du, df and find with no -exec, -ok, -delete or -fprint on a path below ~/.ssh only read and ask nothing; find with such an action asks (#231 second field replay, case 3)."
+runner = ["tests/test_ssh_data_text.py::FieldCaseTests::test_each_field_form_asks_nothing", "tests/test_ssh_data_text.py::FieldCaseTests::test_each_form_that_can_run_or_set_the_text_asks"]
+
+[[proof]]
+path = "du asks again"
+file = "maisecrets/ssh_consent.py"
+find = '''"shasum", "du", "df"}'''
+replace = '''"shasum"}'''
+
+[[proof]]
+path = "find with an action only reads"
+file = "maisecrets/ssh_consent.py"
+find = '''                sg.get("cmd") == "find" and not _FIND_ACTS.search(command[sg["start"]:sg["end"]])):'''
+replace = '''                sg.get("cmd") == "find"):'''

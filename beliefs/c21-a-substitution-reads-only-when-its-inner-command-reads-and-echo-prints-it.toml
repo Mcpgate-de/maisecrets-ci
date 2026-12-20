@@ -1,0 +1,62 @@
+# c21-a-substitution-reads-only-when-its-inner-command-reads-and-echo-prints-it: an invariant belief. One goal, two directions; each mutation removes one and must turn at least one owning test red, and each owning test must be red under at least one mutation.
+belief = "c21-a-substitution-reads-only-when-its-inner-command-reads-and-echo-prints-it"
+kind = "invariant"
+control = "C21"
+serves = ["M3.4"]
+statement = "With ssh_consent on, a `$(…)` or backtick substitution in a remote command runs without a question only when its whole inner command is a read by the rules of C21 (three levels at most) and it stands in the arguments of echo; a substitution that writes, that the hook cannot read, that the local shell expands first, or whose output would be a command, a path or an option asks (#231, field cases 5 to 7)."
+runner = [
+  "tests/test_ssh_consent.py::SubstitutionOfIssue231Tests::test_the_field_substitutions_are_reads",
+  "tests/test_ssh_consent.py::SubstitutionOfIssue231Tests::test_a_substitution_that_writes_or_cannot_be_read_keeps_the_ask",
+  "tests/test_ssh_consent.py::SubstitutionOfIssue231Tests::test_a_substitution_outside_the_arguments_of_echo_keeps_the_ask",
+  "tests/test_ssh_consent.py::SubstitutionOfIssue231Tests::test_three_levels_of_substitution_are_a_read_and_four_ask",
+  "tests/test_ssh_consent.py::SubstitutionOfIssue231Tests::test_the_forms_the_hook_does_not_read_keep_the_ask",
+  "tests/test_ssh_consent.py::SubstitutionOfIssue231Tests::test_a_substitution_the_local_shell_runs_keeps_the_ask",
+]
+
+[[proof]]
+path = "the inner command is not judged"
+file = "maisecrets/ssh_consent.py"
+find = "            if not _read_only(inner, parse, tty, local_dollar, root, depth + 1):"
+replace = "            if False:"
+
+[[proof]]
+path = "the output of a substitution may stand anywhere"
+file = "maisecrets/ssh_consent.py"
+find = "    return words[0] == \"echo\" if any(_SUBST_WORD in w for w in words) else True"
+replace = "    return True"
+
+[[proof]]
+path = "no substitution is read"
+file = "maisecrets/ssh_consent.py"
+find = "            out.append(_SUBST_WORD)"
+replace = "            return None, \"a substitution\""
+
+[[proof]]
+path = "the depth bound is two, not three"
+file = "maisecrets/ssh_consent.py"
+find = "_SUBST_DEPTH = 3"
+replace = "_SUBST_DEPTH = 2"
+
+[[proof]]
+path = "a quoted substitution inside a substitution is read"
+file = "maisecrets/ssh_consent.py"
+find = "                    return -1                # a substitution inside a quoted word inside a substitution: not read"
+replace = "                    pass"
+
+[[proof]]
+path = "an escaped backslash before $ in quotes is text"
+file = "maisecrets/ssh_consent.py"
+find = "        if not (ctxs[i] == \"dq\" and slashes % 2 == 1):"
+replace = "        if not (ctxs[i] == \"dq\" and slashes >= 1):"
+
+[[proof]]
+path = "a backtick the local shell runs is a remote substitution"
+file = "maisecrets/ssh_consent.py"
+find = "        local_dollar = any(ch in \"$`\" and cx != \"sq\" for ch, cx in zip(text, ctxs[sg[\"start\"]:sg[\"end\"]]))"
+replace = "        local_dollar = any(ch == \"$\" and cx != \"sq\" for ch, cx in zip(text, ctxs[sg[\"start\"]:sg[\"end\"]]))"
+
+[[proof]]
+path = "an arithmetic expansion is read"
+file = "maisecrets/ssh_consent.py"
+find = "            if remote.startswith(\"$((\", k):\n                return None, \"it uses an arithmetic expansion $((...))\""
+replace = "            if False:\n                return None, \"it uses an arithmetic expansion $((...))\""

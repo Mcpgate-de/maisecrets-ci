@@ -321,8 +321,8 @@ class MovedPluginFolderFailsClosedTests(unittest.TestCase):
         assert_refuses(self, event, r)
 
     def commands(self) -> list:
-        """(event, command) of every hook group: an event with two groups (PreToolUse: the main matcher and
-        apply_patch, 0.6.40) has both, so one cannot hide the other."""
+        """(event, command) of every hook group: an event with several groups (PreToolUse: the main matcher,
+        SendMessage, CronCreate|ScheduleWakeup) has each, so one cannot hide another."""
         data = json.loads((ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8"))
         out = []
         for groups in data["hooks"].values():

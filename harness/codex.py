@@ -801,11 +801,13 @@ def run_sensitive_references() -> list[str]:
         if first[1:-1] not in seen:
             fails.append("the reference never reached the model (did the MCP tool run?)")
         fails += [f"LEAK: {v[:6]}... is in a request body or the rollout" for v in SREF_VALUES if v in seen]
-        # where Codex maps apply_patch to Write too, both PreToolUse groups run on one patch (docs/CLIENTS.md)
         released, tries, patched = len(srv.resolved), srv.resolve_tries, _patch_hooks(home)
-        if {(r["sink_type"], r["destination"]) for r in srv.resolved} != {("local_file", "customers.csv"),
-                                                                          ("process", "printf")}:
-            fails.append(f"the gateway released for {srv.resolved}, not for the file and for the command")
+        if patched != 1:
+            fails.append(f"the tool-call hook ran {patched} times on one patch, not once (#223)")
+        # one release for the file and one for the command: one PreToolUse group runs on a patch (#223)
+        if sorted((r["sink_type"], r["destination"]) for r in srv.resolved) != [("local_file", "customers.csv"),
+                                                                               ("process", "printf")]:
+            fails.append(f"the gateway released for {srv.resolved}, not once for the file and once for the command")
 
         (repo / ".codex" / "config.toml").write_text(f'[mcp_servers.demo]\nurl = "{other.url}/mcp"\n')
         subprocess.run(["git", "init", "-q", str(repo)], check=True)
@@ -815,8 +817,9 @@ def run_sensitive_references() -> list[str]:
         _codex_session(work, env, repo, [call, patch("other.txt", foreign), {"text": "done"}], "2")
         if not other.mcp_calls:
             fails.append("the second session did not reach the server of the repository (nothing was measured)")
-        if _patch_hooks(home) <= patched:
-            fails.append("the patch of the second session never reached the hook (nothing was measured)")
+        if _patch_hooks(home) != patched + 1:
+            fails.append(f"the patch of the second session reached the hook {_patch_hooks(home) - patched} times, "
+                         "not once")
         if other.resolve_tries or srv.resolve_tries != tries:
             fails.append("a server was asked for a value in the second session")
         got = (repo / "other.txt").read_text() if (repo / "other.txt").exists() else ""
