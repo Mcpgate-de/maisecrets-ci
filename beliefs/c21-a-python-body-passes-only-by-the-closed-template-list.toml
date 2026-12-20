@@ -1,0 +1,53 @@
+# c21-a-python-body-passes-only-by-the-closed-template-list: an invariant belief. Each mutation must turn at least one owning test red, and each owning test must be red under at least one mutation.
+belief = "c21-a-python-body-passes-only-by-the-closed-template-list"
+kind = "invariant"
+control = "C21"
+serves = ["M3.4"]
+statement = "A Python program on stdin asks nothing only when each statement has one of the closed list of template shapes T1 to T7 (inert_text.py): the imports are only `import re` and `from pathlib import Path`, a name is a local variable and never a builtin, Path, re or a helper, open takes mode 'w' and no keyword, and a helper is called only with one string constant per parameter. Any other statement asks as on origin/next (Gate B round 5, R5-1 and R5-2; Gate A round 5, M1)."
+runner = ["tests/test_ssh_templates.py::TemplateTests::test_one_step_outside_a_template_asks", "tests/test_ssh_templates.py::TemplateTests::test_each_template_alone_asks_nothing"]
+
+[[proof]]
+path = "any import"
+file = "maisecrets/inert_text.py"
+find = '''                if [(a.name, a.asname) for a in node.names] != [("re", None)]:
+                    return False'''
+replace = '''                if False:
+                    return False'''
+
+[[proof]]
+path = "a statement off the list"
+file = "maisecrets/inert_text.py"
+find = '''            elif not self._statement(node, self.module, stores, None):
+                return False'''
+replace = '''            elif not self._statement(node, self.module, stores, None):
+                pass'''
+
+[[proof]]
+path = "a store to a builtin, Path or re"
+file = "maisecrets/inert_text.py"
+find = '''            if name in _RESERVED or name in self.helpers:'''
+replace = '''            if name in self.helpers:'''
+
+[[proof]]
+path = "open in any mode"
+file = "maisecrets/inert_text.py"
+find = '''                    and isinstance(o.args[1], ast.Constant) and o.args[1].value == "w"):'''
+replace = '''                    ):'''
+
+[[proof]]
+path = "a write with a keyword"
+file = "maisecrets/inert_text.py"
+find = '''        if call.keywords or len(call.args) != 1 or not isinstance(call.func, ast.Attribute):'''
+replace = '''        if len(call.args) != 1 or not isinstance(call.func, ast.Attribute):'''
+
+[[proof]]
+path = "a helper called from a helper"
+file = "maisecrets/inert_text.py"
+find = '''call.func.id in self.helpers and func is None:'''
+replace = '''call.func.id in self.helpers:'''
+
+[[proof]]
+path = "the field forms ask again"
+file = "maisecrets/inert_text.py"
+find = '''            if f.attr == "replace" and len(node.args) == 2:'''
+replace = '''            if False:'''

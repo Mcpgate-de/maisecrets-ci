@@ -1,0 +1,11 @@
+# c21-a-file-included-twice-is-no-include-loop: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c21-a-file-included-twice-is-no-include-loop"
+control = "C21"
+serves = ["M3.4"]
+statement = "A file that two Include lines name is read once and is no loop; only a file that includes itself through the chain of open Includes is (#231, Gate A H1, Gate B H2)."
+runner = ["tests/test_ssh_files.py::FingerprintTests::test_a_file_included_twice_is_no_loop"]
+
+[proof]
+file = "maisecrets/ssh_files.py"
+find = "            if real_of.get(path) in chain:"
+replace = "            if True:"

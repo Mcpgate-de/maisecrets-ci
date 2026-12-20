@@ -52,6 +52,9 @@ os.environ["MAISECRETS_LOCALE"] = "de_DE"
 os.environ["MAISECRETS_NO_CONTAINER_START"] = "1"
 # the fake clipboard tools are shell scripts; under a loaded run they took longer than the 3 s of a real one
 os.environ["MAISECRETS_CLIPBOARD_TIMEOUT"] = "30"
+# the files that decide where ssh connects (maisecrets/ssh_files.py) are read from this home, never the real ~/.ssh;
+# an empty one unless a test makes its own synthetic ~/.ssh
+os.environ["MAISECRETS_SSH_HOME"] = tempfile.mkdtemp(prefix="maisecrets-test-sshhome-")
 
 if not os.environ.get(_MINE) or os.environ.get(_MINE) != os.environ.get("MAISECRETS_HOME"):
     home = tempfile.mkdtemp(prefix="maisecrets-test-home-")
@@ -193,3 +196,16 @@ def _install_hook_window_reset() -> None:
 
 
 _install_hook_window_reset()
+
+
+def _windows_mode() -> None:
+    """MAISECRETS_TEST_WINDOWS_MODE=1 (tests only): ssh_files.checks_here is False for the whole process, as on
+    Windows, so a Linux or macOS run shows what the Windows runner gets from the rules of C21 (#231). It cannot
+    show path separators or homes of Windows."""
+    if os.environ.get("MAISECRETS_TEST_WINDOWS_MODE") != "1":
+        return
+    from maisecrets import ssh_files
+    ssh_files.checks_here = lambda: False
+
+
+_windows_mode()

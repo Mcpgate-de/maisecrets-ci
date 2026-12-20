@@ -1,0 +1,41 @@
+# c21-a-write-target-is-no-agent-rule-file-and-has-no-up-step: an invariant belief. Each mutation must turn at least one owning test red, and each owning test must be red under at least one mutation.
+belief = "c21-a-write-target-is-no-agent-rule-file-and-has-no-up-step"
+kind = "invariant"
+control = "C21"
+serves = ["M3.4"]
+statement = "A quiet write target of part D is never an agent rule file (CLAUDE.md, CLAUDE.local.md, AGENTS.md, GEMINI.md in any case), never holds a `..` part, a Python target never starts with `~`, and a target expression is at most nine parts deep (Gate B round 6, R6-3 and LOW; Gate A round 6, L2)."
+runner = ["tests/test_ssh_templates.py::TemplateTests::test_one_step_outside_a_template_asks", "tests/test_ssh_templates.py::TemplateTests::test_each_template_alone_asks_nothing"]
+
+[[proof]]
+path = "an agent rule file is text"
+file = "maisecrets/inert_text.py"
+find = '''r"environment|claude(?:\.local)?\.md|agents\.md|gemini\.md)\Z", re.I)'''
+replace = '''r"environment)\Z", re.I)'''
+
+[[proof]]
+path = "an up step is followed"
+file = "maisecrets/inert_text.py"
+find = ''' and ".." not in path.replace("\\", "/").split("/") \'''
+replace = ''' \'''
+
+[[proof]]
+path = "a ~ target of Python"
+file = "maisecrets/inert_text.py"
+find = '''_quiet_target(w, base) and not w.startswith("~") for w in program.written'''
+replace = '''_quiet_target(w, base) for w in program.written'''
+
+[[proof]]
+path = "any depth"
+file = "maisecrets/inert_text.py"
+find = '''        if depth > 8:
+            return None'''
+replace = '''        if depth > 80:
+            return None'''
+
+[[proof]]
+path = "the depth ends too early"
+file = "maisecrets/inert_text.py"
+find = '''        if depth > 8:
+            return None'''
+replace = '''        if depth > 7:
+            return None'''

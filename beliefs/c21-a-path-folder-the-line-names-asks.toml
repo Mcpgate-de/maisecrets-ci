@@ -1,0 +1,11 @@
+# c21-a-path-folder-the-line-names-asks: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c21-a-path-folder-the-line-names-asks"
+control = "C21"
+serves = ["M3.4"]
+statement = "A literal folder put before $PATH asks when the same line names it, a parent of it or a path in it, or runs an installer, since the line could put a program there before the call (#231 B4)."
+runner = ["tests/test_ssh_files.py::PathChangeTests::test_the_line_names_the_directory_or_a_parent_or_installs"]
+
+[proof]
+file = "maisecrets/ssh_consent.py"
+find = "        return not _names_dir(command, tok, dirs)"
+replace = "        return True"

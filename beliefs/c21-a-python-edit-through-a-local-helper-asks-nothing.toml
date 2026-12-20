@@ -1,0 +1,11 @@
+# c21-a-python-edit-through-a-local-helper-asks-nothing: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c21-a-python-edit-through-a-local-helper-asks-nothing"
+control = "C21"
+serves = ["M3.4"]
+statement = "A Python edit on stdin whose write target is a parameter of a local helper (T7) asks nothing when the helper has only plain parameters (no default, no annotation, no parameter before / or after *, no *args or **kwargs, no decorator), every call is a statement that passes one string constant per parameter, and the helper is used only by such calls, provided that the rest of the program passes too: the helper body has the shapes T1 to T6, its texts carry no critical name, and every file it writes, with each constant of the calls, is a quiet target (#231 second field replay, case 1; Gate A round 5, L2; Gate A round 6, L1)."
+runner = ["tests/test_ssh_data_text.py::FieldCaseTests::test_each_field_form_asks_nothing"]
+
+[proof]
+file = "maisecrets/inert_text.py"
+find = '''                    return [c.args[i].value for c in self.calls.get(func.name, [])] or None'''
+replace = '''                    return None'''

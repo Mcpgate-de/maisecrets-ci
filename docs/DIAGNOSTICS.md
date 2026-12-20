@@ -153,6 +153,7 @@ site fails. `scrub.write` is a string of code in the child and is checked by its
 | `hook.session-start` | the SessionStart path in `dispatch.py:96` (no watchdog there: its recording has its own 0.3 s limit) | best-effort |
 | `hook.session-end` | the SessionEnd path in `dispatch.py`: the values a server gave the session could not be deleted; they go at their expiry or at the next session start | best-effort |
 | `destinations.pend`, `destinations.commit` | `pend` and `commit` (`destinations.py` 233, 253) return a closed result instead of swallowing it | best-effort |
+| `ssh.files-check` | the catch around `ssh_files.check()` in `_ssh_files_changed` (`hooks.py`): the files that decide where ssh connects could not be checked, so the ssh call asks and nothing is committed (#231 part A) | fail closed |
 | `destinations.protect` | `_protect_fresh` (`hooks.py`): the record could not be read for a protect check, so every network host of the call asks | fail closed |
 | `scrub.start` | the catch after `Popen` in `_scrub_transcript_later` (`transcript_scrub.py:102`) and the catch in `_scrub_failed_prompt_now` (`hooks.py:3787`), queued in process | best-effort |
 | `scrub.write` | the scrub child (a marker) | best-effort |

@@ -1,0 +1,11 @@
+# c21-a-file-ssh-reads-is-no-quiet-write-target: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c21-a-file-ssh-reads-is-no-quiet-write-target"
+control = "C21"
+serves = ["M3.4"]
+statement = "A text file that ssh reads through the ssh files baseline (a file, a folder or an Include pattern) or that lies in a PATH folder is never a quiet write target of part D (Gate B round 2, R2-4)."
+runner = ["tests/test_ssh_round2.py::WriteTargetTests::test_a_text_file_that_ssh_reads_is_no_quiet_target"]
+
+[proof]
+file = "maisecrets/inert_text.py"
+find = '''    return _quiet_name(real) and not _ssh_reads(full) and not _ssh_reads(real)'''
+replace = '''    return _quiet_name(real)'''

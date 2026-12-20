@@ -1,0 +1,11 @@
+# c21-the-ssh-files-baseline-moves-only-to-the-asked-fingerprint: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c21-the-ssh-files-baseline-moves-only-to-the-asked-fingerprint"
+control = "C21"
+serves = ["M3.4"]
+statement = "The baseline of the ssh files moves only to the fingerprint that a question named, at the PostToolUse or PostToolUseFailure of that call, never to the files as they are then: a write after the question asks again (#231 A5, plan review H3)."
+runner = ["tests/test_ssh_files.py::FingerprintTests::test_h3_a_write_after_the_question_is_not_accepted_at_post"]
+
+[proof]
+file = "maisecrets/ssh_files.py"
+find = "        _commit_fp(data, rec[\"fp\"])\n        _save(data)\n    return True"
+replace = "        _commit_fp(data, fingerprint(data[\"baseline\"][\"salt\"]))\n        _save(data)\n    return True"
