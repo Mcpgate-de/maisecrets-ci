@@ -4,7 +4,7 @@ kind = "invariant"
 control = "C21"
 serves = ["M3.4"]
 statement = "On Windows the shell (Git Bash, WSL) and the hook can see different homes, paths and ssh_config files, so the check of the ssh files does not run there (ssh_files.checks_here). ssh_consent then acts as before #231: the rules of classify alone, approved and autonomous hosts and Codex as before, and a change of the ssh files is not reported (a stated limit). No rule of parts A, B and C lets a command pass there: no baseline is made or read, no key path is quiet, every write target counts as one ssh reads, the programs of the config are unknown and a sourced file is not read. The first Windows run of #231 on the GitHub runner failed about 90 tests, because these parts assumed POSIX homes and paths."
-runner = ["tests/test_ssh_files.py::WindowsTests"]
+runner = ["tests/test_ssh_files.py::WindowsTests::test_no_baseline_is_made_at_the_session_start", "tests/test_ssh_files.py::WindowsTests::test_a_stored_baseline_is_not_read", "tests/test_ssh_files.py::WindowsTests::test_quiet_path_is_false", "tests/test_ssh_files.py::WindowsTests::test_ssh_reads_is_true_for_every_path", "tests/test_ssh_files.py::WindowsTests::test_config_programs_is_none", "tests/test_ssh_files.py::WindowsTests::test_a_sourced_file_asks_with_the_reason_5", "tests/test_ssh_files.py::WindowsTests::test_a_changed_ssh_file_is_not_reported"]
 
 [[proof]]
 path = "a baseline made on Windows"
