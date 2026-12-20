@@ -102,6 +102,8 @@ class SourcedSettingsTests(_Home):
 
 
 class FailedCheckTests(_Home):
+    posix_only = False                          # a check that fails asks on every system
+
     def test_a_check_that_fails_says_so_and_accepts_nothing(self):
         self.start()
         with mock.patch.object(ssh_files, "check", side_effect=OSError("synthetic")):

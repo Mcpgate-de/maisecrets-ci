@@ -3,8 +3,8 @@ belief = "c21-a-same-size-edit-in-the-same-clock-tick-is-read"
 kind = "invariant"
 control = "C21"
 serves = ["M3.4"]
-statement = "The check of the ssh files takes the stored hash of a file only when its size, mtime and ctime are unchanged and those times lie more than RACY_NS before the moment the check last read it. A rewrite in the same clock tick with the same size keeps all three on a file system with coarse times (CI on Linux, python:3.12-slim), so a file read within that window is read again; on edef85d6 a changed HostName of the same length then asked nothing. The stored hash also needs the same inode, device and real path, so an Include link repointed to another file with the same size and times is read (Gate B round 13). A listing of an Include glob past the file limit also hashes each file in the window and stores those hashes; the next check reads them again and asks when one differs. A file read later than the window stays unread until it changes (#231)."
-runner = ["tests/test_ssh_files.py::FingerprintTests::test_a_same_size_edit_with_the_same_times_asks", "tests/test_ssh_files.py::FingerprintTests::test_a_file_read_again_after_the_racy_window_is_read_no_more", "tests/test_ssh_files.py::FingerprintTests::test_an_include_link_repointed_to_a_file_with_the_same_size_and_times_asks", "tests/test_ssh_files.py::FingerprintTests::test_a_same_tick_edit_past_the_file_limit_asks"]
+statement = "The check of the ssh files takes the stored hash of a file only when its size, mtime and ctime are unchanged and those times lie more than RACY_NS before the moment the check last read it. A rewrite in the same clock tick with the same size keeps all three on a file system with coarse times (CI on Linux, python:3.12-slim), so a file read within that window is read again; on edef85d6 a changed HostName of the same length then asked nothing. The stored hash also needs the same inode, device and real path, so an Include link repointed to another file with the same size and times is read (Gate B round 13). An inode of 0 means the identity is unknown: such a file never takes the stored hash, and a listing hashes it. A listing of an Include glob past the file limit also hashes each file in the window and stores those hashes; the next check reads them again and asks when one differs. A file read later than the window stays unread until it changes (#231)."
+runner = ["tests/test_ssh_files.py::FingerprintTests::test_a_same_size_edit_with_the_same_times_asks", "tests/test_ssh_files.py::FingerprintTests::test_a_file_read_again_after_the_racy_window_is_read_no_more", "tests/test_ssh_files.py::FingerprintTests::test_an_include_link_repointed_to_a_file_with_the_same_size_and_times_asks", "tests/test_ssh_files.py::FingerprintTests::test_a_same_tick_edit_past_the_file_limit_asks", "tests/test_ssh_files.py::FingerprintTests::test_an_inode_of_0_never_takes_the_stored_hash", "tests/test_ssh_files.py::FingerprintTests::test_a_listed_file_with_an_inode_of_0_is_hashed"]
 
 [[proof]]
 path = "the stored hash of a racy file"
@@ -21,8 +21,14 @@ replace = '''_META_FIELDS = ("size", "mtime_ns", "ctime_ns")'''
 [[proof]]
 path = "the identity of the file"
 file = "maisecrets/ssh_files.py"
-find = '''                and (old.get("ino"), old.get("dev"), old.get("real")) == (st.st_ino, st.st_dev, real) \'''
-replace = '''                and True \'''
+find = '''(old.get("ino"), old.get("dev"), old.get("real")) == (st.st_ino, st.st_dev, real)'''
+replace = '''True'''
+
+[[proof]]
+path = "an inode of 0 takes the stored hash"
+file = "maisecrets/ssh_files.py"
+find = '''same_id = st.st_ino != 0 and'''
+replace = '''same_id = True and'''
 
 [[proof]]
 path = "a racy listing"
@@ -35,3 +41,9 @@ path = "the stored racy files are not read again"
 file = "maisecrets/ssh_files.py"
 find = '''        if in_window or name in (checked or {}):'''
 replace = '''        if in_window:'''
+
+[[proof]]
+path = "a listed file with an inode of 0 is not hashed"
+file = "maisecrets/ssh_files.py"
+find = '''or not st.st_ino   # 0: identity unknown'''
+replace = '''or False   # 0: identity unknown'''

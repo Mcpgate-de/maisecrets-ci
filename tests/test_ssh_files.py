@@ -23,7 +23,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _isolate  # noqa: E402,F401  first: a temp vault home, never the real one
 
-from maisecrets import consent_store, hooks, ssh_consent, ssh_files  # noqa: E402
+from maisecrets import consent_store, hooks, ssh_consent, ssh_files, ssh_line  # noqa: E402
 from maisecrets.vault import HOME  # noqa: E402
 from _hygiene import CLAUDE, CODEX  # noqa: E402
 
@@ -39,6 +39,11 @@ KEYTEXT = "cat <<'EOF'\nAdd ~/.ssh/id_ed25519 to the agent.\nEOF"
 F3 = "export PATH=~/.venvs/tools/bin:$PATH; python -m pytest -q tests/x; ssh web1 'uptime'"
 
 
+# The checks of parts A, B and C are off on Windows (ssh_files.checks_here); WindowsTests shows that every ssh start
+# asks there and that no rule of these parts lets a command pass
+OFF_ON_WINDOWS = "C21 parts A, B and C do not run on Windows; WindowsTests covers what holds there"
+
+
 def parse(text: str):
     ctxs = hooks._shell_contexts(text)
     return hooks._segments(text, ctxs), ctxs
@@ -46,8 +51,11 @@ def parse(text: str):
 
 class _Home(unittest.TestCase):
     """A synthetic home with ~/.ssh/config, an Include file and an Include folder; no system ssh_config."""
+    posix_only = True                           # a class that needs the checks of parts A, B and C
 
     def setUp(self):
+        if self.posix_only and not ssh_files.checks_here():
+            self.skipTest(OFF_ON_WINDOWS)
         self._clear()
         cfg = Path(HOME, "config.json")
         old = cfg.read_text() if cfg.exists() else None
@@ -183,6 +191,7 @@ class MentionOfASshPathTests(_Home):
 class SystemConfigTests(unittest.TestCase):
     """H1 of Gate B: Homebrew links bin/ssh into its Cellar, and its ssh reads <prefix>/etc/ssh/ssh_config."""
 
+    @unittest.skipIf(os.name == "nt", OFF_ON_WINDOWS)
     def test_the_homebrew_prefix_config_is_found_through_the_link(self):
         prefix = tempfile.mkdtemp(prefix="ms-brew-")
         self.addCleanup(shutil.rmtree, prefix, True)
@@ -252,6 +261,42 @@ class FingerprintTests(_Home):
         with mock.patch.object(ssh_files.os, "stat", side_effect=same_times):
             reason = self.reason(self.pre("ls"))
         self.assertIn("~/.ssh/hosts_extra changed (Host db1: HostName changed)", reason)
+
+    def test_an_inode_of_0_never_takes_the_stored_hash(self):
+        # some file systems and Python builds give st_ino 0: the identity is unknown, so the file is read again
+        path = str(self.ssh / "hosts_extra")
+        old = os.stat(path)
+        real = os.stat
+
+        def no_inode(p, *a, **k):
+            st = real(p, *a, **k)
+            if str(p) != path:
+                return st
+            return mock.Mock(st_mode=st.st_mode, st_size=old.st_size, st_mtime_ns=old.st_mtime_ns,
+                             st_ctime_ns=old.st_ctime_ns, st_ino=0, st_dev=old.st_dev)
+        later = time.time_ns() + 10 * 10 ** 9            # past the racy window: only the inode rule reads it again
+        with mock.patch.object(ssh_files.os, "stat", side_effect=no_inode), \
+                mock.patch.object(ssh_files, "_now", return_value=later):
+            self.start()
+            self.write("hosts_extra", "Host db1\n  HostName 192.0.2.21\n")     # the same size
+            reason = self.reason(self.pre("ls"))
+        self.assertIn("~/.ssh/hosts_extra changed (Host db1: HostName changed)", reason)
+
+    def test_a_listed_file_with_an_inode_of_0_is_hashed(self):
+        fresh = self.ssh / "hosts.d" / "lab"
+        real = os.stat
+
+        def no_inode(p, *a, **k):
+            st = real(p, *a, **k)
+            if str(p) != str(fresh):
+                return st
+            return mock.Mock(st_mode=st.st_mode, st_size=st.st_size, st_mtime_ns=st.st_mtime_ns,
+                             st_ctime_ns=st.st_ctime_ns, st_ino=0, st_dev=st.st_dev)
+        later = time.time_ns() + 10 * 10 ** 9
+        with mock.patch.object(ssh_files.os, "stat", side_effect=no_inode), \
+                mock.patch.object(ssh_files, "_now", return_value=later):
+            _digest, _hashes, racy = ssh_files._listing(str(self.ssh / "hosts.d" / "*"))
+        self.assertEqual(list(racy), [str(fresh)], "an unknown identity is hashed, like a file in the racy window")
 
     def test_an_include_link_repointed_to_a_file_with_the_same_size_and_times_asks(self):
         # Gate B round 13, R13-1: os.stat follows the link; the two files share one coarse clock tick on Linux. The
@@ -578,6 +623,104 @@ class PathChangeTests(_Home):
                         "export HOME=/tmp/h PATH=$HOME/.venvs/tools/bin:$PATH; ssh web1 uptime"):
             with self.subTest(command):
                 self.assertEqual(self.kind(command), "unknown")
+
+
+class WindowsTests(_Home):
+    """On Windows the ssh file check is off (checks_here): ssh_consent acts as before #231 (the rules of classify alone,
+    approved and autonomous hosts as before, Codex as before), and no rule of parts A, B and C lets a command pass.
+    Each test patches checks_here, so it runs on every system; each one fails when its guard is removed."""
+    posix_only = False
+
+    def setUp(self):
+        super().setUp()
+        self.good = mock.patch.object(ssh_files, "checks_here", return_value=True)
+        self.win = mock.patch.object(ssh_files, "checks_here", return_value=False)
+        # the control with the check on needs POSIX paths and homes: on Windows only the half with the check off runs
+        self.control = os.name != "nt"
+
+    def test_a_read_and_an_approved_or_autonomous_host_pass_as_before(self):
+        auto = {"ssh_autonomous_hosts": ["web1"]}
+        consent_store.grant_typed("S1", ["web2"])
+        with self.win:
+            for command, cfg in (("ssh web1 'uptime'", None), ("ssh web1 'systemctl restart nginx'", auto),
+                                 ("ssh web2 'systemctl restart nginx'", None)):
+                with self.subTest(command):
+                    self.assertEqual(self.decision(self.pre(command, cfg=cfg)), "none")
+            out = self.pre("ssh web3 'systemctl restart nginx'")
+        self.assertEqual(self.decision(out), "ask")
+        self.assertNotIn("files that decide where ssh connects", self.reason(out))
+
+    def test_codex_acts_as_before(self):
+        with self.win:
+            self.assertEqual(self.decision(self.pre("ssh web1 'uptime'", client=CODEX)), "none")
+            out = self.pre("ssh web3 'systemctl restart nginx'", client=CODEX)
+        self.assertEqual(self.decision(out), "deny")
+        self.assertNotIn("files that decide where ssh connects", self.reason(out))
+
+    def test_a_changed_ssh_file_is_not_reported(self):
+        # a stated limit on Windows, as before #231: no baseline is made there, and a stored one is not read
+        if self.control:
+            with self.good:
+                self.assertTrue(self.start())
+        self.write("config", CONFIG + "Host web1\n  ProxyCommand nc 192.0.2.99 22\n")
+        if self.control:
+            with self.good:
+                self.assertEqual(self.decision(self.pre("ls", call="tu-w0")), "ask", "control: the check reports it")
+        with self.win:
+            self.assertEqual(self.decision(self.pre("ls", call="tu-w1")), "none")
+            self.assertEqual(self.decision(self.pre("ssh web1 'uptime'", call="tu-w2")), "none")
+
+    def test_a_command_with_no_ssh_start_does_not_ask_and_the_deny_list_holds(self):
+        with self.win:
+            self.assertEqual(self.decision(self.pre("ls -la")), "none")
+            self.assertEqual(self.decision(self.pre("ssh web1 'rm -rf /'")), "deny")
+
+    def test_quiet_path_is_false(self):
+        if self.control:
+            with self.good:
+                self.assertTrue(self.start())
+                self.assertTrue(ssh_files.quiet_path("id_ed25519"))
+        with self.win:
+            self.assertFalse(ssh_files.quiet_path("id_ed25519"))
+
+    def test_a_sourced_file_asks_with_the_reason_5(self):
+        Path(self.home, "plain.env").write_text("A=1\n")
+        command = "source ~/plain.env; cat > notes.md <<'EOF'\nDOCKER_HOST is data\nEOF"
+        if self.control:
+            with self.good:
+                self.assertEqual(ssh_line._read_env_file("~/plain.env"), 0)
+        with self.win:
+            self.assertEqual(ssh_line._read_env_file("~/plain.env"), -5)
+            why = ssh_consent.classify(command, parse, quiet_path=ssh_files.quiet_path).why
+        self.assertIn("does not read a sourced file on Windows", why)
+
+    def test_ssh_reads_is_true_for_every_path(self):
+        if self.control:
+            with self.good:
+                self.assertFalse(ssh_files.ssh_reads("~/notes/plain.txt"))
+        with self.win:
+            self.assertTrue(ssh_files.ssh_reads("~/notes/plain.txt"))
+
+    def test_no_baseline_is_made_at_the_session_start(self):
+        with self.win:
+            self.assertFalse(self.start())
+        self.assertIsNone(ssh_files.baseline())
+
+    def test_a_stored_baseline_is_not_read(self):
+        if self.control:
+            with self.good:
+                self.assertTrue(self.start())
+                self.write("hosts_extra", "Host db1\n  HostName 192.0.2.99\n")
+                self.assertIsNotNone(ssh_files.check())
+        with self.win:
+            self.assertIsNone(ssh_files.check())
+
+    def test_config_programs_is_none(self):
+        if self.control:
+            with self.good:
+                self.assertIsNotNone(ssh_files.config_programs())
+        with self.win:
+            self.assertIsNone(ssh_files.config_programs())
 
 
 if __name__ == "__main__":

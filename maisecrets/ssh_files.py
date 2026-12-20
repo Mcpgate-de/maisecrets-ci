@@ -18,6 +18,10 @@ command may have changed). On Codex the refusal names a sentence with a one-time
 that refusal. The baseline is made only at the start of a top-level session that is no compaction; until it exists,
 the rules of ssh_consent.classify alone hold.
 
+On Windows the check does not run (checks_here): the shell (Git Bash, WSL) and the hook can see different homes,
+paths and ssh_config files. There ssh_consent acts as before #231: a change of the files is not reported, and nothing
+of this module lets a command pass without a question.
+
 Limit: a program that runs as the user can write the baseline file too; the hook refuses commands that name the
 maisecrets home.
 """
@@ -61,6 +65,13 @@ _NAMES = {"proxycommand": "ProxyCommand", "proxyjump": "ProxyJump", "hostname": 
 RUNS = ("proxycommand", "localcommand", "knownhostscommand", "match exec")
 GRANT_RE = re.compile(r"\A\s*maisecrets:\s*accept\s+ssh\s+files\s+(\d{6})\s*\Z", re.I)
 SENTENCE_RE = re.compile(r"maisecrets:\s*accept\s+ssh\s+files|accept\s+ssh\s+files\s+\d{6}", re.I)
+
+
+def checks_here() -> bool:
+    """False on Windows: the shell that runs the command (Git Bash, WSL) and this hook can see a different home, other
+    paths and another ssh_config, and NTFS gives other file times. There the files are not checked, no baseline is
+    made, and every rule that lets a command pass because of the files is off."""
+    return os.name != "nt"
 
 
 def home() -> str:
@@ -236,10 +247,12 @@ _LIMITS = {"loop": "an Include loop", "depth": f"Includes nested deeper than {MA
 
 
 def fingerprint(salt: str, previous: dict | None = None) -> dict:
-    """The files as they are now. A file whose size, mtime and ctime equal its entry in `previous` takes that entry
-    (no read). A file included twice is read once. An Include loop (a file that includes itself through the chain of
-    open Includes, as ssh sees it), nesting deeper than ssh's limit, more than MAX_FILES files and a file over
-    MAX_BYTES set `limit` (the kind) and `limit_text` (with the file, for the person): a new limit counts as changed.
+    """The files as they are now. A file whose size, mtime, ctime, inode, device and real path equal its entry in
+    `previous`, with times more than RACY_NS before that read, takes that entry (no read); an inode of 0 (unknown, as
+    some file systems give it) never does. A file included twice is read once. An Include loop (a file that includes
+    itself through the chain of open Includes, as ssh sees it), nesting deeper than ssh's limit, more than MAX_FILES
+    files and a file over MAX_BYTES set `limit` (the kind) and `limit_text` (with the file, for the person): a new limit
+    counts as changed.
 
     What the result keeps in plain text: the path of each file, its size, mtime and ctime, the Host and Match labels of
     its blocks (as keys of `blocks`), the first program word of each ProxyCommand, LocalCommand, KnownHostsCommand and
@@ -285,9 +298,9 @@ def fingerprint(salt: str, previous: dict | None = None) -> dict:
         real = os.path.realpath(path)      # a second name of an open file loops at its next Include (first check)
         real_of[path] = real
         old = prev_files.get(path) or {}
+        same_id = st.st_ino != 0 and (old.get("ino"), old.get("dev"), old.get("real")) == (st.st_ino, st.st_dev, real)
         if old.get("size") == st.st_size and old.get("mtime_ns") == st.st_mtime_ns \
-                and old.get("ctime_ns") == st.st_ctime_ns and "sha256" in old \
-                and (old.get("ino"), old.get("dev"), old.get("real")) == (st.st_ino, st.st_dev, real) \
+                and old.get("ctime_ns") == st.st_ctime_ns and "sha256" in old and same_id \
                 and max(st.st_mtime_ns, st.st_ctime_ns) < old.get("seen_ns", 0) - RACY_NS:  # touch -d resets no ctime
             entry = old
         else:
@@ -366,7 +379,7 @@ def _listing(pat: str, checked: dict | None = None) -> tuple[str, dict, dict]:
         except OSError:
             h.update(f"{name}\0?\n".encode())
             continue
-        in_window = max(st.st_mtime_ns, st.st_ctime_ns) >= now - RACY_NS
+        in_window = max(st.st_mtime_ns, st.st_ctime_ns) >= now - RACY_NS or not st.st_ino   # 0: identity unknown
         if in_window or name in (checked or {}):
             if stat.S_ISREG(st.st_mode) and st.st_size <= min(budget, MAX_BYTES):
                 budget -= st.st_size
@@ -466,7 +479,7 @@ def baseline() -> dict | None:
 def note_session_start(payload: dict) -> bool:
     """SessionStart: make the baseline when there is none, only at the start of a top-level session that is no
     compaction (an agent can bring one about) and no nested client (an agent can start one). True when made."""
-    if payload.get("source") == "compact" or os.name == "nt":
+    if payload.get("source") == "compact" or not checks_here():
         return False
     if baseline() is not None:
         return False
@@ -510,7 +523,7 @@ def _refresh_meta(cur: dict) -> None:
 def check() -> tuple[dict, list[str], list[str]] | None:
     """None when there is no baseline (the rules of classify alone hold) or the files equal it; else (the current
     fingerprint, the changes for the person, the changes without Host patterns and Include file names)."""
-    base = baseline()
+    base = baseline() if checks_here() else None
     if base is None:
         return None
     cur = fingerprint(base["salt"], base)
@@ -618,7 +631,7 @@ def quiet_path(rest: str) -> bool:
     there is a baseline, its last part is a key file name, no part names a config, and it is no file or folder of the
     baseline, matches no Include pattern and no ControlPath (a socket ssh would use). Compared without case, as on
     APFS. Without a baseline nothing is quiet (C21 as before)."""
-    base = baseline()
+    base = baseline() if checks_here() else None
     if base is None or not rest:
         return False
     parts = rest.split("/")
@@ -641,8 +654,11 @@ def quiet_path(rest: str) -> bool:
 
 def ssh_reads(path: str) -> bool:
     """A path that ssh reads or runs: a file or folder of the baseline, a match of its Include patterns, or a file in a
-    PATH folder (~/.local/bin/ssh). A write there is never text data (Gate B round 2, R2-4)."""
+    PATH folder (~/.local/bin/ssh). A write there is never text data (Gate B round 2, R2-4). On Windows every path
+    counts (checks_here)."""
     import fnmatch
+    if not checks_here():
+        return True
     target = os.path.normpath(os.path.join(os.getcwd(), os.path.expanduser(path))).lower()
     for d in os.environ.get("PATH", "").split(os.pathsep):
         if d and os.path.normpath(os.path.expanduser(d)).lower() == os.path.dirname(target):
@@ -658,7 +674,9 @@ def ssh_reads(path: str) -> bool:
 def config_programs() -> "set[str] | None":
     """The programs that ProxyCommand, LocalCommand, KnownHostsCommand and Match exec start through PATH in the files
     as they are now (ssh runs them with $SHELL -c); None when the files cannot all be read or a program cannot be told
-    (a shell with a script, a list of commands)."""
+    (a shell with a script, a list of commands), and on Windows (checks_here)."""
+    if not checks_here():
+        return None
     fp = fingerprint(secrets.token_hex(4))
     if fp.get("limit") or any(e.get("unreadable") or e.get("runs_unknown") for e in fp["files"].values()):
         return None

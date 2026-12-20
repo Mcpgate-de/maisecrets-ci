@@ -1,0 +1,57 @@
+# c21-on-windows-no-rule-of-the-ssh-files-lets-a-command-pass: an invariant belief. Each mutation must turn at least one owning test red.
+belief = "c21-on-windows-no-rule-of-the-ssh-files-lets-a-command-pass"
+kind = "invariant"
+control = "C21"
+serves = ["M3.4"]
+statement = "On Windows the shell (Git Bash, WSL) and the hook can see different homes, paths and ssh_config files, so the check of the ssh files does not run there (ssh_files.checks_here). ssh_consent then acts as before #231: the rules of classify alone, approved and autonomous hosts and Codex as before, and a change of the ssh files is not reported (a stated limit). No rule of parts A, B and C lets a command pass there: no baseline is made or read, no key path is quiet, every write target counts as one ssh reads, the programs of the config are unknown and a sourced file is not read. The first Windows run of #231 on the GitHub runner failed about 90 tests, because these parts assumed POSIX homes and paths."
+runner = ["tests/test_ssh_files.py::WindowsTests"]
+
+[[proof]]
+path = "a baseline made on Windows"
+file = "maisecrets/ssh_files.py"
+find = '''    if payload.get("source") == "compact" or not checks_here():'''
+replace = '''    if payload.get("source") == "compact":'''
+
+[[proof]]
+path = "a stored baseline read on Windows"
+file = "maisecrets/ssh_files.py"
+find = '''    base = baseline() if checks_here() else None
+    if base is None:
+        return None'''
+replace = '''    base = baseline()
+    if base is None:
+        return None'''
+
+[[proof]]
+path = "a quiet key path on Windows"
+file = "maisecrets/ssh_files.py"
+find = '''    base = baseline() if checks_here() else None
+    if base is None or not rest:'''
+replace = '''    base = baseline()
+    if base is None or not rest:'''
+
+[[proof]]
+path = "a quiet write target on Windows"
+file = "maisecrets/ssh_files.py"
+find = '''    if not checks_here():
+        return True'''
+replace = '''    if False:
+        return True'''
+
+[[proof]]
+path = "the programs of the config on Windows"
+file = "maisecrets/ssh_files.py"
+find = '''    if not checks_here():
+        return None
+    fp = fingerprint'''
+replace = '''    if False:
+        return None
+    fp = fingerprint'''
+
+[[proof]]
+path = "a sourced file read on Windows"
+file = "maisecrets/ssh_line.py"
+find = '''    if not ssh_files.checks_here():
+        return -5'''
+replace = '''    if False:
+        return -5'''

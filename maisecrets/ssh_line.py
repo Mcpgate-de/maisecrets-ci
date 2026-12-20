@@ -107,7 +107,8 @@ _ENV_LIMIT = 256 * 1024                      # a sourced file larger than this a
 
 # why a sourced file asks when no line is named: its path, a failed open or read, no regular file, its size
 _ENV_WHY = {-1: "its path is no literal absolute or ~ path", -2: "this hook cannot open or read it",
-            -3: "it is no regular file", -4: f"it is larger than {_ENV_LIMIT // 1024} KiB, the limit of this check"}
+            -3: "it is no regular file", -4: f"it is larger than {_ENV_LIMIT // 1024} KiB, the limit of this check",
+            -5: "this hook does not read a sourced file on Windows (the shell can see another file at that path)"}
 
 
 # one setting: NAME=value or export NAME=value. The value is literal: 'single quoted' (no ' inside), "double quoted"
@@ -122,8 +123,11 @@ def _read_env_file(word: str) -> int:
     _ENV_LINE) of names that change neither what ssh or git run nor where they look (CRITICAL_NAME); else the number
     of the first other line, or a negative code of _ENV_WHY. The file is read at the PreToolUse: a change between the
     check and the run is an accepted limit. It opens without waiting (a FIFO) and follows a symbolic link to a regular
-    file only. It never returns a value from the file."""
+    file only. It never returns a value from the file. On Windows it reads nothing (ssh_files.checks_here)."""
+    from . import ssh_files
     from .inert_text import CRITICAL_NAME
+    if not ssh_files.checks_here():
+        return -5
     path = "~/" + word[6:] if word.startswith("$HOME/") else word
     if re.search(r"[$`*?\[{\\]", path):
         return -1
