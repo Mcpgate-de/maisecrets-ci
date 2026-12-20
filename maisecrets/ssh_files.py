@@ -242,20 +242,20 @@ def fingerprint(salt: str, previous: dict | None = None) -> dict:
     listings: dict[str, str] = {}
     lim = {"kind": "", "text": ""}
 
-    def note(kind: str, text: str) -> None:
+    def limit(kind: str, text: str) -> None:
         if not lim["kind"]:
             lim["kind"], lim["text"] = kind, text
 
     def visit(path: str, base: str, chain: tuple, depth: int) -> None:
         if path in files:
             if real_of.get(path) in chain:
-                note("loop", f"an Include loop through {display(path)}")
+                limit("loop", f"an Include loop through {display(path)}")
             return                                       # included twice, no loop: read once
         if depth > MAX_DEPTH:
-            note("depth", f"Includes nested deeper than {MAX_DEPTH} levels at {display(path)}")
+            limit("depth", f"Includes nested deeper than {MAX_DEPTH} levels at {display(path)}")
             return
         if len(files) >= MAX_FILES:
-            note("files", f"more than {MAX_FILES} files")
+            limit("files", f"more than {MAX_FILES} files")
             return
         try:
             st = os.stat(path)
@@ -264,7 +264,7 @@ def fingerprint(salt: str, previous: dict | None = None) -> dict:
             return
         except OSError as exc:
             if getattr(exc, "errno", None) == errno.ELOOP:
-                note("loop", f"a link loop at {display(path)}")
+                limit("loop", f"a link loop at {display(path)}")
             files[path] = {"unreadable": True}
             return
         if not stat.S_ISREG(st.st_mode):
@@ -301,7 +301,7 @@ def fingerprint(salt: str, previous: dict | None = None) -> dict:
                 entry["includes"] = [_expand(p, base) for p in includes]
                 entry["controls"] = [_expand(p, base) for p in controls]
         if entry.get("big"):
-            note("size", f"{display(path)} is larger than {MAX_BYTES >> 20} MiB, so its Includes were not read")
+            limit("size", f"{display(path)} is larger than {MAX_BYTES >> 20} MiB, so its Includes were not read")
         files[path] = entry
         for pat in entry.get("includes", []):
             patterns.append(pat)
@@ -309,7 +309,7 @@ def fingerprint(salt: str, previous: dict | None = None) -> dict:
                 import itertools
                 hits = sorted(itertools.islice(glob.iglob(pat), MAX_FILES + 1))
                 if len(hits) > MAX_FILES:
-                    note("files", f"more than {MAX_FILES} files match the Include {display(pat)}")
+                    limit("files", f"more than {MAX_FILES} files match the Include {display(pat)}")
                     hits = hits[:MAX_FILES]
                     listings[pat] = _listing(pat)
             else:

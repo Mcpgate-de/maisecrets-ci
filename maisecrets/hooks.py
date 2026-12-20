@@ -1402,7 +1402,7 @@ def _ssh_files_changed() -> tuple | None:
     try:
         return ssh_files.check()
     except Exception as exc:  # noqa: BLE001 - a check that cannot run asks, and commits nothing
-        incidents.note("ssh_files.check", exc)
+        incidents.note("ssh.files-check", exc)
         why = "the files that decide where ssh connects could not be checked"
         return None, [why], [why]
 
