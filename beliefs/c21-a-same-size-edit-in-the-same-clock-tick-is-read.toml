@@ -1,0 +1,21 @@
+# c21-a-same-size-edit-in-the-same-clock-tick-is-read: an invariant belief. Each mutation must turn at least one owning test red.
+belief = "c21-a-same-size-edit-in-the-same-clock-tick-is-read"
+kind = "invariant"
+control = "C21"
+serves = ["M3.4"]
+statement = "The check of the ssh files takes the stored hash of a file only when its size, mtime and ctime are unchanged and those times lie more than RACY_NS before the moment the check last read it. A rewrite in the same clock tick with the same size keeps all three on a file system with coarse times (CI on Linux, python:3.12-slim), so a file read within that window is read again; on edef85d6 a changed HostName of the same length then asked nothing. A file read later than the window stays unread until it changes (#231)."
+runner = ["tests/test_ssh_files.py::FingerprintTests::test_a_same_size_edit_with_the_same_times_asks", "tests/test_ssh_files.py::FingerprintTests::test_a_file_read_again_after_the_racy_window_is_read_no_more"]
+
+[[proof]]
+path = "the stored hash of a racy file"
+file = "maisecrets/ssh_files.py"
+find = '''                and max(st.st_mtime_ns, st.st_ctime_ns) < old.get("seen_ns", 0) - RACY_NS:  # touch -d resets no ctime'''
+replace = '''                and True:  # touch -d resets no ctime'''
+
+[[proof]]
+path = "the read time never moves"
+file = "maisecrets/ssh_files.py"
+find = '''                                     for f in ("size", "mtime_ns", "ctime_ns", "seen_ns"))
+               for p, c in cur["files"].items()):'''
+replace = '''                                     for f in ("size", "mtime_ns", "ctime_ns"))
+               for p, c in cur["files"].items()):'''

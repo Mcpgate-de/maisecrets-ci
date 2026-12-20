@@ -14,6 +14,7 @@ import shutil
 import stat
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -233,10 +234,44 @@ class FingerprintTests(_Home):
         os.utime(self.ssh / "config", ns=(1, 10 ** 18))          # mtime moved, content the same
         self.assertEqual(self.decision(self.pre("ls")), "none")
 
-    def test_a_touched_file_is_read_once_and_then_no_more(self):
+    def test_a_same_size_edit_with_the_same_times_asks(self):
+        # CI on Linux (python:3.12-slim): a rewrite in the same clock tick kept size, mtime and ctime, and the check
+        # took the old hash. A file read within RACY_NS of its times is read again
         self.start()
+        path = str(self.ssh / "hosts_extra")
+        old = os.stat(path)
+        self.write("hosts_extra", "Host db1\n  HostName 192.0.2.21\n")         # the same size
+        real = os.stat
+
+        def same_times(p, *a, **k):
+            st = real(p, *a, **k)
+            if str(p) != path:
+                return st
+            return mock.Mock(st_mode=st.st_mode, st_size=old.st_size, st_mtime_ns=old.st_mtime_ns,
+                             st_ctime_ns=old.st_ctime_ns)
+        self.assertEqual(os.path.getsize(path), old.st_size)
+        with mock.patch.object(ssh_files.os, "stat", side_effect=same_times):
+            reason = self.reason(self.pre("ls"))
+        self.assertIn("~/.ssh/hosts_extra changed (Host db1: HostName changed)", reason)
+
+    def test_a_file_read_again_after_the_racy_window_is_read_no_more(self):
+        self.start()                                     # the files were written just now: each read is in the window
+        later = time.time_ns() + 10 * 10 ** 9
+        with mock.patch.object(ssh_files, "_read", wraps=ssh_files._read) as read, \
+                mock.patch.object(ssh_files, "_now", return_value=later):
+            self.assertEqual(self.decision(self.pre("ls", call="tu-r1")), "none")
+            first = read.call_count
+            self.assertGreater(first, 0, "a file read in the window is read again")
+            self.assertEqual(self.decision(self.pre("ls", call="tu-r2")), "none")
+            self.assertEqual(read.call_count, first, "the later read time is in the baseline: no further read")
+
+    def test_a_touched_file_is_read_once_and_then_no_more(self):
+        later = time.time_ns() + 10 * 10 ** 9           # each read comes later than RACY_NS after the file times
+        with mock.patch.object(ssh_files, "_now", return_value=later):
+            self.start()
         os.utime(self.ssh / "config", ns=(1, 10 ** 18))
-        with mock.patch.object(ssh_files, "_read", wraps=ssh_files._read) as read:
+        with mock.patch.object(ssh_files, "_read", wraps=ssh_files._read) as read, \
+                mock.patch.object(ssh_files, "_now", return_value=later):
             self.assertEqual(self.decision(self.pre("ls", call="tu-t1")), "none")
             self.assertEqual(read.call_count, 1, "the touched file is read once")
             self.assertEqual(self.decision(self.pre("ls", call="tu-t2")), "none")

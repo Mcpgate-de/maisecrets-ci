@@ -41,6 +41,13 @@ MAX_FILES = 64                       # files and Include results together; more 
 MAX_BYTES = 1 << 20                  # a larger file is hashed, but its blocks are not read
 PENDING_SECONDS = 3600               # a call that asked and never reported back
 CODE_SECONDS = 10 * 60
+# a file whose times lie this close to the moment the check read it may change again in the same clock tick with the
+# same size: its times then repeat, so the check reads it again (CI on Linux, coarse file times; as git's racy index)
+RACY_NS = 2 * 10 ** 9
+
+
+def _now() -> int:
+    return time.time_ns()
 # the directives whose change moves an alias to another host or runs a local program; Match exec is a criterion
 DIRECTIVES = ("proxycommand", "proxyjump", "hostname", "localcommand", "knownhostscommand", "include",
               "identityagent")
@@ -274,15 +281,17 @@ def fingerprint(salt: str, previous: dict | None = None) -> dict:
         real_of[path] = real
         old = prev_files.get(path) or {}
         if old.get("size") == st.st_size and old.get("mtime_ns") == st.st_mtime_ns \
-                and old.get("ctime_ns") == st.st_ctime_ns and "sha256" in old:     # touch -d resets no ctime
+                and old.get("ctime_ns") == st.st_ctime_ns and "sha256" in old \
+                and max(st.st_mtime_ns, st.st_ctime_ns) < old.get("seen_ns", 0) - RACY_NS:  # touch -d resets no ctime
             entry = old
         else:
+            seen = _now()
             try:
                 data = _read(path)
             except OSError:
                 files[path] = {"unreadable": True}
                 return
-            entry = {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "ctime_ns": st.st_ctime_ns,
+            entry = {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "ctime_ns": st.st_ctime_ns, "seen_ns": seen,
                      "sha256": hashlib.sha256(data).hexdigest(), "blocks": {}, "includes": [], "runs": [],
                      "controls": []}
             if len(data) > MAX_BYTES:
@@ -444,9 +453,9 @@ def note_session_start(payload: dict) -> bool:
 
 
 def _refresh_meta(cur: dict) -> None:
-    """The files equal the baseline, but some have a new size, mtime or ctime with the same content (touch): the
-    baseline takes their new entries, so the next command reads them no more. Only an entry whose sha256 still equals
-    the stored one is taken; nothing else moves."""
+    """The files equal the baseline, but some have a new size, mtime, ctime or read time with the same content (touch,
+    or a read in the racy window, RACY_NS): the baseline takes their new entries, so the next command reads them no
+    more. Only an entry whose sha256 still equals the stored one is taken; nothing else moves."""
     with _lock_for(HOME / ".ssh-files.lock"):
         data = _load()
         base = data.get("baseline")
@@ -456,7 +465,7 @@ def _refresh_meta(cur: dict) -> None:
         for path, c in (cur.get("files") or {}).items():
             b = base["files"].get(path) or {}
             if "sha256" in c and b.get("sha256") == c["sha256"] and any(
-                    b.get(f) != c.get(f) for f in ("size", "mtime_ns", "ctime_ns")):
+                    b.get(f) != c.get(f) for f in ("size", "mtime_ns", "ctime_ns", "seen_ns")):
                 base["files"][path] = c
                 moved = True
         if moved:
@@ -473,7 +482,8 @@ def check() -> tuple[dict, list[str], list[str]] | None:
     found = changes(base, cur)
     if not found:
         if any("sha256" in c and any(c.get(f) != (base["files"].get(p) or {}).get(f)
-                                     for f in ("size", "mtime_ns", "ctime_ns")) for p, c in cur["files"].items()):
+                                     for f in ("size", "mtime_ns", "ctime_ns", "seen_ns"))
+               for p, c in cur["files"].items()):
             _refresh_meta(cur)
         return None
     return cur, found, changes(base, cur, hosts=False)
