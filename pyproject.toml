@@ -13,6 +13,7 @@ description = "Find secrets and personal data in text: the detection core of the
 readme = "docs/PYPI.md"
 requires-python = ">=3.9"
 license = "Apache-2.0"
+authors = [{name = "mcpgate GmbH"}]
 license-files = ["LICENSE", "NOTICE", "maisecrets/detection/rules/LICENSE-*"]
 dependencies = []
 keywords = ["secrets", "pii", "personal data", "detection", "redaction", "ai agents", "dlp"]
