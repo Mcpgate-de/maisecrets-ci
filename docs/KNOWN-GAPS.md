@@ -34,7 +34,9 @@ a to-do.
   and a header line in base64. A field (fields=) that ends inside the value gives a hit up to the field end only; the
   strings of a JSON object do not end inside a value. In such a field, a scheme word with a zero-width character
   inside it (`bear<U+200B>er`), an HTML entity in it (`&#98;earer`) or a fullwidth letter in it is read only at the
-  start of the value; the exact word is read there anywhere in the tool channel.
+  start of the value; the exact word is read there anywhere in the tool channel. A string of a JSON object in layout
+  json now gives the hit of layout lines where the JSON text writes a tab or a line break as an escape
+  (`Basic  Bearer\t<value>`), also for the exact word: a hit that the code before #243 did not give.
 - **Terminal escapes in a tool result (#213).** The text of a window title (OSC 0,
   1 or 2) is scanned on its own, up to 512 characters and the first 64 distinct
   titles of a text; a value found there is masked at its place in the title. The text of other terminal commands (a link target of OSC 8, OSC 7, 9, 777, 1337,

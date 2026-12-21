@@ -7,7 +7,11 @@ SHA-256 of the corpus inputs. test_detect_rules.AuthSchemeAnyCaseTests compares 
 in another case, auth-scheme-any-case gives the base's span of the exact word and nothing else. So a change that moves
 the exact word and the other case together cannot hide. The snapshot holds offsets only, no value.
 
-Write the snapshot: the script makes the `git archive` of 2fccc846 itself (in a temp dir), checks the commit, and
+tests/data/auth_scheme_field_base.json holds, for each text of FIELD_TEXTS with the exact words, the spans of
+auth-scheme that the base gives at each entry point of four(), with the text as the value of an Authorization field
+(Gate A round 9). The tree must give the same full span list for the exact words and for the words in another case.
+
+Write the snapshots: the script makes the `git archive` of 2fccc846 itself (in a temp dir), checks the commit, and
 refuses a tree whose rules hold auth-scheme-any-case:
     python3 tests/_auth_scheme_corpus.py <repository> tests/data/auth_scheme_any_case_base.json
 """
@@ -26,6 +30,7 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 BASE = "2fccc846"
 SNAPSHOT = os.path.join(HERE, "data", "auth_scheme_any_case_base.json")
+FIELD_SNAPSHOT = os.path.join(HERE, "data", "auth_scheme_field_base.json")
 RULE = "auth-scheme-any-case"
 TOK = "T243" + "9f3a7c1e5b" * 4
 # names, paths, versions, numbers and words after an Authorization label (a few names are built from parts: the scan
@@ -72,6 +77,47 @@ CASES = (("bearer", "Bearer"), ("BEARER", "Bearer"), ("bEaReR", "Bearer"), ("bas
          ("bearer token", "Bearer token"), ("BASIC TOKEN", "Basic token"))
 
 
+# field values with the scheme words {Be} (Bearer) and {Ba} (Basic): a scheme word in a line, after other text, and
+# a scheme word inside the value of an earlier one, which next's finditer does not read again (Gate A round 9)
+_X = "X243" + "0a1b2c3d4e" * 2
+_STAND_IN = "\u27e6" + "SECRET_c1" + "\u27e7"
+FIELD_TEXTS = tuple(h + "{Be} {T}" for h in (
+    "", "\n", "\r\n", "\u00a0", "prefix text\n", "x=", "a ", "xx", "-", "_", "\u200b", "{Ba} ", "{Ba} /", "{Be} /",
+    "x {Ba} ", "{Be} ", "{Be} x,")) + (
+    "{Ba} {T}/{Be} {S}", "{Ba} {T}/{Be} {X}", "{Be} {T}/{Be} {X}", "{Be} {T}/{Ba} {S}", "{Ba} {T}/{Be} {T}",
+    "{Be} {T},{Be} {X}", "{Be} {T} {Be} {X}", "{Be} {T}\n{Be} {X}", "{Be} authentication-is-enabled/{Be} {T}",
+    "{Be} authentication-is-enabled {Be} {T}", "{Be} short/{Be} {T}", "{Be} token {T}", "{Ba} {T}/{Be}",
+    "{Be} {T}/{Be} {S}/{Be} {X}", "{Be} {X}x{Be} {T}", "x {Ba} {T}/{Be} {X}", "x {Ba} {T}-{Be} {X}",
+    "x {Ba}  {Be}\t{T}")
+FIELD_EXACT = ("Bearer", "Basic")
+FIELD_CASES = (("bearer", "basic"), ("BEARER", "BASIC"), ("bEaReR", "bAsIc"))
+ENTRY_POINTS = ("scan", "findings", "findings_with", "lines", "json", "scan:prompt", "findings:prompt")
+
+
+def field_text(i: int, words: tuple) -> str:
+    return FIELD_TEXTS[i].format(Be=words[0], Ba=words[1], T=TOK, X=_X, S=_STAND_IN)
+
+
+def four(detect, leaves, text: str) -> dict:
+    """entry point -> sorted [[start, end], ...] of auth-scheme and auth-scheme-any-case, with text as the value of
+    one Authorization field: core.scan, core.findings, findings_with, findings_by_leaf in both layouts."""
+    ids, f = ("auth-scheme", RULE), [(0, len(text), ("authorization",))]
+    out = {"scan": detect.scan(text, channel="tool", fields=f), "findings": detect.findings(text, channel="tool", fields=f),
+           "findings_with": detect.Detector().findings_with(text, "tool", fields=f).findings,
+           "scan:prompt": detect.scan(text, channel="prompt", fields=f),
+           "findings:prompt": detect.findings(text, channel="prompt", fields=f)}
+    out = {k: [m for m in v if m.kind in ids] for k, v in out.items()}
+    for layout in ("lines", "json"):
+        out[layout] = [m for _leaf, m in leaves.findings_by_leaf(detect.Detector(), {"authorization": text}, "tool",
+                                                                   layout=layout) if m.kind in ids]
+    return {k: sorted([m.start, m.end] for m in out[k]) for k in ENTRY_POINTS}
+
+
+def field_digest() -> str:
+    return hashlib.sha256(json.dumps([field_text(i, FIELD_EXACT) for i in range(len(FIELD_TEXTS))],
+                                     ensure_ascii=True).encode()).hexdigest()
+
+
 def inputs() -> list:
     """(key, text, channel) for each exact-case text of the corpus."""
     return [(f"{fi}|{s}|{vi}|{ch}", f.format(s=s, t=v), ch)
@@ -111,7 +157,9 @@ if __name__ == "__main__":
         from maisecrets.detection import own_rules
         assert not [d for d in own_rules.OWN_RULES if d["id"] == RULE], "the tree has the new rule: no base"
         from maisecrets import detect
+        from maisecrets.detection import leaves
         cases = spans(detect.findings)
+        fields = {str(i): four(detect, leaves, field_text(i, FIELD_EXACT)) for i in range(len(FIELD_TEXTS))}
     finally:
         shutil.rmtree(tree, ignore_errors=True)
     with open(dest, "w") as f:
@@ -119,3 +167,8 @@ if __name__ == "__main__":
                    "cases": cases}, f, sort_keys=True, separators=(",", ":"))
         f.write("\n")
     print(dest, commit, digest, sum(bool(v) for v in cases.values()), "of", len(cases), "with a hit")
+    with open(FIELD_SNAPSHOT, "w") as f:
+        json.dump({"base": BASE, "commit": commit, "archive_sha256": digest, "corpus_sha256": field_digest(),
+                   "cases": fields}, f, sort_keys=True, separators=(",", ":"))
+        f.write("\n")
+    print(FIELD_SNAPSHOT, sum(bool(v["scan"]) for v in fields.values()), "of", len(fields), "with a hit")

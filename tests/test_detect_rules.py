@@ -1564,6 +1564,32 @@ class AuthSchemeAnyCaseTests(unittest.TestCase):
                                 self.assertTrue(x in new or any(a <= x[0] and x[1] <= b for a, b in others),
                                                 (x, new, others))
 
+    def test_every_field_case_gives_the_full_span_list_of_the_base_at_every_entry_point(self):
+        # Gate A round 9: the spans of auth-scheme on origin/next 2fccc846 for each field text
+        # (tests/data/auth_scheme_field_base.json), also a scheme word inside the value of an earlier one, which the
+        # base does not read again (`Basic <value>/Bearer <stand-in>` gives one hit). The exact words and the other
+        # case give that full list at each entry point. One known gain: in layout json the base does not read a scheme
+        # word after an escaped line break or tab (`\nBearer`, `Bearer\t<value>`); the tree reads it there as the base
+        # does in layout lines (Gate B round 7)
+        from maisecrets.detection import leaves
+        c = _auth_scheme_corpus
+        with open(c.FIELD_SNAPSHOT, encoding="utf-8") as f:
+            base = json.load(f)
+        self.assertEqual(base["corpus_sha256"], c.field_digest(), "the field texts changed: write the snapshot again")
+        self.assertTrue(base["commit"].startswith(c.BASE))
+        self.assertEqual(base["cases"]["17"]["scan"], [[6, 57]])
+        gains = 0
+        for i in range(len(c.FIELD_TEXTS)):
+            want = dict(base["cases"][str(i)])
+            self.assertTrue(all(x in want["lines"] for x in want["json"]))
+            gains += want["json"] != want["lines"]
+            want["json"] = want["lines"]
+            for words in (c.FIELD_EXACT,) + c.FIELD_CASES:
+                text = c.field_text(i, words)
+                with self.subTest(text=text):
+                    self.assertEqual(c.four(detect, leaves, text), want)
+        self.assertEqual(gains, 5)
+
     def test_every_header_frame_reads_as_with_the_exact_word(self):
         values = (self.TOK, "GoToApi" + "V2ByIdForUI", "authentication-is-enabled", "test_access_token",
                   base64.b64encode(b"a:" + b"a" * 20).decode(), self.TOK + "\u00e9")

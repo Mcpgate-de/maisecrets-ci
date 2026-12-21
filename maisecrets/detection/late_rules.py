@@ -25,12 +25,12 @@ _DER_HINT_RE = _LazyRx(r"M[A-I][A-Za-z0-9+/]{58}|b3BlbnNzaC1rZXktdjE")
 _AUTH_ESC = r"(?<=(?<!\\)\\[nrt])|(?<=(?<!\\)\\\\\\[nrt])|(?<=(?<!\\)\\\\\\\\\\[nrt])"
 _AUTH_HINT_RE = _LazyRx(r"(?:(?<![A-Za-z0-9_])|" + _AUTH_ESC + r")(?ai:authorization)(?![A-Za-z0-9_])")
 _SCHEME_RE = _LazyRx(r"(?ai:bearer|basic)")   # ASCII case only, as the rule
-# a scheme word anywhere in the value of an Authorization field, as auth-scheme reads the exact word anywhere: its
-# start (_SCHEME_START_RE, the words do not overlap) and the blanks and the run up to the next white space after it
-# (_SCHEME_TAIL_RE), the part that the scan after _AUTH_LABEL reads. A scheme word inside the run of the one before it
-# (`basic bearer <value>`) starts a part of its own
-_SCHEME_START_RE = _LazyRx(r"(?<![\w-])(?ai:bearer|basic)(?=[ \t])")
-_SCHEME_TAIL_RE = _LazyRx(r"[ \t]+\S*")
+# a scheme word anywhere in the value of an Authorization field, as auth-scheme reads the exact word anywhere: the
+# matches of auth-scheme's own regex in ASCII case, found as finditer finds them (a scheme word inside a match is not
+# read again, `basic /bearer <value>` fails at basic and matches at bearer); each, with the run up to the next white
+# space after it (_FIELD_TAIL_RE, the context the filters read), is scanned after _AUTH_LABEL
+_FIELD_SCHEME_RE = _LazyRx(r"(?<![\w-])(?ai:bearer|basic)[ \t]+[A-Za-z0-9._~+/=-]{16,}")
+_FIELD_TAIL_RE = _LazyRx(r"\S*")
 _DISGUISE_RE = _LazyRx(r"[^\x00-\x7f]|[&\x1b]")   # a character that normalise.py can take out or change
 AUTH_ID = "auth-scheme-any-case"
 _MIN_REST = 16   # the minimum length of the value of auth-scheme and auth-scheme-any-case
@@ -84,14 +84,12 @@ def _field_hinted(text: str, a: int, b: int, channel: str) -> bool:
 
 
 def _scheme_parts(text: str, a: int, b: int) -> list:
-    """(start, end) of each scheme word in the field text[a:b] (after a line break, a no-break space, a word): the
-    word, its blanks and the run after them. A part overlaps the next one at most by the run after its blanks, which
-    holds the next scheme word, so the parts read each character at most twice: no quadratic step. The whole field is
-    scanned too: a scheme word with a disguise in it is read there, at its start."""
-    out = []
-    for m in _SCHEME_START_RE.finditer(text, a, b):
-        out.append((m.start(), _SCHEME_TAIL_RE.match(text, m.end(), b).end()))
-    return out
+    """(start, end) of each match of auth-scheme's regex (any ASCII case) in the field text[a:b], as next's finditer
+    takes them for the exact word: after a line break, a no-break space or a word, and never inside an earlier match.
+    A part overlaps the next one at most by the run after its match, and that run ends before the next match starts
+    or holds its start: no quadratic step. The whole field is scanned too: a scheme word with a disguise in it is
+    read there, at its start."""
+    return [(m.start(), _FIELD_TAIL_RE.match(text, m.end(), b).end()) for m in _FIELD_SCHEME_RE.finditer(text, a, b)]
 
 
 def auth_fields(text: str, auth, channel: str) -> list:
