@@ -375,6 +375,45 @@ class RemoteDetectorTests(unittest.TestCase):
         self.assertEqual([w for w, _s in kept], ["Figma", person])
         self.assertEqual(text[kept[0][1] - 3:kept[0][1]], "Mr ", "the Figma that stays is the one after the title")
 
+    def test_an_auth_scheme_word_before_a_stand_in_is_no_name(self):
+        # #243: the name service took `Bearer` before the stand-in of a masked token for a person. Any case of the
+        # scheme word, a placeholder in its brackets in any form, or the gateway's <CREDENTIAL_<hex>>
+        lb, rb = "\u27e6", "\u27e7"
+        for word in ("Bearer", "bearer", "BEARER", "Basic", "basic", "Token", "token", "TOKEN", "Digest", "Negotiate",
+                     "APIKey", "X-API-KEY"):
+            for after in (f" {lb}SECRET_c1{rb}", "  " + lb + "SECRET_c12" + ":" + "ab12" + rb,
+                          f"\t{lb}TOKEN_7{rb}", " <CREDENTIAL_9f3a7c>"):
+                for head in ("Authorization: ", '{"authorization": "', ""):
+                    text = head + word + after
+                    with self.subTest(text=text):
+                        self.assertTrue(rm.is_no_person_in(text, len(head), len(head) + len(word)))
+
+    def test_a_scheme_word_with_no_stand_in_after_it_stays_a_name(self):
+        lb, rb = "\u27e6", "\u27e7"
+        for text, word in (("Ask Token about it.", "Token"), ("Token was here yesterday.", "Token"),
+                           (f"Token\n{lb}SECRET_c1{rb}", "Token"), (f"Token, {lb}SECRET_c1{rb}", "Token"),
+                           ("Token <CREDENTIAL_>", "Token"), (f"Tokens {lb}SECRET_c1{rb}", "Tokens"),
+                           ("Bearer", "Bearer")):
+            at = text.index(word)
+            with self.subTest(text=text):
+                self.assertFalse(rm.is_no_person_in(text, at, at + len(word)))
+
+    def test_an_auth_scheme_word_is_dropped_on_the_remote_path_and_a_person_stays(self):
+        text = "Authorization: Bearer \u27e6SECRET_c1\u27e7 was sent. Ask Token about it."
+        phrases = (("Bearer", 0), ("Token", 0))
+
+        def answer(t):
+            out = []
+            for word, nth in phrases:
+                at = t.find(word)
+                out.append({"entity_group": "PER", "start": at, "end": at + len(word), "score": 0.9, "word": word})
+            return out
+        svc = Service(answer=answer)
+        self.addCleanup(svc.close)
+        spans, status = rm.RemoteDetector(svc.url, timeout=PATIENT).ask(text, [])
+        self.assertEqual(status.state, "ok")
+        self.assertEqual([text[s:e] for s, e, _t, _sc in spans], ["Token"])
+
     def test_gate_b_titles_greetings_and_first_names_keep_a_brand_a_name(self):
         # Gate B of #166: academic chains, long titles, a greeting, an initial, joined first names, "surname, first
         # name"; and the forms that stay a brand: a short title word that is an ordinary word, a brand before a brand

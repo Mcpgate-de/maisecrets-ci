@@ -1190,6 +1190,20 @@ def is_import_target(text: str, start: int, end: int) -> bool:
             and _IMPORT_TAIL_RE.match(text, end) is not None)
 
 
+# an HTTP auth scheme word (RFC 9110 11.1: any case) and the stand-in of the masked credential after it: a placeholder
+# in its brackets, or the gateway's <CREDENTIAL_<hex>> (#243)
+_AUTH_SCHEME_WORDS = frozenset("bearer basic digest negotiate token apikey x-api-key".split())
+_STAND_IN_AFTER_RE = re.compile(r"[ \t]+(?:\u27e6[^\u27e6\u27e7\n]{1,200}\u27e7|<CREDENTIAL_[0-9A-Fa-f]{1,64}>)")
+
+
+def is_auth_scheme_before_stand_in(text: str, start: int, end: int) -> bool:
+    """Whether the NAME span text[start:end] is an auth scheme word (Bearer, basic, TOKEN) with blanks and a masked
+    stand-in right after it. The name service took `Bearer` before a placeholder for a person (#243). "Token" in a
+    sentence with no stand-in after it stays a name."""
+    return (text[start:end].lower() in _AUTH_SCHEME_WORDS
+            and _STAND_IN_AFTER_RE.match(text, end) is not None)
+
+
 def is_no_person_in(text: str, start: int, end: int, brand: bool = True) -> bool:
     """The whole rule of the remote path for the NAME span text[start:end]: is_no_person, or a context the text
     shows (is_company_name, is_product_tail, is_hook_label_tail, is_tool_in_context, is_path_segment,
@@ -1199,6 +1213,8 @@ def is_no_person_in(text: str, start: int, end: int, brand: bool = True) -> bool
     stays a name."""
     if is_product_name(text[start:end]) and _TITLE_BEFORE_RE.search(text, max(0, start - _TITLE_LOOKBACK), start):
         return False
+    if is_auth_scheme_before_stand_in(text, start, end):
+        return True
     return (is_no_person(text[start:end]) or is_company_name(text, start, end)
             or is_product_tail(text, start, end) or is_hook_label_tail(text, start, end)
             or is_tool_in_context(text, start, end) or is_path_segment(text, start, end)

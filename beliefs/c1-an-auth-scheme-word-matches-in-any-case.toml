@@ -1,0 +1,11 @@
+# c1-an-auth-scheme-word-matches-in-any-case: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c1-an-auth-scheme-word-matches-in-any-case"
+control = "C1"
+serves = ["M1.3"]
+statement = "Since #243, rule auth-scheme reads the scheme word Bearer or Basic in any case (RFC 9110 11.1): the value after bearer, BEARER or basic is one SECRET hit bare, at the end of a line, after Authorization:, in quotes, in a JSON value, after a tab and before a bracket, in the prompt and the tool channel."
+runner = ["tests/test_detect_rules.py::AuthSchemeAnyCaseTests::test_the_value_after_a_scheme_word_in_any_case_is_one_hit"]
+
+[proof]
+file = "maisecrets/detection/own_rules.py"
+find = '''r"(?<![\w-])((?i:Bearer|Basic))([ \t]+)'''
+replace = '''r"(?<![\w-])((?:Bearer|Basic))([ \t]+)'''

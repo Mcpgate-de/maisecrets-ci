@@ -1,0 +1,11 @@
+# c1-a-token-word-after-an-auth-scheme-is-no-value: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c1-a-token-word-after-an-auth-scheme-is-no-value"
+control = "C1"
+serves = ["M1.3"]
+statement = "Since #243, in `Bearer token <value>` rule auth-scheme skips the word token and takes the value, in any case and in every frame (a JSON value and a bracket too, where label-prose-key finds nothing)."
+runner = ["tests/test_detect_rules.py::AuthSchemeAnyCaseTests::test_a_token_word_after_the_scheme_moves_the_hit_to_the_value"]
+
+[proof]
+file = "maisecrets/detection/own_rules.py"
+find = '''([ \t]+)(?:(?i:token)[ \t]+)?([A-Za-z0-9._~+/=-]{16,})'''
+replace = '''([ \t]+)([A-Za-z0-9._~+/=-]{16,})'''

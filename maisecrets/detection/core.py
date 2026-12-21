@@ -2829,6 +2829,9 @@ def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: 
             if ("words-not-token" in filters and not any(c.isdigit() for c in secret)
                     and re.fullmatch(r"[A-Za-z]+(?:[_-][A-Za-z]+)+|[A-Z]?[a-z]+", secret)):
                 continue   # words, not a token: Bearer test_access_token, the heading Basic Responsibilities
+            if ("scheme-case-word" in filters and m.group(1) not in ("Bearer", "Basic")
+                    and not any(c.isdigit() for c in secret) and secret in (secret.lower(), secret.upper())):
+                continue   # basic functionality...: a scheme word in another case needs a digit or both cases (#243)
             if "derived-label" in filters and (
                     (_UUID_RE.fullmatch(secret.strip("\"'` ")) and rule.id != "label-prose-key"   # its words name a key
                      and not _SECRET_LABEL_RE.search(

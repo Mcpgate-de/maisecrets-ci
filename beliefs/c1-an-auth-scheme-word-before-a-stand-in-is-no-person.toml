@@ -1,0 +1,13 @@
+# c1-an-auth-scheme-word-before-a-stand-in-is-no-person: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c1-an-auth-scheme-word-before-a-stand-in-is-no-person"
+control = "C1"
+serves = ["M1.3"]
+statement = "Since #243, remote.is_no_person_in drops a NAME span of the name service that is an HTTP auth scheme word in any case (Bearer, Basic, Digest, Negotiate, Token, APIKey, X-API-KEY) when blanks and a masked stand-in follow it: a placeholder in its brackets in any form, or <CREDENTIAL_<hex>>. Token in a sentence with no stand-in after it, or with a line break or a comma before the stand-in, stays a name."
+runner = ["tests/test_remote_detector.py::RemoteDetectorTests::test_an_auth_scheme_word_before_a_stand_in_is_no_name", "tests/test_remote_detector.py::RemoteDetectorTests::test_an_auth_scheme_word_is_dropped_on_the_remote_path_and_a_person_stays", "tests/test_remote_detector.py::RemoteDetectorTests::test_a_scheme_word_with_no_stand_in_after_it_stays_a_name"]
+
+[proof]
+file = "maisecrets/detection/remote.py"
+find = '''    if is_auth_scheme_before_stand_in(text, start, end):
+        return True
+'''
+replace = ''''''

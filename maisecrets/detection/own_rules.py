@@ -116,8 +116,10 @@ OWN_RULES: list[dict] = [
      "regex": r"(?<![\w.-])https?://(?i:teams\.microsoft\.com)/meet/\d{6,24}/?\?(?:[^\s#\"'<>&]{0,200}&){0,8}?"
               r"p=([A-Za-z0-9_-]{6,64})(?![A-Za-z0-9_-])"},
     # bare token prefixes newer than the vendored rulesets live in rules/prefixes.txt (see _load_prefixes)
+    # the scheme word in any case (RFC 9110 11.1, #243); a `token` word after it is no value. Digest and Token stay out
+    # (a docker digest, a hash, a VIN in the false-alarm bank); Negotiate too: its NTLM messages 1 and 2 hold no secret
     {"id": "auth-scheme", "type": "SECRET", "secret_group": 3,
-     "regex": r"(?<![\w-])(Bearer|Basic)([ \t]+)([A-Za-z0-9._~+/=-]{16,})"},
+     "regex": r"(?<![\w-])((?i:Bearer|Basic))([ \t]+)(?:(?i:token)[ \t]+)?([A-Za-z0-9._~+/=-]{16,})"},
     # a password with no user in a URL: redis://:pw@host, the form Redis and some brokers use. ds-basic-auth needs a
     # user before the colon; same characters and the same value filter otherwise (corpus of 0.6.7)
     {"id": "url-password-no-user", "type": "SECRET", "secret_group": 1, "validator": "ds_value",

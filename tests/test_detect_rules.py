@@ -1478,3 +1478,51 @@ class BetterleaksJsonTests(unittest.TestCase):
         self.assertEqual(json.loads((rules / "betterleaks.json").read_text(encoding="utf-8")),
                          tomllib.loads((rules / "betterleaks.toml").read_text(encoding="utf-8")),
                          "run scripts/sync_betterleaks.py: it writes both")
+
+
+class AuthSchemeAnyCaseTests(unittest.TestCase):
+    """#243: an HTTP auth scheme word is case-insensitive (RFC 9110 11.1), so `bearer <token>` is a hit like
+    `Bearer <token>`. Digest, Token and Negotiate are no scheme of the rule: a docker digest, a hash and a VIN followed
+    the first two in the false-alarm bank, and the NTLM messages 1 and 2 after Negotiate hold no secret."""
+    TOK = "T243" + "9f3a7c1e5b" * 4
+    FRAMES = ("{s} {t}", "{s} {t}\nnext line", "Authorization: {s} {t}", "Authorization: '{s} {t}'",
+              '{{"authorization": "{s} {t}"}}', "{s}\t{t}", "[{s} {t}]", "({s} {t})",
+              "headers: {{Authorization: {s} {t}}}")
+
+    def test_the_value_after_a_scheme_word_in_any_case_is_one_hit(self):
+        for s in ("Bearer", "bearer", "BEARER", "Basic", "basic", "BASIC"):
+            for f in self.FRAMES:
+                text = f.format(s=s, t=self.TOK)
+                for channel in ("tool", "prompt"):
+                    with self.subTest(text=text, channel=channel):
+                        self.assertEqual(kinds(text, channel=channel), [("auth-scheme", self.TOK)])
+
+    def test_a_token_word_after_the_scheme_moves_the_hit_to_the_value(self):
+        for s in ("Bearer token", "bearer token", "BEARER TOKEN", "Bearer Token"):
+            for f in self.FRAMES:
+                text = f.format(s=s, t=self.TOK)
+                with self.subTest(text=text):
+                    self.assertEqual(kinds(text, channel="tool"), [("auth-scheme", self.TOK)])
+
+    def test_prose_after_a_scheme_word_in_any_case_is_no_hit(self):
+        for text in ("bearer tokens are short-lived", "Basic authentication-is-enabled",
+                     "basic authentication-is-enabled", "BEARER authentication-is-required", "token exchange",
+                     "the basic functionality.of.the.tool", "BASIC RESPONSIBILITIES-OF-THE-TEAM",
+                     "bearer ABCDEFGHIJKLMNOPQRSTUVWXYZ", "Digest authentication",
+                     "the token authentication.", "bearer test_access_token"):
+            for channel in ("tool", "prompt"):
+                with self.subTest(text=text, channel=channel):
+                    self.assertEqual(kinds(text, channel=channel), [])
+
+    def test_the_exact_case_keeps_every_hit_it_had(self):
+        # a scheme word in another case drops a value of one letter case with no digit; Bearer and Basic as before
+        v = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        self.assertEqual(kinds(f"Authorization: Bearer {v}"), [("auth-scheme", v)])
+        self.assertEqual(kinds(f"Authorization: bearer {v}"), [])
+        self.assertEqual(kinds(f"Authorization: bearer {v.lower()}x9"), [("auth-scheme", v.lower() + "x9")])
+
+    def test_digest_token_and_negotiate_are_no_scheme_of_the_rule(self):
+        for text in ("FROM golang@sha256 digest public.ecr.aws/docker/library/golang",
+                     "token 1HGBH41JXMN109186", "Authorization: Negotiate " + "TlRMTVNTUAAB" + "AAAAB4IIog" * 3):
+            with self.subTest(text=text):
+                self.assertNotIn("auth-scheme", [k for k, _v in kinds(text, channel="tool")])

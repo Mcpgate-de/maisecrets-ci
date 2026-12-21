@@ -701,6 +701,14 @@ false
 false,
 []
 ],
+"39e3d1af51d1e332ded0e5df": [
+"",
+false,
+[
+"basic",
+"bearer"
+]
+],
 "39f76610cb4c5de30b307d36": [
 "sntrys_eyJ",
 false
@@ -1630,14 +1638,6 @@ false
 "",
 false,
 []
-],
-"91129e1cda2b99200b2ebf7c": [
-"",
-false,
-[
-"basic",
-"bearer"
-]
 ],
 "9127f17ac617f7fc78766c0d": [
 "",
