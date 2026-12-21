@@ -1713,7 +1713,7 @@ class Detector(_LabelNumbers):
         with _timing.counted(text) as done:   # where the time went (#114)
             with _late.held():   # the answer is read against these, as before the key rule; the key parts come last
                 found = self.findings(text, channel, path, fields=fields, deadline=deadline)
-            keys = _late.keys(text, found, channel, path, deadline)   # filler in the request (#236)
+            keys = _late.keys(text, found, channel, path, deadline, _late.auth_spans(fields))   # filler (#236)
             if remote is None:
                 return Result(_late.last(text, found, keys), done(len(text)) or OFF)
             spans, status = _late.ask(remote, text, found, keys, deadline)
@@ -2545,7 +2545,8 @@ def scan(text: str, enabled: set[str] | None = None, channel: str = "prompt", pa
     finally:
         _LATE_PASS.reset(held[1])
         _IN_SCAN.reset(held[0])
-    return _late.added(text, hits, enabled, rule_list, channel, path) if outer else hits
+    auth = [(s, e) for s, e, n in spans if _late.auth_field(n)]   # the value of an Authorization field (#243)
+    return _late.added(text, hits, enabled, rule_list, channel, path, auth) if outer else hits
 
 
 
@@ -3373,7 +3374,8 @@ def findings(text: str, channel: str = "prompt", path: str = "", *, fields=None,
     kept = [m for m in hits if not is_fixture(m, text, path)]
     if cut is not None:
         raise ScanIncomplete(kept, cut.reason)
-    return _late.final(text, kept, channel, path, deadline) if outer else kept   # last of all (#236)
+    auth = [(s, e) for s, e, n in spans if _late.auth_field(n)]   # the value of an Authorization field (#243)
+    return _late.final(text, kept, channel, path, deadline, auth) if outer else kept   # last of all (#236)
 
 
 def explain_allowed(value: str) -> str | None:

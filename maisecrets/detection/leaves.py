@@ -717,7 +717,9 @@ def _late_last(detector, found: list, every: list, channel: str, kwargs: dict) -
             continue
         hits = mine.get(id(leaf), [])
         try:
-            got = run(_late.final, leaf.value, hits, channel, kwargs.get("path", ""), kwargs.get("deadline"))
+            # a string under an Authorization key reads as the value after that label (#243)
+            auth = [(0, len(leaf.value))] if _late.auth_field(leaf.path) else []
+            got = run(_late.final, leaf.value, hits, channel, kwargs.get("path", ""), kwargs.get("deadline"), auth)
         except ScanIncomplete as e:
             read = every[:i] + [x for x in every[i + 1:] if not _late.hinted(x.value)]
             raise _timing.attach(ScanIncomplete(out, e.reason, read)) from None

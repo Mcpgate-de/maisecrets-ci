@@ -1496,10 +1496,17 @@ class AuthSchemeAnyCaseTests(unittest.TestCase):
               '{{"authorization": "{s} {t}"}}', "{s}\t{t}", "[{s} {t}]", "({s} {t})",
               "headers: {{Authorization: {s} {t}}}")
 
-    HEADERS = ("{s} {t}", "{s} {t}\nnext line", "Authorization: {s} {t}", "Authorization: '{s} {t}'",
-               '{{"authorization": "{s} {t}"}}', "{s}\t{t}", "headers: {{Authorization: {s} {t}}}",
+    # an Authorization label before the scheme word: the end of the text, the end of a line, a quoted header, a JSON
+    # value (also escaped), a tab, a value before a bracket, an assignment, curl -H
+    HEADERS = ("Authorization: {s} {t}", "Authorization: {s} {t}\nnext line", "Authorization: '{s} {t}'",
+               '{{"authorization": "{s} {t}"}}', '{{\\"authorization\\": \\"{s} {t}\\"}}',
+               "Authorization:\t{s}\t{t}", "headers: {{Authorization: {s} {t}}}",
                "curl -H 'authorization: {s} {t}' https://example.invalid/x", "Proxy-Authorization: {s} {t}",
-               '{{"auth": "{s} {t}"}}')
+               "headers['Authorization'] = '{s} {t}'", "AUTHORIZATION={s} {t}")
+    # no Authorization label: the start of the text or of a quoted value, another key, a sentence (round 3)
+    NO_LABEL = ("{s} {t}", "{s} {t}\nnext line", "'{s} {t}'", '{{"auth": "{s} {t}"}}', '{{"header": "{s} {t}"}}',
+                "{s}\t{t}", "the bearer {t} here", "[{s} {t}]", "({s} {t})", "x={s} {t};", "a {s} {t}",
+                "Authorization-Type: {s} {t}", "authorizations: {s} {t}")
 
     def test_the_value_after_a_scheme_word_in_any_case_is_one_hit(self):
         for s in ("bearer", "BEARER", "bEaReR", "basic", "BASIC"):
@@ -1520,6 +1527,33 @@ class AuthSchemeAnyCaseTests(unittest.TestCase):
         # where no other rule finds it: a JSON value
         self.assertEqual(kinds('{"authorization": "Bearer token ' + self.TOK + '"}'),
                          [("http-auth-scheme-value", self.TOK)])
+
+    def test_a_field_named_authorization_is_the_label_of_its_value(self):
+        # round 3: the value alone with fields=, a JSON key in findings_by_leaf, findings_with, and the gateway's
+        # scan of one string (its key as a label before the text and the field after it)
+        text = "bearer " + self.TOK
+        at = text.index(self.TOK)
+        want = [(at, len(text), "SECRET", "http-auth-scheme-value")]
+        for name in (("upload_headers", "authorization"), ("h", "Proxy-Authorization"), ("h", "proxyAuthorization"),
+                     ("headers", 0, "AUTHORIZATION")):
+            with self.subTest(name=name):
+                self.assertEqual(spans(text, channel="tool", fields=[(0, len(text), name)]), want)
+                got = detect.Detector().findings_with(text, "tool", fields=[(0, len(text), name)])
+                self.assertEqual([(m.start, m.end, m.kind) for m in got.findings],
+                                 [(at, len(text), "http-auth-scheme-value")])
+        for name in (("upload_headers", "note"), ("h", "auth"), ("authorization", "id"), ("authorizations",)):
+            with self.subTest(name=name):
+                self.assertEqual(spans(text, channel="tool", fields=[(0, len(text), name)]), [])
+        gw = "authorization: " + text
+        self.assertEqual(spans(gw, channel="tool", fields=[(15, len(gw), ("upload_headers", "authorization"))]),
+                         [(15 + at, len(gw), "SECRET", "http-auth-scheme-value")])
+        from maisecrets.detection import leaves
+        obj = {"upload_headers": {"authorization": text, "note": text}}
+        for layout in ("lines", "json"):
+            with self.subTest(layout=layout):
+                got = leaves.findings_by_leaf(detect.Detector(), obj, "tool", layout=layout)
+                self.assertEqual([(leaf.path, m.start, m.end, m.kind) for leaf, m in got],
+                                 [(("upload_headers", "authorization"), at, len(text), "http-auth-scheme-value")])
 
     def test_the_base64_of_a_user_and_password_after_basic_in_any_case_is_a_hit(self):
         v = base64.b64encode(b"a:" + b"a" * 20).decode()
@@ -1558,10 +1592,21 @@ class AuthSchemeAnyCaseTests(unittest.TestCase):
                      "'basic a11y-checks-for-components'", '"bearer x509-certificate-chain-check"',
                      "Authorization: bearer l10n_strings_v3_final", "Authorization: basic IPv6AddressParser2",
                      "Authorization: bearer Win32ApiWrapperV2", "Authorization: basic log4j2-core-2.17.1",
-                     '{"authorization": "bearer realm=eu01-production,charset=UTF-8"}'):
-            for channel in ("tool", "prompt"):
-                with self.subTest(text=text, channel=channel):
-                    self.assertEqual(kinds(text, channel=channel), [])
+                     '{"authorization": "bearer realm=eu01-production,charset=UTF-8"}',
+                     # Gate A round 3: short words after a capital, a date in a part, a long file ending, a full stop
+                     "basic OAuth2SignInProvider", "Authorization: basic Base64ToStringConverter",
+                     "Bearer token OAuth2SignInProvider", "basic docs/release20261221/index",
+                     "basic report20261221.parquet", "basic report20261221.csv.", "basic AWS_S3V4ACCESS_KEY_ID.",
+                     "basic snapshot202612211030.tar", "basic utf8mb4_unicode_ci.",
+                     "basic export-9f3a7c1e5b2d.parquet",
+                     # a number or a word alone is no token: a token mixes letters and digits
+                     "Authorization: bearer 12345678901234567890", "Authorization: basic abcdefghijklmnopqrstuv"):
+            # the text as written, and after an Authorization label, where the value check alone decides
+            labelled = ("Authorization: " + text if text.lower().startswith(("bearer", "basic")) else text)
+            for t in dict.fromkeys((text, labelled)):
+                for channel in ("tool", "prompt"):
+                    with self.subTest(text=t, channel=channel):
+                        self.assertEqual(kinds(t, channel=channel), [])
 
     def test_bearer_and_basic_keep_their_span_rule_and_type(self):
         # the hit of auth-scheme on next: the same start, end, type and rule, also with fields= and beside a new hit
@@ -1577,17 +1622,19 @@ class AuthSchemeAnyCaseTests(unittest.TestCase):
         text = "basic documentation/Basic " + self.TOK
         at = text.index(self.TOK)
         self.assertEqual(spans(text), [(at, at + len(self.TOK), "SECRET", "auth-scheme")])
-        both = "bearer " + self.TOK + " and Bearer " + self.TOK
-        self.assertEqual(spans(both), [(7, 7 + len(self.TOK), "SECRET", "http-auth-scheme-value"),
+        both = "Authorization: bearer " + self.TOK + " and Bearer " + self.TOK
+        self.assertEqual(spans(both), [(22, 22 + len(self.TOK), "SECRET", "http-auth-scheme-value"),
                                        (both.rindex(self.TOK), len(both), "SECRET", "auth-scheme")])
 
     def test_a_scheme_word_in_another_case_counts_only_where_a_header_puts_it(self):
-        # inside a sentence, a bracket or an assignment, bearer and basic are words (Gate B); Bearer and Basic as before
-        for f in ("the bearer {t} here", "[{s} {t}]", "({s} {t})", "x={s} {t};", "a {s} {t}"):
-            for s in ("bearer", "BASIC"):
+        # with no Authorization label, bearer and basic are words, also at the start of a text (round 3); Bearer and
+        # Basic as before
+        for f in self.NO_LABEL:
+            for s in ("bearer", "BASIC", "bearer token"):
                 text = f.format(s=s, t=self.TOK)
-                with self.subTest(text=text):
-                    self.assertEqual(kinds(text, channel="tool"), [])
+                with self.subTest(text=text):   # label-prose-key finds `bearer token <value>` as on next
+                    for channel in ("tool", "prompt"):
+                        self.assertNotIn("http-auth-scheme-value", [k for k, _v in kinds(text, channel=channel)])
 
     def test_the_new_rule_never_takes_the_span_or_type_of_an_earlier_hit(self):
         # Gate A, H1: a rule of your own after the built-in rules keeps its type
@@ -1595,7 +1642,7 @@ class AuthSchemeAnyCaseTests(unittest.TestCase):
         built = [r for r in detect.rules() if r.id in ("auth-scheme", "http-auth-scheme-value")]
         self.assertEqual(len(built), 2)
         for s in ("basic", "Bearer token", "BEARER"):
-            text = s + " " + self.TOK
+            text = "Authorization: " + s + " " + self.TOK
             at = text.index(self.TOK)
             with self.subTest(text=text):
                 got = [(m.start, m.end, m.type) for m in detect.scan(text, rule_list=built + [mine])]

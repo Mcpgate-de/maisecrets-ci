@@ -912,7 +912,7 @@ def _apikey_value_ok(v: str) -> bool:
     return False
 
 
-_FILE_END_RE = re.compile(r"\.[A-Za-z][A-Za-z0-9]{0,4}\Z")
+_FILE_END_RE = re.compile(r"\.[A-Za-z][A-Za-z0-9]{0,7}\Z")   # .csv, .parquet
 # one case, words joined by `_` (a part can be long: MY_S3V4ACCESS_KEY_ID, utf8mb4unicode_ci_v2): a name, no token
 _ONE_CASE_SNAKE_RE = re.compile(r"[A-Za-z0-9]+(?:_[A-Za-z0-9]+)+")
 
@@ -929,23 +929,30 @@ def _char_runs(part: str) -> list:
     return runs
 
 
+def _a_date(digits: str) -> bool:
+    """Whether a run of 8, 12 or 14 digits starts with a date YYYYMMDD of the years 1900 to 2099 (release20261221)."""
+    return (len(digits) in (8, 12, 14) and digits[:2] in ("19", "20") and "01" <= digits[4:6] <= "12"
+            and "01" <= digits[6:8] <= "31")
+
+
 def _reads_as_words(part: str) -> bool:
     """Whether `part` is words, not a token, read run by run (linear; a regex with overlapping branches backtracked):
-    an identifier of words of three letters and more, numbers of up to 4 digits and capitals of up to 5
-    (OAuth2ClientFactory, HTTPServer2, aarch64, IPv6AddressParser2, Win32ApiWrapperV2), or 1 to 3 runs of capital
-    words of 3 and more and such numbers (BASE64ENCODEDSTRING)."""
+    an identifier of words of three letters and more, short words after a capital (SignIn, ToString), numbers of up
+    to 4 digits or a date, and capitals of up to 5 (OAuth2SignInProvider, HTTPServer2, aarch64, IPv6AddressParser2,
+    report20261221), or 1 to 3 runs of capital words of 3 and more and such numbers (BASE64ENCODEDSTRING)."""
     runs = _char_runs(part)
     if any(k == "o" for k, _n in runs):
         return False
     if all(k != "l" for k, _n in runs):
         return len(runs) <= 3 and all(n >= 3 if k == "u" else n <= 4 for k, n in runs)
     word = False
+    at = 0
     for i, (k, n) in enumerate(runs):
-        after = runs[i + 1] if i + 1 < len(runs) else None
         before = runs[i - 1] if i else None
-        if k == "d" and n > 4:
+        at += n
+        if k == "d" and n > 4 and not _a_date(part[at - n:at]):
             return False
-        if k == "u" and (n > 5 or (n == 1 and after is not None and after[0] == "l" and after[1] < 2)):
+        if k == "u" and n > 5:
             return False
         if k == "l":
             if n >= 3:
@@ -958,9 +965,11 @@ def _reads_as_words(part: str) -> bool:
 def _scheme_token_ok(v: str) -> bool:
     """The value after `bearer`, `BASIC` or `<scheme> token` (#243): the base64 of `user:password`, or a token, which
     has a part of 10 characters and more that mixes letters and digits and is no identifier (_reads_as_words). An
-    assignment (realm=eu01-production), a file name and a name in one case joined by `_` are text."""
+    assignment (realm=eu01-production), a file name and a name in one case joined by `_` are text, also before the
+    full stop of a sentence."""
     if _apikey_value_ok(v):
         return True
+    v = v.rstrip(".")
     if "=" in v.rstrip("=") or _FILE_END_RE.search(v):
         return False
     if v in (v.upper(), v.lower()) and _ONE_CASE_SNAKE_RE.fullmatch(v):

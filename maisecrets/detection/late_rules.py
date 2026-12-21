@@ -21,6 +21,25 @@ IN_SCAN = contextvars.ContextVar("maisecrets_in_scan", default=False)       # a 
 _HINT_RE = _LazyRx(r"M[A-I][A-Za-z0-9+/]{58}|b3BlbnNzaC1rZXktdjE|(?i:bearer|basic)[ \t]")
 
 
+# the label that a field named Authorization or Proxy-Authorization puts before its value for the late scan (#243):
+# a caller's fields=, a JSON key of findings_by_leaf
+_AUTH_LABEL = "authorization: "
+
+
+def auth_field(name) -> bool:
+    """Whether a field name (a label, or a path whose last str part names it) is Authorization or Proxy-Authorization,
+    in any case and spelling (proxy_authorization, proxyAuthorization)."""
+    from .fields import label_words
+    if isinstance(name, (list, tuple)):
+        name = next((p for p in reversed(name) if isinstance(p, str)), "")
+    return isinstance(name, str) and label_words(name) in (["authorization"], ["proxy", "authorization"])
+
+
+def auth_spans(fields) -> list:
+    """(start, end) of each field of a caller's fields= ((start, end, path), ...) that auth_field names."""
+    return [(f[0], f[1]) for f in fields or () if auth_field(f[2])]
+
+
 def hinted(text: str) -> bool:
     """Whether a late rule can fire in the text (a fast test before a scan)."""
     return bool(_HINT_RE.search(text))
@@ -36,21 +55,22 @@ def held():
         IN_SCAN.reset(token)
 
 
-def final(text: str, hits: list, channel: str, path: str, deadline=None) -> list:
+def final(text: str, hits: list, channel: str, path: str, deadline=None, auth=()) -> list:
     """The last step of an entry point: `added` with every late rule of the detector, under the deadline (past it,
     ScanIncomplete with `hits`). No late rule is a label rule, so the check of the fixtures (core.is_fixture) never
     takes a late part, and findings() runs it before this step."""
     from . import core
     token = core._deadline.set_for(deadline)
     try:
-        return added(text, hits, None, None, channel, path)
+        return added(text, hits, None, None, channel, path, auth)
     finally:
         core._deadline.reset(token)
 
 
-def added(text: str, hits: list, enabled, rule_list, channel: str, path: str) -> list:
+def added(text: str, hits: list, enabled, rule_list, channel: str, path: str, auth=()) -> list:
     """`hits` and each part of a hit of a `late` rule that no hit of `hits` covers (`enabled` and `rule_list` as for
-    core.scan). A hit of `hits` keeps its span, rule and type; a scan cut by its deadline gives `hits`."""
+    core.scan). A hit of `hits` keeps its span, rule and type; a scan cut by its deadline gives `hits`. `auth`: the
+    (start, end) of each value of an Authorization field, scanned once more after the label _AUTH_LABEL."""
     if not _HINT_RE.search(text):
         return hits
     from . import core
@@ -63,9 +83,18 @@ def added(text: str, hits: list, enabled, rule_list, channel: str, path: str) ->
     if not (rule_list or on):
         return hits
     token = LATE_PASS.set(True)
+    ch = "tool" if channel == "tool" else "prompt"
     try:
-        late = core._scan(text, on, rule_list=rule_list or None, channel="tool" if channel == "tool" else "prompt",
-                          path=path or "")
+        late = core._scan(text, on, rule_list=rule_list or None, channel=ch, path=path or "")
+        for a, b in auth:
+            if not _HINT_RE.search(text, a, b):
+                continue
+            shift = a - len(_AUTH_LABEL)
+            late += [core.Match(m.kind, m.type, m.value, m.start + shift, m.end + shift)
+                     for m in core._scan(_AUTH_LABEL + text[a:b], on, rule_list=rule_list or None, channel=ch,
+                                         path=path or "") if m.start >= len(_AUTH_LABEL)]
+        if auth:   # a label in the text before the field finds the same hit twice
+            late = list({(m.start, m.end, m.kind): m for m in late}.values())
     except core.ScanIncomplete:
         raise core.ScanIncomplete(list(hits)) from None
     finally:
@@ -74,12 +103,12 @@ def added(text: str, hits: list, enabled, rule_list, channel: str, path: str) ->
     return sorted(list(hits) + new, key=lambda m: (m.start, m.end)) if new else hits
 
 
-def keys(text: str, hits: list, channel: str, path: str, deadline=None) -> list:
+def keys(text: str, hits: list, channel: str, path: str, deadline=None, auth=()) -> list:
     """The key parts that final() adds to `hits`."""
     if not _HINT_RE.search(text):
         return []
     have = {(m.start, m.end, m.kind) for m in hits}
-    return [m for m in final(text, hits, channel, path, deadline) if (m.start, m.end, m.kind) not in have]
+    return [m for m in final(text, hits, channel, path, deadline, auth) if (m.start, m.end, m.kind) not in have]
 
 
 def takes_hide(remote) -> bool:

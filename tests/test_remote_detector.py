@@ -413,10 +413,20 @@ class RemoteDetectorTests(unittest.TestCase):
 
     def test_the_sref_of_a_credential_follows_the_grammar_of_the_plugin(self):
         # Gate A round 2: the id has 20 to 128 characters, and a hint of 1 to 256 follows a colon (placeholder.py)
-        source = (Path(rm.__file__).parents[1] / "placeholder.py").read_text(encoding="utf-8")
-        for piece in ("(?P<id>[A-Za-z0-9_-]{{20,128}})", r"(?::[^{OPEN}{CLOSE}\r\n\u2028\u2029]{{1,256}})?"):
-            self.assertIn(piece, source)   # the grammar this test copies below is still the one of the plugin
+        from maisecrets import placeholder
         lb, rb = "\u27e6", "\u27e7"
+        credential = ("secret", "credential", "token", "password", "api_key")
+        # one corpus through both matchers (Gate A round 3): a credential reference that the plugin's matcher takes
+        # whole is a stand-in here, and nothing else is
+        corpus = [lb + "sref" + ":" + k + ":" + "b" * n + h + rb
+                  for k in credential + ("email", "name", "Secret", "")
+                  for n in (0, 3, 4, 19, 20, 21, 127, 128, 129)
+                  for h in ("", ":", ":x", ":" + "h" * 256, ":" + "h" * 257, " draft", ":a\nb", ":a\u2028b", "x")]
+        for c in corpus:
+            m = placeholder._rx("sref").fullmatch(c)
+            want = m is not None and m.group("kind") in credential
+            with self.subTest(ref=c[:48], want=want):
+                self.assertEqual(rm.is_no_person_in("Token " + c, 0, 5), want)
 
         def ref(kind, ident, hint=None):
             return lb + "sref" + ":" + kind + ":" + ident + ("" if hint is None else ":" + hint) + rb

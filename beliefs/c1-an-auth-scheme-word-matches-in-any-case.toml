@@ -3,8 +3,8 @@ belief = "c1-an-auth-scheme-word-matches-in-any-case"
 kind = "invariant"
 control = "C1"
 serves = ["M1.3"]
-statement = "Since #243, the late rule http-auth-scheme-value finds the value after Bearer or Basic in any other case (RFC 9110 11.1) and after a token word (Bearer token <value>) where a header puts it: at the start of the text or of a quoted value (a JSON field), or after an Authorization or Proxy-Authorization label (also in curl -H). One SECRET hit, in the prompt and the tool channel; the base64 of user:password counts with no digit."
-runner = ["tests/test_detect_rules.py::AuthSchemeAnyCaseTests::test_the_value_after_a_scheme_word_in_any_case_is_one_hit", "tests/test_detect_rules.py::AuthSchemeAnyCaseTests::test_a_token_word_after_the_scheme_moves_the_hit_to_the_value", "tests/test_detect_rules.py::AuthSchemeAnyCaseTests::test_the_base64_of_a_user_and_password_after_basic_in_any_case_is_a_hit"]
+statement = "Since #243, the late rule http-auth-scheme-value finds the value after Bearer or Basic in any other case (RFC 9110 11.1) and after a token word (Bearer token <value>) after an Authorization or Proxy-Authorization label (also in curl -H, a JSON key, an escaped JSON key), and in the value of a field of that name (fields=, a key of findings_by_leaf, findings_with). One SECRET hit, in the prompt and the tool channel; the base64 of user:password counts with no digit."
+runner = ["tests/test_detect_rules.py::AuthSchemeAnyCaseTests::test_the_value_after_a_scheme_word_in_any_case_is_one_hit", "tests/test_detect_rules.py::AuthSchemeAnyCaseTests::test_a_token_word_after_the_scheme_moves_the_hit_to_the_value", "tests/test_detect_rules.py::AuthSchemeAnyCaseTests::test_the_base64_of_a_user_and_password_after_basic_in_any_case_is_a_hit", "tests/test_detect_rules.py::AuthSchemeAnyCaseTests::test_a_field_named_authorization_is_the_label_of_its_value"]
 
 [[proof]]
 path = "the scheme word in exact case only"
@@ -23,11 +23,31 @@ path = "the base64 of user:password needs a digit"
 file = "maisecrets/detection/value_checks.py"
 find = '''    if _apikey_value_ok(v):
         return True
-    if "=" in v.rstrip("=")'''
-replace = '''    if "=" in v.rstrip("=")'''
+    v = v.rstrip(".")'''
+replace = '''    v = v.rstrip(".")'''
 
 [[proof]]
 path = "the late pass does not run the rule"
 file = "maisecrets/detection/late_rules.py"
 find = '''b3BlbnNzaC1rZXktdjE|(?i:bearer|basic)[ \t]")'''
 replace = '''b3BlbnNzaC1rZXktdjE")'''
+
+[[proof]]
+path = "a field named Authorization gives no label to the late scan"
+file = "maisecrets/detection/late_rules.py"
+find = '''        for a, b in auth:
+            if not _HINT_RE.search(text, a, b):'''
+replace = '''        for a, b in ():
+            if not _HINT_RE.search(text, a, b):'''
+
+[[proof]]
+path = "a key named Authorization gives no label in findings_by_leaf"
+file = "maisecrets/detection/leaves.py"
+find = '''            auth = [(0, len(leaf.value))] if _late.auth_field(leaf.path) else []'''
+replace = '''            auth = []'''
+
+[[proof]]
+path = "Proxy-Authorization is no Authorization field"
+file = "maisecrets/detection/late_rules.py"
+find = '''label_words(name) in (["authorization"], ["proxy", "authorization"])'''
+replace = '''label_words(name) in (["authorization"],)'''

@@ -1054,14 +1054,6 @@ false,
 false,
 []
 ],
-"58354c2a755c2631c1359b8d": [
-"",
-false,
-[
-"basic",
-"bearer"
-]
-],
 "586313d0900bfad36b78b37a": [
 "https://hook.",
 false
@@ -1124,6 +1116,13 @@ false
 "5ccfaff697d5296e1fe425d1": [
 "eyJhIjoi",
 false
+],
+"5cd1089f5a7b6e3455b0c89f": [
+"",
+false,
+[
+"authorization"
+]
 ],
 "5cf028613fb39d89247ade3d": [
 "p.eyJ1I",
