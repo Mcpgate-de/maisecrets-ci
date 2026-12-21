@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -50,6 +51,21 @@ def _pick(i: int, body: bytes) -> dict:
                     _state["used"].add(j)
                     return turns[j]
     return {"text": "done"}
+
+
+def _with_input_from(turn: dict, body: bytes) -> dict:
+    """`input_from` {field: regex}: the field takes group 1 of the regex in the last user message, such as the
+    output file that the client names only at run time (#242). No match leaves the field out."""
+    if "input_from" not in turn:
+        return turn
+    last = json.loads(_last_text(body) or "{}")
+    text = json.dumps(last.get("content"))
+    found = {}
+    for field, pattern in turn["input_from"].items():
+        m = re.search(pattern, text)
+        if m:
+            found[field] = m.group(1)
+    return {**turn, "input": {**turn.get("input", {}), **found}}
 
 
 def _sse(events: list[tuple[str, dict]]) -> bytes:
@@ -103,10 +119,10 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         n = int(self.headers.get("content-length", 0))
         body = self.rfile.read(n)
-        if self.path.startswith("/v1/messages/count_tokens"):
+        if "/v1/messages/count_tokens" in self.path:
             self._json(200, {"input_tokens": 100})
             return
-        if not self.path.startswith("/v1/messages"):
+        if "/v1/messages" not in self.path:
             self._json(404, {"error": "nope"})
             return
         with _lock:
@@ -132,6 +148,7 @@ class H(BaseHTTPRequestHandler):
         # session runs, as a synced plugin update does (anthropics/claude-code#97847)
         for src, dst in [turn["before"]["rename"]] if "rename" in turn.get("before", {}) else []:
             os.rename(src, dst)
+        turn = _with_input_from(turn, body)
         payload = _response_for(turn, model)
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")

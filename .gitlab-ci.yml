@@ -452,6 +452,8 @@ harness_claude:
     - python3 harness/hint_screen.py
     # the band of a name check that left a rest (#105, B11): above the prompt, gone after a result without a rest
     - python3 harness/band_screen.py
+    # a command moved to the background for a waiting message (#242, 2.1.352): its output reaches the model masked
+    - python3 harness/background_move_screen.py
     - python3 scripts/ci_reuse.py record
 
 harness_codex:

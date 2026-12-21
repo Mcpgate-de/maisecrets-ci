@@ -335,6 +335,42 @@ SCENARIOS = {
         "expect_not_in_user_text": [CRON_VALUE],
         "with_mod": {"expect_requests": [3], "expect_in_user_text": ["NOTICE-CHECK of \u27e6SECRET_c"]},
     },
+    # #242: the output of a command in the background reaches the model on other paths than the call's own result:
+    # the model reads the output file the client names (Read), and the client's notice names only that file. Measured
+    # on 2.1.354: the notice holds no output, and the Read result is masked like any file read
+    "background_output_read_masked": {
+        "needs_notification": True,
+        "prompt": "Run the check in the background, then read its output.",
+        "allowed_tools": "Bash,Read",
+        "max_turns": 6,
+        "files": {"tok.txt": f"TOKEN={MARK}\n"},
+        "turns": [{"tool": "Bash", "input": {"command": "cat tok.txt; sleep 3", "run_in_background": True,
+                                             "description": "run the check"}},
+                  {"tool": "Read", "input": {"file_path": "/missing.output"},
+                   "input_from": {"file_path": r"(/[^\s\"\\<>]+\.output)"}},
+                  {"match": "task-notification", "text": "done"},
+                  {"text": "waiting"}],
+        "expect_requests": [3, 4],
+        "expect_placeholders": ["TOKEN=\u27e6SECRET_c"],
+        "expect_in_requests": ["<task-notification>", "Output is being written to: "],
+    },
+    # #242: a command that runs past its timeout moves to the background (CLAUDE_AUTO_BACKGROUND_TASKS). Measured on
+    # 2.1.354: its result holds the output so far, PostToolUse gets that output and masks it. The move of 2.1.352 for a
+    # message that waits (PostToolUse gets no output) happens only in the interactive client:
+    # harness/background_move_screen.py
+    "timeout_move_output_masked": {
+        "prompt": "Run the check, then wait for it.",
+        "allowed_tools": "Bash,Read",
+        "max_turns": 6,
+        "files": {"tok.txt": f"TOKEN={MARK}\n"},
+        "env": {"CLAUDE_AUTO_BACKGROUND_TASKS": "1"},
+        "turns": [{"tool": "Bash", "input": {"command": "cat tok.txt; sleep 8", "timeout": 2000}},
+                  {"match": "task-notification", "text": "done"},
+                  {"text": "waiting"}],
+        "expect_requests": [2, 3],
+        "expect_placeholders": ["TOKEN=\u27e6SECRET_c"],
+        "expect_in_requests": ["moved to the background"],
+    },
     "subagent_report_passes": {
         "needs_notification": True,
         "prompt": "Ask a helper in the background to read the fixture, then wait for its report.",
@@ -1737,9 +1773,11 @@ def run_scenario(name: str, sc: dict, update_golden: bool) -> list[str]:
         ev = payload.get("hook_event_name", "unknown")
         tool = payload.get("tool_name", "")
         gname = f"{ev}{'_' + tool if tool else ''}.json"
+        resp = payload.get("tool_response")
         if tool == "Bash" and (payload.get("tool_input") or {}).get("run_in_background"):
             gname = gname[:-5] + "_background.json"      # its own keys: description, backgroundTaskId (#123)
-        resp = payload.get("tool_response")
+        elif tool == "Bash" and "timeout" in (payload.get("tool_input") or {}):
+            gname = gname[:-5] + "_timeout.json"         # its own timeout: the client moves it at the end (#242)
         if isinstance(resp, dict) and "persistedOutputPath" in resp:
             # a large Bash output: Claude Code keeps it in a file and adds where (2.1.331, #105); only then
             resp = {k: v for k, v in resp.items() if k not in ("persistedOutputPath", "persistedOutputSize")}
