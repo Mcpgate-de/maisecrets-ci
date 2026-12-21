@@ -1,0 +1,54 @@
+# c1-a-new-auth-scheme-value-only-adds-and-needs-a-token-shape: an invariant belief. Each mutation must turn at least one owning test red, and each owning test must be red under at least one mutation.
+belief = "c1-a-new-auth-scheme-value-only-adds-and-needs-a-token-shape"
+kind = "invariant"
+control = "C1"
+serves = ["M1.3"]
+statement = "Since #243, auth-scheme is the rule of 0.9.66: a hit after Bearer or Basic keeps its start, end, type and rule, also with fields= and after a scheme word in another case (basic documentation/Basic <value>). http-auth-scheme-value runs late, so it adds only where no hit is and never changes the span or type of another rule's hit (a rule of your own after it keeps CUSTOM). It needs a header context (no hit in a sentence, a bracket or an assignment) and takes only a token shape: no file ending, a part that is no word, number, short piece (users/2025/data.json, configuration/v2/settings.json), no identifier of words (OAuth2ClientFactory, HttpClientConfiguration), no run of capital words (BASE64ENCODEDSTRING)."
+runner = ["tests/test_detect_rules.py::AuthSchemeAnyCaseTests::test_bearer_and_basic_keep_their_span_rule_and_type", "tests/test_detect_rules.py::AuthSchemeAnyCaseTests::test_the_new_rule_never_takes_the_span_or_type_of_an_earlier_hit", "tests/test_detect_rules.py::AuthSchemeAnyCaseTests::test_prose_paths_and_names_after_a_scheme_word_are_no_hit", "tests/test_detect_rules.py::AuthSchemeAnyCaseTests::test_a_scheme_word_in_another_case_counts_only_where_a_header_puts_it"]
+
+[[proof]]
+path = "the rule runs in the ordinary order"
+file = "maisecrets/detection/own_rules.py"
+find = '''{"id": "http-auth-scheme-value", "type": "SECRET", "secret_group": 1, "late": True,'''
+replace = '''{"id": "http-auth-scheme-value", "type": "SECRET", "secret_group": 1,'''
+
+[[proof]]
+path = "auth-scheme reads the scheme word in any case"
+file = "maisecrets/detection/own_rules.py"
+find = '''"regex": r"(?<![\w-])(Bearer|Basic)([ \t]+)([A-Za-z0-9._~+/=-]{16,})"},'''
+replace = '''"regex": r"(?<![\w-])((?i:Bearer|Basic))([ \t]+)([A-Za-z0-9._~+/=-]{16,})"},'''
+
+[[proof]]
+path = "a path or a list of words is a token"
+file = "maisecrets/detection/value_checks.py"
+find = '''    if all(p.isalpha() or p.isdigit() or len(p) <= 3 or _IDENT_WORDS_RE.fullmatch(p) or _CAPS_WORDS_RE.fullmatch(p)
+           for p in parts):
+        return False
+'''
+replace = ''''''
+
+[[proof]]
+path = "an identifier of words is a token"
+file = "maisecrets/detection/value_checks.py"
+find = '''len(p) <= 3 or _IDENT_WORDS_RE.fullmatch(p) or _CAPS_WORDS_RE'''
+replace = '''len(p) <= 3 or _CAPS_WORDS_RE'''
+
+[[proof]]
+path = "a file name is a token"
+file = "maisecrets/detection/value_checks.py"
+find = '''    if _FILE_END_RE.search(v):
+        return False
+    parts'''
+replace = '''    parts'''
+
+[[proof]]
+path = "no header context is needed"
+file = "maisecrets/detection/own_rules.py"
+find = '''r"(?:\A|(?<=[\"'`])|(?<![\w-])(?i:(?:proxy-)?authorization)[\"']?\]?[ \t]{0,16}[:=][ \t]{0,16}[\"'`]?)"'''
+replace = '''r"(?:)"'''
+
+[[proof]]
+path = "a run of capital words is a token"
+file = "maisecrets/detection/value_checks.py"
+find = ''' or _CAPS_WORDS_RE.fullmatch(p)'''
+replace = ''''''

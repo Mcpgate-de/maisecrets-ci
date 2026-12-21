@@ -377,22 +377,32 @@ class RemoteDetectorTests(unittest.TestCase):
 
     def test_an_auth_scheme_word_before_a_stand_in_is_no_name(self):
         # #243: the name service took `Bearer` before the stand-in of a masked token for a person. Any case of the
-        # scheme word, a placeholder in its brackets in any form, or the gateway's <CREDENTIAL_<hex>>
+        # scheme word; the key of a secret (plugin and gateway form, a hint after a colon), a Sensitive Reference of a
+        # credential kind, or the gateway's pseudonym of a credential
         lb, rb = "\u27e6", "\u27e7"
+        ref = "sref" + ":" + "secret" + ":" + "Ab3dEf5gH7jK9mN1pQ3s"
         for word in ("Bearer", "bearer", "BEARER", "Basic", "basic", "Token", "token", "TOKEN", "Digest", "Negotiate",
                      "APIKey", "X-API-KEY"):
-            for after in (f" {lb}SECRET_c1{rb}", "  " + lb + "SECRET_c12" + ":" + "ab12" + rb,
-                          f"\t{lb}TOKEN_7{rb}", " <CREDENTIAL_9f3a7c>"):
+            for after in (" " + lb + "SECRET_c1" + rb, "  " + lb + "SECRET_c12" + ":" + "ab12" + rb,
+                          "\t" + lb + "SECRET_7" + rb, " " + lb + ref + rb, " <CREDENTIAL_9f3a7c1e5b2d>",
+                          " <API_KEY_0123456789ab>"):
                 for head in ("Authorization: ", '{"authorization": "', ""):
                     text = head + word + after
                     with self.subTest(text=text):
                         self.assertTrue(rm.is_no_person_in(text, len(head), len(head) + len(word)))
 
-    def test_a_scheme_word_with_no_stand_in_after_it_stays_a_name(self):
+    def test_a_scheme_word_with_no_credential_stand_in_after_it_stays_a_name(self):
+        # Gate A, H2: another placeholder (an e-mail, a name, any bracket text) and a title before the word are no
+        # evidence; the stand-in follows spaces or tabs only, and the gateway's pseudonym has 12 hex digits
         lb, rb = "\u27e6", "\u27e7"
         for text, word in (("Ask Token about it.", "Token"), ("Token was here yesterday.", "Token"),
-                           (f"Token\n{lb}SECRET_c1{rb}", "Token"), (f"Token, {lb}SECRET_c1{rb}", "Token"),
-                           ("Token <CREDENTIAL_>", "Token"), (f"Tokens {lb}SECRET_c1{rb}", "Tokens"),
+                           ("Token\n" + lb + "SECRET_c1" + rb, "Token"), ("Token, " + lb + "SECRET_c1" + rb, "Token"),
+                           ("Token\u00a0" + lb + "SECRET_c1" + rb, "Token"),
+                           ("Ask Token " + lb + "EMAIL_c9" + rb + " about it.", "Token"),
+                           ("Token " + lb + "NAME_9" + rb, "Token"), ("Token " + lb + "draft" + rb, "Token"),
+                           ("Token " + lb + "sref" + ":" + "email" + ":" + "Ab3dEf5gH7jK9mN1pQ3s" + rb, "Token"),
+                           ("Mr Token " + lb + "SECRET_c1" + rb, "Token"), ("Token <CREDENTIAL_9f3a7c>", "Token"),
+                           ("Token <EMAIL_9f3a7c1e5b2d>", "Token"), ("Tokens " + lb + "SECRET_c1" + rb, "Tokens"),
                            ("Bearer", "Bearer")):
             at = text.index(word)
             with self.subTest(text=text):

@@ -912,6 +912,29 @@ def _apikey_value_ok(v: str) -> bool:
     return False
 
 
+_FILE_END_RE = re.compile(r"\.[A-Za-z][A-Za-z0-9]{0,4}\Z")
+# an identifier of words of three letters and more, short numbers and capitals: OAuth2ClientFactory, HTTPServer2
+_IDENT_WORDS_RE = re.compile(r"(?=.*[a-z]{3})"
+                             r"(?:[A-Z]{1,4}[a-z]{2,}|[a-z]{3,}|[0-9]{1,4}|[A-Z]{2,4}(?=[A-Z][a-z]|[0-9]|\Z))+")
+# capitals in words of three and more, with up to three runs: BASE64ENCODEDSTRING
+_CAPS_WORDS_RE = re.compile(r"(?:[A-Z]{3,}|[0-9]{1,4}){1,3}")
+
+
+def _scheme_token_ok(v: str) -> bool:
+    """The value after `bearer`, `BASIC` or `<scheme> token` (#243): the base64 of `user:password`, or a token. A file
+    name, a value whose parts are all words, numbers, short pieces, identifiers (OAuth2Client) or capital words
+    (users/2025/data.json, BASE64ENCODEDSTRING) is text, so a token needs a part that mixes letters and digits."""
+    if _apikey_value_ok(v):
+        return True
+    if _FILE_END_RE.search(v):
+        return False
+    parts = [p for p in re.split(r"[/._~+=-]+", v) if p]
+    if all(p.isalpha() or p.isdigit() or len(p) <= 3 or _IDENT_WORDS_RE.fullmatch(p) or _CAPS_WORDS_RE.fullmatch(p)
+           for p in parts):
+        return False
+    return True
+
+
 # ------------------------------------------------------- label and literal value --
 # A password label and a literal value that is no word: `db_password = "<value>"`, `<password><value></password>`,
 # `?pwd=<value>`, `IDENTIFIED BY '<value>'`, `ConvertTo-SecureString '<value>'`. The label is read from a frozen list

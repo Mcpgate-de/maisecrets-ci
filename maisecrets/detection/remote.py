@@ -1190,18 +1190,24 @@ def is_import_target(text: str, start: int, end: int) -> bool:
             and _IMPORT_TAIL_RE.match(text, end) is not None)
 
 
-# an HTTP auth scheme word (RFC 9110 11.1: any case) and the stand-in of the masked credential after it: a placeholder
-# in its brackets, or the gateway's <CREDENTIAL_<hex>> (#243)
+# an HTTP auth scheme word (RFC 9110 11.1: any case) and the stand-in of a masked credential after it, behind spaces or
+# tabs (#243): the key of a secret (SECRET_c1 of the plugin, SECRET_1 of the gateway, a hint after a colon), a Sensitive
+# Reference of a credential kind, or the gateway's pseudonym of a credential (<CREDENTIAL_ and 12 hex digits). Any other
+# placeholder (an e-mail, a name) after the word is no evidence
 _AUTH_SCHEME_WORDS = frozenset("bearer basic digest negotiate token apikey x-api-key".split())
-_STAND_IN_AFTER_RE = re.compile(r"[ \t]+(?:\u27e6[^\u27e6\u27e7\n]{1,200}\u27e7|<CREDENTIAL_[0-9A-Fa-f]{1,64}>)")
+_STAND_IN_AFTER_RE = re.compile(
+    r"[ \t]+(?:\u27e6(?:SECRET_c?[1-9][0-9]{0,8}(?::[^\u27e6\u27e7\n]{1,200})?"
+    r"|sref:(?:secret|credential|token|password|api_key):[A-Za-z0-9_-]{4,128}[^\u27e6\u27e7\n]{0,200})\u27e7"
+    r"|<(?:CREDENTIAL|API_KEY|JWT|OAUTH_TOKEN)_[0-9a-f]{12}>)")
 
 
 def is_auth_scheme_before_stand_in(text: str, start: int, end: int) -> bool:
-    """Whether the NAME span text[start:end] is an auth scheme word (Bearer, basic, TOKEN) with blanks and a masked
-    stand-in right after it. The name service took `Bearer` before a placeholder for a person (#243). "Token" in a
-    sentence with no stand-in after it stays a name."""
+    """Whether the NAME span text[start:end] is an auth scheme word (Bearer, basic, TOKEN) with the stand-in of a
+    masked credential right after it (_STAND_IN_AFTER_RE). The name service took `Bearer` before a placeholder for a
+    person (#243). "Token" in a sentence, before another placeholder or after a title (Mr Token) stays a name."""
     return (text[start:end].lower() in _AUTH_SCHEME_WORDS
-            and _STAND_IN_AFTER_RE.match(text, end) is not None)
+            and _STAND_IN_AFTER_RE.match(text, end) is not None
+            and not _TITLE_BEFORE_RE.search(text, max(0, start - _TITLE_LOOKBACK), start))
 
 
 def is_no_person_in(text: str, start: int, end: int, brand: bool = True) -> bool:

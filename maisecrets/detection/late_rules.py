@@ -17,7 +17,8 @@ from .own_rules import OWN_RULES
 LATE_IDS = frozenset(d["id"] for d in OWN_RULES if d.get("late"))
 LATE_PASS = contextvars.ContextVar("maisecrets_late_pass", default=False)   # the late rules run, and only they
 IN_SCAN = contextvars.ContextVar("maisecrets_in_scan", default=False)       # a scan() or findings() holds the step
-_HINT_RE = _LazyRx(r"M[A-I][A-Za-z0-9+/]{58}|b3BlbnNzaC1rZXktdjE")         # the starts of private-key-der-base64
+# the starts of private-key-der-base64, and a scheme word of http-auth-scheme-value in any case
+_HINT_RE = _LazyRx(r"M[A-I][A-Za-z0-9+/]{58}|b3BlbnNzaC1rZXktdjE|(?i:bearer|basic)[ \t]")
 
 
 def hinted(text: str) -> bool:

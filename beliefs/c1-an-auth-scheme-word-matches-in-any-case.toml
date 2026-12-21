@@ -1,11 +1,33 @@
-# c1-an-auth-scheme-word-matches-in-any-case: the test owns the rule; this file names it and the mutation that must turn it red.
+# c1-an-auth-scheme-word-matches-in-any-case: an invariant belief. Each mutation must turn at least one owning test red, and each owning test must be red under at least one mutation.
 belief = "c1-an-auth-scheme-word-matches-in-any-case"
+kind = "invariant"
 control = "C1"
 serves = ["M1.3"]
-statement = "Since #243, rule auth-scheme reads the scheme word Bearer or Basic in any case (RFC 9110 11.1): the value after bearer, BEARER or basic is one SECRET hit bare, at the end of a line, after Authorization:, in quotes, in a JSON value, after a tab and before a bracket, in the prompt and the tool channel."
-runner = ["tests/test_detect_rules.py::AuthSchemeAnyCaseTests::test_the_value_after_a_scheme_word_in_any_case_is_one_hit"]
+statement = "Since #243, the late rule http-auth-scheme-value finds the value after Bearer or Basic in any other case (RFC 9110 11.1) and after a token word (Bearer token <value>) where a header puts it: at the start of the text or of a quoted value (a JSON field), or after an Authorization or Proxy-Authorization label (also in curl -H). One SECRET hit, in the prompt and the tool channel; the base64 of user:password counts with no digit."
+runner = ["tests/test_detect_rules.py::AuthSchemeAnyCaseTests::test_the_value_after_a_scheme_word_in_any_case_is_one_hit", "tests/test_detect_rules.py::AuthSchemeAnyCaseTests::test_a_token_word_after_the_scheme_moves_the_hit_to_the_value", "tests/test_detect_rules.py::AuthSchemeAnyCaseTests::test_the_base64_of_a_user_and_password_after_basic_in_any_case_is_a_hit"]
 
-[proof]
+[[proof]]
+path = "the scheme word in exact case only"
 file = "maisecrets/detection/own_rules.py"
-find = '''r"(?<![\w-])((?i:Bearer|Basic))([ \t]+)'''
-replace = '''r"(?<![\w-])((?:Bearer|Basic))([ \t]+)'''
+find = '''r"(?<![\w-])(?i:Bearer|Basic)[ \t]+(?:(?i:token)'''
+replace = '''r"(?<![\w-])(?:Bearer|Basic)[ \t]+(?:(?i:token)'''
+
+[[proof]]
+path = "no token word before the value"
+file = "maisecrets/detection/own_rules.py"
+find = '''[ \t]+(?:(?i:token)[ \t]+)?([A-Za-z0-9._~+/=-]{16,})"},'''
+replace = '''[ \t]+([A-Za-z0-9._~+/=-]{16,})"},'''
+
+[[proof]]
+path = "the base64 of user:password needs a digit"
+file = "maisecrets/detection/value_checks.py"
+find = '''    if _apikey_value_ok(v):
+        return True
+    if not (any(c.isdigit()'''
+replace = '''    if not (any(c.isdigit()'''
+
+[[proof]]
+path = "the late pass does not run the rule"
+file = "maisecrets/detection/late_rules.py"
+find = '''b3BlbnNzaC1rZXktdjE|(?i:bearer|basic)[ \t]")'''
+replace = '''b3BlbnNzaC1rZXktdjE")'''

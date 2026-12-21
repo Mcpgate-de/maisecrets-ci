@@ -106,7 +106,7 @@ from .value_checks import (  # noqa: F401
     _example_password, _COMPOUND_PROSE_RE, _MD_ESCAPE_RE, _WORD_NUMBER_ANY_RE, _TICKET_ID_RE, _RULE_SIGNS_RE,
     _DIGEST_PREFIX_RE, _WORDS_RUN_RE, _keylike, _hex_of_text, _prose_key_value_ok, _LIST_NOT_A_KEY_RE,
     _PATH_SEGMENT_RE, _WORD_PART_RE, _VOWEL_RE, _word_shaped, _apikey_value_ok, _WORDS_FILE, _WORDS, _PW_TRANSLATIONS,
-    _EXTRA_WORDS, _word_set, _WORDS_OK, _COVER_CACHE, _cover, _WORD_RUN_RE, _wordlike, _charset,
+    _scheme_token_ok, _EXTRA_WORDS, _word_set, _WORDS_OK, _COVER_CACHE, _cover, _WORD_RUN_RE, _wordlike, _charset,
     _LITERAL_PLACEHOLDER_RE, _DOTTED_RE, _CLOSED_TEMPLATE_RE, _CAMEL_SPLIT_RE, _norm_label, _PW_LAST, _PW_LAST_OF,
     _PASS_NEG_PREV, _LABEL_NEG_WORDS, _sequential, _MEASURE_VALUE_RE, _ABBREVIATION_RE, _PATH_REFERENCE_RE,
     _ISO_DURATION_RE, _WORD_NUMBER_RE, _random_evidence, _is_sign, _case_flips, _scripts_mix, _random_letters,
@@ -542,6 +542,7 @@ VALIDATORS = {
     "random_hex": _random_hex,
     "ds_value": _ds_value_ok,
     "apikey_value": _apikey_value_ok,
+    "scheme_token": _scheme_token_ok,
     "word_value": _word_value_ok,
     "flag_value": lambda v: _word_value_ok(v, prose_punct=True),
     "glued_value": lambda v: _word_value_ok(v, min_len=6),
@@ -2829,9 +2830,6 @@ def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: 
             if ("words-not-token" in filters and not any(c.isdigit() for c in secret)
                     and re.fullmatch(r"[A-Za-z]+(?:[_-][A-Za-z]+)+|[A-Z]?[a-z]+", secret)):
                 continue   # words, not a token: Bearer test_access_token, the heading Basic Responsibilities
-            if ("scheme-case-word" in filters and m.group(1) not in ("Bearer", "Basic")
-                    and not any(c.isdigit() for c in secret) and secret in (secret.lower(), secret.upper())):
-                continue   # basic functionality...: a scheme word in another case needs a digit or both cases (#243)
             if "derived-label" in filters and (
                     (_UUID_RE.fullmatch(secret.strip("\"'` ")) and rule.id != "label-prose-key"   # its words name a key
                      and not _SECRET_LABEL_RE.search(

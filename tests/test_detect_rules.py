@@ -1480,49 +1480,119 @@ class BetterleaksJsonTests(unittest.TestCase):
                          "run scripts/sync_betterleaks.py: it writes both")
 
 
+
+def spans(text: str, **kw) -> list[tuple]:
+    return [(m.start, m.end, m.type, m.kind) for m in detect.findings(text, **kw)]
+
+
 class AuthSchemeAnyCaseTests(unittest.TestCase):
-    """#243: an HTTP auth scheme word is case-insensitive (RFC 9110 11.1), so `bearer <token>` is a hit like
-    `Bearer <token>`. Digest, Token and Negotiate are no scheme of the rule: a docker digest, a hash and a VIN followed
-    the first two in the false-alarm bank, and the NTLM messages 1 and 2 after Negotiate hold no secret."""
+    """#243: an HTTP auth scheme word is case-insensitive (RFC 9110 11.1). auth-scheme keeps `Bearer` and `Basic` as
+    before; the late rule http-auth-scheme-value adds the value after another case (bearer, BASIC) or after
+    `<scheme> token`, only where no other hit is, and only a token shape. Digest, Token and Negotiate are no scheme of
+    either rule: a docker digest, a hash and a VIN followed the first two in the false-alarm bank, and the NTLM
+    messages 1 and 2 after Negotiate hold no secret."""
     TOK = "T243" + "9f3a7c1e5b" * 4
     FRAMES = ("{s} {t}", "{s} {t}\nnext line", "Authorization: {s} {t}", "Authorization: '{s} {t}'",
               '{{"authorization": "{s} {t}"}}', "{s}\t{t}", "[{s} {t}]", "({s} {t})",
               "headers: {{Authorization: {s} {t}}}")
 
+    HEADERS = ("{s} {t}", "{s} {t}\nnext line", "Authorization: {s} {t}", "Authorization: '{s} {t}'",
+               '{{"authorization": "{s} {t}"}}', "{s}\t{t}", "headers: {{Authorization: {s} {t}}}",
+               "curl -H 'authorization: {s} {t}' https://example.invalid/x", "Proxy-Authorization: {s} {t}",
+               '{{"auth": "{s} {t}"}}')
+
     def test_the_value_after_a_scheme_word_in_any_case_is_one_hit(self):
-        for s in ("Bearer", "bearer", "BEARER", "Basic", "basic", "BASIC"):
-            for f in self.FRAMES:
+        for s in ("bearer", "BEARER", "bEaReR", "basic", "BASIC"):
+            for f in self.HEADERS:
                 text = f.format(s=s, t=self.TOK)
                 for channel in ("tool", "prompt"):
                     with self.subTest(text=text, channel=channel):
-                        self.assertEqual(kinds(text, channel=channel), [("auth-scheme", self.TOK)])
+                        # curl-auth-header found the curl form on next already and keeps it
+                        rule = "curl-auth-header" if text.startswith("curl") else "http-auth-scheme-value"
+                        self.assertEqual(kinds(text, channel=channel), [(rule, self.TOK)])
 
     def test_a_token_word_after_the_scheme_moves_the_hit_to_the_value(self):
-        for s in ("Bearer token", "bearer token", "BEARER TOKEN", "Bearer Token"):
-            for f in self.FRAMES:
+        for s in ("Bearer token", "bearer token", "BEARER TOKEN", "Bearer Token", "basic token"):
+            for f in self.HEADERS:
                 text = f.format(s=s, t=self.TOK)
                 with self.subTest(text=text):
-                    self.assertEqual(kinds(text, channel="tool"), [("auth-scheme", self.TOK)])
+                    self.assertEqual([v for _k, v in kinds(text, channel="tool")], [self.TOK])
+        # where no other rule finds it: a JSON value
+        self.assertEqual(kinds('{"authorization": "Bearer token ' + self.TOK + '"}'),
+                         [("http-auth-scheme-value", self.TOK)])
 
-    def test_prose_after_a_scheme_word_in_any_case_is_no_hit(self):
+    def test_the_base64_of_a_user_and_password_after_basic_in_any_case_is_a_hit(self):
+        v = base64.b64encode(b"a:" + b"a" * 20).decode()
+        self.assertFalse(any(c.isdigit() for c in v))
+        self.assertEqual(kinds("authorization: basic " + v), [("http-auth-scheme-value", v)])
+
+    def test_prose_paths_and_names_after_a_scheme_word_are_no_hit(self):
         for text in ("bearer tokens are short-lived", "Basic authentication-is-enabled",
                      "basic authentication-is-enabled", "BEARER authentication-is-required", "token exchange",
                      "the basic functionality.of.the.tool", "BASIC RESPONSIBILITIES-OF-THE-TEAM",
-                     "bearer ABCDEFGHIJKLMNOPQRSTUVWXYZ", "Digest authentication",
-                     "the token authentication.", "bearer test_access_token"):
+                     "bearer ABCDEFGHIJKLMNOPQRSTUVWXYZ", "Digest authentication", "the token authentication.",
+                     "bearer test_access_token", "See basic configuration/v2/settings.json",
+                     "basic AuthenticationProvider",
+                     "basic users/2025/data.json", "Bearer token AuthenticationProvider", "basic Oauth2ClientFactory",
+                     "bearer src/v1/handlers/auth_handler.py", "basic 2025-12-21T10:00:00Z/report",
+                     "bearer main.8f14e45fceea167a5a36.js",
+                     # Gate B of #243, each at the start of the text, where a header context holds
+                     "basic BASE64ENCODEDSTRING", "bearer ExpiredTokenException", "basic\tColumnHeaderNameValue",
+                     "basic ubuntu-22.04-amd64-image", "basic x86_64-unknown-linux-gnu", "basic aarch64-apple-darwin23",
+                     "basic Mozilla/5.0-compatible", "basic 1.2.3-alpha.4+build.567", "basic 2026.12.21-release-build",
+                     "BASIC Interpreter-Version-2.0.1", "basic e2e-tests-for-the-login-page",
+                     "basic token NotTheValueHereAtAll", "Bearer Token BearerTokenAuthenticationFilter",
+                     "Basic Token AuthenticationEntryPoint", "Bearer token OAuth2ResourceServerConfigurer",
+                     "Bearer token ABCDEFGHIJKLMNOPQRST", "basic tests/test_v2_rules.py",
+                     "basic /usr/local/lib/python3.12/site-packages", "bearer README-Authentication.md",
+                     "a basic HttpClientConfiguration class", '{"header": "basic HttpClientConfiguration"}'):
             for channel in ("tool", "prompt"):
                 with self.subTest(text=text, channel=channel):
                     self.assertEqual(kinds(text, channel=channel), [])
 
-    def test_the_exact_case_keeps_every_hit_it_had(self):
-        # a scheme word in another case drops a value of one letter case with no digit; Bearer and Basic as before
-        v = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-        self.assertEqual(kinds(f"Authorization: Bearer {v}"), [("auth-scheme", v)])
-        self.assertEqual(kinds(f"Authorization: bearer {v}"), [])
-        self.assertEqual(kinds(f"Authorization: bearer {v.lower()}x9"), [("auth-scheme", v.lower() + "x9")])
+    def test_bearer_and_basic_keep_their_span_rule_and_type(self):
+        # the hit of auth-scheme on next: the same start, end, type and rule, also with fields= and beside a new hit
+        for s in ("Bearer", "Basic"):
+            for f in self.FRAMES:
+                text = f.format(s=s, t=self.TOK)
+                at = text.index(self.TOK)
+                want = [(at, at + len(self.TOK), "SECRET", "auth-scheme")]
+                with self.subTest(text=text):
+                    self.assertEqual(spans(text, channel="tool"), want)
+                    self.assertEqual(spans(text, channel="tool", fields=[(0, len(text), ("headers", "auth"))]), want)
+        # a scheme word in another case before an exact one takes nothing from it (Gate A, B1)
+        text = "basic documentation/Basic " + self.TOK
+        at = text.index(self.TOK)
+        self.assertEqual(spans(text), [(at, at + len(self.TOK), "SECRET", "auth-scheme")])
+        both = "bearer " + self.TOK + " and Bearer " + self.TOK
+        self.assertEqual(spans(both), [(7, 7 + len(self.TOK), "SECRET", "http-auth-scheme-value"),
+                                       (both.rindex(self.TOK), len(both), "SECRET", "auth-scheme")])
 
-    def test_digest_token_and_negotiate_are_no_scheme_of_the_rule(self):
-        for text in ("FROM golang@sha256 digest public.ecr.aws/docker/library/golang",
-                     "token 1HGBH41JXMN109186", "Authorization: Negotiate " + "TlRMTVNTUAAB" + "AAAAB4IIog" * 3):
+    def test_a_scheme_word_in_another_case_counts_only_where_a_header_puts_it(self):
+        # inside a sentence, a bracket or an assignment, bearer and basic are words (Gate B); Bearer and Basic as before
+        for f in ("the bearer {t} here", "[{s} {t}]", "({s} {t})", "x={s} {t};", "a {s} {t}"):
+            for s in ("bearer", "BASIC"):
+                text = f.format(s=s, t=self.TOK)
+                with self.subTest(text=text):
+                    self.assertEqual(kinds(text, channel="tool"), [])
+
+    def test_the_new_rule_never_takes_the_span_or_type_of_an_earlier_hit(self):
+        # Gate A, H1: a rule of your own after the built-in rules keeps its type
+        mine = detect.user_rule("t243", "CUSTOM", "T243[a-z0-9]+")
+        built = [r for r in detect.rules() if r.id in ("auth-scheme", "http-auth-scheme-value")]
+        self.assertEqual(len(built), 2)
+        for s in ("basic", "Bearer token", "BEARER"):
+            text = s + " " + self.TOK
+            at = text.index(self.TOK)
             with self.subTest(text=text):
-                self.assertNotIn("auth-scheme", [k for k, _v in kinds(text, channel="tool")])
+                got = [(m.start, m.end, m.type) for m in detect.scan(text, rule_list=built + [mine])]
+                self.assertEqual(got, [(at, at + len(self.TOK), "CUSTOM")])
+
+    def test_digest_token_and_negotiate_are_no_scheme_of_the_rules(self):
+        for text in ("FROM golang@sha256 digest public.ecr.aws/docker/library/golang",
+                     "token 1HGBH41JXMN109186", "Authorization: Negotiate " + "TlRMTVNTUAAB" + "AAAAB4IIog" * 3,
+                     "Authorization: Digest " + self.TOK):
+            with self.subTest(text=text):
+                got = [k for k, _v in kinds(text, channel="tool")]
+                self.assertNotIn("auth-scheme", got)
+                self.assertNotIn("http-auth-scheme-value", got)

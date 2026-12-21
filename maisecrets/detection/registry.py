@@ -116,7 +116,7 @@ FILTERS = {
     "ds-keyword-arrow-function-sign-quotes-required": ("token-count",),
     "generic-api-key": ("word-path", "derived-label", "census-count"),   # token bound=1234 unbound=5 (#96)
     "url-query-secret": ("template-value",),                    # ?token={...}
-    "auth-scheme": ("words-not-token", "scheme-case-word"),     # Bearer and words joined by - or _
+    "auth-scheme": ("words-not-token",),                        # Bearer and words joined by - or _
     "ds-basic-auth": ("user-equals-password",),
     "curl-auth-user": ("user-equals-password",),
     "aws-access-token": ("sigv4-scope",),                       # the key id of a SigV4 credential scope
