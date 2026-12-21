@@ -1619,7 +1619,7 @@ class AuthSchemeAnyCaseTests(unittest.TestCase):
                      "basic v10.4.2-beta7x9k2m4q8",
                      # 16 characters and more, so the value check decides (the rule takes 16 and more)
                      "basic a11yCheckerRuleSet", "basic e2eTestRunnerSuite", "basic ioK8sApiCoreV1Pod",
-                     "basic nightlybuild1734567890", "basic snapshot1734567890123x"):
+                     "basic nightlybuild1734567890", "basic snapshot1734567890123"):
             # the text as written, and after an Authorization label, where the value check alone decides
             labelled = ("Authorization: " + text if text.lower().startswith(("bearer", "basic")) else text)
             for t in dict.fromkeys((text, labelled)):
