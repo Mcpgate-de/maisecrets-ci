@@ -91,6 +91,14 @@ BETTERLEAKS_PATCHES = {
 # no end, nor is punctuation next to a quote: `"<value>", "next"` and `<key>: "…"` are code, not a sentence (two
 # false alarms in the FP bank). The terminator is outside the secret group, so no value changes (0.7.11)
 _VENDORED_END = r"""(?:\\?['"\x60]|[\s;]|\\[nr]|$)"""
+# betterleaks main after v1.10.1 (891f99f, 2026-12-18) ends these rules with one of two new forms: 219 take ")" too,
+# 148 token rules also "&@#,|]}<". Each maps to _SENTENCE_END, so a sync keeps the sentence end and adds no general
+# "," (two FP bank alarms, see above) and no general ")" (#248)
+_UPSTREAM_ENDS = (
+    _VENDORED_END,
+    r"""(?:\\?['"\x60]|[\s;)]|\\[nr]|$)""",
+    r"""(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])""",
+)
 _SENTENCE_END = r"""(?:\\?['"\x60]|[\s;]|\\[nr]|$|(?<!['"\x60])[.,:!?)](?=\s|$)(?!\s*['"\x60]))"""
 
 
@@ -125,6 +133,8 @@ def _patched(r: dict):
                                                         if k not in (r.get("keywords") or [])]
     if patch and patch.get("regex") and r.get("regex") == patch["expect"]:
         r["regex"] = patch["regex"]
-    if r.get("regex", "").endswith(_VENDORED_END):
-        r["regex"] = r["regex"][:-len(_VENDORED_END)] + _SENTENCE_END
+    for end in _UPSTREAM_ENDS:
+        if r.get("regex", "").endswith(end):
+            r["regex"] = r["regex"][:-len(end)] + _SENTENCE_END
+            break
     return r

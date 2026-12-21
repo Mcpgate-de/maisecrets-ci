@@ -3,11 +3,16 @@
 Run: python3 -m unittest tests.test_vendored_sentence_end -v
 336 vendored rules end with a terminator for an assignment (a quote, a space, ";" or a line end). Before 0.7.11 a
 token before ". , : ) ! ?" in a sentence lost the whole hit. Values are built at run time from pieces.
+betterleaks after v1.10.1 (891f99f) writes two other end forms; tests/data holds its rules, and the next sync must keep
+the same sentence end (#248).
 """
 from __future__ import annotations
 
+import gzip
+import json
 import os
 import random
+import re
 import string
 import sys
 import unittest
@@ -65,6 +70,88 @@ class SentenceEndTests(unittest.TestCase):
             for text in (f'm := map[string]string{{{tok}: "x"}}\n', f"names = [{tok}, 'y']\n"):
                 with self.subTest(rule=rule_id, text=text[:4]):
                     self.assertNotIn(rule_id, [k for k, _v in hits(text, "tool")])
+
+
+# betterleaks main after v1.10.1 (891f99f, 2026-12-18) ends 367 rules with one of two new forms (#248)
+UPSTREAM_PAREN_END = r"""(?:\\?['"\x60]|[\s;)]|\\[nr]|$)"""
+UPSTREAM_TOKEN_END = r"""(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])"""
+DATA = ROOT / "tests" / "data"
+
+
+def _token(rule_id: str, r: random.Random) -> tuple[str, str]:
+    """A synthetic value for a rule of betterleaks-end-forms.json, and the text before it."""
+    if rule_id == "npm-access-token":
+        return "my key is ", "np" + "m_" + "".join(r.choice(LOW) for _ in range(36))
+    if rule_id == "notion-api-token":
+        return "my key is ", ("nt" + "n_" + "".join(r.choice(string.digits) for _ in range(11))
+                              + "".join(r.choice(ALNUM) for _ in range(35)))
+    if rule_id == "anthropic-api-key":
+        return "my key is ", ("sk" + "-ant-api03-" + "".join(r.choice(ALNUM + "_-") for _ in range(92))
+                              + r.choice(ALNUM) + "AA")
+    if rule_id == "algolia-api-key":
+        return "algolia key = ", "".join(r.choice(LOW) for _ in range(32))
+    return "", ""
+
+
+class UpstreamEndFormTests(unittest.TestCase):
+    """The end forms of betterleaks after v1.10.1 load as the sentence end of 0.7.11 (#248)."""
+
+    def test_the_old_and_the_new_end_form_load_as_the_same_rule(self):
+        pairs = json.loads((DATA / "betterleaks-end-forms.json").read_text(encoding="utf-8"))["rules"]
+        forms = set()
+        for rule_id, p in pairs.items():
+            with self.subTest(rule=rule_id):
+                old, new = p["v1.10.1"], p["891f99f"]
+                self.assertNotEqual(old, new)
+                forms.add(UPSTREAM_TOKEN_END if new.endswith(UPSTREAM_TOKEN_END) else UPSTREAM_PAREN_END)
+                a = detect._patched({"id": rule_id, "regex": old})["regex"]
+                b = detect._patched({"id": rule_id, "regex": new})["regex"]
+                self.assertEqual(a, b)
+                self.assertTrue(b.endswith(detect._SENTENCE_END))
+        self.assertEqual(forms, {UPSTREAM_PAREN_END, UPSTREAM_TOKEN_END})
+
+    def test_a_new_form_rule_ends_a_token_at_a_sentence_end_and_not_at_a_bare_comma(self):
+        pairs = json.loads((DATA / "betterleaks-end-forms.json").read_text(encoding="utf-8"))["rules"]
+        r = random.Random(248)
+        tried = 0
+        for rule_id, p in pairs.items():
+            before, tok = _token(rule_id, r)
+            if not tok:
+                continue
+            tried += 1
+            for form in ("v1.10.1", "891f99f"):
+                rx = re.compile(detect._re2_to_python(detect._patched({"id": rule_id, "regex": p[form]})["regex"]))
+                for end in (".", ":", "!", "?"):
+                    for tail in (" thanks", ""):
+                        with self.subTest(rule=rule_id, form=form, end=end, tail=tail):
+                            m = rx.search(f"{before}{tok}{end}{tail}")
+                            self.assertIsNotNone(m)
+                            self.assertEqual(m.group(1), tok)
+                # upstream ends a token rule at these; our rules do not (code, not a sentence)
+                for after in (",prod", "|base64", "&next=1", "#note", ")x", ': "x"'):
+                    with self.subTest(rule=rule_id, form=form, after=after):
+                        self.assertIsNone(rx.search(f"{before}{tok}{after}\n"))
+        self.assertEqual(tried, 4)
+
+    def test_every_rule_of_891f99f_with_a_new_end_form_gets_the_sentence_end(self):
+        with gzip.open(DATA / "betterleaks-891f99f-regexes.json.gz", "rt", encoding="utf-8") as f:
+            rules = json.load(f)["rules"]
+        self.assertEqual(len(rules), 508)
+        paren = [x for x in rules if x["regex"].endswith(UPSTREAM_PAREN_END)]
+        token = [x for x in rules if x["regex"].endswith(UPSTREAM_TOKEN_END)]
+        self.assertEqual((len(paren), len(token)), (219, 148))
+        patched, skipped = 0, []
+        for x in paren + token:
+            p = detect._patched(x)
+            if p is None:
+                skipped.append(x["id"])
+                continue
+            with self.subTest(rule=x["id"]):
+                self.assertTrue(p["regex"].endswith(detect._SENTENCE_END))
+                self.assertFalse(p["regex"].endswith((UPSTREAM_PAREN_END, UPSTREAM_TOKEN_END)))
+                patched += 1
+        self.assertEqual(skipped, ["nuget-api-key"])   # left out by its BETTERLEAKS_PATCHES entry
+        self.assertEqual(patched + len(skipped), 367)
 
 
 if __name__ == "__main__":
