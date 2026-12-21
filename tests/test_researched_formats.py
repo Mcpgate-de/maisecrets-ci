@@ -9,6 +9,8 @@ Every token is generated at run time from that pattern, seeded by the rule id; n
 """
 from __future__ import annotations
 
+import base64
+import json
 import os
 import random
 import sys
@@ -519,9 +521,9 @@ SOURCES = dict([
     ('gitlab-health-check-access-token',
      'glhcat-[0-9A-Za-z_-]{23,300}\\.[0-9a-z]{2}\\.[0-9a-z]{2}[0-9a-z]{7}'),
     ('gitlab-job-scoped-runner-token',
-     'gljsrt-eyJ[0-9A-Za-z_-]+\\.eyJ[0-9A-Za-z_-]+\\.[0-9A-Za-z_-]+'),
+     'gljsrt-eyJ[0-9A-Za-z_-]{17,60}\\.eyJ[0-9A-Za-z_-]{37,300}\\.[0-9A-Za-z_-]{43}'),
     ('tuist-api-token',
-     'tuist_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}_[A-Za-z0-9+/]{27}='),
+     'tuist_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}_[A-Za-z0-9+/]{26}[AEIMQUYcgkosw048]='),
 ])
 # formats whose body has no upper length and a short lower one: any cut of a token is again one
 OPEN_ENDED = {"aws-bedrock-short-term-api-key"}
@@ -600,6 +602,66 @@ class ResearchedFormatTests(unittest.TestCase):
         payload, tail = "".join(r.choice(b64) for _ in range(23)), "".join(r.choice(b36) for _ in range(9))
         tok = "glhc" + "at-" + payload + ".01." + tail
         self.assertIn(("gitlab-health-check-access-token", tok), kinds(f"the token is {tok}. thanks", "tool"))
+
+    def test_a_gc_notify_key_with_a_non_latin_name_is_found_whole(self):
+        # email_safe() keeps every character that str.isalnum() takes, in lower case: a name in any script
+        r = random.Random(1223)
+        uuids = ["-".join("".join(r.choice("0123456789abcdef") for _ in range(n)) for n in (8, 4, 4, 4, 12))
+                 for _u in range(2)]
+        for name in ("\u6771\u4eac-prod", "\u043a\u043b\u044e\u0447_1"):
+            tok = "gcntfy-" + name + "-" + "-".join(uuids)
+            with self.subTest(name=name):
+                self.assertIn(("canadian-digital-service-gc-notify-api-key", tok), kinds(f"key {tok} here", "tool"))
+
+    def test_a_gitlab_token_after_an_instance_prefix_is_found_from_its_own_prefix(self):
+        # GitLab puts `<alnum>-` before a token when the instance sets a prefix (PrefixHelper, INSTANCE_PREFIX_PATTERN)
+        for rule_id in ("gitlab-health-check-access-token", "gitlab-job-scoped-runner-token"):
+            tok = token(rule_id)
+            for text in (f"acme-{tok}", f"the token is acme7-{tok}. thanks"):
+                with self.subTest(rule=rule_id, text=text[:10]):
+                    self.assertIn((rule_id, tok), kinds(text, "tool"))
+
+    @staticmethod
+    def _job_token() -> str:
+        def seg(obj) -> str:
+            return base64.urlsafe_b64encode(json.dumps(obj, separators=(",", ":")).encode()).decode().rstrip("=")
+        r = random.Random(1224)
+        claims = {"iss": "gitlab.example.com", "aud": "gitlab-runner-job-updates", "sub": "4711", "exp": 1800000000,
+                  "runner_id": 12, "runner_manager_id": 34, "runner_token_sha": "%064x" % r.getrandbits(256)}
+        sig = base64.urlsafe_b64encode(bytes(r.getrandbits(8) for _ in range(32))).decode().rstrip("=")
+        return seg({"alg": "HS256", "typ": "JWT"}) + "." + seg(claims) + "." + sig
+
+    def test_a_gitlab_job_token_is_one_hit_of_its_rule_with_its_prefix(self):
+        # the jwt rule finds the JWT inside: the whole token with gljsrt- must be the GitLab rule's hit
+        tok = "gljs" + "rt-" + self._job_token()
+        for channel in ("tool", "prompt"):
+            for text in (tok, f"here it is: {tok}, thanks", f"RUNNER_TOKEN={tok}\n"):
+                with self.subTest(channel=channel, text=text[:8]):
+                    found = kinds(text, channel)
+                    self.assertIn(("gitlab-job-scoped-runner-token", tok), found)
+                    self.assertNotIn("jwt", [k for k, _v in found])
+
+    def test_an_abbreviated_gitlab_job_token_of_the_docs_is_no_hit_of_its_rule(self):
+        jwt = self._job_token()
+        head, claims, sig = jwt.split(".")
+        for short in ("eyJa.eyJb.c", f"{head}.{claims}.{sig[:16]}", f"{head[:12]}.{claims}.{sig}",
+                      f"{head}.{claims[:30]}.{sig}", f"{head}.{claims}"):
+            with self.subTest(short=short[:14]):
+                self.assertNotIn("gitlab-job-scoped-runner-token",
+                                 [k for k, _v in kinds("see gljs" + f"rt-{short} there", "tool")])
+
+    def test_a_tuist_token_of_twenty_bytes_is_found_and_a_non_canonical_end_is_not(self):
+        # 20 bytes in padded base64: the last character before "=" holds 4 bits of data and 2 zero bits
+        r = random.Random(1225)
+        for _n in range(8):
+            u = "%032x" % r.getrandbits(128)
+            uid = "-".join((u[:8], u[8:12], u[12:16], u[16:20], u[20:]))
+            body = base64.b64encode(bytes(r.getrandbits(8) for _ in range(20))).decode()
+            tok = "tui" + "st_" + uid + "_" + body
+            with self.subTest(tok=tok[:10]):
+                self.assertIn(("tuist-api-token", tok), kinds(f"token: {tok}\n", "tool"))
+                odd = tok[:-2] + "B="   # B carries a set low bit: no encoding of 20 bytes ends so
+                self.assertNotIn("tuist-api-token", [k for k, _v in kinds(f"token: {odd}\n", "tool")])
 
     def test_an_akamai_host_name_is_no_token(self):
         # an EdgeGrid host is the client token's shape followed by ".luna.akamaiapis.net"
