@@ -17,8 +17,10 @@ from .own_rules import OWN_RULES
 LATE_IDS = frozenset(d["id"] for d in OWN_RULES if d.get("late"))
 LATE_PASS = contextvars.ContextVar("maisecrets_late_pass", default=False)   # the late rules run, and only they
 IN_SCAN = contextvars.ContextVar("maisecrets_in_scan", default=False)       # a scan() or findings() holds the step
-# the starts of private-key-der-base64, and a scheme word of http-auth-scheme-value in any case
-_HINT_RE = _LazyRx(r"M[A-I][A-Za-z0-9+/]{58}|b3BlbnNzaC1rZXktdjE|(?i:bearer|basic)[ \t]")
+# the starts of private-key-der-base64, and the Authorization label of http-auth-scheme-value; in the value of an
+# Authorization field the scheme word (_SCHEME_RE)
+_HINT_RE = _LazyRx(r"M[A-I][A-Za-z0-9+/]{58}|b3BlbnNzaC1rZXktdjE|(?i:authorization)")
+_SCHEME_RE = _LazyRx(r"(?i:bearer|basic)[ \t]")
 
 
 # the label that a field named Authorization or Proxy-Authorization puts before its value for the late scan (#243):
@@ -40,9 +42,10 @@ def auth_spans(fields) -> list:
     return [(f[0], f[1]) for f in fields or () if auth_field(f[2])]
 
 
-def hinted(text: str) -> bool:
-    """Whether a late rule can fire in the text (a fast test before a scan)."""
-    return bool(_HINT_RE.search(text))
+def hinted(text: str, auth: bool = False) -> bool:
+    """Whether a late rule can fire in the text (a fast test before a scan); `auth`: the text is the value of an
+    Authorization field."""
+    return bool(_HINT_RE.search(text) or (auth and _SCHEME_RE.search(text)))
 
 
 @contextlib.contextmanager
@@ -71,7 +74,7 @@ def added(text: str, hits: list, enabled, rule_list, channel: str, path: str, au
     """`hits` and each part of a hit of a `late` rule that no hit of `hits` covers (`enabled` and `rule_list` as for
     core.scan). A hit of `hits` keeps its span, rule and type; a scan cut by its deadline gives `hits`. `auth`: the
     (start, end) of each value of an Authorization field, scanned once more after the label _AUTH_LABEL."""
-    if not _HINT_RE.search(text):
+    if not (_HINT_RE.search(text) or any(_SCHEME_RE.search(text, a, b) for a, b in auth)):
         return hits
     from . import core
     if rule_list is not None:
@@ -87,7 +90,7 @@ def added(text: str, hits: list, enabled, rule_list, channel: str, path: str, au
     try:
         late = core._scan(text, on, rule_list=rule_list or None, channel=ch, path=path or "")
         for a, b in auth:
-            if not _HINT_RE.search(text, a, b):
+            if not _SCHEME_RE.search(text, a, b):
                 continue
             shift = a - len(_AUTH_LABEL)
             late += [core.Match(m.kind, m.type, m.value, m.start + shift, m.end + shift)
@@ -105,7 +108,7 @@ def added(text: str, hits: list, enabled, rule_list, channel: str, path: str, au
 
 def keys(text: str, hits: list, channel: str, path: str, deadline=None, auth=()) -> list:
     """The key parts that final() adds to `hits`."""
-    if not _HINT_RE.search(text):
+    if not (_HINT_RE.search(text) or any(_SCHEME_RE.search(text, a, b) for a, b in auth)):
         return []
     have = {(m.start, m.end, m.kind) for m in hits}
     return [m for m in final(text, hits, channel, path, deadline, auth) if (m.start, m.end, m.kind) not in have]

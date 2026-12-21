@@ -29,22 +29,28 @@ replace = '''    v = v.rstrip(".")'''
 [[proof]]
 path = "the late pass does not run the rule"
 file = "maisecrets/detection/late_rules.py"
-find = '''b3BlbnNzaC1rZXktdjE|(?i:bearer|basic)[ \t]")'''
+find = '''b3BlbnNzaC1rZXktdjE|(?i:authorization)")'''
 replace = '''b3BlbnNzaC1rZXktdjE")'''
+
+[[proof]]
+path = "the late pass skips an Authorization field with no label in the text"
+file = "maisecrets/detection/late_rules.py"
+find = '''    return bool(_HINT_RE.search(text) or (auth and _SCHEME_RE.search(text)))'''
+replace = '''    return bool(_HINT_RE.search(text))'''
 
 [[proof]]
 path = "a field named Authorization gives no label to the late scan"
 file = "maisecrets/detection/late_rules.py"
 find = '''        for a, b in auth:
-            if not _HINT_RE.search(text, a, b):'''
+            if not _SCHEME_RE.search(text, a, b):'''
 replace = '''        for a, b in ():
-            if not _HINT_RE.search(text, a, b):'''
+            if not _SCHEME_RE.search(text, a, b):'''
 
 [[proof]]
 path = "a key named Authorization gives no label in findings_by_leaf"
 file = "maisecrets/detection/leaves.py"
-find = '''            auth = [(0, len(leaf.value))] if _late.auth_field(leaf.path) else []'''
-replace = '''            auth = []'''
+find = '''        auth = [(0, len(leaf.value))] if _late.auth_field(leaf.path) else []'''
+replace = '''        auth = []'''
 
 [[proof]]
 path = "Proxy-Authorization is no Authorization field"

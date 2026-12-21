@@ -1506,7 +1506,9 @@ class AuthSchemeAnyCaseTests(unittest.TestCase):
     # no Authorization label: the start of the text or of a quoted value, another key, a sentence (round 3)
     NO_LABEL = ("{s} {t}", "{s} {t}\nnext line", "'{s} {t}'", '{{"auth": "{s} {t}"}}', '{{"header": "{s} {t}"}}',
                 "{s}\t{t}", "the bearer {t} here", "[{s} {t}]", "({s} {t})", "x={s} {t};", "a {s} {t}",
-                "Authorization-Type: {s} {t}", "authorizations: {s} {t}")
+                "Authorization-Type: {s} {t}", "authorizations: {s} {t}",
+                # the word authorization elsewhere in the text: the late pass runs, and only the label counts
+                "{s} {t} (no authorization header)", "'{s} {t}' is no authorization")
 
     def test_the_value_after_a_scheme_word_in_any_case_is_one_hit(self):
         for s in ("bearer", "BEARER", "bEaReR", "basic", "BASIC"):
@@ -1517,6 +1519,13 @@ class AuthSchemeAnyCaseTests(unittest.TestCase):
                         # curl-auth-header found the curl form on next already and keeps it
                         rule = "curl-auth-header" if text.startswith("curl") else "http-auth-scheme-value"
                         self.assertEqual(kinds(text, channel=channel), [(rule, self.TOK)])
+
+    def test_a_token_with_a_long_run_of_digits_or_short_letter_runs_is_a_hit(self):
+        # a run of digits that is no date and no Unix time, or short runs of small letters between digits that are no
+        # numeronym (a11y, k8s), do not make a name of the value
+        for v in ("abc" + "39572046" + "defghijk", "build" + "9876543210" + "x", "Xk9fabc2d7e1g4h5j6"):
+            with self.subTest(v=v):
+                self.assertEqual(kinds("Authorization: bearer " + v, channel="tool"), [("http-auth-scheme-value", v)])
 
     def test_a_token_word_after_the_scheme_moves_the_hit_to_the_value(self):
         for s in ("Bearer token", "bearer token", "BEARER TOKEN", "Bearer Token", "basic token"):
@@ -1600,7 +1609,14 @@ class AuthSchemeAnyCaseTests(unittest.TestCase):
                      "basic snapshot202612211030.tar", "basic utf8mb4_unicode_ci.",
                      "basic export-9f3a7c1e5b2d.parquet",
                      # a number or a word alone is no token: a token mixes letters and digits
-                     "Authorization: bearer 12345678901234567890", "Authorization: basic abcdefghijklmnopqrstuv"):
+                     "Authorization: bearer 12345678901234567890", "Authorization: basic abcdefghijklmnopqrstuv",
+                     "Authorization: basic AbCdEfGhIjKlMnOpQrSt",
+                     # Gate B round 3: a short first word, a numeronym, a number of a name, a time stamp
+                     "basic a11yCheckerRule", "basic e2eTestRunner", "basic s3BucketPolicy01", "basic myOAuth2Token",
+                     "basic isV2Enabled2024", "basic ioK8sApiCoreV1", "basic ISO27001Audit", "basic toBase64String",
+                     "basic md5HashFunction", "basic release20241201", "basic build1234567890",
+                     "basic 20241201T123456Z-build42", "basic 1.2.3-rc1+build.2024a01xyz",
+                     "basic v10.4.2-beta7x9k2m4q8"):
             # the text as written, and after an Authorization label, where the value check alone decides
             labelled = ("Authorization: " + text if text.lower().startswith(("bearer", "basic")) else text)
             for t in dict.fromkeys((text, labelled)):

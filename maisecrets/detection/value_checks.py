@@ -935,30 +935,46 @@ def _a_date(digits: str) -> bool:
             and "01" <= digits[6:8] <= "31")
 
 
+def _a_number_of_a_name(digits: str) -> bool:
+    """A run of digits in a name: up to 5 (ISO27001), a date (_a_date), or a Unix time of 10 or 13 digits."""
+    return len(digits) <= 5 or _a_date(digits) or (len(digits) in (10, 13) and digits[0] == "1")
+
+
+_STAMP_RE = re.compile(r"[0-9]{8}T[0-9]{4,6}Z?")   # 20241201T123456Z
+_VERSION_START_RE = re.compile(r"v?[0-9]{1,4}(?:\.[0-9]{1,4}){1,3}[-+]")   # 1.2.3-rc1+build..., a version
+
+
 def _reads_as_words(part: str) -> bool:
     """Whether `part` is words, not a token, read run by run (linear; a regex with overlapping branches backtracked):
-    an identifier of words of three letters and more, short words after a capital (SignIn, ToString), numbers of up
-    to 4 digits or a date, and capitals of up to 5 (OAuth2SignInProvider, HTTPServer2, aarch64, IPv6AddressParser2,
-    report20261221), or 1 to 3 runs of capital words of 3 and more and such numbers (BASE64ENCODEDSTRING)."""
+    an identifier of words of three letters and more, short words first or after a capital (myOAuth2Token, SignIn),
+    numeronyms (a11yChecker, e2eTest), numbers of a name (_a_number_of_a_name) and capitals of up to 5
+    (OAuth2SignInProvider, HTTPServer2, aarch64, report20261221), 1 to 3 runs of capital words of 3 and more and
+    numbers of up to 4 digits (BASE64ENCODEDSTRING), or a time stamp (20241201T123456Z)."""
     runs = _char_runs(part)
     if any(k == "o" for k, _n in runs):
         return False
     if all(k != "l" for k, _n in runs):
+        if _STAMP_RE.fullmatch(part):
+            return _a_date(part[:8])
         return len(runs) <= 3 and all(n >= 3 if k == "u" else n <= 4 for k, n in runs)
     word = False
     at = 0
     for i, (k, n) in enumerate(runs):
         before = runs[i - 1] if i else None
+        after = runs[i + 1] if i + 1 < len(runs) else None
         at += n
-        if k == "d" and n > 4 and not _a_date(part[at - n:at]):
+        if k == "d" and not _a_number_of_a_name(part[at - n:at]):
             return False
         if k == "u" and n > 5:
             return False
         if k == "l":
             if n >= 3:
                 word = True
-            elif before is None or before[0] != "u":
-                return False
+            elif before is None or before[0] == "u":
+                pass                  # a short first word (myOAuth2Token, toBase64String) or a word after a capital
+            elif not (before[0] == "d" and before[1] <= 2 and runs[i - 2][1] == 1
+                      and (i == 2 or (runs[i - 2][0] == "u" and (after is None or after[0] == "u")))):
+                return False          # a numeronym at the start or after a capital: a11y, e2e, i18n, ioK8sApi
     return word
 
 
@@ -970,7 +986,7 @@ def _scheme_token_ok(v: str) -> bool:
     if _apikey_value_ok(v):
         return True
     v = v.rstrip(".")
-    if "=" in v.rstrip("=") or _FILE_END_RE.search(v):
+    if "=" in v.rstrip("=") or _FILE_END_RE.search(v) or _VERSION_START_RE.match(v):
         return False
     if v in (v.upper(), v.lower()) and _ONE_CASE_SNAKE_RE.fullmatch(v):
         return False

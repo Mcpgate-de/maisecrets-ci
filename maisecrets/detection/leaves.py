@@ -675,7 +675,7 @@ def findings_by_leaf(detector, obj, channel: str = "tool", layout: str = "lines"
                 found, every = _scan_layout(detector, obj, channel, layout, label, prep, rec, outer, kwargs)
         except ScanIncomplete as e:
             if e.read:   # a string is read whole only after its late step: none ran (#236)
-                e.read = [x for x in e.read if not _late.hinted(x.value)]
+                e.read = [x for x in e.read if not _late.hinted(x.value, _late.auth_field(x.path))]
             raise
         return _late_last(detector, found, every, channel, kwargs)
 
@@ -713,15 +713,15 @@ def _late_last(detector, found: list, every: list, channel: str, kwargs: dict) -
     # under the detector's rules; a detector of the caller that wraps one has no _run: the active detector's rules
     run = getattr(detector, "_run", None) or (lambda fn, *a: fn(*a))
     for i, leaf in enumerate(every):
-        if not _late.hinted(leaf.value):
+        # a string under an Authorization key reads as the value after that label (#243)
+        auth = [(0, len(leaf.value))] if _late.auth_field(leaf.path) else []
+        if not _late.hinted(leaf.value, bool(auth)):
             continue
         hits = mine.get(id(leaf), [])
         try:
-            # a string under an Authorization key reads as the value after that label (#243)
-            auth = [(0, len(leaf.value))] if _late.auth_field(leaf.path) else []
             got = run(_late.final, leaf.value, hits, channel, kwargs.get("path", ""), kwargs.get("deadline"), auth)
         except ScanIncomplete as e:
-            read = every[:i] + [x for x in every[i + 1:] if not _late.hinted(x.value)]
+            read = every[:i] + [x for x in every[i + 1:] if not _late.hinted(x.value, _late.auth_field(x.path))]
             raise _timing.attach(ScanIncomplete(out, e.reason, read)) from None
         old = {id(m) for m in hits}
         out += [(leaf, m) for m in got if id(m) not in old]
