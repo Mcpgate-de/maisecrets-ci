@@ -21,12 +21,15 @@ IN_SCAN = contextvars.ContextVar("maisecrets_in_scan", default=False)       # a 
 # authorizationStatus), in the tool channel also in the copy without disguises (normalise.py), as the ordinary rules
 # read it; a scheme word in the value of an Authorization field
 _DER_HINT_RE = _LazyRx(r"M[A-I][A-Za-z0-9+/]{58}|b3BlbnNzaC1rZXktdjE")
-_AUTH_HINT_RE = _LazyRx(r"(?<![A-Za-z0-9_])(?i:authorization)(?![A-Za-z0-9_])")
-_SCHEME_RE = _LazyRx(r"(?i:bearer|basic)")
+_AUTH_HINT_RE = _LazyRx(r"(?:(?<![A-Za-z0-9_])|(?<=\\[nrt]))(?ai:authorization)(?![A-Za-z0-9_])")
+_SCHEME_RE = _LazyRx(r"(?ai:bearer|basic)")   # ASCII case only, as the rule
+# a scheme word anywhere in the value of an Authorization field, as auth-scheme reads the exact word anywhere, with the
+# blanks and the run up to the next white space after it: the part that the scan after _AUTH_LABEL reads
+_SCHEME_PART_RE = _LazyRx(r"(?<![\w-])(?ai:bearer|basic)[ \t]+\S*")
 _DISGUISE_RE = _LazyRx(r"[^\x00-\x7f]|[&\x1b]")   # a character that normalise.py can take out or change
 AUTH_ID = "auth-scheme-any-case"
 _MIN_REST = 16   # the minimum length of the value of auth-scheme and auth-scheme-any-case
-# the names of an Authorization field, compared casefolded and whole (aUtHoRiZaTiOn, not -authorization)
+# the names of an Authorization field, compared in ASCII case and whole (aUtHoRiZaTiOn, not -authorization)
 _AUTH_NAMES = frozenset(("authorization", "proxy-authorization", "proxy_authorization", "proxyauthorization"))
 
 
@@ -38,11 +41,11 @@ _AUTH_LABEL = "authorization: "
 def auth_field(path) -> bool:
     """Whether a field path names an Authorization or Proxy-Authorization value, in any case (aUtHoRiZaTiOn,
     proxy_authorization, proxyAuthorization): its last str part, after any list index (headers.0.authorization,
-    authorization.0), casefolded and whole. One answer for every entry point: a caller's fields= and the key of
-    findings_by_leaf. The part names the value itself; authorization.value and authorization.id are fields of their
-    own (the gateway's label of such a string is its last key too)."""
+    authorization.0), in ASCII case only (no dotless i) and whole. One answer for every entry point: a caller's
+    fields= and the key of findings_by_leaf. The part names the value itself; authorization.value and
+    authorization.id are fields of their own (the gateway's label of such a string is its last key too)."""
     name = next((p for p in reversed(path) if isinstance(p, str)), "") if isinstance(path, (list, tuple)) else ""
-    return name.casefold() in _AUTH_NAMES
+    return name.isascii() and name.lower() in _AUTH_NAMES
 
 
 def auth_spans(fields) -> list:
@@ -73,6 +76,13 @@ def _field_hinted(text: str, a: int, b: int, channel: str) -> bool:
     """Whether the field text[a:b] can hold a scheme word: in the text, or in the tool channel a character that the
     copy without disguises can change (the scan after _AUTH_LABEL reads that copy, as the ordinary rules do)."""
     return bool(_SCHEME_RE.search(text, a, b) or (channel == "tool" and _DISGUISE_RE.search(text, a, b)))
+
+
+def _scheme_parts(text: str, a: int, b: int) -> list:
+    """(start, end) of each scheme word in the field text[a:b] after its start (after a line break, a no-break space,
+    a word): the word, its blanks and the run after them. The parts do not overlap, so they cost one more read of the
+    field. The whole field is scanned too: a scheme word with a disguise in it is read there, at its start."""
+    return [(m.start(), m.end()) for m in _SCHEME_PART_RE.finditer(text, a, b)]
 
 
 def auth_fields(text: str, auth, channel: str) -> list:
@@ -122,6 +132,8 @@ def _fixture(m, text: str, path: str, where) -> bool:
     from . import core
     if where is None:
         return core.is_fixture(m, text, path)
+    if not (m.type == "SECRET" and core._registry.is_label(m.kind)):   # the check reads no place for it
+        return False
     at, a, b = where(m)
     return core.is_fixture(core.Match(m.kind, m.type, m.value, a, b), at, path)
 
@@ -160,9 +172,10 @@ def added(text: str, hits: list, enabled, rule_list, channel: str, path: str, au
             if label:
                 found = run(text, mine_on, mine)
             for a, b in values:   # the ordinary scan of the field after the label, with its copy and offsets
-                shift = a - len(_AUTH_LABEL)
-                found += [core.Match(m.kind, m.type, m.value, m.start + shift, m.end + shift)
-                          for m in run(_AUTH_LABEL + text[a:b], mine_on, mine) if m.start >= len(_AUTH_LABEL)]
+                for x, y in [(a, b)] + _scheme_parts(text, a, b):
+                    shift = x - len(_AUTH_LABEL)
+                    found += [core.Match(m.kind, m.type, m.value, m.start + shift, m.end + shift)
+                              for m in run(_AUTH_LABEL + text[x:y], mine_on, mine) if m.start >= len(_AUTH_LABEL)]
     except core.ScanIncomplete:
         raise core.ScanIncomplete(list(hits)) from None
     finally:

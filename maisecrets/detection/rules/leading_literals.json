@@ -370,13 +370,6 @@ false
 false,
 []
 ],
-"191f077c831649425812c815": [
-"",
-false,
-[
-"authorization"
-]
-],
 "194a2ef17b1921cbec963bd6": [
 "",
 false,
@@ -1001,6 +994,13 @@ false
 "505f0fd9adf5bae506c303d8": [
 "os_v2_org_",
 false
+],
+"5085d86054dcc3e878a305cd": [
+"",
+false,
+[
+"authorization"
+]
 ],
 "50b3a9c2db3656d923626380": [
 "pypi-AgENdGVzdC5weXBpLm9yZ",

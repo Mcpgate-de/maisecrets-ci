@@ -682,16 +682,23 @@ def findings_by_leaf(detector, obj, channel: str = "tool", layout: str = "lines"
 
 
 def _layout_place(jtext, lab):
-    """A function of a string and a part of it that gives (text, start, end) where the scan of the layout read that
-    part: in layout "json" the JSON text, in layout "lines" the string's field after its label (a record scan reads
-    a hit's context only inside its field, text_index.field_start). The late step checks the fixtures there (#243)."""
-    def place(leaf, m):
+    """A function of a string that gives a function of a part of it: (text, start, end) where the scan of the layout
+    read that part. In layout "json" the JSON text, in layout "lines" the string's field after its label (a record
+    scan reads a hit's context only inside its field, text_index.field_start). The late step checks the fixtures
+    there (#243). The field is built once per string, at its first part that the check reads."""
+    def for_leaf(leaf):
         if jtext is not None:
-            return jtext, leaf.start + leaf.places[m.start], leaf.start + leaf.places[m.end]
+            return lambda m: (jtext, leaf.start + leaf.places[m.start], leaf.start + leaf.places[m.end])
         label = lab(leaf.path)
         lead = f"{label}: " if label else ""
-        return lead + leaf.value, len(lead) + m.start, len(lead) + m.end
-    return place
+        field: list = []
+
+        def place(m):
+            if not field:
+                field.append(lead + leaf.value)
+            return field[0], len(lead) + m.start, len(lead) + m.end
+        return place
+    return for_leaf
 
 
 def _scan_layout(detector, obj, channel: str, layout: str, lab, prep, rec, outer: bool, kwargs: dict) -> tuple:
@@ -733,7 +740,7 @@ def _late_last(detector, found: list, every: list, channel: str, kwargs: dict, p
             continue
         hits = mine.get(id(leaf), [])
         try:
-            where = None if place is None else (lambda m, leaf=leaf: place(leaf, m))
+            where = None if place is None else place(leaf)
             got = run(_late.final, leaf.value, hits, channel, kwargs.get("path", ""), kwargs.get("deadline"), auth,
                       where)
         except ScanIncomplete as e:
