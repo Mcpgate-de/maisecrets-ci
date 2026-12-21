@@ -385,7 +385,8 @@ class RemoteDetectorTests(unittest.TestCase):
                      "APIKey", "X-API-KEY"):
             for after in (" " + lb + "SECRET_c1" + rb, "  " + lb + "SECRET_c12" + ":" + "ab12" + rb,
                           "\t" + lb + "SECRET_7" + rb, " " + lb + ref + rb, " <CREDENTIAL_9f3a7c1e5b2d>",
-                          " <API_KEY_0123456789ab>"):
+                          " <API_KEY_0123456789ab>", " <GITLAB_PAT_0123456789ab>", " <LLM_API_KEY_0123456789ab>",
+                          " <GATEWAY_HANDOVER_TOKEN_0123456789ab>"):
                 for head in ("Authorization: ", '{"authorization": "', ""):
                     text = head + word + after
                     with self.subTest(text=text):
@@ -402,11 +403,52 @@ class RemoteDetectorTests(unittest.TestCase):
                            ("Token " + lb + "NAME_9" + rb, "Token"), ("Token " + lb + "draft" + rb, "Token"),
                            ("Token " + lb + "sref" + ":" + "email" + ":" + "Ab3dEf5gH7jK9mN1pQ3s" + rb, "Token"),
                            ("Mr Token " + lb + "SECRET_c1" + rb, "Token"), ("Token <CREDENTIAL_9f3a7c>", "Token"),
-                           ("Token <EMAIL_9f3a7c1e5b2d>", "Token"), ("Tokens " + lb + "SECRET_c1" + rb, "Tokens"),
+                           ("Token <EMAIL_9f3a7c1e5b2d>", "Token"), ("Token <PHONE_9f3a7c1e5b2d>", "Token"),
+                           ("Token <HOST_9f3a7c1e5b2d>", "Token"), ("Token <BCRYPT_HASH_9f3a7c1e5b2d>", "Token"),
+                           ("Tokens " + lb + "SECRET_c1" + rb, "Tokens"),
                            ("Bearer", "Bearer")):
             at = text.index(word)
             with self.subTest(text=text):
                 self.assertFalse(rm.is_no_person_in(text, at, at + len(word)))
+
+    def test_the_sref_of_a_credential_follows_the_grammar_of_the_plugin(self):
+        # Gate A round 2: the id has 20 to 128 characters, and a hint of 1 to 256 follows a colon (placeholder.py)
+        source = (Path(rm.__file__).parents[1] / "placeholder.py").read_text(encoding="utf-8")
+        for piece in ("(?P<id>[A-Za-z0-9_-]{{20,128}})", r"(?::[^{OPEN}{CLOSE}\r\n\u2028\u2029]{{1,256}})?"):
+            self.assertIn(piece, source)   # the grammar this test copies below is still the one of the plugin
+        lb, rb = "\u27e6", "\u27e7"
+
+        def ref(kind, ident, hint=None):
+            return lb + "sref" + ":" + kind + ":" + ident + ("" if hint is None else ":" + hint) + rb
+        good = (ref("secret", "a" * 20), ref("token", "a" * 128), ref("credential", "a" * 20, "h" * 256),
+                ref("api_key", "my-test-reference-id1", "ma\u2022\u2022\u2022"))
+        bad = (ref("secret", "a" * 19), ref("secret", "a" * 129), ref("secret", "a" * 20, "h" * 257),
+               ref("secret", "a" * 20, ""), ref("secret", "abcd"),
+               lb + "sref" + ":" + "secret" + ":" + "a" * 20 + " draft" + rb,
+               ref("email", "a" * 20), ref("name", "a" * 20, "x"))
+        for after, want in [(g, True) for g in good] + [(b, False) for b in bad]:
+            text = "Token " + after
+            with self.subTest(after=after[:40], want=want):
+                self.assertEqual(rm.is_no_person_in(text, 0, 5), want)
+
+    def test_a_surname_that_is_a_scheme_word_stays_after_a_first_name(self):
+        # Gate A round 2: _Keeper passes brand=False when another name span ends right before; a first name and the
+        # surname Basic before a credential stand-in stay a name
+        first = NAME.split()[0]
+        text = "Ask " + first + " Basic \u27e6SECRET_c1\u27e7 for it."
+        at = text.index("Basic")
+        self.assertFalse(rm.is_no_person_in(text, at, at + 5, brand=False))
+        self.assertTrue(rm.is_no_person_in(text, at, at + 5))
+
+        def answer(t):
+            a, b = t.index(first), t.index("Basic")
+            return [{"entity_group": "PER", "start": a, "end": a + len(first), "score": 0.9, "word": first},
+                    {"entity_group": "PER", "start": b, "end": b + 5, "score": 0.9, "word": "Basic"}]
+        svc = Service(answer=answer)
+        self.addCleanup(svc.close)
+        spans, status = rm.RemoteDetector(svc.url, timeout=PATIENT).ask(text, [])
+        self.assertEqual(status.state, "ok")
+        self.assertEqual([text[s:e] for s, e, _t, _sc in spans], [first, "Basic"])
 
     def test_an_auth_scheme_word_is_dropped_on_the_remote_path_and_a_person_stays(self):
         text = "Authorization: Bearer \u27e6SECRET_c1\u27e7 was sent. Ask Token about it."

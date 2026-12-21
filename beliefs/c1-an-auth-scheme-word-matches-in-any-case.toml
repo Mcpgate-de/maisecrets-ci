@@ -23,8 +23,8 @@ path = "the base64 of user:password needs a digit"
 file = "maisecrets/detection/value_checks.py"
 find = '''    if _apikey_value_ok(v):
         return True
-    if not (any(c.isdigit()'''
-replace = '''    if not (any(c.isdigit()'''
+    if "=" in v.rstrip("=")'''
+replace = '''    if "=" in v.rstrip("=")'''
 
 [[proof]]
 path = "the late pass does not run the rule"

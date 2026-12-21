@@ -1545,7 +1545,20 @@ class AuthSchemeAnyCaseTests(unittest.TestCase):
                      "Basic Token AuthenticationEntryPoint", "Bearer token OAuth2ResourceServerConfigurer",
                      "Bearer token ABCDEFGHIJKLMNOPQRST", "basic tests/test_v2_rules.py",
                      "basic /usr/local/lib/python3.12/site-packages", "bearer README-Authentication.md",
-                     "a basic HttpClientConfiguration class", '{"header": "basic HttpClientConfiguration"}'):
+                     "a basic HttpClientConfiguration class", '{"header": "basic HttpClientConfiguration"}',
+                     # Gate A round 2: an auth parameter, an environment variable, a snake_case name
+                     "Authorization: basic realm=eu01-production", "Authorization: basic AWS_S3V4_ACCESS_TOKEN",
+                     "Authorization: basic utf8mb4_unicode_ci", "Bearer token AWS_S3V4_ACCESS_TOKEN",
+                     "Authorization: basic MY_S3V4ACCESS_KEY_ID", "Authorization: basic utf8mb4unicode_ci_v2",
+                     # Gate B round 2: short parts of letters and digits, identifiers with IPv6 and V2
+                     "basic a11y-checks-for-components please", "basic l10n-workflow-description",
+                     "basic IPv6-support-in-the-router", "bearer x509-certificate-chain-check",
+                     "basic utf8mb4-collation-settings", "basic Win10-installation-guide-steps",
+                     "basic utf8mb4ci-collation-settings",
+                     "'basic a11y-checks-for-components'", '"bearer x509-certificate-chain-check"',
+                     "Authorization: bearer l10n_strings_v3_final", "Authorization: basic IPv6AddressParser2",
+                     "Authorization: bearer Win32ApiWrapperV2", "Authorization: basic log4j2-core-2.17.1",
+                     '{"authorization": "bearer realm=eu01-production,charset=UTF-8"}'):
             for channel in ("tool", "prompt"):
                 with self.subTest(text=text, channel=channel):
                     self.assertEqual(kinds(text, channel=channel), [])
@@ -1587,6 +1600,18 @@ class AuthSchemeAnyCaseTests(unittest.TestCase):
             with self.subTest(text=text):
                 got = [(m.start, m.end, m.type) for m in detect.scan(text, rule_list=built + [mine])]
                 self.assertEqual(got, [(at, at + len(self.TOK), "CUSTOM")])
+
+    def test_the_value_check_scans_in_linear_time(self):
+        # Gate A round 2: the identifier check was a regex with overlapping branches, and one value with a long run of
+        # small letters that failed it took 26 ms at 36 letters, more than 4 times as long for each 4 more
+        from _timing import assert_linear
+        assert_linear(self, lambda t: detect.findings(t, channel="tool"),
+                      lambda n: "Authorization: basic Ab" + "c" * n + "1x", 64000)
+        assert_linear(self, lambda t: detect.findings(t, channel="tool"),
+                      lambda n: "Authorization: bearer abc" + "1" * n + "X", 64000)
+        line = "Authorization: basic Ab" + "c" * 40 + "1x\n"
+        assert_linear(self, lambda t: detect.findings(t, channel="tool"),
+                      lambda n: (line * (n // len(line) + 1))[:n], 64000)
 
     def test_digest_token_and_negotiate_are_no_scheme_of_the_rules(self):
         for text in ("FROM golang@sha256 digest public.ecr.aws/docker/library/golang",

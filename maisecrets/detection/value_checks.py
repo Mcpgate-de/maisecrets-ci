@@ -913,26 +913,60 @@ def _apikey_value_ok(v: str) -> bool:
 
 
 _FILE_END_RE = re.compile(r"\.[A-Za-z][A-Za-z0-9]{0,4}\Z")
-# an identifier of words of three letters and more, short numbers and capitals: OAuth2ClientFactory, HTTPServer2
-_IDENT_WORDS_RE = re.compile(r"(?=.*[a-z]{3})"
-                             r"(?:[A-Z]{1,4}[a-z]{2,}|[a-z]{3,}|[0-9]{1,4}|[A-Z]{2,4}(?=[A-Z][a-z]|[0-9]|\Z))+")
-# capitals in words of three and more, with up to three runs: BASE64ENCODEDSTRING
-_CAPS_WORDS_RE = re.compile(r"(?:[A-Z]{3,}|[0-9]{1,4}){1,3}")
+# one case, words joined by `_` (a part can be long: MY_S3V4ACCESS_KEY_ID, utf8mb4unicode_ci_v2): a name, no token
+_ONE_CASE_SNAKE_RE = re.compile(r"[A-Za-z0-9]+(?:_[A-Za-z0-9]+)+")
+
+
+def _char_runs(part: str) -> list:
+    """(class, length) of each run of one class in `part`: u (capital), l (small letter), d (digit), o (other)."""
+    runs: list = []
+    for c in part:
+        k = "u" if "A" <= c <= "Z" else "l" if "a" <= c <= "z" else "d" if "0" <= c <= "9" else "o"
+        if runs and runs[-1][0] == k:
+            runs[-1][1] += 1
+        else:
+            runs.append([k, 1])
+    return runs
+
+
+def _reads_as_words(part: str) -> bool:
+    """Whether `part` is words, not a token, read run by run (linear; a regex with overlapping branches backtracked):
+    an identifier of words of three letters and more, numbers of up to 4 digits and capitals of up to 5
+    (OAuth2ClientFactory, HTTPServer2, aarch64, IPv6AddressParser2, Win32ApiWrapperV2), or 1 to 3 runs of capital
+    words of 3 and more and such numbers (BASE64ENCODEDSTRING)."""
+    runs = _char_runs(part)
+    if any(k == "o" for k, _n in runs):
+        return False
+    if all(k != "l" for k, _n in runs):
+        return len(runs) <= 3 and all(n >= 3 if k == "u" else n <= 4 for k, n in runs)
+    word = False
+    for i, (k, n) in enumerate(runs):
+        after = runs[i + 1] if i + 1 < len(runs) else None
+        before = runs[i - 1] if i else None
+        if k == "d" and n > 4:
+            return False
+        if k == "u" and (n > 5 or (n == 1 and after is not None and after[0] == "l" and after[1] < 2)):
+            return False
+        if k == "l":
+            if n >= 3:
+                word = True
+            elif before is None or before[0] != "u":
+                return False
+    return word
 
 
 def _scheme_token_ok(v: str) -> bool:
-    """The value after `bearer`, `BASIC` or `<scheme> token` (#243): the base64 of `user:password`, or a token. A file
-    name, a value whose parts are all words, numbers, short pieces, identifiers (OAuth2Client) or capital words
-    (users/2025/data.json, BASE64ENCODEDSTRING) is text, so a token needs a part that mixes letters and digits."""
+    """The value after `bearer`, `BASIC` or `<scheme> token` (#243): the base64 of `user:password`, or a token, which
+    has a part of 10 characters and more that mixes letters and digits and is no identifier (_reads_as_words). An
+    assignment (realm=eu01-production), a file name and a name in one case joined by `_` are text."""
     if _apikey_value_ok(v):
         return True
-    if _FILE_END_RE.search(v):
+    if "=" in v.rstrip("=") or _FILE_END_RE.search(v):
         return False
-    parts = [p for p in re.split(r"[/._~+=-]+", v) if p]
-    if all(p.isalpha() or p.isdigit() or len(p) <= 3 or _IDENT_WORDS_RE.fullmatch(p) or _CAPS_WORDS_RE.fullmatch(p)
-           for p in parts):
+    if v in (v.upper(), v.lower()) and _ONE_CASE_SNAKE_RE.fullmatch(v):
         return False
-    return True
+    return any(len(p) >= 10 and any(c.isdigit() for c in p) and any(c.isalpha() for c in p) and not _reads_as_words(p)
+               for p in re.split(r"[/._~+-]+", v))
 
 
 # ------------------------------------------------------- label and literal value --
