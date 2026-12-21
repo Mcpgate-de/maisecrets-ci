@@ -1712,7 +1712,8 @@ class Detector(_LabelNumbers):
         with _timing.counted(text) as done:   # where the time went (#114)
             with _late.held():   # the answer is read against these, as before the key rule; the key parts come last
                 found = self.findings(text, channel, path, fields=fields, deadline=deadline)
-            keys = _late.keys(text, found, channel, path, deadline, _late.auth_spans(fields))   # filler (#236)
+            # filler (#236), under the rules and the allow list of this detector, as findings() above
+            keys = self._run(_late.keys, text, found, channel, path, deadline, _late.auth_spans(fields))
             if remote is None:
                 return Result(_late.last(text, found, keys), done(len(text)) or OFF)
             spans, status = _late.ask(remote, text, found, keys, deadline)
@@ -3394,7 +3395,9 @@ def explain_allowed(value: str) -> str | None:
         if m.value in values or m.value.strip() in values:
             return "your allow list allows this exact value"
         if switched_off(m.kind, ids):
-            return f"your allow list switches off the rule {m.kind}"
+            # the id the person listed: auth-scheme for auth-scheme-any-case
+            named = m.kind if m.kind in ids or m.kind.split("#", 1)[0] in ids else _SWITCHED_WITH[m.kind]
+            return f"your allow list switches off the rule {named}"
     return None
 
 

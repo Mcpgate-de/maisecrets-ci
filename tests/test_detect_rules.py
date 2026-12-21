@@ -1630,6 +1630,60 @@ class AuthSchemeAnyCaseTests(unittest.TestCase):
         self.assertEqual(spans(gw, channel="tool", fields=[(15, len(gw), ("upload_headers", "authorization"))]),
                          [(15 + at, len(gw), "SECRET", "auth-scheme-any-case")])
 
+    def _four(self, text, fields):
+        # (start, end) of auth-scheme or auth-scheme-any-case at core.scan, core.findings, findings_with and, for one
+        # field over the whole text, findings_by_leaf in both layouts
+        from maisecrets.detection import leaves
+        ids = ("auth-scheme", "auth-scheme-any-case")
+        out = {"scan": [(m.start, m.end) for m in detect.scan(text, channel="tool", fields=fields) if m.kind in ids],
+               "findings": [(m.start, m.end) for m in detect.findings(text, channel="tool", fields=fields)
+                            if m.kind in ids],
+               "findings_with": [(m.start, m.end) for m in detect.Detector().findings_with(
+                   text, "tool", fields=fields).findings if m.kind in ids]}
+        if len(fields) == 1 and fields[0][:2] == (0, len(text)):
+            for layout in ("lines", "json"):
+                out[layout] = [(m.start, m.end) for _leaf, m in leaves.findings_by_leaf(
+                    detect.Detector(), {"authorization": text}, "tool", layout=layout) if m.kind in ids]
+        return out
+
+    def test_a_disguised_value_in_a_field_reads_as_the_exact_word_at_every_entry_point(self):
+        # Gate A round 6, HIGH 1: a zero-width character inside the value of an Authorization field. The field is
+        # scanned as `authorization: <value>` by the ordinary scan, with its copy without disguises and its offsets
+        zw = "\u200b"
+        v = self.TOK[:8] + zw + self.TOK[8:]
+        for exact, other in (("Bearer", "bearer"), ("Basic", "BASIC")):
+            a, b = exact + " " + v, other + " " + v
+            want = self._four(a, [(0, len(a), ("authorization",))])
+            with self.subTest(scheme=other):
+                self.assertEqual(want["scan"], [(7 if exact == "Bearer" else 6, len(a))])
+                self.assertEqual(self._four(b, [(0, len(b), ("authorization",))]), want)
+
+    def test_a_zero_width_character_before_the_scheme_word_reads_as_the_exact_word_in_both_channels(self):
+        # Gate B round 6, L2: in the prompt channel no copy without disguises is read; auth-scheme finds the value
+        # after a zero-width character before `Bearer`, and the other case after the label does the same
+        for z in ("\u200b", "\u200b\u200b", "\ufeff", " \u2060"):
+            for ch in ("prompt", "tool"):
+                for frame, field in (("Authorization: " + z + "{s} {t}", False), (z + "{s} {t}", True)):
+                    a, b = frame.format(s="Bearer", t=self.TOK), frame.format(s="bearer", t=self.TOK)
+                    fa = [(0, len(a), ("authorization",))] if field else None
+                    fb = [(0, len(b), ("authorization",))] if field else None
+                    want = [(m.start, m.end) for m in detect.findings(a, channel=ch, fields=fa)
+                            if m.kind == "auth-scheme"]
+                    with self.subTest(text=b, channel=ch):
+                        self.assertEqual(len(want), 1)
+                        self.assertEqual([(m.start, m.end) for m in detect.findings(b, channel=ch, fields=fb)
+                                          if m.kind == "auth-scheme-any-case"], want)
+
+    def test_a_nested_field_in_the_blanks_before_the_value_takes_nothing_from_it(self):
+        # Gate A round 6, HIGH 2: a short field inside the leading blanks of a longer one
+        for exact, other in (("Bearer", "bearer"), ("Basic", "basic")):
+            a, b = "    " + exact + " " + self.TOK, "    " + other + " " + self.TOK
+            f = [(0, len(a), ("authorization",)), (1, 2, ("authorization",))]
+            want = self._four(a, f)
+            with self.subTest(scheme=other):
+                self.assertEqual(want["scan"], [(len(a) - len(self.TOK), len(a))])
+                self.assertEqual(self._four(b, f), want)
+
     def test_a_disguised_label_or_scheme_word_reads_as_the_exact_word_does(self):
         # Gate A round 5: the tool channel reads a copy without zero-width characters for the ordinary rules; the
         # late rule reads the same copy. The exact word gives auth-scheme there, the other case the same span
@@ -1680,12 +1734,14 @@ class AuthSchemeAnyCaseTests(unittest.TestCase):
 
     def test_a_header_name_that_ends_in_authorization_is_no_label(self):
         # Gate A round 5: a token character of RFC 9110 before the word makes another header name
-        for c in "!#$%&*+.^_|~-x":
+        for c in "!#$%&*+.^_|~-x'`":
             text = "X" + c + "Authorization: bearer " + self.TOK
             with self.subTest(text=text):
                 self.assertNotIn("auth-scheme-any-case", [k for k, _v in kinds(text, channel="tool")])
         for text in ("'Authorization': 'bearer " + self.TOK + "'", "`Authorization: bearer " + self.TOK + "`",
-                     'h = {"Authorization": "bearer ' + self.TOK + '"}', "(Authorization: bearer " + self.TOK + ")"):
+                     'h = {"Authorization": "bearer ' + self.TOK + '"}', "(Authorization: bearer " + self.TOK + ")",
+                     "h = {'Authorization': 'bearer " + self.TOK + "'}",
+                     "x = `Authorization: bearer " + self.TOK + "`"):
             with self.subTest(text=text):
                 self.assertEqual(kinds(text, channel="tool"), [("auth-scheme-any-case", self.TOK)])
 
@@ -1698,20 +1754,29 @@ class AuthSchemeAnyCaseTests(unittest.TestCase):
                                  [(22, len(text), "SECRET", "auth-scheme-any-case")])
 
     def test_many_authorization_fields_over_one_value_take_linear_time(self):
-        # Gate A round 5: n fields over one string scanned the string n times in the late step. (The ordinary field
-        # step of next scans each field once; this test times the late step alone)
+        # Gate A round 5 and 6: identical fields over one string are scanned once, and disjoint fields (the strings of
+        # a response, as the gateway passes them) once each. Overlapping distinct fields are not bounded here: the
+        # ordinary field step of next already scans each field once. This test times the late step alone
         from _timing import assert_linear
         from maisecrets.detection import late_rules
+        zw = "\u200b"
 
-        def make(n):
-            text = " " * 64 + "bearer " + (self.TOK * (n // len(self.TOK) + 1))[:n]
-            # the same span, spans that end at other places in the value, and spans that start in the blanks before it
-            return text, ([(0, len(text))] * (n // 64 + 1) + [(0, len(text) - k) for k in range(n // 32)]
-                          + [(i, len(text)) for i in range(64)])
-        assert_linear(self, lambda a: late_rules.added(a[0], [], None, None, "tool", "", a[1]), make, 64000)
-        text, f = make(400)
-        self.assertEqual(len(late_rules._field_values(text, f, "tool")), 1)
+        def same(n, scheme="bearer "):
+            text = " " * 8 + scheme + (self.TOK * (n // len(self.TOK) + 1))[:n]
+            return text, [(0, len(text))] * (n // 64 + 1)
+
+        def disjoint(n, scheme="bearer "):
+            one = scheme + self.TOK
+            text = "\n".join([one] * (n // len(one) + 1))
+            return text, [(i * (len(one) + 1), i * (len(one) + 1) + len(one)) for i in range(n // len(one) + 1)]
+        hidden = "bear" + zw + "er "
+        text, f = same(400)
+        self.assertEqual(len(late_rules.auth_fields(text, f, "tool")), 1)
         self.assertEqual(len(late_rules.added(text, [], None, None, "tool", "", f)), 1)
+        text, f = disjoint(4000, hidden)
+        self.assertEqual(len(late_rules.added(text, [], None, None, "tool", "", f)), len(f))
+        for make in (same, disjoint, lambda n: same(n, hidden), lambda n: disjoint(n, hidden)):
+            assert_linear(self, lambda x: late_rules.added(x[0], [], None, None, "tool", "", x[1]), make, 64000)
 
     def test_a_full_stop_after_a_token_that_a_shape_rule_took_is_no_hit(self):
         # Gate B round 5, M1: after `bearer` a shape rule takes the token (as on next), and the late rule added the
@@ -1728,6 +1793,19 @@ class AuthSchemeAnyCaseTests(unittest.TestCase):
         # Gate B round 5, M2: in findings_by_leaf a marker at the start of a string stands after its key in the
         # layout, and next keeps the hit after `Bearer` there; the other case keeps it too. A test path drops both
         from maisecrets.detection import leaves
+        # Gate A round 6: a marker after a line break inside the string starts a line of the layout too; next drops
+        # the exact word there as a fixture in layout lines, and the other case reads the layout as the exact word does
+        for layout in ("lines", "json"):
+            for head in ("", "a\n", "a\n\n"):
+                def leaf(s, layout=layout, head=head):
+                    obj = {"src": head + "def test_x():\n    h = 'Authorization: " + s + " " + self.TOK + "'"}
+                    return [(m.start, m.end, m.kind) for _leaf, m in
+                            leaves.findings_by_leaf(detect.Detector(), obj, "tool", layout=layout)]
+                with self.subTest(layout=layout, head=head):
+                    want = leaf("Bearer")
+                    if layout == "lines" and head:
+                        self.assertEqual(want, [])
+                    self.assertEqual(leaf("bearer"), [(x, y, "auth-scheme-any-case") for x, y, _k in want])
         for path, kept in (("src/app.py", True), ("", True), ("tests/test_app.py", False)):
             for layout in ("lines", "json"):
                 for exact, other in (("Bearer", "bearer"), ("Basic", "BASIC")):
@@ -1740,6 +1818,27 @@ class AuthSchemeAnyCaseTests(unittest.TestCase):
                         self.assertEqual(len(want), 1 if kept else 0)
                         self.assertEqual(got(other), [(a, b, "auth-scheme-any-case") for a, b, _k in want])
 
+    def test_a_name_service_hit_leaves_no_short_part_of_the_value(self):
+        # Gate A round 6: the name service took the value from its second character; the late part before it was
+        # one character long. A part needs the rule's minimum length (16) after the name service too
+        text = "Authorization: bearer " + self.TOK
+
+        class Remote:
+            format = "hf"
+
+            def __init__(self, a):
+                self.a = a
+
+            def ask(self, _text, _occupied, _deadline):
+                return [(self.a, len(text), "NAME", 0.9)], "ok"
+        for rest, kept in ((1, False), (15, False), (16, True)):
+            got = detect.Detector().findings_with(text, "tool", remote=Remote(22 + rest)).findings
+            with self.subTest(rest=rest):
+                self.assertEqual([(m.start, m.end) for m in got if m.kind == "auth-scheme-any-case"],
+                                 [(22, 22 + rest)] if kept else [])
+                self.assertEqual([(m.start, m.end) for m in got if m.kind.startswith("remote:")],
+                                 [(22 + rest, len(text))])
+
     def test_the_allow_list_switches_the_rule_off_with_auth_scheme(self):
         # Gate B round 5, L1: an allow list that switches auth-scheme off switches the other case off too
         class Off(detect.Sources):
@@ -1750,6 +1849,14 @@ class AuthSchemeAnyCaseTests(unittest.TestCase):
             text = "Authorization: " + s + " " + self.TOK
             with self.subTest(text=text):
                 self.assertEqual([m.kind for m in d.findings(text, "tool")], [])
+                # Gate B round 6, M1: findings_with adds its key parts under this detector's allow list too
+                self.assertEqual([m.kind for m in d.findings_with(text, "tool").findings], [])
+                f = [(0, len(text), ("authorization",))]
+                self.assertEqual([m.kind for m in d.findings_with(text, "tool", fields=f).findings], [])
+        # Gate B round 6, L4: the reason names the rule that the person listed
+        with d.activate():
+            self.assertEqual(detect.explain_allowed("Authorization: bearer " + self.TOK),
+                             "your allow list switches off the rule auth-scheme")
         self.assertTrue(detect.switched_off("auth-scheme-any-case", frozenset({"auth-scheme"})))
         self.assertFalse(detect.switched_off("auth-scheme", frozenset({"auth-scheme-any-case"})))
 

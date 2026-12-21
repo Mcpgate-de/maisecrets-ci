@@ -25,7 +25,12 @@ a to-do.
   `'Authorization' => 'bearer <value>'`, `Authorization: [bearer <value>]`, another header that ends in the word
   (`X-Authorization:`), and a HAR header pair (`{"name": "authorization", "value": "bearer <value>"}`). There, and at
   the start of a text or in a sentence, the value after a scheme word in another case stays in the clear unless another
-  rule finds it.
+  rule finds it. Where another rule finds a part of the value first (a DER key body, a GitHub token), that hit keeps
+  its span and kind, and the rest of the value is added only with 16 characters and more: `bearer <DER body>abcd`
+  leaves `abcd` in the clear, where `Bearer` covers the whole value with one hit. A rest that the name service leaves
+  needs the same 16 characters. Also not read as a label: a key in backticks (`` `Authorization`: bearer <value> ``)
+  and a header line in base64. A field (fields=) that ends inside the value gives a hit up to the field end only; the
+  strings of a JSON object do not end inside a value.
 - **Terminal escapes in a tool result (#213).** The text of a window title (OSC 0,
   1 or 2) is scanned on its own, up to 512 characters and the first 64 distinct
   titles of a text; a value found there is masked at its place in the title. The text of other terminal commands (a link target of OSC 8, OSC 7, 9, 777, 1337,
