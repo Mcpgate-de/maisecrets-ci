@@ -17,9 +17,9 @@ from .own_rules import OWN_RULES
 LATE_IDS = frozenset(d["id"] for d in OWN_RULES if d.get("late"))
 LATE_PASS = contextvars.ContextVar("maisecrets_late_pass", default=False)   # the late rules run, and only they
 IN_SCAN = contextvars.ContextVar("maisecrets_in_scan", default=False)       # a scan() or findings() holds the step
-# the starts of private-key-der-base64, and the Authorization label of http-auth-scheme-value; in the value of an
-# Authorization field the scheme word (_SCHEME_RE)
-_HINT_RE = _LazyRx(r"M[A-I][A-Za-z0-9+/]{58}|b3BlbnNzaC1rZXktdjE|(?i:authorization)")
+# the starts of private-key-der-base64, and the word authorization of auth-scheme-any-case (not preauthorization or
+# authorizationStatus); in the value of an Authorization field the scheme word (_SCHEME_RE)
+_HINT_RE = _LazyRx(r"M[A-I][A-Za-z0-9+/]{58}|b3BlbnNzaC1rZXktdjE|(?<![A-Za-z0-9_])(?i:authorization)(?![A-Za-z0-9_])")
 _SCHEME_RE = _LazyRx(r"(?i:bearer|basic)[ \t]")
 
 
@@ -28,13 +28,15 @@ _SCHEME_RE = _LazyRx(r"(?i:bearer|basic)[ \t]")
 _AUTH_LABEL = "authorization: "
 
 
-def auth_field(name) -> bool:
-    """Whether a field name (a label, or a path whose last str part names it) is Authorization or Proxy-Authorization,
-    in any case and spelling (proxy_authorization, proxyAuthorization)."""
+def auth_field(path) -> bool:
+    """Whether a field path names an Authorization or Proxy-Authorization value, in any case and spelling
+    (proxy_authorization, proxyAuthorization): its last str part, after any list index (headers.0.authorization,
+    authorization.0). One answer for every entry point: a caller's fields= and the key of findings_by_leaf. The part
+    names the value itself; authorization.value and authorization.id are fields of their own (the gateway's label of
+    such a string is its last key too)."""
     from .fields import label_words
-    if isinstance(name, (list, tuple)):
-        name = next((p for p in reversed(name) if isinstance(p, str)), "")
-    return isinstance(name, str) and label_words(name) in (["authorization"], ["proxy", "authorization"])
+    name = next((p for p in reversed(path) if isinstance(p, str)), "") if isinstance(path, (list, tuple)) else ""
+    return label_words(name) in (["authorization"], ["proxy", "authorization"])
 
 
 def auth_spans(fields) -> list:
@@ -60,12 +62,16 @@ def held():
 
 def final(text: str, hits: list, channel: str, path: str, deadline=None, auth=()) -> list:
     """The last step of an entry point: `added` with every late rule of the detector, under the deadline (past it,
-    ScanIncomplete with `hits`). No late rule is a label rule, so the check of the fixtures (core.is_fixture) never
-    takes a late part, and findings() runs it before this step."""
+    ScanIncomplete with `hits`). auth-scheme-any-case is a label rule like auth-scheme: a part of it in test code goes
+    through the check of the fixtures (core.is_fixture), as findings() checks `hits` before this step."""
     from . import core
     token = core._deadline.set_for(deadline)
     try:
-        return added(text, hits, None, None, channel, path, auth)
+        got = added(text, hits, None, None, channel, path, auth)
+        if got is hits:
+            return hits
+        old = {id(m) for m in hits}
+        return [m for m in got if id(m) in old or not core.is_fixture(m, text, path)]
     finally:
         core._deadline.reset(token)
 
