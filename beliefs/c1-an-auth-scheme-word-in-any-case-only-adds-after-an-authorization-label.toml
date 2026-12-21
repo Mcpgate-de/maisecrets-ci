@@ -3,8 +3,8 @@ belief = "c1-an-auth-scheme-word-in-any-case-only-adds-after-an-authorization-la
 kind = "invariant"
 control = "C1"
 serves = ["M1.3"]
-statement = "Since #243, auth-scheme is the rule of 0.9.66: a hit after Bearer or Basic keeps its start, end, type and rule, also with fields= and after a scheme word in another case (basic documentation/Basic <value>). auth-scheme-any-case runs late, so it adds only where no hit is and never changes the span or type of another rule's hit (a rule of your own after it keeps CUSTOM). It needs an Authorization or Proxy-Authorization label: no hit at the start of a text or of a quoted value, in a sentence, a bracket, an assignment, under another key or after preauthorization or authorizationStatus, so prose such as `basic <name>` gives no hit by construction. The late pass starts only on the word authorization, not inside another word."
-runner = ["tests/test_detect_rules.py::AuthSchemeAnyCaseTests::test_bearer_and_basic_keep_their_span_rule_and_type", "tests/test_detect_rules.py::AuthSchemeAnyCaseTests::test_the_new_rule_never_takes_the_span_or_type_of_an_earlier_hit", "tests/test_detect_rules.py::AuthSchemeAnyCaseTests::test_a_scheme_word_in_another_case_counts_only_where_a_header_puts_it", "tests/test_detect_rules.py::AuthSchemeAnyCaseTests::test_prose_after_a_scheme_word_with_no_label_is_no_hit", "tests/test_detect_rules.py::AuthSchemeAnyCaseTests::test_the_late_hint_needs_the_word_authorization"]
+statement = "Since #243, auth-scheme is the rule of 0.9.66: a hit after Bearer or Basic keeps its start, end, type and rule, also with fields= and after a scheme word in another case (basic documentation/Basic <value>). auth-scheme-any-case runs late, so it adds only where no hit is and never changes the span or type of another rule's hit (a rule of your own after it keeps CUSTOM). It needs an Authorization or Proxy-Authorization label, with any run of blanks after the colon: no hit at the start of a text or of a quoted value, in a sentence, a bracket, an assignment, under another key, after preauthorization or authorizationStatus, or after a header name that ends in the word with a token character of RFC 9110 (X.Authorization, X+Authorization), so prose such as `basic <name>` gives no hit by construction. The late pass starts only on the word authorization, not inside another word, and takes linear time also on long runs of blanks."
+runner = ["tests/test_detect_rules.py::AuthSchemeAnyCaseTests::test_bearer_and_basic_keep_their_span_rule_and_type", "tests/test_detect_rules.py::AuthSchemeAnyCaseTests::test_the_new_rule_never_takes_the_span_or_type_of_an_earlier_hit", "tests/test_detect_rules.py::AuthSchemeAnyCaseTests::test_a_scheme_word_in_another_case_counts_only_where_a_header_puts_it", "tests/test_detect_rules.py::AuthSchemeAnyCaseTests::test_prose_after_a_scheme_word_with_no_label_is_no_hit", "tests/test_detect_rules.py::AuthSchemeAnyCaseTests::test_the_late_hint_needs_the_word_authorization", "tests/test_detect_rules.py::AuthSchemeAnyCaseTests::test_any_run_of_blanks_after_the_label_counts_in_linear_time", "tests/test_detect_rules.py::AuthSchemeAnyCaseTests::test_a_header_name_that_ends_in_authorization_is_no_label"]
 
 [[proof]]
 path = "the rule runs in the ordinary order"
@@ -21,11 +21,23 @@ replace = '''"regex": r"(?<![\w-])((?i:Bearer|Basic))([ \t]+)([A-Za-z0-9._~+/=-]
 [[proof]]
 path = "no header context is needed"
 file = "maisecrets/detection/own_rules.py"
-find = '''r"(?:(?<![\w-])(?i:(?:proxy-)?authorization)'''
-replace = '''r"(?:\A|(?<=[\"'`])|(?<![\w-])(?i:(?:proxy-)?authorization)'''
+find = '''r"(?:(?<![\w!#$%&*+.^|~-])(?i:(?:proxy-)?authorization)'''
+replace = '''r"(?:\A|(?<=[\"'`])|(?<![\w!#$%&*+.^|~-])(?i:(?:proxy-)?authorization)'''
+
+[[proof]]
+path = "a header name that ends in the word is a label"
+file = "maisecrets/detection/own_rules.py"
+find = '''r"(?:(?<![\w!#$%&*+.^|~-])(?i:'''
+replace = '''r"(?:(?<![\w-])(?i:'''
+
+[[proof]]
+path = "at most 16 blanks after the label"
+file = "maisecrets/detection/own_rules.py"
+find = '''\]?[ \t]*[:=][ \t]*(?:'''
+replace = '''\]?[ \t]{0,16}[:=][ \t]{0,16}(?:'''
 
 [[proof]]
 path = "the late hint takes authorization inside a word"
 file = "maisecrets/detection/late_rules.py"
-find = '''|(?<![A-Za-z0-9_])(?i:authorization)(?![A-Za-z0-9_])")'''
-replace = '''|(?i:authorization)")'''
+find = '''_AUTH_HINT_RE = _LazyRx(r"(?<![A-Za-z0-9_])(?i:authorization)(?![A-Za-z0-9_])")'''
+replace = '''_AUTH_HINT_RE = _LazyRx(r"(?i:authorization)")'''

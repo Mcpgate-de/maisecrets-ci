@@ -359,7 +359,7 @@ OWN_RULES: list[dict] = [
     # label only (a field of that name: late_rules.auth_field). The value, its filter and its fixture check as
     # auth-scheme; `late`: it adds only where no hit is
     {"id": "auth-scheme-any-case", "type": "SECRET", "secret_group": 1, "late": True,
-     "regex": r"(?:(?<![\w-])(?i:(?:proxy-)?authorization)(?:\\?[\"'])?\]?[ \t]{0,16}[:=][ \t]{0,16}(?:\\?[\"'`])?)"
+     "regex": r"(?:(?<![\w!#$%&*+.^|~-])(?i:(?:proxy-)?authorization)(?:\\?[\"'])?\]?[ \t]*[:=][ \t]*(?:\\?[\"'`])?)"
               r"(?<![\w-])(?i:Bearer|Basic)[ \t]+([A-Za-z0-9._~+/=-]{16,})"},
     # token formats whose literal prefix is shorter than four characters, so not in rules/prefixes.txt (0.6.20). The
     # character after the prefix is checked by a lookbehind written after the prefix, so the regex still starts with

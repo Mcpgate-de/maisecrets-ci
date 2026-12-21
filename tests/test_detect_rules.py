@@ -30,6 +30,7 @@ Path(_isolate.HOME).mkdir(parents=True, exist_ok=True)
 Path(_isolate.HOME, "config.json").write_text('{"backend": "jsonfile", "allow_plaintext_store": true}')
 
 from maisecrets import checksums, detect, hooks  # noqa: E402
+import _auth_scheme_corpus  # noqa: E402
 
 AN = string.ascii_letters + string.digits
 HEX = "0123456789abcdef"
@@ -1511,43 +1512,10 @@ class AuthSchemeAnyCaseTests(unittest.TestCase):
                 "authorizationStatus: {s} {t}",
                 # the word authorization elsewhere in the text: the late pass runs, and only the label counts
                 "{s} {t} (no authorization header)", "'{s} {t}' is no authorization")
-    # every value that a review of #243 named (rounds 1 to 4): names, paths, versions, numbers, words
-    GATE_VALUES = (
-        'authentication-is-enabled', 'authentication-is-required', 'RESPONSIBILITIES-OF-THE-TEAM',
-        'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'test_access_token', 'AuthenticationProvider', 'users/2025/data.json',
-        'Oauth2ClientFactory', 'src/v1/handlers/auth_handler.py', '2025-12-21T10:00:00Z/report',
-        'main.8f14e45fceea167a5a36.js', 'BASE64ENCODEDSTRING', 'ExpiredTokenException', 'ColumnHeaderNameValue',
-        'ubuntu-22.04-amd64-image', 'x86_64-unknown-linux-gnu', 'aarch64-apple-darwin23', 'Mozilla/5.0-compatible',
-        '1.2.3-alpha.4+build.567', '2026.12.21-release-build', 'Interpreter-Version-2.0.1',
-        'e2e-tests-for-the-login-page', 'NotTheValueHereAtAll', 'BearerTokenAuthenticationFilter',
-        'AuthenticationEntryPoint', 'OAuth2ResourceServerConfigurer', 'ABCDEFGHIJKLMNOPQRST',
-        'tests/test_v2_rules.py', '/usr/local/lib/python3.12/site-packages', 'README-Authentication.md',
-        'realm=eu01-production', 'AWS_S3V4_ACCESS_TOKEN', 'utf8mb4_unicode_ci', 'MY_S3V4ACCESS_KEY_ID',
-        'utf8mb4unicode_ci_v2', 'a11y-checks-for-components', 'l10n-workflow-description',
-        'IPv6-support-in-the-router', 'x509-certificate-chain-check', 'utf8mb4-collation-settings',
-        'Win10-installation-guide-steps', 'utf8mb4ci-collation-settings', 'l10n_strings_v3_final',
-        'IPv6AddressParser2', 'Win32ApiWrapperV2', 'log4j2-core-2.17.1', 'realm=eu01-production,charset=UTF-8',
-        'OAuth2SignInProvider', 'Base64ToStringConverter', 'docs/release20261221/index', 'report20261221.parquet',
-        'report20261221.csv.', 'AWS_S3V4ACCESS_KEY_ID.', 'snapshot202612211030.tar', 'utf8mb4_unicode_ci.',
-        'export-9f3a7c1e5b2d.parquet', '12345678901234567890', 'abcdefghijklmnopqrstuv', 'AbCdEfGhIjKlMnOpQrSt',
-        'a11yCheckerRule', 'e2eTestRunner', 's3BucketPolicy01', 'myOAuth2Token', "isV2" + "Enabled2024",
-        'ioK8sApiCoreV1', 'ISO27001Audit', 'toBase64String', 'md5HashFunction', 'release20241201',
-        'build1234567890', '20241201T123456Z-build42', '1.2.3-rc1+build.2024a01xyz', 'v10.4.2-beta7x9k2m4q8',
-        'a11yCheckerRuleSet', 'e2eTestRunnerSuite', 'ioK8sApiCoreV1Pod', 'nightlybuild1734567890',
-        'snapshot1734567890123', 'i18nextBrowserLanguageDetector', 'i18nextHttpBackend', 'k8sClusterManager',
-        'myS3BucketName', 'v2betaApiClient', 'x86_64Toolchain', 'getUTF8String2Bytes', 'SHA256withRSA',
-        'parseISO8601Date', 'fromHex2Bin', 'convertMP4toH264', 'HTTP2ServerPush', 'OAuth2ClientFactory',
-        'AWSSDKv3Client', 'aws4RequestSigner', 'sha1sumChecker', 'UTF8EncodingHelper', 'H264VideoDecoder',
-        'Vector3DTransform', 'Matrix4x4Inverse', 'AES256GcmCipher', 'CRC32Checksum', 'Base64UrlEncoder',
-        'ticket12345678', 'PROJ-12345678', 'ABC123DEF456', 'AppConfigV12345', 'net5.0-windows10.0.19041',
-        'netcoreapp3.1', 'es2015PromiseShim', 'ES2022Target', 'ecmaVersion2022', 'RFC7519JwtSpec', 'TLSv1_3Cipher',
-        'Python3Interpreter', 'Ubuntu2204Image', 'x509CertificateLoader', 'utf8mb4Collation',
-        'log4j2Configuration', 'REPORT20261221-final', 'SNAPSHOT1734567890123', 'ISO27001COMPLIANCE',
-        "GoToApi" + "V2ByIdForUI", "GetApi" + "V2ByIdForUI", 'getApiV2ByIdForUI', 'build20241201T123456Z',
-    )
+    # every value that a review of #243 named (rounds 1 to 5): tests/_auth_scheme_corpus.py
+    GATE_VALUES = _auth_scheme_corpus.VALUES
     # the scheme word in another case, and the exact word whose reading it must give
-    CASES = (("bearer", "Bearer"), ("BEARER", "Bearer"), ("bEaReR", "Bearer"), ("basic", "Basic"),
-             ("BASIC", "Basic"), ("bearer token", "Bearer token"), ("BASIC TOKEN", "Basic token"))
+    CASES = _auth_scheme_corpus.CASES
 
     def _same_as_the_exact_word(self, frames, values, channels=("tool",), path=""):
         # auth-scheme-any-case finds a value after the word in another case where auth-scheme (next) finds it after the
@@ -1570,8 +1538,31 @@ class AuthSchemeAnyCaseTests(unittest.TestCase):
                                                 (x, new, others))
 
     def test_every_gate_value_after_a_scheme_word_in_any_case_reads_as_after_the_exact_word(self):
-        self._same_as_the_exact_word(("Authorization: {s} {t}", '{{"authorization": "{s} {t}"}}'),
-                                     self.GATE_VALUES + (self.TOK,))
+        self._same_as_the_exact_word(("Authorization: {s} {t}", '{{"authorization": "{s} {t}"}}'), self.GATE_VALUES)
+
+    def test_every_gate_value_reads_as_the_exact_word_did_on_the_base(self):
+        # the spans of auth-scheme on origin/next 2fccc846 (tests/data/auth_scheme_any_case_base.json): a change in
+        # this tree that moves the exact word and the other case together cannot hide (Gate A round 5)
+        c = _auth_scheme_corpus
+        with open(c.SNAPSHOT, encoding="utf-8") as f:
+            base = json.load(f)
+        self.assertEqual(base["corpus_sha256"], c.corpus_digest(), "the corpus changed: write the snapshot again")
+        self.assertTrue(base["commit"].startswith(c.BASE))
+        self.assertGreater(sum(bool(v) for v in base["cases"].values()), 1000)
+        for fi, f in enumerate(c.FRAMES):
+            for other, exact in c.CASES:
+                for vi, v in enumerate(c.VALUES):
+                    for ch in ("tool", "prompt"):
+                        want = [tuple(x) for x in base["cases"][f"{fi}|{exact}|{vi}|{ch}"]]
+                        text = f.format(s=other, t=v)
+                        got = detect.findings(text, channel=ch)
+                        new = [(m.start, m.end) for m in got if m.kind == "auth-scheme-any-case"]
+                        others = [(m.start, m.end) for m in got if m.kind != "auth-scheme-any-case"]
+                        with self.subTest(text=text, channel=ch):
+                            self.assertTrue(set(new) <= set(want), (new, want))
+                            for x in want:
+                                self.assertTrue(x in new or any(a <= x[0] and x[1] <= b for a, b in others),
+                                                (x, new, others))
 
     def test_every_header_frame_reads_as_with_the_exact_word(self):
         values = (self.TOK, "GoToApi" + "V2ByIdForUI", "authentication-is-enabled", "test_access_token",
@@ -1615,7 +1606,10 @@ class AuthSchemeAnyCaseTests(unittest.TestCase):
                   (("h", "proxyAuthorization"), True), (("h", "proxy_authorization"), True),
                   (("authorization", "value"), False), (("authorization", "number"), False),
                   (("authorization", "id"), False), (("headers", "auth"), False), (("authorizations",), False),
-                  (("preauthorization",), False), (("authorizationStatus",), False))
+                  (("preauthorization",), False), (("authorizationStatus",), False),
+                  # Gate A round 5: the whole name in any case, nothing before or after it
+                  (("aUtHoRiZaTiOn",), True), (("h", "pRoXy-AuThOrIzAtIoN"), True), (("-authorization",), False),
+                  (("authorization_",), False), (("authorization.",), False), (("x-authorization",), False))
         for path, hit in matrix:
             want = [(at, len(text), "auth-scheme-any-case")] if hit else []
             obj: object = text
@@ -1635,6 +1629,129 @@ class AuthSchemeAnyCaseTests(unittest.TestCase):
         gw = "authorization: " + text
         self.assertEqual(spans(gw, channel="tool", fields=[(15, len(gw), ("upload_headers", "authorization"))]),
                          [(15 + at, len(gw), "SECRET", "auth-scheme-any-case")])
+
+    def test_a_disguised_label_or_scheme_word_reads_as_the_exact_word_does(self):
+        # Gate A round 5: the tool channel reads a copy without zero-width characters for the ordinary rules; the
+        # late rule reads the same copy. The exact word gives auth-scheme there, the other case the same span
+        zw = "\u200b"
+        for label, other, exact in (("Authori" + zw + "zation", "bearer", "Bearer"),
+                                    ("Authorization", "bear" + zw + "er", "Bear" + zw + "er"),
+                                    ("Authori" + zw + "zation", "bas" + zw + "ic", "Bas" + zw + "ic")):
+            a, b = label + ": " + exact + " " + self.TOK, label + ": " + other + " " + self.TOK
+            want = [(m.start, m.end) for m in detect.findings(a, channel="tool") if m.kind == "auth-scheme"]
+            with self.subTest(text=b):
+                self.assertEqual(len(want), 1)
+                self.assertEqual([(m.start, m.end) for m in detect.findings(b, channel="tool")
+                                  if m.kind == "auth-scheme-any-case"], want)
+        # in the value of an Authorization field too
+        v = "bear" + zw + "er " + self.TOK
+        self.assertEqual([(m.end, m.kind) for m in detect.findings(v, channel="tool",
+                                                                    fields=[(0, len(v), ("authorization",))])],
+                         [(len(v), "auth-scheme-any-case")])
+
+    def test_a_der_body_keeps_its_hit_and_a_long_rest_of_the_value_is_added(self):
+        # Gate A round 5: next finds the DER body after `bearer` (private-key-der-base64) and nothing of the rest; the
+        # whole value after `Bearer` is one auth-scheme hit. The DER hit stays (a whole span would change its kind on
+        # next's input). A rest of 16 characters and more is a hit of the new rule; a shorter rest (abcd) is no value
+        # to store on its own (Gate B round 5, M1), and next leaves it in the clear too
+        raw = bytes.fromhex("302e020100300506032b657004220420") + bytes(range(32))
+        der = base64.b64encode(raw).decode()
+        for rest, more in (("abcd", False), ("T2439f3a7c1e5b9f3a7c", True)):
+            value = der + rest
+            with self.subTest(rest=rest):
+                self.assertEqual(spans("Authorization: Bearer " + value, channel="tool"),
+                                 [(22, 22 + len(value), "SECRET", "auth-scheme")])
+                want = [(22, 86, "SECRET", "private-key-der-base64")]
+                if more:
+                    want.append((86, 22 + len(value), "SECRET", "auth-scheme-any-case"))
+                self.assertEqual(spans("Authorization: bearer " + value, channel="tool"), want)
+
+    def test_any_run_of_blanks_after_the_label_counts_in_linear_time(self):
+        # Gate A round 5: 17 blanks were past the old limit of 16; the exact word has no limit there
+        for n in (0, 16, 17, 3000):
+            for blank in (" ", "\t"):
+                text = "Authorization:" + blank * n + "bearer " + self.TOK
+                with self.subTest(n=n, blank=repr(blank)):
+                    self.assertEqual(kinds(text, channel="tool"), [("auth-scheme-any-case", self.TOK)])
+        from _timing import assert_linear
+        for make in (lambda n: "authorization" + " " * n + "x", lambda n: "authorization:" + " " * n + "x",
+                     lambda n: "Authorization: " * (n // 15 + 1)):
+            assert_linear(self, lambda t: detect.findings(t, channel="tool"), make, 64000)
+
+    def test_a_header_name_that_ends_in_authorization_is_no_label(self):
+        # Gate A round 5: a token character of RFC 9110 before the word makes another header name
+        for c in "!#$%&*+.^_|~-x":
+            text = "X" + c + "Authorization: bearer " + self.TOK
+            with self.subTest(text=text):
+                self.assertNotIn("auth-scheme-any-case", [k for k, _v in kinds(text, channel="tool")])
+        for text in ("'Authorization': 'bearer " + self.TOK + "'", "`Authorization: bearer " + self.TOK + "`",
+                     'h = {"Authorization": "bearer ' + self.TOK + '"}', "(Authorization: bearer " + self.TOK + ")"):
+            with self.subTest(text=text):
+                self.assertEqual(kinds(text, channel="tool"), [("auth-scheme-any-case", self.TOK)])
+
+    def test_a_field_that_ends_inside_the_value_gives_one_hit(self):
+        # Gate A round 5: the label in the text and a field that ends one character early found the value twice
+        text = "Authorization: bearer " + self.TOK
+        for end in (len(text) - 1, len(text), len(text) - 5):
+            with self.subTest(end=end):
+                self.assertEqual(spans(text, channel="tool", fields=[(15, end, ("authorization",))]),
+                                 [(22, len(text), "SECRET", "auth-scheme-any-case")])
+
+    def test_many_authorization_fields_over_one_value_take_linear_time(self):
+        # Gate A round 5: n fields over one string scanned the string n times in the late step. (The ordinary field
+        # step of next scans each field once; this test times the late step alone)
+        from _timing import assert_linear
+        from maisecrets.detection import late_rules
+
+        def make(n):
+            text = " " * 64 + "bearer " + (self.TOK * (n // len(self.TOK) + 1))[:n]
+            # the same span, spans that end at other places in the value, and spans that start in the blanks before it
+            return text, ([(0, len(text))] * (n // 64 + 1) + [(0, len(text) - k) for k in range(n // 32)]
+                          + [(i, len(text)) for i in range(64)])
+        assert_linear(self, lambda a: late_rules.added(a[0], [], None, None, "tool", "", a[1]), make, 64000)
+        text, f = make(400)
+        self.assertEqual(len(late_rules._field_values(text, f, "tool")), 1)
+        self.assertEqual(len(late_rules.added(text, [], None, None, "tool", "", f)), 1)
+
+    def test_a_full_stop_after_a_token_that_a_shape_rule_took_is_no_hit(self):
+        # Gate B round 5, M1: after `bearer` a shape rule takes the token (as on next), and the late rule added the
+        # full stop after it as a SECRET of its own. A part with no letter or digit is no part; the shape hit stays
+        tok = "ghp_" + ("T243" + "9f3a7c1e5b" * 4)[:36]
+        for rest in (".", "." * 20):
+            text = "Authorization: bearer " + tok + rest
+            with self.subTest(rest=rest):
+                got = spans(text, channel="tool")
+                self.assertEqual([(a, b) for a, b, _t, _k in got], [(22, 22 + len(tok))])
+                self.assertNotEqual(got[0][3], "auth-scheme-any-case")   # the shape rule's kind, as on next
+
+    def test_a_string_of_an_object_keeps_the_fixture_reading_of_its_layout(self):
+        # Gate B round 5, M2: in findings_by_leaf a marker at the start of a string stands after its key in the
+        # layout, and next keeps the hit after `Bearer` there; the other case keeps it too. A test path drops both
+        from maisecrets.detection import leaves
+        for path, kept in (("src/app.py", True), ("", True), ("tests/test_app.py", False)):
+            for layout in ("lines", "json"):
+                for exact, other in (("Bearer", "bearer"), ("Basic", "BASIC")):
+                    def got(s, layout=layout, path=path):
+                        obj = {"src": "def test_x():\n    h = 'Authorization: " + s + " " + self.TOK + "'\n"}
+                        return [(m.start, m.end, m.kind) for _leaf, m in
+                                leaves.findings_by_leaf(detect.Detector(), obj, "tool", layout=layout, path=path)]
+                    with self.subTest(path=path, layout=layout, scheme=other):
+                        want = got(exact)
+                        self.assertEqual(len(want), 1 if kept else 0)
+                        self.assertEqual(got(other), [(a, b, "auth-scheme-any-case") for a, b, _k in want])
+
+    def test_the_allow_list_switches_the_rule_off_with_auth_scheme(self):
+        # Gate B round 5, L1: an allow list that switches auth-scheme off switches the other case off too
+        class Off(detect.Sources):
+            def allow_list(self):
+                return frozenset(), frozenset({"auth-scheme"})
+        d = detect.Detector(sources=Off())
+        for s in ("Bearer", "bearer", "BASIC"):
+            text = "Authorization: " + s + " " + self.TOK
+            with self.subTest(text=text):
+                self.assertEqual([m.kind for m in d.findings(text, "tool")], [])
+        self.assertTrue(detect.switched_off("auth-scheme-any-case", frozenset({"auth-scheme"})))
+        self.assertFalse(detect.switched_off("auth-scheme", frozenset({"auth-scheme-any-case"})))
 
     def test_the_late_hint_needs_the_word_authorization(self):
         from maisecrets.detection import late_rules

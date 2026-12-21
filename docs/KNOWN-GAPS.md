@@ -18,6 +18,14 @@ a to-do.
   clear beside an address where the row is not taken: a cell with a space in it after CR CR LF, a bar table in the
   next field, and a row behind spaces whose cell does not read as a password. A row whose name cell starts with `password:` can leave the part
   before the comma in the clear (as in 0.9.64).
+- **A scheme word in another case outside an Authorization header (#243).** `Bearer` and `Basic` mark the value
+  after them anywhere (rule auth-scheme). `bearer`, `BASIC` and the other cases mark it only after an
+  `Authorization:` or `Proxy-Authorization:` label (also quoted, in curl -H, as a JSON key or an assignment) or in the
+  value of a field of that name, and then read it as the exact word does. Not read as such a label:
+  `'Authorization' => 'bearer <value>'`, `Authorization: [bearer <value>]`, another header that ends in the word
+  (`X-Authorization:`), and a HAR header pair (`{"name": "authorization", "value": "bearer <value>"}`). There, and at
+  the start of a text or in a sentence, the value after a scheme word in another case stays in the clear unless another
+  rule finds it.
 - **Terminal escapes in a tool result (#213).** The text of a window title (OSC 0,
   1 or 2) is scanned on its own, up to 512 characters and the first 64 distinct
   titles of a text; a value found there is masked at its place in the title. The text of other terminal commands (a link target of OSC 8, OSC 7, 9, 777, 1337,

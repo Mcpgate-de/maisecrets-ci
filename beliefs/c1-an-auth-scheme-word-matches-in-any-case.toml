@@ -3,8 +3,8 @@ belief = "c1-an-auth-scheme-word-matches-in-any-case"
 kind = "invariant"
 control = "C1"
 serves = ["M1.3"]
-statement = "Since #243, after an Authorization or Proxy-Authorization label (also in curl -H, a JSON key, an escaped JSON key) and in the value of a field of that name, the late rule auth-scheme-any-case reads Bearer and Basic in any case (RFC 9110 11.1) exactly as auth-scheme reads the exact word: for each value that a review named, a hit after bearer, BEARER, basic or BASIC (also before the word token) has the span of the auth-scheme hit after Bearer or Basic, the same filter words-not-token drops the same values, and in test code the same fixture check drops the same values. Where another rule of next already finds the value in the other case (curl-auth-header), that hit stays. A field path counts by its last str part, after any list index, at core.scan, core.findings, Detector.findings_with and findings_by_leaf alike: authorization.value and authorization.id do not count."
-runner = ["tests/test_detect_rules.py::AuthSchemeAnyCaseTests::test_the_value_after_a_scheme_word_in_any_case_is_one_hit", "tests/test_detect_rules.py::AuthSchemeAnyCaseTests::test_every_gate_value_after_a_scheme_word_in_any_case_reads_as_after_the_exact_word", "tests/test_detect_rules.py::AuthSchemeAnyCaseTests::test_every_header_frame_reads_as_with_the_exact_word", "tests/test_detect_rules.py::AuthSchemeAnyCaseTests::test_in_test_code_the_fixture_check_reads_both_alike", "tests/test_detect_rules.py::AuthSchemeAnyCaseTests::test_a_scheme_word_in_test_code_is_a_fixture_in_any_case", "tests/test_detect_rules.py::AuthSchemeAnyCaseTests::test_every_entry_point_reads_a_field_path_alike"]
+statement = "Since #243, after an Authorization or Proxy-Authorization label (also in curl -H, a JSON key, an escaped JSON key) and in the value of a field of that name, the late rule auth-scheme-any-case reads Bearer and Basic in any case (RFC 9110 11.1) exactly as auth-scheme reads the exact word: for each value that a review named, a hit after bearer, BEARER, basic or BASIC (also before the word token) has the span that auth-scheme gave after Bearer or Basic on the base 2fccc846 (a frozen snapshot) and in this tree, the same filter words-not-token drops the same values, the same fixture check drops the same values in test code (in a string of findings_by_leaf a test path only, as its layout reads it), and an allow list that switches auth-scheme off switches it off. In the tool channel the label and the scheme word are read in the copy without disguises, as the ordinary rules read them. Where another late rule or a shape rule takes a part first (a DER body, a GitHub token), that hit stays (a whole span would change its kind on next's input), and only a rest of 16 characters and more is added. A field path counts by its last str part, after any list index, compared whole and casefolded, at core.scan, core.findings, Detector.findings_with and findings_by_leaf alike: authorization.value, authorization.id and -authorization do not count; n fields over one value are one late scan of it."
+runner = ["tests/test_detect_rules.py::AuthSchemeAnyCaseTests::test_the_value_after_a_scheme_word_in_any_case_is_one_hit", "tests/test_detect_rules.py::AuthSchemeAnyCaseTests::test_every_gate_value_after_a_scheme_word_in_any_case_reads_as_after_the_exact_word", "tests/test_detect_rules.py::AuthSchemeAnyCaseTests::test_every_gate_value_reads_as_the_exact_word_did_on_the_base", "tests/test_detect_rules.py::AuthSchemeAnyCaseTests::test_every_header_frame_reads_as_with_the_exact_word", "tests/test_detect_rules.py::AuthSchemeAnyCaseTests::test_in_test_code_the_fixture_check_reads_both_alike", "tests/test_detect_rules.py::AuthSchemeAnyCaseTests::test_a_scheme_word_in_test_code_is_a_fixture_in_any_case", "tests/test_detect_rules.py::AuthSchemeAnyCaseTests::test_every_entry_point_reads_a_field_path_alike", "tests/test_detect_rules.py::AuthSchemeAnyCaseTests::test_a_disguised_label_or_scheme_word_reads_as_the_exact_word_does", "tests/test_detect_rules.py::AuthSchemeAnyCaseTests::test_a_der_body_keeps_its_hit_and_a_long_rest_of_the_value_is_added", "tests/test_detect_rules.py::AuthSchemeAnyCaseTests::test_a_full_stop_after_a_token_that_a_shape_rule_took_is_no_hit", "tests/test_detect_rules.py::AuthSchemeAnyCaseTests::test_a_string_of_an_object_keeps_the_fixture_reading_of_its_layout", "tests/test_detect_rules.py::AuthSchemeAnyCaseTests::test_the_allow_list_switches_the_rule_off_with_auth_scheme", "tests/test_detect_rules.py::AuthSchemeAnyCaseTests::test_a_field_that_ends_inside_the_value_gives_one_hit", "tests/test_detect_rules.py::AuthSchemeAnyCaseTests::test_many_authorization_fields_over_one_value_take_linear_time"]
 
 [[proof]]
 path = "the scheme word in exact case only"
@@ -21,28 +21,62 @@ replace = '''    "auth-scheme-any-case": (),'''
 [[proof]]
 path = "a late part in test code skips the fixture check"
 file = "maisecrets/detection/late_rules.py"
-find = '''        return [m for m in got if id(m) in old or not core.is_fixture(m, text, path)]'''
-replace = '''        return got'''
+find = '''not (tests_here and core.is_fixture(m, text, path))]'''
+replace = '''not (False and core.is_fixture(m, text, path))]'''
 
 [[proof]]
-path = "the late pass does not run the rule"
+path = "a string of findings_by_leaf reads its markers alone"
 file = "maisecrets/detection/late_rules.py"
-find = '''|b3BlbnNzaC1rZXktdjE|(?<![A-Za-z0-9_])(?i:authorization)(?![A-Za-z0-9_])")'''
-replace = '''|b3BlbnNzaC1rZXktdjE")'''
+find = '''        tests_here = markers or bool(path and core.is_test_path(path))'''
+replace = '''        tests_here = True'''
+
+[[proof]]
+path = "the allow list does not switch it off with auth-scheme"
+file = "maisecrets/detection/core.py"
+find = ''' or _SWITCHED_WITH.get(rule_id) in ids'''
+replace = ''''''
+
+[[proof]]
+path = "the late pass does not run the rule on a label"
+file = "maisecrets/detection/late_rules.py"
+find = '''            if label:
+                found = run(text, mine_on, mine)'''
+replace = '''            if False:
+                found = run(text, mine_on, mine)'''
+
+[[proof]]
+path = "the tool channel reads no disguised label"
+file = "maisecrets/detection/late_rules.py"
+find = '''    if channel != "tool" or not _DISGUISE_RE.search(text):
+        return False'''
+replace = '''    if True:
+        return False'''
+
+[[proof]]
+path = "a DER hit takes the whole late scan of the value"
+file = "maisecrets/detection/late_rules.py"
+find = '''            if label:
+                found = run(text, mine_on, mine)'''
+replace = '''            if label and not firsts:
+                found = run(text, mine_on, mine)'''
+
+[[proof]]
+path = "a short rest is a hit"
+file = "maisecrets/detection/late_rules.py"
+find = '''            if b - a >= _MIN_REST]'''
+replace = '''            if b - a >= 1]'''
 
 [[proof]]
 path = "the late pass skips an Authorization field with no label in the text"
 file = "maisecrets/detection/late_rules.py"
-find = '''    return bool(_HINT_RE.search(text) or (auth and _SCHEME_RE.search(text)))'''
-replace = '''    return bool(_HINT_RE.search(text))'''
+find = '''                or (auth and _field_values(text, [(0, len(text))], channel)))'''
+replace = '''                )'''
 
 [[proof]]
 path = "a field named Authorization gives no label to the late scan"
 file = "maisecrets/detection/late_rules.py"
-find = '''        for a, b in auth:
-            if not _SCHEME_RE.search(text, a, b):'''
-replace = '''        for a, b in ():
-            if not _SCHEME_RE.search(text, a, b):'''
+find = '''            for start, value in values:'''
+replace = '''            for start, value in ():'''
 
 [[proof]]
 path = "a key named Authorization gives no label in findings_by_leaf"
@@ -79,7 +113,26 @@ find = '''next((p for p in reversed(path) if isinstance(p, str)), "")'''
 replace = '''next((p for p in path if isinstance(p, str)), "")'''
 
 [[proof]]
+path = "a field name is compared by its words"
+file = "maisecrets/detection/late_rules.py"
+find = '''    return name.casefold() in _AUTH_NAMES'''
+replace = '''    from .fields import label_words
+    return label_words(name) in (["authorization"], ["proxy", "authorization"])'''
+
+[[proof]]
 path = "Proxy-Authorization is no Authorization field"
 file = "maisecrets/detection/late_rules.py"
-find = '''label_words(name) in (["authorization"], ["proxy", "authorization"])'''
-replace = '''label_words(name) in (["authorization"],)'''
+find = '''_AUTH_NAMES = frozenset(("authorization", "proxy-authorization", "proxy_authorization", "proxyauthorization"))'''
+replace = '''_AUTH_NAMES = frozenset(("authorization",))'''
+
+[[proof]]
+path = "a field and the label find one value twice"
+file = "maisecrets/detection/late_rules.py"
+find = '''        if not (out and out[-1].start <= m.start and m.end <= out[-1].end):'''
+replace = '''        if True:'''
+
+[[proof]]
+path = "each field reads its value again"
+file = "maisecrets/detection/late_rules.py"
+find = '''            ends[j] = max(ends.get(j, 0), b)'''
+replace = '''            ends[j] = max(ends.get(j, 0), b, _FIELD_VALUE_RE.match(text, j, b).end() * 0)'''

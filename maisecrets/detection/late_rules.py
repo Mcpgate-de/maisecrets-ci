@@ -17,10 +17,18 @@ from .own_rules import OWN_RULES
 LATE_IDS = frozenset(d["id"] for d in OWN_RULES if d.get("late"))
 LATE_PASS = contextvars.ContextVar("maisecrets_late_pass", default=False)   # the late rules run, and only they
 IN_SCAN = contextvars.ContextVar("maisecrets_in_scan", default=False)       # a scan() or findings() holds the step
-# the starts of private-key-der-base64, and the word authorization of auth-scheme-any-case (not preauthorization or
-# authorizationStatus); in the value of an Authorization field the scheme word (_SCHEME_RE)
-_HINT_RE = _LazyRx(r"M[A-I][A-Za-z0-9+/]{58}|b3BlbnNzaC1rZXktdjE|(?<![A-Za-z0-9_])(?i:authorization)(?![A-Za-z0-9_])")
-_SCHEME_RE = _LazyRx(r"(?i:bearer|basic)[ \t]")
+# the starts of private-key-der-base64; the word authorization of auth-scheme-any-case (not preauthorization or
+# authorizationStatus), in the tool channel also in the copy without disguises (normalise.py), as the ordinary rules
+# read it; in the value of an Authorization field its start, blanks, a quote and the scheme word (_FIELD_VALUE_RE)
+_DER_HINT_RE = _LazyRx(r"M[A-I][A-Za-z0-9+/]{58}|b3BlbnNzaC1rZXktdjE")
+_AUTH_HINT_RE = _LazyRx(r"(?<![A-Za-z0-9_])(?i:authorization)(?![A-Za-z0-9_])")
+_FIELD_VALUE_RE = _LazyRx(r"[ \t]*(?:\\?[\"'`])?((?i:bearer|basic)[ \t]+[A-Za-z0-9._~+/=-]*)")
+_SCHEME_AT_RE = _LazyRx(r"(?i:bearer|basic)[ \t]")
+_DISGUISE_RE = _LazyRx(r"[^\x00-\x7f]|[&\x1b]")   # a character that normalise.py can take out or change
+AUTH_ID = "auth-scheme-any-case"
+_MIN_REST = 16   # the minimum length of the value of auth-scheme and auth-scheme-any-case
+# the names of an Authorization field, compared casefolded and whole (aUtHoRiZaTiOn, not -authorization)
+_AUTH_NAMES = frozenset(("authorization", "proxy-authorization", "proxy_authorization", "proxyauthorization"))
 
 
 # the label that a field named Authorization or Proxy-Authorization puts before its value for the late scan (#243):
@@ -29,14 +37,13 @@ _AUTH_LABEL = "authorization: "
 
 
 def auth_field(path) -> bool:
-    """Whether a field path names an Authorization or Proxy-Authorization value, in any case and spelling
-    (proxy_authorization, proxyAuthorization): its last str part, after any list index (headers.0.authorization,
-    authorization.0). One answer for every entry point: a caller's fields= and the key of findings_by_leaf. The part
-    names the value itself; authorization.value and authorization.id are fields of their own (the gateway's label of
-    such a string is its last key too)."""
-    from .fields import label_words
+    """Whether a field path names an Authorization or Proxy-Authorization value, in any case (aUtHoRiZaTiOn,
+    proxy_authorization, proxyAuthorization): its last str part, after any list index (headers.0.authorization,
+    authorization.0), casefolded and whole. One answer for every entry point: a caller's fields= and the key of
+    findings_by_leaf. The part names the value itself; authorization.value and authorization.id are fields of their
+    own (the gateway's label of such a string is its last key too)."""
     name = next((p for p in reversed(path) if isinstance(p, str)), "") if isinstance(path, (list, tuple)) else ""
-    return label_words(name) in (["authorization"], ["proxy", "authorization"])
+    return name.casefold() in _AUTH_NAMES
 
 
 def auth_spans(fields) -> list:
@@ -44,10 +51,62 @@ def auth_spans(fields) -> list:
     return [(f[0], f[1]) for f in fields or () if auth_field(f[2])]
 
 
-def hinted(text: str, auth: bool = False) -> bool:
+def _normalised(text: str) -> str:
+    """The tool channel's copy of the text without disguises (core._scan_cleaned_copy reads the same)."""
+    try:
+        from .normalise import normalise
+    except ImportError:   # a copy of detect.py without its sibling modules: the raw text alone
+        return text
+    return normalise(text).text
+
+
+def _auth_hinted(text: str, channel: str) -> bool:
+    """Whether the word authorization is in the text, or in the tool channel in its copy without disguises."""
+    if _AUTH_HINT_RE.search(text):
+        return True
+    if channel != "tool" or not _DISGUISE_RE.search(text):
+        return False
+    n = _normalised(text)
+    return n is not text and bool(_AUTH_HINT_RE.search(n))
+
+
+def _field_values(text: str, auth, channel: str) -> list:
+    """(start, value) for the late scan after _AUTH_LABEL, one for each distinct value of the Authorization fields:
+    the scheme word and the run after it, read from the start of the field. Fields that reach the same scheme word
+    share one read of the value, up to the furthest field end; a run of blanks is skipped once. So n fields over one
+    value cost one read of it, not n. A field whose scheme word is disguised (tool channel) is read whole."""
+    ends: dict = {}
+    whole, skip = [], {}
+    for a, b in sorted(set(auth), reverse=True):   # the later starts first: a run of blanks is skipped once
+        j = a
+        while j < b and text[j] in " \t":
+            if j in skip:
+                j = skip[j]
+                break
+            j += 1
+        skip[a] = j
+        if text.startswith(("\\\"", "\\'"), j, b):
+            j += 2
+        elif j < b and text[j] in "\"'`":
+            j += 1
+        if _SCHEME_AT_RE.match(text, j, b):
+            ends[j] = max(ends.get(j, 0), b)
+        elif (channel == "tool" and _DISGUISE_RE.search(text, j, min(b, j + 64))   # in the scheme word only
+              and _FIELD_VALUE_RE.match(_normalised(text[a:b]))):
+            whole.append((a, b))
+    out = []
+    for j, b in sorted(ends.items()):
+        m = _FIELD_VALUE_RE.match(text, j, b)
+        out.append((j, text[j:m.end(1)]))
+    out += [(a, text[a:b]) for a, b in sorted(set(whole))]
+    return out
+
+
+def hinted(text: str, auth: bool = False, channel: str = "prompt") -> bool:
     """Whether a late rule can fire in the text (a fast test before a scan); `auth`: the text is the value of an
     Authorization field."""
-    return bool(_HINT_RE.search(text) or (auth and _SCHEME_RE.search(text)))
+    return bool(_DER_HINT_RE.search(text) or _auth_hinted(text, channel)
+                or (auth and _field_values(text, [(0, len(text))], channel)))
 
 
 @contextlib.contextmanager
@@ -60,10 +119,13 @@ def held():
         IN_SCAN.reset(token)
 
 
-def final(text: str, hits: list, channel: str, path: str, deadline=None, auth=()) -> list:
+def final(text: str, hits: list, channel: str, path: str, deadline=None, auth=(), markers: bool = True) -> list:
     """The last step of an entry point: `added` with every late rule of the detector, under the deadline (past it,
     ScanIncomplete with `hits`). auth-scheme-any-case is a label rule like auth-scheme: a part of it in test code goes
-    through the check of the fixtures (core.is_fixture), as findings() checks `hits` before this step."""
+    through the check of the fixtures (core.is_fixture), as findings() checks `hits` before this step. With
+    `markers` False (one string of findings_by_leaf, read alone here but in its layout by the scan) only a test path
+    makes a part a fixture: a marker such as `def test_` at the start of the string stands after its key in the
+    layout, where the check does not take it."""
     from . import core
     token = core._deadline.set_for(deadline)
     try:
@@ -71,7 +133,8 @@ def final(text: str, hits: list, channel: str, path: str, deadline=None, auth=()
         if got is hits:
             return hits
         old = {id(m) for m in hits}
-        return [m for m in got if id(m) in old or not core.is_fixture(m, text, path)]
+        tests_here = markers or bool(path and core.is_test_path(path))
+        return [m for m in got if id(m) in old or not (tests_here and core.is_fixture(m, text, path))]
     finally:
         core._deadline.reset(token)
 
@@ -79,42 +142,66 @@ def final(text: str, hits: list, channel: str, path: str, deadline=None, auth=()
 def added(text: str, hits: list, enabled, rule_list, channel: str, path: str, auth=()) -> list:
     """`hits` and each part of a hit of a `late` rule that no hit of `hits` covers (`enabled` and `rule_list` as for
     core.scan). A hit of `hits` keeps its span, rule and type; a scan cut by its deadline gives `hits`. `auth`: the
-    (start, end) of each value of an Authorization field, scanned once more after the label _AUTH_LABEL."""
-    if not (_HINT_RE.search(text) or any(_SCHEME_RE.search(text, a, b) for a, b in auth)):
+    (start, end) of each value of an Authorization field, scanned once more after the label _AUTH_LABEL.
+    auth-scheme-any-case runs on its own after the other late rules: a DER body that next finds after `bearer` keeps
+    its hit (a whole span would change its kind), and a rest of 16 characters and more is added."""
+    ch = "tool" if channel == "tool" else "prompt"
+    der = bool(_DER_HINT_RE.search(text))
+    label = _auth_hinted(text, ch)
+    values = _field_values(text, auth, ch) if auth else []
+    if not (der or label or values):
         return hits
     from . import core
     if rule_list is not None:
-        rule_list = [r for r in rule_list if r.id in LATE_IDS]
-        on = None
+        late_rules = [r for r in rule_list if r.id in LATE_IDS]
+        other = [r for r in late_rules if r.id != AUTH_ID]
+        mine = [r for r in late_rules if r.id == AUTH_ID]
+        other_on = mine_on = None
     else:
         on = {r.id for r in core.rules() if r.id in LATE_IDS and (enabled is None or r.id in enabled
                                                                     or r.key in enabled)}
-    if not (rule_list or on):
-        return hits
+        other_on, mine_on = on - {AUTH_ID}, on & {AUTH_ID}
+        other = mine = None
+
+    def run(t: str, on, rl) -> list:
+        return core._scan(t, on, rule_list=rl or None, channel=ch, path=path or "")
     token = LATE_PASS.set(True)
-    ch = "tool" if channel == "tool" else "prompt"
     try:
-        late = core._scan(text, on, rule_list=rule_list or None, channel=ch, path=path or "")
-        for a, b in auth:
-            if not _SCHEME_RE.search(text, a, b):
-                continue
-            shift = a - len(_AUTH_LABEL)
-            late += [core.Match(m.kind, m.type, m.value, m.start + shift, m.end + shift)
-                     for m in core._scan(_AUTH_LABEL + text[a:b], on, rule_list=rule_list or None, channel=ch,
-                                         path=path or "") if m.start >= len(_AUTH_LABEL)]
-        if auth:   # a label in the text before the field finds the same hit twice
-            late = list({(m.start, m.end, m.kind): m for m in late}.values())
+        firsts = run(text, other_on, other) if der and (other or other_on) else []
+        found = []
+        if mine or mine_on:
+            if label:
+                found = run(text, mine_on, mine)
+            for start, value in values:
+                shift = start - len(_AUTH_LABEL)
+                found += [core.Match(m.kind, m.type, m.value, m.start + shift, m.end + shift)
+                          for m in run(_AUTH_LABEL + value, mine_on, mine) if m.start >= len(_AUTH_LABEL)]
     except core.ScanIncomplete:
         raise core.ScanIncomplete(list(hits)) from None
     finally:
         LATE_PASS.reset(token)
-    new = [core.Match(m.kind, m.type, text[a:b], a, b) for m, a, b in pieces(text, hits, late)]
+    new = [core.Match(m.kind, m.type, text[a:b], a, b) for m, a, b in pieces(text, hits, firsts)]
+    # where a shape rule or the DER rule took a part of the value first (as on next), the rest is a hit only with the
+    # rule's own minimum length: a full stop or `v1.` beside a token is no value to store
+    new += [core.Match(m.kind, m.type, text[a:b], a, b) for m, a, b in pieces(text, list(hits) + new, _outer(found))
+            if b - a >= _MIN_REST]
     return sorted(list(hits) + new, key=lambda m: (m.start, m.end)) if new else hits
+
+
+def _outer(found: list) -> list:
+    """The hits that no other hit contains: the label in the text and a field (or a field that ends inside the value)
+    find one value twice; the whole match stays."""
+    out: list = []
+    for m in sorted(found, key=lambda m: (m.start, -m.end)):
+        if not (out and out[-1].start <= m.start and m.end <= out[-1].end):
+            out.append(m)
+    return out
 
 
 def keys(text: str, hits: list, channel: str, path: str, deadline=None, auth=()) -> list:
     """The key parts that final() adds to `hits`."""
-    if not (_HINT_RE.search(text) or any(_SCHEME_RE.search(text, a, b) for a, b in auth)):
+    ch = "tool" if channel == "tool" else "prompt"
+    if not (_DER_HINT_RE.search(text) or _auth_hinted(text, ch) or (auth and _field_values(text, auth, ch))):
         return []
     have = {(m.start, m.end, m.kind) for m in hits}
     return [m for m in final(text, hits, channel, path, deadline, auth) if (m.start, m.end, m.kind) not in have]

@@ -1773,9 +1773,13 @@ def _det() -> Detector:
     return _DEFAULT if d is None else d
 
 
+# a rule that the allow list switches off with another one: auth-scheme in any case with auth-scheme (#243)
+_SWITCHED_WITH = {"auth-scheme-any-case": "auth-scheme"}
+
+
 def switched_off(rule_id: str, ids: frozenset) -> bool:
     """A rule id on the allow list, also with the `#n` of one of several patterns of a Presidio rule."""
-    return rule_id in ids or rule_id.split("#", 1)[0] in ids
+    return rule_id in ids or rule_id.split("#", 1)[0] in ids or _SWITCHED_WITH.get(rule_id) in ids
 
 
 def _pii_regions() -> tuple[str, ...]:
