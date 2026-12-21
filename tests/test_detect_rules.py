@@ -1880,16 +1880,22 @@ class AuthSchemeAnyCaseTests(unittest.TestCase):
         der = base64.b64encode(bytes.fromhex("302e020100300506032b657004220420") + bytes(range(32))).decode()
         text = "key " + der
 
+        # Gate B round 8: the same for an allow list that holds the DER value itself
         class Off(detect.Sources):
             def allow_list(self):
                 return frozenset(), frozenset({"private-key-der-base64"})
-        for active in (False, True):
-            for call in (False, True):
-                a = detect.Detector(sources=Off()) if active else detect.Detector()
-                c = detect.Detector(sources=Off()) if call else detect.Detector()
-                with self.subTest(active_off=active, call_off=call), a.activate():
-                    self.assertEqual([(m.kind, m.start, m.end) for m in c.findings_with(text, "tool").findings],
-                                     [] if call else [("private-key-der-base64", 4, 4 + len(der))])
+
+        class Value(detect.Sources):
+            def allow_list(self):
+                return frozenset({der}), frozenset()
+        for off in (Off, Value):
+            for active in (False, True):
+                for call in (False, True):
+                    a = detect.Detector(sources=off()) if active else detect.Detector()
+                    c = detect.Detector(sources=off()) if call else detect.Detector()
+                    with self.subTest(off=off.__name__, active_off=active, call_off=call), a.activate():
+                        self.assertEqual([(m.kind, m.start, m.end) for m in c.findings_with(text, "tool").findings],
+                                         [] if call else [("private-key-der-base64", 4, 4 + len(der))])
 
     def test_a_label_after_an_escaped_line_break_of_json_text_counts(self):
         # Gate B round 7: a raw HTTP request inside a JSON tool result; json.dumps writes its line breaks as \r\n, and
@@ -1905,6 +1911,20 @@ class AuthSchemeAnyCaseTests(unittest.TestCase):
                         self.assertEqual(len(want), 1)
                         self.assertEqual([(m.start, m.end) for m in detect.findings(b, channel=ch)
                                           if m.kind == "auth-scheme-any-case"], want)
+        # Gate A round 8: an escaped backslash before n, r or t is no line break; an odd run of backslashes is
+        # (the plain word at the end starts the late pass, so the label of the rule decides, not the hint)
+        for raw, hit in (("a\\nAuthorization: {s} {t}", False), ("a\\tAuthorization: {s} {t}", False),
+                         ("a\\\nAuthorization: {s} {t}", True), ("a\\\\\nAuthorization: {s} {t}", True),
+                         ("a\\\\nAuthorization: {s} {t}", False),
+                         ("a\\nAuthorization: {s} {t} (no authorization)", False),
+                         ("a\\\\nAuthorization: {s} {t} (no authorization)", False)):
+            a = json.dumps({"raw": raw.format(s="Bearer", t=self.TOK)})
+            b = json.dumps({"raw": raw.format(s="bearer", t=self.TOK)})
+            want = [(m.start, m.end) for m in detect.findings(a, channel="tool") if m.kind == "auth-scheme"]
+            with self.subTest(text=b):
+                self.assertEqual(len(want), 1)
+                self.assertEqual([(m.start, m.end) for m in detect.findings(b, channel="tool")
+                                  if m.kind == "auth-scheme-any-case"], want if hit else [])
         # an escape is no label start for another word: `\nX-Authorization` stays another header
         text = json.dumps({"raw": "a\nX-Authorization: bearer " + self.TOK})
         self.assertNotIn("auth-scheme-any-case", [m.kind for m in detect.findings(text, channel="tool")])
@@ -1912,7 +1932,9 @@ class AuthSchemeAnyCaseTests(unittest.TestCase):
     def test_a_scheme_word_anywhere_in_an_authorization_field_reads_as_the_exact_word(self):
         # Gate B round 7: the field name is the evidence, and auth-scheme reads the exact word anywhere in the value;
         # the other case reads alike, after a line break, a no-break space or other text, and not inside a word
-        for head in ("\n", "\r\n", "\u00a0", "prefix text\n", "x=", "a ", "xx", "-", "_", "\u200b"):
+        # Gate A round 8: a scheme word in the run after another one (basic bearer, basic /bearer)
+        for head in ("\n", "\r\n", "\u00a0", "prefix text\n", "x=", "a ", "xx", "-", "_", "\u200b", "basic ",
+                     "basic /", "Basic ", "BEARER /", "x basic ", "bearer ", "bearer x,"):
             for exact, other in (("Bearer", "bearer"), ("Basic", "bAsIc")):
                 a, b = head + exact + " " + self.TOK, head + other + " " + self.TOK
                 want = self._four(a, [(0, len(a), ("authorization",))])
@@ -1922,13 +1944,18 @@ class AuthSchemeAnyCaseTests(unittest.TestCase):
         # many scheme words in one field, also one run with a scheme word inside it: one read of each part
         from _timing import assert_linear
         from maisecrets.detection import late_rules
-        for unit in ("bearer " + self.TOK + "\n", "bearer /"):
-            def make(n, unit=unit):
-                text = (unit * (n // len(unit) + 1))[:n]
-                return text, [(0, len(text))]
-            assert_linear(self, lambda x: late_rules.added(x[0], [], None, None, "tool", "", x[1]), make, 64000)
-        text, f = make(4000, "bearer " + self.TOK + "\n")
-        self.assertEqual(len(late_rules.added(text, [], None, None, "tool", "", f)), 4000 // 52 + 1)
+        def make(n, unit):
+            text = (unit * (n // len(unit) + 1))[:n]
+            return text, [(0, len(text))]
+        for unit in ("bearer " + self.TOK + "\n", "bearer /", "basic bearer " + self.TOK + "\n", "basic /"):
+            assert_linear(self, lambda x: late_rules.added(x[0], [], None, None, "tool", "", x[1]),
+                          lambda n, unit=unit: make(n, unit), 64000)
+        for unit in ("bearer " + self.TOK + "\n", "basic bearer " + self.TOK + "\n"):
+            text, f = make(len(unit) * 80, unit)
+            with self.subTest(unit=unit):
+                got = late_rules.added(text, [], None, None, "tool", "", f)
+                self.assertEqual([(m.start, m.end) for m in got],
+                                 [(i * len(unit) + len(unit) - 45, i * len(unit) + len(unit) - 1) for i in range(80)])
 
     def test_a_name_service_hit_leaves_no_short_part_of_the_value(self):
         # Gate A round 6: the name service took the value from its second character; the late part before it was

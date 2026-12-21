@@ -20,8 +20,9 @@ a to-do.
   before the comma in the clear (as in 0.9.64).
 - **A scheme word in another case outside an Authorization header (#243).** `Bearer` and `Basic` mark the value
   after them anywhere (rule auth-scheme). `bearer`, `BASIC` and the other cases mark it only after an
-  `Authorization:` or `Proxy-Authorization:` label (also quoted, in curl -H, as a JSON key or an assignment) or in the
-  anywhere in the value of a field of that name, and then read it as the exact word does. The label and the word
+  `Authorization:` or `Proxy-Authorization:` label (also quoted, in curl -H, as a JSON key or an assignment, or after
+  an escaped line break of JSON text) or anywhere in the value of a field of that name, and then read it as the exact
+  word does. The label and the word
   match in ASCII case only. Not read as such a label:
   `'Authorization' => 'bearer <value>'`, `Authorization: [bearer <value>]`, another header that ends in the word
   (`X-Authorization:`), and a HAR header pair (`{"name": "authorization", "value": "bearer <value>"}`). There, and at
@@ -32,7 +33,8 @@ a to-do.
   needs the same 16 characters. Also not read as a label: a key in backticks (`` `Authorization`: bearer <value> ``)
   and a header line in base64. A field (fields=) that ends inside the value gives a hit up to the field end only; the
   strings of a JSON object do not end inside a value. In such a field, a scheme word with a zero-width character
-  inside it (`bear<U+200B>er`) is read only at the start of the value.
+  inside it (`bear<U+200B>er`), an HTML entity in it (`&#98;earer`) or a fullwidth letter in it is read only at the
+  start of the value; the exact word is read there anywhere in the tool channel.
 - **Terminal escapes in a tool result (#213).** The text of a window title (OSC 0,
   1 or 2) is scanned on its own, up to 512 characters and the first 64 distinct
   titles of a text; a value found there is masked at its place in the title. The text of other terminal commands (a link target of OSC 8, OSC 7, 9, 777, 1337,

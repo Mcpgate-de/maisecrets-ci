@@ -995,13 +995,6 @@ false
 "os_v2_org_",
 false
 ],
-"5085d86054dcc3e878a305cd": [
-"",
-false,
-[
-"authorization"
-]
-],
 "50b3a9c2db3656d923626380": [
 "pypi-AgENdGVzdC5weXBpLm9yZ",
 false
@@ -1842,6 +1835,13 @@ false
 "a24dbb83505d39dfe2d9935b": [
 "ddo_",
 false
+],
+"a2c0662756407b87fd0f074e": [
+"",
+false,
+[
+"authorization"
+]
 ],
 "a2ceabb1c35ffe6acd2a02de": [
 "",

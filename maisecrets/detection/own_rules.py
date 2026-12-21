@@ -359,9 +359,11 @@ OWN_RULES: list[dict] = [
     # label only (a field of that name: late_rules.auth_field). The value, its filter and its fixture check as
     # auth-scheme; `late`: it adds only where no hit is. A zero-width character before the scheme word does not stop
     # it in the prompt channel, as it does not stop auth-scheme there. ASCII case only (?ai): no dotless i, no long s.
-    # After an escaped line break or tab of JSON text (a raw HTTP request in a tool result) the label counts too
+    # After an escaped line break or tab of JSON text (a raw HTTP request in a tool result) the label counts too: an
+    # odd run of one, three or five backslashes before n, r or t (an even run is an escaped backslash)
     {"id": "auth-scheme-any-case", "type": "SECRET", "secret_group": 1, "late": True,
-     "regex": r"(?:(?:(?<=\\[nrt])|(?<![\w!#$%&*+.^|~-])(?<![\w!#$%&'*+.^|~`-]['`]))"
+     "regex": r"(?:(?:(?<=(?<!\\)\\[nrt])|(?<=(?<!\\)\\\\\\[nrt])|(?<=(?<!\\)\\\\\\\\\\[nrt])"
+              r"|(?<![\w!#$%&*+.^|~-])(?<![\w!#$%&'*+.^|~`-]['`]))"
               r"(?ai:(?:proxy-)?authorization)(?:\\?[\"'])?\]?[ \t]*[:=]"
               r"[ \t\u200b-\u200d\u2060\ufeff]*(?:\\?[\"'`])?)"
               r"(?<![\w-])(?ai:Bearer|Basic)[ \t]+([A-Za-z0-9._~+/=-]{16,})"},
