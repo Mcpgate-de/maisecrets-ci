@@ -1616,7 +1616,10 @@ class AuthSchemeAnyCaseTests(unittest.TestCase):
                      "basic isV2Enabled2024", "basic ioK8sApiCoreV1", "basic ISO27001Audit", "basic toBase64String",
                      "basic md5HashFunction", "basic release20241201", "basic build1234567890",
                      "basic 20241201T123456Z-build42", "basic 1.2.3-rc1+build.2024a01xyz",
-                     "basic v10.4.2-beta7x9k2m4q8"):
+                     "basic v10.4.2-beta7x9k2m4q8",
+                     # 16 characters and more, so the value check decides (the rule takes 16 and more)
+                     "basic a11yCheckerRuleSet", "basic e2eTestRunnerSuite", "basic ioK8sApiCoreV1Pod",
+                     "basic nightlybuild1734567890", "basic snapshot1734567890123x"):
             # the text as written, and after an Authorization label, where the value check alone decides
             labelled = ("Authorization: " + text if text.lower().startswith(("bearer", "basic")) else text)
             for t in dict.fromkeys((text, labelled)):
