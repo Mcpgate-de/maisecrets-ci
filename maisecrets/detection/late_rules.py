@@ -83,13 +83,27 @@ def _field_hinted(text: str, a: int, b: int, channel: str) -> bool:
     return bool(_SCHEME_RE.search(text, a, b) or (channel == "tool" and _DISGUISE_RE.search(text, a, b)))
 
 
-def _scheme_parts(text: str, a: int, b: int) -> list:
+def _scheme_parts(text: str, a: int, b: int, channel: str = "prompt") -> list:
     """(start, end) of each match of auth-scheme's regex (any ASCII case) in the field text[a:b], as next's finditer
     takes them for the exact word: after a line break, a no-break space or a word, and never inside an earlier match.
-    A part overlaps the next one at most by the run after its match, and that run ends before the next match starts
-    or holds its start: no quadratic step. The whole field is scanned too: a scheme word with a disguise in it is
-    read there, at its start."""
-    return [(m.start(), _FIELD_TAIL_RE.match(text, m.end(), b).end()) for m in _FIELD_SCHEME_RE.finditer(text, a, b)]
+    In the tool channel also each match in the field's copy without disguises, at its original range, as the ordinary
+    scan reads that copy too (a zero-width character or an entity inside the value). A part overlaps the next one of
+    its list at most by the run after its match: no quadratic step. The whole field is scanned too: a scheme word with
+    a disguise in it is read there, at its start."""
+    parts = [(m.start(), _FIELD_TAIL_RE.match(text, m.end(), b).end()) for m in _FIELD_SCHEME_RE.finditer(text, a, b)]
+    if channel == "tool" and _DISGUISE_RE.search(text, a, b):
+        try:
+            from .normalise import normalise
+        except ImportError:   # a copy of detect.py without its sibling modules: the raw parts alone
+            return parts
+        field = text[a:b]
+        n = normalise(field)
+        if n.text is not field:
+            for m in _FIELD_SCHEME_RE.finditer(n.text):
+                x, y = n.span(m.start(), m.end())
+                parts.append((a + x, _FIELD_TAIL_RE.match(text, a + y, b).end()))
+            parts = sorted(set(parts))
+    return parts
 
 
 def auth_fields(text: str, auth, channel: str) -> list:
@@ -179,7 +193,7 @@ def added(text: str, hits: list, enabled, rule_list, channel: str, path: str, au
             if label:
                 found = run(text, mine_on, mine)
             for a, b in values:   # the ordinary scan of the field after the label, with its copy and offsets
-                for x, y in [(a, b)] + _scheme_parts(text, a, b):
+                for x, y in [(a, b)] + _scheme_parts(text, a, b, ch):
                     shift = x - len(_AUTH_LABEL)
                     found += [core.Match(m.kind, m.type, m.value, m.start + shift, m.end + shift)
                               for m in run(_AUTH_LABEL + text[x:y], mine_on, mine) if m.start >= len(_AUTH_LABEL)]

@@ -81,6 +81,9 @@ CASES = (("bearer", "Bearer"), ("BEARER", "Bearer"), ("bEaReR", "Bearer"), ("bas
 # a scheme word inside the value of an earlier one, which next's finditer does not read again (Gate A round 9)
 _X = "X243" + "0a1b2c3d4e" * 2
 _STAND_IN = "\u27e6" + "SECRET_c1" + "\u27e7"
+# the token with a zero-width character, and with an HTML entity for its ninth character (Gate A round 10)
+_ZW = TOK[:8] + "\u200b" + TOK[8:]
+_ENT = TOK[:8] + "&#" + str(ord(TOK[8])) + ";" + TOK[9:]
 FIELD_TEXTS = tuple(h + "{Be} {T}" for h in (
     "", "\n", "\r\n", "\u00a0", "prefix text\n", "x=", "a ", "xx", "-", "_", "\u200b", "{Ba} ", "{Ba} /", "{Be} /",
     "x {Ba} ", "{Be} ", "{Be} x,")) + (
@@ -88,14 +91,15 @@ FIELD_TEXTS = tuple(h + "{Be} {T}" for h in (
     "{Be} {T},{Be} {X}", "{Be} {T} {Be} {X}", "{Be} {T}\n{Be} {X}", "{Be} authentication-is-enabled/{Be} {T}",
     "{Be} authentication-is-enabled {Be} {T}", "{Be} short/{Be} {T}", "{Be} token {T}", "{Ba} {T}/{Be}",
     "{Be} {T}/{Be} {S}/{Be} {X}", "{Be} {X}x{Be} {T}", "x {Ba} {T}/{Be} {X}", "x {Ba} {T}-{Be} {X}",
-    "x {Ba}  {Be}\t{T}")
+    "x {Ba}  {Be}\t{T}", "x {Be} {Z}", "x {Be} {E}", "{Be} {Z}", "x {Ba} {Z}/{Be} {X}", "x {Ba} {T}\u200b/{Be} {X}",
+    "x {Ba} {E}/{Be} {S}", "x {Be} {Z}\n{Ba} {E}")
 FIELD_EXACT = ("Bearer", "Basic")
 FIELD_CASES = (("bearer", "basic"), ("BEARER", "BASIC"), ("bEaReR", "bAsIc"))
 ENTRY_POINTS = ("scan", "findings", "findings_with", "lines", "json", "scan:prompt", "findings:prompt")
 
 
 def field_text(i: int, words: tuple) -> str:
-    return FIELD_TEXTS[i].format(Be=words[0], Ba=words[1], T=TOK, X=_X, S=_STAND_IN)
+    return FIELD_TEXTS[i].format(Be=words[0], Ba=words[1], T=TOK, X=_X, S=_STAND_IN, Z=_ZW, E=_ENT)
 
 
 def four(detect, leaves, text: str) -> dict:

@@ -1588,7 +1588,7 @@ class AuthSchemeAnyCaseTests(unittest.TestCase):
                 text = c.field_text(i, words)
                 with self.subTest(text=text):
                     self.assertEqual(c.four(detect, leaves, text), want)
-        self.assertEqual(gains, 5)
+        self.assertEqual(gains, 6)
 
     def test_every_header_frame_reads_as_with_the_exact_word(self):
         values = (self.TOK, "GoToApi" + "V2ByIdForUI", "authentication-is-enabled", "test_access_token",
@@ -1973,7 +1973,9 @@ class AuthSchemeAnyCaseTests(unittest.TestCase):
         def make(n, unit):
             text = (unit * (n // len(unit) + 1))[:n]
             return text, [(0, len(text))]
-        for unit in ("bearer " + self.TOK + "\n", "bearer /", "basic bearer " + self.TOK + "\n", "basic /"):
+        # Gate A round 10: a zero-width character in each value, read in the copy without disguises
+        zw = "bearer " + self.TOK[:8] + "\u200b" + self.TOK[8:] + "\n"
+        for unit in ("bearer " + self.TOK + "\n", "bearer /", "basic bearer " + self.TOK + "\n", "basic /", zw):
             assert_linear(self, lambda x: late_rules.added(x[0], [], None, None, "tool", "", x[1]),
                           lambda n, unit=unit: make(n, unit), 64000)
         for unit in ("bearer " + self.TOK + "\n", "basic bearer " + self.TOK + "\n"):
