@@ -102,7 +102,8 @@ def four(detect, leaves, text: str) -> dict:
     """entry point -> sorted [[start, end], ...] of auth-scheme and auth-scheme-any-case, with text as the value of
     one Authorization field: core.scan, core.findings, findings_with, findings_by_leaf in both layouts."""
     ids, f = ("auth-scheme", RULE), [(0, len(text), ("authorization",))]
-    out = {"scan": detect.scan(text, channel="tool", fields=f), "findings": detect.findings(text, channel="tool", fields=f),
+    out = {"scan": detect.scan(text, channel="tool", fields=f),
+           "findings": detect.findings(text, channel="tool", fields=f),
            "findings_with": detect.Detector().findings_with(text, "tool", fields=f).findings,
            "scan:prompt": detect.scan(text, channel="prompt", fields=f),
            "findings:prompt": detect.findings(text, channel="prompt", fields=f)}
