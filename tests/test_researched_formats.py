@@ -74,7 +74,7 @@ SOURCES = dict([
     ('buildkite-portal-token-long-lived-ephemeral-user-invoked',
      'bkpat_[A-Za-z0-9_-]{54}'),
     ('canadian-digital-service-gc-notify-api-key',
-     'gcntfy-[a-z0-9_]+-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'),
+     'gcntfy-[a-z0-9_-]+-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'),
     ('cashfree-secret-key-production',
      'cfsk_ma_prod_[A-Za-z0-9_]{20,}'),
     ('cashfree-secret-key-sandbox',
@@ -515,10 +515,17 @@ SOURCES = dict([
     ('rsa-pkcs1-key-der-base64', 'MII[A-Za-z0-9+/]{3}IBAAKC[A-Za-z0-9+/]{300}'),
     # 0.9.7, the format watch (trufflehog's detector)
     ('serval-secret-key', 'svl_secret_(pk|wk|mk)_[0-9A-Za-z]{49}'),
+    # 0.9.67, the format intake of 2026-12-21 (GitLab's secret_detection_patterns.js, Tuist's token code)
+    ('gitlab-health-check-access-token',
+     'glhcat-[0-9A-Za-z_-]{23,300}\\.[0-9a-z]{2}\\.[0-9a-z]{2}[0-9a-z]{7}'),
+    ('gitlab-job-scoped-runner-token',
+     'gljsrt-eyJ[0-9A-Za-z_-]+\\.eyJ[0-9A-Za-z_-]+\\.[0-9A-Za-z_-]+'),
+    ('tuist-api-token',
+     'tuist_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}_[A-Za-z0-9+/]{27}='),
 ])
 # formats whose body has no upper length and a short lower one: any cut of a token is again one
 OPEN_ENDED = {"aws-bedrock-short-term-api-key"}
-N_RULES = 250
+N_RULES = 253
 
 
 def token(rule_id: str) -> str:
@@ -574,6 +581,25 @@ class ResearchedFormatTests(unittest.TestCase):
         # a query parameter is no ODBC string: `?pwd={password}` is a placeholder (fp_corpus, pw16)
         query = "https://example.com/login?" + pwd + "x1y2z3w4}"
         self.assertNotIn("odbc-braced-password", [k for k, _v in kinds(query, "tool")])
+
+    def test_a_gc_notify_key_whose_name_holds_a_hyphen_is_found_whole(self):
+        # GC Notify keeps "-" in the key name (email_safe in notification-admin); the rule took [a-z0-9_] only
+        r = random.Random(1221)
+        uuids = ["-".join("".join(r.choice("0123456789abcdef") for _ in range(n)) for n in (8, 4, 4, 4, 12))
+                 for _u in range(2)]
+        tok = "gcntfy" + "-billing-prod-" + "-".join(uuids)
+        for text in (tok, f"the key is {tok}. thanks"):
+            with self.subTest(text=text[:12]):
+                self.assertIn(("canadian-digital-service-gc-notify-api-key", tok), kinds(text, "tool"))
+
+    def test_a_gitlab_health_check_token_without_a_cell_id_is_found_whole(self):
+        # without a cell id the routing payload encodes to 23 characters, not 27 (secret_detection_patterns.js)
+        r = random.Random(1222)
+        b36 = "0123456789abcdefghijklmnopqrstuvwxyz"
+        b64 = b36 + "ABCDEFGHIJKLMNOPQRSTUVWXYZ_-"
+        payload, tail = "".join(r.choice(b64) for _ in range(23)), "".join(r.choice(b36) for _ in range(9))
+        tok = "glhc" + "at-" + payload + ".01." + tail
+        self.assertIn(("gitlab-health-check-access-token", tok), kinds(f"the token is {tok}. thanks", "tool"))
 
     def test_an_akamai_host_name_is_no_token(self):
         # an EdgeGrid host is the client token's shape followed by ".luna.akamaiapis.net"
