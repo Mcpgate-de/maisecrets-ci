@@ -2,7 +2,7 @@
 belief = "c1-a-field-start-is-a-line-start-for-every-anchored-rule"
 control = "C1"
 serves = ["M1.3"]
-statement = "In a record scan (findings_by_leaf) and in a scan with fields=, the start of a string or a span that stands behind its label and holds a line break counts as a line start for every rule that anchors at a line start (^ in multi-line mode or a lookbehind on a line break, a rule of the caller's own too): a Redis AUTH line, Strapi's APP_KEYS, a Kubernetes env entry, a Markdown key/value row, a key/value block with a person key and the name above a bank block are found there as after their label on a line of their own, and nothing beyond that: a match of the copy never displaces a match of the text, reads no line break that another field start put in and ends with its fields= span, and a string of one line keeps its reading (#245)."
+statement = "In a record scan (findings_by_leaf, layout lines) and in findings() with fields=, a string or a span that stands behind its label and holds a line break is read once more alone, as at a line start, by every rule that anchors at a line start (^ in multi-line mode or a lookbehind on a line break, a rule of the caller's own too), the label and literal rules, the key/value and bank-block readers and the Markdown key/value rows: a Redis AUTH line, Strapi's APP_KEYS, a Kubernetes env entry, a Markdown key/value row, a key/value block with a person key and the name above a bank block are found there as after their label on a line of their own. The scan of before runs first and stays whole; a hit of the string alone is added only where it overlaps no finding, it reads nothing past its string, a string of one line keeps its reading, and a rule that its time budget took out is not read again (#245)."
 kind = "invariant"
 runner = ["tests/test_field_start_is_a_line_start.py::GatewayShapes::test_a_record_scan_finds_each_shape_at_a_field_start_as_the_second_scan_does",
           "tests/test_field_start_is_a_line_start.py::GatewayShapes::test_a_scan_with_fields_finds_each_shape_at_its_span_as_with_a_line_break_after_the_label",
@@ -10,126 +10,100 @@ runner = ["tests/test_field_start_is_a_line_start.py::GatewayShapes::test_a_reco
           "tests/test_field_start_is_a_line_start.py::GatewayShapes::test_a_string_of_one_line_keeps_its_reading",
           "tests/test_field_start_is_a_line_start.py::GatewayShapes::test_the_same_text_without_its_span_is_read_as_plain_text_again",
           "tests/test_field_start_is_a_line_start.py::EveryAnchoredRule::test_a_user_rule_with_a_line_anchor_matches_at_a_field_start",
-          "tests/test_field_start_is_a_line_start.py::EveryAnchoredRule::test_the_review_cases_give_what_both_scans_gave",
-          "tests/test_field_start_is_a_line_start.py::EveryAnchoredRule::test_a_match_of_the_copy_through_a_nested_span_counts_nowhere",
-          "tests/test_field_start_is_a_line_start.py::EveryAnchoredRule::test_a_match_of_the_copy_hides_no_finding_of_the_text",
-          "tests/test_field_start_is_a_line_start.py::GatewayShapes::test_a_name_only_a_span_start_gives_only_adds",
-          "tests/test_field_start_is_a_line_start.py::GatewayShapes::test_a_record_only_a_span_start_gives_only_adds",
-          "tests/test_field_start_is_a_line_start.py::EveryAnchoredRule::test_a_part_of_a_match_of_the_copy_has_its_own_value",
-          "tests/test_field_start_is_a_line_start.py::EveryAnchoredRule::test_a_reader_keeps_each_match_of_the_text",
-          "tests/test_field_start_is_a_line_start.py::EveryAnchoredRule::test_both_passes_of_a_rule_of_your_own_run_inside_its_timing",
-          "tests/test_field_start_is_a_line_start.py::EveryAnchoredRule::test_only_a_rule_that_anchors_at_a_line_start_reads_the_copy"]
+          "tests/test_field_start_is_a_line_start.py::EveryAnchoredRule::test_the_review_cases_keep_the_text_and_stay_inside_both_scans",
+          "tests/test_field_start_is_a_line_start.py::EveryAnchoredRule::test_a_match_at_a_span_start_reads_nothing_past_the_span",
+          "tests/test_field_start_is_a_line_start.py::EveryAnchoredRule::test_a_record_at_a_span_start_takes_no_row_past_the_span",
+          "tests/test_field_start_is_a_line_start.py::EveryAnchoredRule::test_a_match_at_a_span_start_that_a_finding_covers_in_part_adds_nothing",
+          "tests/test_field_start_is_a_line_start.py::EveryAnchoredRule::test_a_shape_in_a_test_file_stays_a_fixture",
+          "tests/test_field_start_is_a_line_start.py::EveryAnchoredRule::test_a_span_that_starts_a_line_is_not_read_again",
+          "tests/test_field_start_is_a_line_start.py::EveryAnchoredRule::test_the_string_alone_runs_no_late_step_of_its_own"]
 
 [[proof]]
-path = "a rule of the rule list at a field start"
-file = "maisecrets/detection/text_index.py"
-find = "        yield rule, True"
-replace = "        pass"
+path = "a rule of your own that anchors at a line start"
+file = "maisecrets/detection/field_lines.py"
+find = '''    ids = frozenset(r.id for r in core.rules() if r.id in _LITERAL_IDS or anchors(r.regex))'''
+replace = '''    ids = frozenset(r.id for r in core.rules() if r.id in _LITERAL_IDS)'''
 
 [[proof]]
-path = "a match of the copy yields to no span of its own rule"
-file = "maisecrets/detection/core.py"
-find = "            if overlaps(start, end) and not late:"
-replace = "            if overlaps(start, end):"
+path = "a Kubernetes env entry (a literal rule)"
+file = "maisecrets/detection/field_lines.py"
+find = '''    ids = frozenset(r.id for r in core.rules() if r.id in _LITERAL_IDS or anchors(r.regex))'''
+replace = '''    ids = frozenset(r.id for r in core.rules() if anchors(r.regex))'''
 
 [[proof]]
-path = "a part keeps its own value"
-file = "maisecrets/detection/core.py"
-find = "secret if b - a == end - start else text[a:b]"
-replace = "secret"
-
-[[proof]]
-path = "a span of another rule holds"
-file = "maisecrets/detection/text_index.py"
-find = "    if any(o.kind.get(starts[k]) != kind for k in range(i, j)):"
-replace = "    if False:"
-
-[[proof]]
-path = "a second capture of the same match counts"
-file = "maisecrets/detection/text_index.py"
-find = "    return m.start(g), m.end(g)"
-replace = "    return m.span()"
-
-[[proof]]
-path = "no line break of another start is read"
-file = "maisecrets/detection/text_index.py"
-find = "    return i >= len(starts) or starts[i] > b + 1"
-replace = "    return True"
-
-[[proof]]
-path = "a match ends with its fields= span"
-file = "maisecrets/detection/text_index.py"
-find = "    if b > ends.get(a, len(text)):"
-replace = "    if False:"
-
-[[proof]]
-path = "a lookbehind on a line break in any spelling"
-file = "maisecrets/detection/text_index.py"
-find = "            hit = _holds(av, 10) != _holds(av, 32)"
-replace = "            hit = False"
-
-[[proof]]
-path = "a Kubernetes env entry"
-file = "maisecrets/detection/text_index.py"
-find = "    return rule.id in _LITERAL[0] or anchors(rule.regex)"
-replace = "    return anchors(rule.regex)"
+path = "a key/value block and a name above a bank block"
+file = "maisecrets/detection/field_lines.py"
+find = '''    return ids, ids.union(_PERSONAL, KINDS)'''
+replace = '''    return ids, ids'''
 
 [[proof]]
 path = "a Markdown key/value row"
-file = "maisecrets/detection/fields.py"
-find = "with_field_lines(_MD_KV_ROW_RE.finditer, text, _start)"
-replace = "_MD_KV_ROW_RE.finditer(text)"
+file = "maisecrets/detection/field_lines.py"
+find = '''        if ch == "tool" and "|" in part:'''
+replace = '''        if False:'''
 
 [[proof]]
-path = "a key/value block"
-file = "maisecrets/detection/personal.py"
-find = "    extra = [h for h in with_field_lines(_kv_line_hits, text, found=out) if h[:2] not in have]"
-replace = "    extra = []"
+path = "a hit that a finding covers in part adds nothing"
+file = "maisecrets/detection/field_lines.py"
+find = '''        if j > 0 and reach[j - 1] > x:   # the hits of one string alone never overlap each other'''
+replace = '''        if False:'''
 
 [[proof]]
-path = "the start of a fields= span"
-file = "maisecrets/detection/text_index.py"
-find = '''        if 0 < a < len(text) and text[a - 1] != "\n" and holds(a, b):'''
-replace = "        if False:"
+path = "a span of one line keeps its reading"
+file = "maisecrets/detection/field_lines.py"
+find = '''        if 0 < a < b <= len(text) and text[a - 1] != "\n" and i < len(breaks) and breaks[i] < b:'''
+replace = '''        if 0 < a < b <= len(text) and text[a - 1] != "\n":'''
 
 [[proof]]
 path = "a string of one line keeps its reading"
-file = "maisecrets/detection/text_index.py"
-find = "        if holds(s, e - 1 if e < len(text) else e):"
-replace = "        if True:"
+file = "maisecrets/detection/field_lines.py"
+find = '''    todo = [leaf for leaf in every if lab(leaf.path) and any(c in leaf.value for c in _BREAK)]'''
+replace = '''    todo = [leaf for leaf in every if lab(leaf.path)]'''
 
 [[proof]]
-path = "the field starts of a text are kept per record fields and spans"
-file = "maisecrets/detection/text_index.py"
-find = " and v.s_fields is fields and v.s_spans is spans:"
-replace = ":"
+path = "the string alone ends with its span"
+file = "maisecrets/detection/field_lines.py"
+find = '''            part = text[a:b]'''
+replace = '''            part = text[a:]'''
 
 [[proof]]
-path = "a reader keeps each match of the text"
-file = "maisecrets/detection/text_index.py"
-find = "             and not displaces(first(x), last(x)) and"
-replace = "             and"
-
-[[proof]]
-path = "timing sees both passes"
+path = "findings() with fields= reads the spans"
 file = "maisecrets/detection/core.py"
-find = "        hits = late_hits(rule, text, channel, _matches) if late else _matches(rule, text, channel)"
-replace = "        hits = iter(list(late_hits(rule, text, channel, _matches))) if late else _matches(rule, text, channel)"
+find = '''    return added(text, kept, [sp[:2] for sp in spans], channel, path, deadline)'''
+replace = '''    return kept'''
 
 [[proof]]
-path = "a key/value record at a field start only adds"
-file = "maisecrets/detection/personal.py"
-find = "    cells.update(h[:2] for h in extra)"
-replace = "    pass"
+path = "a record scan reads its strings"
+file = "maisecrets/detection/leaves.py"
+find = '''        return run(record_added, found, every, lab, channel, kwargs)'''
+replace = '''        return found'''
 
 [[proof]]
-path = "a name only a span start gives only adds"
-file = "maisecrets/detection/holder_line.py"
-find = "            cells.update(late)"
-replace = "            pass"
+path = "a shape in a test file stays a fixture"
+file = "maisecrets/detection/field_lines.py"
+find = '''    return [m for m in hits if not core.is_fixture(m, part, path)]'''
+replace = '''    return hits'''
 
 [[proof]]
-path = "the matches of the copy come after every rule"
-file = "maisecrets/detection/text_index.py"
-find = "            again.append(rule)"
-replace = "            yield rule, True"
+path = "a key on the first line runs the personal readers"
+file = "maisecrets/detection/field_lines.py"
+find = '''    return on[1] if _KEY_ON_FIRST_LINE.match(part) or _BANK_WORD.search(part) else on[0]'''
+replace = '''    return on[1] if _BANK_WORD.search(part) else on[0]'''
+
+[[proof]]
+path = "a bank word runs the personal readers"
+file = "maisecrets/detection/field_lines.py"
+find = '''    return on[1] if _KEY_ON_FIRST_LINE.match(part) or _BANK_WORD.search(part) else on[0]'''
+replace = '''    return on[1] if _KEY_ON_FIRST_LINE.match(part) else on[0]'''
+
+[[proof]]
+path = "a span that starts a line is read again"
+file = "maisecrets/detection/field_lines.py"
+find = '''and text[a - 1] != "\n" and'''
+replace = '''and'''
+
+[[proof]]
+path = "the string alone runs a late step of its own"
+file = "maisecrets/detection/field_lines.py"
+find = '''    held = core._IN_SCAN.set(True)'''
+replace = '''    held = core._IN_SCAN.set(False)'''

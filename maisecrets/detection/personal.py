@@ -2537,31 +2537,12 @@ def span_cells() -> frozenset | set:
     return _SPAN_CELLS.get()
 
 
-def _field_line_cells(text: str, channel: str, out: list) -> list:
-    """The key/value records that start at a field start (#245), as span-only cells: the caller takes each after every
-    other hit and only where none lies, so a record read there never displaces a hit of the text. The set of span-only
-    cells is a set from here on: holder_line adds the names it finds there too."""
-    cells = set(_SPAN_CELLS.get())
-    _SPAN_CELLS.set(cells)
-    want = RULE_IDS if channel == "tool" else PROMPT_RULES.intersection(RULE_IDS)
-    if "kv-personal-field" not in want or _deadline.passed():
-        return []
-    from .text_index import field_line_starts, with_field_lines
-    if not field_line_starts(text):
-        return []
-    have = {h[:2] for h in out}   # each hit of the text: a record of the view that overlaps one is not read
-    extra = [h for h in with_field_lines(_kv_line_hits, text, found=out) if h[:2] not in have]
-    cells.update(h[:2] for h in extra)
-    return extra
-
-
 def hits(text: str, channel: str, regions: tuple, company: list | None = None) -> list:
     """(start, end, rule id, type) of each hit. The caller drops a span another rule took and a placeholder. A list
     `company` gets each address that a legal form left as text (_company_window)."""
     _SPAN_CELLS.set(frozenset())
     try:
-        out = _hits(text, channel, regions, company)
-        return out + _field_line_cells(text, channel, out)
+        return _hits(text, channel, regions, company)
     finally:
         _label_starts.release()     # the text and its copies are not kept past the pass (#129)
 

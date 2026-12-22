@@ -59,20 +59,14 @@ def names_above_bank(text: str) -> list:
     word alone is no name here: a brand reads the same. Two words of an unknown brand stay a limit, as after any
     name label."""
     from .personal import _name_ok, _reads_as_words
-    from .text_index import field_end, field_line_starts, line_starts_inside
-    out, late = [], []
+    from .text_index import field_end, value_starts
+    out = []
     # in a record scan of findings_by_leaf a string stands after its label: its start is the line start that a scan of
     # the string alone sees (#94). There a block ends inside its field: the next field's label is no line of it
     starts = [m.start() for m in _above_bank_re().finditer(text)]
-    known = set(starts) | set(line_starts_inside(text))
-    starts = sorted(known | set(field_line_starts(text)))   # and a fields= span (#245)
+    starts += [at for at in value_starts(text) if at and text[at - 1] != "\n"]
     loose = _above_bank_re(anchored=False)
-    prev = -1
-    for at in starts:
-        # a span start in the blanks after another start reads the same name: once, or nested spans cost n^2 (#245)
-        same, prev = prev >= 0 and not text[prev:at].strip(" \t"), at
-        if same and at not in known:
-            continue
+    for at in sorted(starts):
         m = loose.match(text, at, field_end(text, at))
         if not m or not _ACCOUNT_LINE_RE.search(m.group(2)):
             continue
@@ -82,11 +76,4 @@ def names_above_bank(text: str) -> list:
         plain = re.sub(r"-[^\s]*", "", v)
         if _name_ok(v) and not (_reads_as_words(v, every=True) and _reads_as_words(plain, every=True)):
             out.append((m.start(1), m.end(1)))
-            if at not in known:   # a name that only a span start gives (a known start is a line start)
-                late.append(out[-1])
-    if late:   # a name at a span start only adds: a span-only cell of the personal step (#245)
-        from .personal import span_cells
-        cells = span_cells()
-        if isinstance(cells, set):
-            cells.update(late)
     return out

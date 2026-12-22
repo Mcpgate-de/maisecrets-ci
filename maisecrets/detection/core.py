@@ -81,7 +81,7 @@ from .text_index import (  # noqa: F401
     _NL_RE, _TEXT_INDEX, _text_index, _newlines, _line_start, _line_end, _positions, LABEL_RULES, KEYWORD_RULES,
     _TEST_PATH_RE, _REAL_VALUE_FILE_RE, _TEST_MARKER_RE, _TEST_METHOD_RE, _CLASS_LINE_RE, _TEST_CLASS_LINE_RE,
     _DIFF_FILE_RE, _GREP_PATH_RE, _TEST_LOOKBACK_LINES, is_test_path, in_test_code, field_start, copy_spans,
-    window_spans, with_field_lines, rule_rounds, late_hits, late_pieces,
+    window_spans,
 )
 from .own_rules import (  # noqa: F401
     _CJK, _CJK_RANGES, _NOT_CJK_WORD, _CJK_CHAR_RE, _has_cjk, _without_cjk, _is_cjk, _PW_COMPOUND, _SENTENCE_VALUE,
@@ -2661,7 +2661,7 @@ def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: 
         _prefilter.gates(_det(), _in_scan_order(rules()), text, low, until)
     # keyword -> whether the text holds it: the 652 keywords of the rules are 519 texts
     keywords_in: dict = {} if gates is None else gates.keywords
-    for rule, late in rule_rounds(order, text):   # late: a rule that reads a line start, at the field starts (#245)
+    for rule in order:
         if until is not None or lap:
             now = time.monotonic()
             if lap:
@@ -2707,7 +2707,7 @@ def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: 
         form = rule.form or _registry.form_of(rule.id)    # a rule list a caller built has no form set
         keyword = form == "keyword"
         filters = rule.filters if rule.filters is not None else _registry.filters_of(rule.id)
-        hits = late_hits(rule, text, channel, _matches) if late else _matches(rule, text, channel)
+        hits = _matches(rule, text, channel)
         walked_to = -1   # the end of the last key body walked
         for m in (_timed(rule, hits, len(text)) if own and rule_list is None else hits):
             if until is not None and time.monotonic() > until:
@@ -2863,7 +2863,7 @@ def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: 
                 continue
             if rule.type == "IP" and _a_dotted_date_time(text, start, secret):
                 continue   # ….2026.11.08.10.20: a date and time in a message id (#34)
-            if overlaps(start, end) and not late:
+            if overlaps(start, end):
                 continue
             if rule.entropy and not _entropy_ok(rule, secret, channel):
                 continue
@@ -2987,8 +2987,7 @@ def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: 
                     take(Match("ds-basic-auth", "SECRET", text[a:b], a, b), own)
                     continue
             label = digit_label(text, start, secret) if keyword else None
-            for a, b in late_pieces(found, taken_starts, taken_ends, rule.id, start, end) if late else [(start, end)]:
-                take(Match(rule.id, rule.type, secret if b - a == end - start else text[a:b], a, b, label=label), own)
+            take(Match(rule.id, rule.type, secret, start, end, label=label), own)
     if extra:
         from .export_cells import add_rows
         add_rows(text, [m for m in extra if m.value not in allowed
@@ -3356,7 +3355,11 @@ def findings(text: str, channel: str = "prompt", path: str = "", *, fields=None,
     kept = [m for m in hits if not is_fixture(m, text, path)]
     if cut is not None:
         raise ScanIncomplete(kept, cut.reason)
-    return _late.final(text, kept, channel, path, deadline, _late.auth_spans(fields)) if outer else kept   # #236
+    kept = _late.final(text, kept, channel, path, deadline, _late.auth_spans(fields)) if outer else kept   # #236
+    if not (outer and spans):
+        return kept
+    from .field_lines import added   # a span with a line break starts a line, read last (#245)
+    return added(text, kept, [sp[:2] for sp in spans], channel, path, deadline)
 
 
 def explain_allowed(value: str) -> str | None:
