@@ -81,6 +81,8 @@ DETECT_SECRETS_PATCHES = (
           "the labels detect-secrets lacks (pass:, token:, passwort:) and the product's own name (mai-secrets)"),
     Patch("detect-secrets:*", "regex", "replace", "a value may start with ! # $ % & * + - @ ^ ~ ? .",
           "a value had to start with a word character, so $+4j... was never a value (2026-09-27)"),
+    Patch("detect-secrets:*", "regex", "replace", "no lookahead (?=[^\\v'\"]*), which is always true",
+          "it read to the end of the text at each blank before the value: quadratic (#246)"),
     Patch("detect-secrets:*", "regex", "replace", "up to three spaces before the colon",
           "`mot de passe : x` and `password : x` (2026-09-28)"),
     Patch("detect-secrets:*", "regex", "replace", "an escaped quote around the label and before the value",

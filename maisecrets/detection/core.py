@@ -53,7 +53,7 @@ from . import checksums
 from . import public_values as _pv
 from .card_shape import _card_shaped
 from .lazy_regex import LazyRx as _LazyRx
-from .keyword_tail import _KeywordTail, _HeadTail  # noqa: F401
+from .keyword_tail import _KeywordTail, _HeadTail, _QuoteFirst, _IdleBackticks, _curl_parts  # noqa: F401
 from .export_cells import _EXPORT_DELIMITERS, _csv_cells, _export_column, _not_a_cell_value  # noqa: F401
 from .presidio_regex import PRESIDIO_NOT_AFTER_PLUS, PRESIDIO_LEFT_SUBFIELD, PRESIDIO_CARD_FIRST  # noqa: F401
 from .presidio_regex import _label_consumed, _presidio_regex
@@ -971,6 +971,8 @@ def _keyword_regex(vendored: str, denylist: str, labels: list, flags: int, cjk: 
     # a character a password starts with may start one (not {, [, (, \\, /, <: code and paths), and
     # _ds_value_ok refuses a shell variable ($VAR, ${VAR}) as before
     regex = regex.replace("(?=\\w+)", "(?=[\\w!#$%&*+\\-@^~?.])")
+    # an always-true lookahead that read the rest of the text at each blank (#246)
+    regex = regex.replace("(?=[^\\v\\'\\\"]*)", "", 1)
     # French typography puts a space (often a no-break space) before the colon, and people type
     # `password : x` in every language; the vendored colon rules allowed none, so
     # `mot de passe : <value>` and `password : <value>` were no hit (2026-09-28)
@@ -984,8 +986,11 @@ def _keyword_regex(vendored: str, denylist: str, labels: list, flags: int, cjk: 
         if cjk:
             regex = regex.replace(_COLON_AFTER_LABEL_ESCAPED, _COLON_AFTER_LABEL_ESCAPED[:-1] + "[:\uff1a]", 1)
     if regex.startswith(keywords + "\\w*") and len(regex) > len(keywords) + 3:
-        return _KeywordTail(regex, keywords, denylist.split("|") + [lab.regex for lab in labels], flags)
-    return _Lazy(regex, flags)
+        alts = denylist.split("|") + [lab.regex for lab in labels]
+        if regex.endswith("(\\2);"):   # quotes-and-semicolon: idle backticks read as commas (#246)
+            return _IdleBackticks(regex, keywords, alts, flags)
+        return _KeywordTail(regex, keywords, alts, flags)
+    return _QuoteFirst(regex, flags) if regex.startswith(_QuoteFirst.PREFIX) else _Lazy(regex, flags)
 
 
 class _LabelSubset:
@@ -2115,38 +2120,6 @@ def _matches(rule: Rule, text: str, channel: str = "prompt"):
         pos += len(line) + 1
 
 
-# betterleaks' two curl rules start with `\bcurl\b` and then `.*` (or `.*?`) over up to 5 more lines before the -H or
-# -u part. RE2 runs that in linear time; Python's `re` scans the rest of the line again from each `curl`, and a line
-# with many of them took O(n^2) (32K characters: 10 s, past the hook's time limit). Here the -H/-u part (the tail)
-# is found on its own, and the nearest `curl` before it must stand within the same line breaks as the regex allows.
-_CURL_HEADS = (r"\bcurl\b(?:.*?|.*?(?:[\r\n]{1,2}.*?){1,5})", r"\bcurl\b(?:.*|.*(?:[\r\n]{1,2}.*){1,5})")
-_CURL_PARTS: dict = {}
-
-
-def _curl_parts(rule: Rule):
-    """(curl regex, tail regex) of a curl rule whose regex starts with a known head; None for any other rule, and
-    for a curl rule whose regex a sync changed (it then runs as it is: correct, only slower)."""
-    if not rule.id.startswith("curl-"):
-        return None
-    key = (rule.id, rule.regex.pattern, rule.regex.flags)
-    if key not in _CURL_PARTS and (rule.regex.flags or 0) & re.DOTALL:
-        _CURL_PARTS[key] = None   # the split bounds the lines between curl and its flag; a dot over every line has none
-    if key not in _CURL_PARTS:
-        p = rule.regex.pattern
-        flags = "(?i)" if p.startswith("(?i)") else ""
-        body = p[len(flags):]
-        head = next((h for h in _CURL_HEADS if body.startswith(h)), None)
-        tail = body[len(head):] if head else ""
-        if tail.endswith(r"(?:\s|\Z)"):
-            # the space after a credential was part of the match, so finditer skipped a credential that started
-            # right after it: `-u a:x --user b:y` lost b:y (Gate B of 0.6.15); a lookahead keeps it
-            tail = tail[:-len(r"(?:\s|\Z)")] + r"(?=\s|\Z)"
-        own = rule.regex.flags or 0
-        _CURL_PARTS[key] = None if head is None else (re.compile(flags + r"\bcurl\b", own),
-                                                      re.compile(flags + tail, own))
-    return _CURL_PARTS[key]
-
-
 def _curl_matches(parts, text: str):
     """The matches of a curl rule in linear time. A match takes each -H/-u part whose nearest `curl` before it is
     at most 5 line breaks away (`[\\r\\n]{1,2}` is one break, so a blank line counts once); its group 0 starts at
@@ -2271,7 +2244,8 @@ def _names_its_label(text: str, start: int, secret: str) -> bool:
 # keyword that opens a sentence in a markdown table cell
 # the words of a name (each with a vowel, or DB) and a counter of one or two digits: PROD-DB-PASS_7, MY_SECRET_VALUE_1;
 # a run of capitals without a vowel or with a longer suffix is a value (review of 0.6.24)
-_CONSTANT_NAME_RE = _LazyRx(r"(?:[A-Z]*[AEIOUY][A-Z]*|DB)(?:[-_](?:[A-Z]*[AEIOUY][A-Z]*|DB))+_\d{1,2}")
+# a word is a whole run of capitals with a vowel (#246)
+_CONSTANT_NAME_RE = _LazyRx(r"(?:(?=[A-Z]*[AEIOUY])[A-Z]+|DB)(?:[-_](?:(?=[A-Z]*[AEIOUY])[A-Z]+|DB))+_\d{1,2}")
 _TIME_OR_RATIO_RE = _LazyRx(r"\d+:[a-z]+")
 # a number and then `,name:number` fields: a log of timings after a field name such as secret_shape_scan (#92)
 _NUMBER_LIST_RE = _LazyRx(r"\d+(?:\.\d+)?(?:,[A-Za-z_][\w.-]*:\d+(?:\.\d+)?)+")

@@ -161,7 +161,7 @@ OWN_RULES: list[dict] = [
     # line start, or anywhere before `login` (a second entry on the line, a grep prefix); "the default password
     # policy_v2" is prose (round 2 of 0.6.15)
     {"id": "label-netrc-password", "type": "SECRET", "secret_group": 1, "validator": "word_value",
-     "regex": r"(?:(?<![\w-])machine[ \t]+(?:[^\s]*[.:0-9][^\s]*|localhost)"
+     "regex": r"(?:(?<![\w-])machine[ \t]+(?:(?=[^\s]*[.:0-9])[^\s]+|localhost)"
               r"|(?<![^\n])[ \t]*default|(?<![\w-])default(?=[ \t]+login[ \t]))"
               r"(?:\s+(?:login|account|port)[ \t]+[^\s]+)*"
               r"\s+password[ \t]+([^\s]{1,256})"},
@@ -467,6 +467,6 @@ FALLBACK_RULES: list[dict] = [
     {"id": "label-prose-key", "type": "SECRET", "secret_group": 1, "validator": "prose_key_value",
      "regex": r"(?i)(?<![\w-])(?:api[ _-](?:key|token|secret)|access[ _-]?(?:token|key)|auth(?:entication)?[ _-]?"
               r"(?:token|key)|bearer[ _-]?token|secret[ _-]?key|client[ _-]?secret|(?:personal[ _-]?access|private)"
-              r"[ _-]?token|token)s?(?:[ \t]+(?:is|was))?[ \t]*[:,(]?[ \t]+[`\"'„“]?"
+              r"[ _-]?token|token)s?(?:[ \t]+(?:is|was))?(?:[ \t]*[:,(])?[ \t]+[`\"'„“]?"
               r"([A-Za-z0-9_+/=.-]{15,511}[A-Za-z0-9_+/=])[`\"'“”]?(?=[.,;:!?)]?(?:\s|$))"},
 ]
