@@ -167,6 +167,12 @@ d.findings("0171 4829173", channel="tool")                                      
   `api_key`, `secret_key` are labels as in text, and so is `token` alone), the cursor of a paged list
   (`nextPageToken`, `syncToken`, `continuationToken`, `purchaseToken`; not `PrevAuthToken`), and a name with a line
   break, `:`, `=` or a quote, or longer than 64 characters. `build_number` stays text.
+- **The start of a span is a line start** (since the next release, #245): a span that holds a line break and whose start
+  no line break comes just before (`notes: AUTH …`, `notes: | Date of Birth | … |`) starts a line for every rule that
+  anchors at a line start (`^` in multi-line mode or a lookbehind on a line break, a rule of your own too), as the value
+  after its label on a line of its own would. It only adds what a copy of the text with a line break there gives; a
+  match of a rule counts only where it starts at a span or a record string. Each such rule reads the text and that one
+  copy, never each field again.
 - **Without `fields`** (or with an empty list) a scan is the one of before: `scripts/detection_fingerprint.py` gives
   the same bytes. Each field costs two scans of its value, one with the label and one bare. In `findings()` with no
   `path`, a field over the whole text costs one, since the scan of the text is its bare scan; `scan(..., fields=)`
@@ -364,7 +370,10 @@ for leaf, m in findings_by_leaf(detector, response):     # layout "lines", the d
   the constant is below 2; 4 since 0.9.61 (the scan of the cleaned copy, for a value in HTML entities or with a
   zero-width space, and the parent of an XML element keep the fields of the record, #198); 5 since the next release (a
   terminal OSC escape that opens in one field and closes in a later one no longer takes the fields between them out
-  of the cleaned copy, #199); 6 since the next release (an unclosed vCard in one field ends with that field, #204).
+  of the cleaned copy, #199); 6 since the next release (an unclosed vCard in one field ends with that field, #204); 7
+  since the next release (the start of a string with a line break counts as a line start for every rule that anchors at
+  a line start: `^` in multi-line mode or a lookbehind on a line break, the rules of the caller's own too, so a record
+  finds what each string alone after its label on a line of its own finds as well, #245).
   Some exclusions read past their field on purpose: record context that marks a value as no person's or as no
   secret. A scan of the field alone does not see that context and reports the value (#195, #198):
   - a Figma file, component or style key (22 to 24 letters and digits, or 40 hex) after `key` or `file_key` when a

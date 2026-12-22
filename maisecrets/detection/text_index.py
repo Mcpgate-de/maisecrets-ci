@@ -165,6 +165,72 @@ def line_starts_inside(text: str) -> list:
     return sorted(s for s in set(value_starts(text)) if 0 < s < len(text) and text[s - 1] != "\n")
 
 
+def field_line_starts(text: str) -> list:
+    """The starts of a record field's string and of a `fields=` span that no line break comes just before, ascending,
+    where that string holds a line break: it starts a line there, as after its label on a line of its own (#245). A
+    string of one line keeps its reading, as in the gateway's second scan, which read only strings with a line break.
+    Made once per text, record fields and spans in this thread: each rule that anchors asks."""
+    v, fields, spans = _VIEW, _FIELDS.get(), _SPANS.get()
+    if getattr(v, "s_text", None) is text and v.s_fields is fields and v.s_spans is spans:
+        return v.starts
+    v.s_text, v.s_fields, v.s_spans, v.starts = text, fields, spans, _field_line_starts(text)
+    return v.starts
+
+
+def _field_line_starts(text: str) -> list:
+    out = set()
+    for s in line_starts_inside(text):
+        e = field_end(text, s)
+        if _breaks(text, s, e - 1 if e < len(text) else e):   # not the line break before the next field
+            out.add(s)
+    out.update(a for a, b in spans_of(text) if 0 < a < len(text) and text[a - 1] != "\n" and _breaks(text, a, b))
+    return sorted(out)
+
+
+def _breaks(text: str, a: int, b: int) -> bool:
+    return text.find("\n", a, b) >= 0 or text.find("\r", a, b) >= 0
+
+
+_VIEW = threading.local()
+
+
+def line_view(text: str, starts: list) -> str:
+    """`text` with a line break in place of the character before each of `starts`: the same length and offsets, and
+    each field starts a line, as after its label on a line of its own. Made once per text and starts in this thread."""
+    v = _VIEW
+    key = tuple(starts)
+    if getattr(v, "text", None) is not text or v.key != key:
+        parts, a = [], 0
+        for s in starts:
+            parts += (text[a:s - 1], "\n")
+            a = s
+        parts.append(text[a:])
+        v.text, v.key, v.view = text, key, "".join(parts)
+    return v.view
+
+
+def with_field_lines(read, text: str, start=None) -> list:
+    """read(text), and each result of read(line_view(text)) that it lacks: what a rule that anchors at a line start
+    finds where a field start counts as a line start (#245). One more pass of `read`, only over a text with such a
+    start, never one per field. Only the match or the hit comes from the view: the checks after it (a test marker, a
+    label, the field bounds) read `text`. `start`: the start of a result (a match: its start()); a result of the view
+    counts only where it starts a field (a match that reads a changed character is none of the text), else (a list of
+    hits) every new one counts. The view is no record text, so no read of it reads a view again."""
+    found = read(text)
+    starts = field_line_starts(text)
+    if not starts:
+        return found
+    more = read(line_view(text, starts))
+    found = list(found)
+    if start is None:
+        have = set(found)
+        return found + [x for x in more if x not in have]
+    at = set(starts)
+    have = {(start(x), x.end()) for x in found}
+    extra = [x for x in more if start(x) in at and (start(x), x.end()) not in have]
+    return sorted(found + extra, key=start) if extra else found
+
+
 def table_end(text: str, pos: int) -> int:
     """Where a table whose header is at `pos` must end: the start of the next field of a record scan, else the end of
     the text. A header in one field read the next field as
@@ -236,3 +302,56 @@ def in_test_code(text: str, start: int, path: str = "") -> bool:
     if c < 0 or classes[c] < begin:
         return True
     return bool(_TEST_CLASS_LINE_RE.match(text, classes[c]))
+
+
+def copy_spans(text: str, starts) -> list | None:
+    """The fields= spans of `text` (spans_of) in the offsets of its cleaned copy, or None without any: a header that
+    starts a field in the copy starts it there too (#232)."""
+    spans = spans_of(text)
+    return [(bisect.bisect_left(starts, a), bisect.bisect_left(starts, b)) for a, b in spans] if spans else None
+
+
+def window_spans(w: str, spans, wa: int, wb: int):
+    """The fields= spans of one window of the copy, cut to the window, for its scan."""
+    if not spans:
+        return contextlib.nullcontext()
+    inside = [(max(a, wa) - wa, min(b, wb) - wa) for a, b in spans if a < wb and b > wa]
+    return field_spans(w, [sp for sp in inside if sp[0] < sp[1]]) if inside else contextlib.nullcontext()
+
+
+# a rule that anchors at a line start: ^ in multi-line mode (not the ^ of a class), or a lookbehind on a line break
+_INLINE_M_RE = re.compile(r"\(\?[a-zA-Z]*m[a-zA-Z]*[):]")
+_ANCHOR_RE = re.compile(r"(?<![\[\\])\^|\(\?<!\[\^\\n\]\)|\(\?<=\\n\)")
+_ANCHORED: dict = {}
+
+
+def _anchored(rx) -> bool:
+    pattern, flags = getattr(rx, "pattern", None), getattr(rx, "flags", 0) or 0
+    if not isinstance(pattern, str):
+        return False
+    key = (pattern, flags)
+    if key not in _ANCHORED:
+        multi = bool(flags & re.M) or bool(_INLINE_M_RE.search(pattern))
+        _ANCHORED[key] = any(m.group() != "^" or multi for m in _ANCHOR_RE.finditer(pattern))
+    return _ANCHORED[key]
+
+
+def rule_hits(rule, text: str, channel: str, matches):
+    """The matches of a rule (`matches`: core._matches); for a rule that anchors at a line start also those where a
+    field starts a line (#245), in order of start."""
+    rx = rule.regex
+    a = _ANCHORED.get(rx)   # the regex object itself first: one lookup per rule and text
+    if a is None:
+        a = _ANCHORED[rx] = _anchored(rx)
+    if not a:
+        return matches(rule, text, channel)
+    return iter(with_field_lines(lambda t: matches(rule, t, channel), text, _start))
+
+
+def plain_hits(rule, text: str, channel: str, matches):
+    """The matches of a rule over a text where no field starts a line inside: rule_hits without its lookups."""
+    return matches(rule, text, channel)
+
+
+def _start(m) -> int:
+    return m.start()

@@ -42,12 +42,14 @@ from .wordlists import words as _words
 # and again in normalised parts under the limit (0.9.60, #196). 4: the scan of the cleaned copy (entities, zero-width)
 # and the parent of an XML element keep the fields too (0.9.61, #198). 5: a terminal OSC escape that opens in one field
 # and closes in a later one no longer takes the fields between them out of the cleaned copy (#199). 6: an unclosed vCard
-# in one field ends with that field and folds no later field into it (#204).
+# in one field ends with that field and folds no later field into it (#204). 7: the start of a string with a line
+# break counts as a line start for every rule that anchors at a line start, so a record finds what such a string alone
+# after its label on a line of its own finds too (#245).
 # Not covered, by design: record context that marks a value as no person's or no secret (docs/DETECTION.md, the
 # record guarantee): a Figma key in a Figma answer (#195), a street with a company, a placeholder or a public place
 # around it, the VAT id after its company's address, single names in a form schema, a placeholder name pair, one
 # gzip pool per object (#198)
-RECORD_CONTEXT_PER_FIELD = 6
+RECORD_CONTEXT_PER_FIELD = 7
 
 _SHORT = {'"': '\\"', "\\": "\\\\", "\n": "\\n", "\r": "\\r", "\t": "\\t", "\b": "\\b", "\f": "\\f"}
 

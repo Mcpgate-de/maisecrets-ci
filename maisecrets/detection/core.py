@@ -80,7 +80,8 @@ from .vendored_patches import (BETTERLEAKS_PATCHES, BETTERLEAKS_GLOBAL_FILTER_PA
 from .text_index import (  # noqa: F401
     _NL_RE, _TEXT_INDEX, _text_index, _newlines, _line_start, _line_end, _positions, LABEL_RULES, KEYWORD_RULES,
     _TEST_PATH_RE, _REAL_VALUE_FILE_RE, _TEST_MARKER_RE, _TEST_METHOD_RE, _CLASS_LINE_RE, _TEST_CLASS_LINE_RE,
-    _DIFF_FILE_RE, _GREP_PATH_RE, _TEST_LOOKBACK_LINES, is_test_path, in_test_code, field_start,
+    _DIFF_FILE_RE, _GREP_PATH_RE, _TEST_LOOKBACK_LINES, is_test_path, in_test_code, field_start, copy_spans,
+    window_spans, with_field_lines, rule_hits, plain_hits, field_line_starts,
 )
 from .own_rules import (  # noqa: F401
     _CJK, _CJK_RANGES, _NOT_CJK_WORD, _CJK_CHAR_RE, _has_cjk, _without_cjk, _is_cjk, _PW_COMPOUND, _SENTENCE_VALUE,
@@ -507,7 +508,7 @@ def _literal_hits(text: str, channel: str = "prompt") -> list:
             for m in _near_form(rx, text) if n else rx.finditer(text):
                 if _judge_literal(m.group(1), m.group(2), quoted=False, channel=channel) == "label-pw-literal":
                     hits.append(("label-pw-literal", m.start(), m.start(2), m.end(2)))
-        for m in _LIT_ENV_ENTRY.finditer(text):
+        for m in with_field_lines(_LIT_ENV_ENTRY.finditer, text, re.Match.start):
             q = m.group(2)
             end, closed = _read_quoted(text, m.end(), q)
             rid = closed and _judge_literal(m.group(1), _unquote(text[m.end():end], q, True, False), quoted=True,
@@ -2660,6 +2661,7 @@ def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: 
         _prefilter.gates(_det(), _in_scan_order(rules()), text, low, until)
     # keyword -> whether the text holds it: the 652 keywords of the rules are 519 texts
     keywords_in: dict = {} if gates is None else gates.keywords
+    read = rule_hits if field_line_starts(text) else plain_hits   # no field starts a line inside: one pass (#245)
     for rule in order:
         if until is not None or lap:
             now = time.monotonic()
@@ -2706,7 +2708,7 @@ def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: 
         form = rule.form or _registry.form_of(rule.id)    # a rule list a caller built has no form set
         keyword = form == "keyword"
         filters = rule.filters if rule.filters is not None else _registry.filters_of(rule.id)
-        hits = _matches(rule, text, channel)
+        hits = read(rule, text, channel, _matches)
         walked_to = -1   # the end of the last key body walked
         for m in (_timed(rule, hits, len(text)) if own and rule_list is None else hits):
             if until is not None and time.monotonic() > until:
@@ -3149,10 +3151,10 @@ def _changed_windows_scan(text: str, norm, enabled, channel: str = "prompt", pat
         a = b + 1
     out = []
     fields = _copy_fields(text, starts)
-    spans = _copy_spans(text, starts)
+    spans = copy_spans(text, starts)
     for wa, wb in windows:
         w = copy[wa:wb]
-        with _window_fields(w, fields, wa, wb), _window_spans(w, spans, wa, wb):
+        with _window_fields(w, fields, wa, wb), window_spans(w, spans, wa, wb):
             found = _scan(w, enabled, _copy=True, channel=channel, path=path)
         for m in found:
             out.append(Match(m.kind, m.type, m.value, m.start + wa, m.end + wa, m.score, m.label))
@@ -3167,23 +3169,6 @@ def _copy_fields(text: str, starts) -> tuple | None:
     if fields is None or fields[0] is not text:
         return None
     return ([bisect.bisect_left(starts, s) for s in fields[1]], [bisect.bisect_left(starts, s) for s in fields[2]])
-
-
-def _copy_spans(text: str, starts) -> list | None:
-    """The fields= spans of `text` (text_index.spans_of) in the offsets of its cleaned copy, or None without any: a
-    header that starts a field in the copy starts it there too (#232)."""
-    from .text_index import spans_of
-    spans = spans_of(text)
-    return [(bisect.bisect_left(starts, a), bisect.bisect_left(starts, b)) for a, b in spans] if spans else None
-
-
-def _window_spans(w: str, spans, wa: int, wb: int):
-    """The fields= spans of one window of the copy, cut to the window, for its scan."""
-    from .text_index import field_spans
-    if not spans:
-        return contextlib.nullcontext()
-    inside = [(max(a, wa) - wa, min(b, wb) - wa) for a, b in spans if a < wb and b > wa]
-    return field_spans(w, [sp for sp in inside if sp[0] < sp[1]]) if inside else contextlib.nullcontext()
 
 
 def _window_fields(w: str, fields, wa: int, wb: int):

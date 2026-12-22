@@ -1228,7 +1228,8 @@ def _sql_pair_hits(text: str) -> list:
 def _kv_record_hits(text: str) -> list:
     out = []
     if ":" in text or "=" in text:
-        out += _kv_line_hits(text)
+        from .text_index import with_field_lines
+        out += with_field_lines(_kv_line_hits, text)   # a field start counts as a line start (#245)
     if text.count("=") >= 2:
         out += _kv_inline_hits(text)
     if "=" in text and ("SET" in text or "set" in text or "WHERE" in text or "where" in text):

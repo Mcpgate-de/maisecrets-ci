@@ -356,9 +356,15 @@ _MD_KV_ROW_RE = _LazyRx(r"(?m)^[ \t]*\|[ \t]*(\*{0,2})([A-Za-z][A-Za-z ()/#.'_-]
                         r"([^|\n]{1,120}?)[ \t]*\|[ \t]*$")
 
 
+def _start(m) -> int:
+    return m.start()
+
+
 def md_key_value_hits(text: str, hits: list, scanner) -> list:
     spans = []
-    for m in _MD_KV_ROW_RE.finditer(text):
+    from .text_index import with_field_lines
+    # a row that starts a field counts as at a line start (#245)
+    for m in with_field_lines(_MD_KV_ROW_RE.finditer, text, _start):
         if set(m.group(3)) <= set("-: "):
             continue
         label = _label((m.group(2).strip(),))

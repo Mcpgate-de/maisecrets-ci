@@ -59,12 +59,12 @@ def names_above_bank(text: str) -> list:
     word alone is no name here: a brand reads the same. Two words of an unknown brand stay a limit, as after any
     name label."""
     from .personal import _name_ok, _reads_as_words
-    from .text_index import field_end, value_starts
+    from .text_index import field_end, field_line_starts
     out = []
     # in a record scan of findings_by_leaf a string stands after its label: its start is the line start that a scan of
     # the string alone sees (#94). There a block ends inside its field: the next field's label is no line of it
     starts = [m.start() for m in _above_bank_re().finditer(text)]
-    starts += [at for at in value_starts(text) if at and text[at - 1] != "\n"]
+    starts += field_line_starts(text)   # and a fields= span (#245)
     loose = _above_bank_re(anchored=False)
     for at in sorted(starts):
         m = loose.match(text, at, field_end(text, at))

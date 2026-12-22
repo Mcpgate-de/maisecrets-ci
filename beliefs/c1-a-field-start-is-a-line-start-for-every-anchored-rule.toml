@@ -1,0 +1,67 @@
+# c1-a-field-start-is-a-line-start-for-every-anchored-rule: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c1-a-field-start-is-a-line-start-for-every-anchored-rule"
+control = "C1"
+serves = ["M1.3"]
+statement = "In a record scan (findings_by_leaf) and in a scan with fields=, the start of a string or a span that stands behind its label and holds a line break counts as a line start for every rule that anchors at a line start (^ in multi-line mode or a lookbehind on a line break, a rule of the caller's own too): a Redis AUTH line, Strapi's APP_KEYS, a Kubernetes env entry, a Markdown key/value row, a key/value block with a person key and the name above a bank block are found there as after their label on a line of their own, and nothing beyond that; a string of one line keeps its reading (#245)."
+kind = "invariant"
+runner = ["tests/test_field_start_is_a_line_start.py::GatewayShapes::test_a_record_scan_finds_each_shape_at_a_field_start_as_the_second_scan_does",
+          "tests/test_field_start_is_a_line_start.py::GatewayShapes::test_a_scan_with_fields_finds_each_shape_at_its_span_as_with_a_line_break_after_the_label",
+          "tests/test_field_start_is_a_line_start.py::GatewayShapes::test_a_name_above_a_bank_block_at_the_start_of_a_span_is_found",
+          "tests/test_field_start_is_a_line_start.py::GatewayShapes::test_a_string_of_one_line_keeps_its_reading",
+          "tests/test_field_start_is_a_line_start.py::GatewayShapes::test_the_same_text_without_its_span_is_read_as_plain_text_again",
+          "tests/test_field_start_is_a_line_start.py::EveryAnchoredRule::test_a_user_rule_with_a_line_anchor_matches_at_a_field_start",
+          "tests/test_field_start_is_a_line_start.py::EveryAnchoredRule::test_a_match_that_needs_the_line_break_of_the_copy_inside_it_counts_nowhere"]
+
+[[proof]]
+path = "a rule of the rule list"
+file = "maisecrets/detection/text_index.py"
+find = "    if not a:"
+replace = "    if True:"
+
+[[proof]]
+path = "a Kubernetes env entry"
+file = "maisecrets/detection/core.py"
+find = "with_field_lines(_LIT_ENV_ENTRY.finditer, text, re.Match.start)"
+replace = "_LIT_ENV_ENTRY.finditer(text)"
+
+[[proof]]
+path = "a Markdown key/value row"
+file = "maisecrets/detection/fields.py"
+find = "with_field_lines(_MD_KV_ROW_RE.finditer, text, _start)"
+replace = "_MD_KV_ROW_RE.finditer(text)"
+
+[[proof]]
+path = "a key/value block"
+file = "maisecrets/detection/personal.py"
+find = "out += with_field_lines(_kv_line_hits, text)"
+replace = "out += _kv_line_hits(text)"
+
+[[proof]]
+path = "the start of a fields= span"
+file = "maisecrets/detection/text_index.py"
+find = '''    out.update(a for a, b in spans_of(text) if 0 < a < len(text) and text[a - 1] != "\n" and _breaks(text, a, b))'''
+replace = "    pass"
+
+[[proof]]
+path = "a match of the copy counts only where it starts a field"
+file = "maisecrets/detection/text_index.py"
+find = "if start(x) in at and (start(x), x.end()) not in have]"
+replace = "if (start(x), x.end()) not in have]"
+
+[[proof]]
+path = "a string of one line keeps its reading"
+file = "maisecrets/detection/text_index.py"
+find = "        if _breaks(text, s, e - 1 if e < len(text) else e):   # not the line break before the next field"
+replace = "        if True:"
+
+[[proof]]
+path = "the field starts of a text are kept per record fields and spans"
+file = "maisecrets/detection/text_index.py"
+find = " and v.s_fields is fields and v.s_spans is spans:"
+replace = ":"
+
+[[proof]]
+path = "a text with a field start inside a line reads each anchored rule twice"
+file = "maisecrets/detection/core.py"
+find = "read = rule_hits if field_line_starts(text) else plain_hits"
+replace = "read = plain_hits"
