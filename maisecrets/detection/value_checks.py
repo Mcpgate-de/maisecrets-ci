@@ -6,6 +6,7 @@ object. A patch of one of these names on the core does not reach the functions o
 from __future__ import annotations
 
 import base64 as _b64
+import bisect
 import ipaddress
 import math
 import re
@@ -14,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .lazy_regex import LazyRx as _LazyRx
+from .text_index import _line_start, _newlines, _text_index
 from .wordlists import words as _words, word_tuple as _word_tuple
 
 if TYPE_CHECKING:
@@ -166,31 +168,35 @@ _UA_CONTEXT_BEFORE_RE = _LazyRx(r"(?:(?i:user[-_ ]?agent)[\"']?[ \t]*[:=][ \t]*[
 
 
 def _a_version(text: str, start: int, end: int, value: str) -> bool:
-    # each window ends 400 characters before the number at most, and a package file name follows within 1,000: a long
-    # line of numbers read the whole line for each one (`1.1.1.1.1…`, quadratic, #246)
-    nl = text.rfind("\n", max(0, start - 400), start)
-    line_start = nl + 1 if nl >= 0 else max(0, start - 400)
-    line_end = text.find("\n", end, end + 1000)
-    line_end = min(len(text), end + 1000) if line_end < 0 else line_end
+    line_start = _line_start(text, start)   # the line ends of the text index: a search per number read its whole line
     window = max(line_start, start - 40)
     return bool(_PACKAGE_AFTER_RE.match(text, end) or _VERSION_BEFORE_RE.search(text, window, start)
                 or (_UA_PRODUCT_BEFORE_RE.search(text, max(line_start, start - 16), start)
                     and _UA_CONTEXT_BEFORE_RE.search(text, max(line_start, start - 400), start))
                 or _UPDATE_WORD_RE.search(text, window, start)
-                or _package_after_value(text, value, end, line_end))
+                or _package_after_value(text, value, end))
 
 
-def _package_after_value(text: str, value: str, end: int, line_end: int) -> bool:
-    """The same number and a package extension later in text[end:line_end]. One compiled regex: a regex built from each
-    number compiled anew for each address of a long list (#246)."""
-    if _PACKAGE_AFTER_RE.search(text, end, line_end) is None:
+def _package_after_value(text: str, value: str, end: int) -> bool:
+    """The same number right before a package extension later in its line (text[end:line end]). The extensions of
+    each line are found once per text: each number of a long line read the rest of the line again and compiled a
+    regex of its own (`1.1.1.1.1…`, quadratic, #246)."""
+    nl = _newlines(text)
+    k = bisect.bisect_left(nl, end)
+    lines = _text_index(text).setdefault("package_ext", {})
+    line = lines.get(k)
+    if line is None:
+        last = nl[k] if k < len(nl) else len(text)
+        line = lines[k] = ([m.start() for m in _PACKAGE_AFTER_RE.finditer(text, nl[k - 1] + 1 if k else 0, last)], {})
+    exts, by_size = line
+    if not exts:
         return False
-    at = text.find(value, end, line_end)
-    while at >= 0:
-        if _PACKAGE_AFTER_RE.match(text, at + len(value), line_end):
-            return True
-        at = text.find(value, at + 1, line_end)
-    return False
+    n = len(value)
+    tails = by_size.get(n)
+    if tails is None:   # the last extension after each run of n characters
+        tails = by_size[n] = {text[at - n:at]: at for at in exts if at >= n}
+    at = tails.get(value)
+    return at is not None and at - n >= end
 
 
 # a year and a dot right before an IPv4 shape whose parts read as month, day, hour and minute: a date and time

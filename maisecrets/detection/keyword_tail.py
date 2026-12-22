@@ -1,12 +1,18 @@
-"""The vendored keyword rules of detect-secrets, matched in linear time (core.py builds them)."""
+"""The vendored keyword rules of detect-secrets and the curl rules of betterleaks, matched in linear time (core.py
+builds them)."""
 from __future__ import annotations
 
 import array
+import bisect
 import itertools
 import re
 import threading
+from typing import TYPE_CHECKING
 
 from .lazy_regex import LazyRx as _LazyRx
+
+if TYPE_CHECKING:
+    from .core import Rule
 
 
 # the label tail of the vendored keyword rules: `<keyword>\w*` and then a separator. On `password=` and a long run of
@@ -48,20 +54,29 @@ class _KeywordTail:
         self._any = any_   # last: another thread takes a set _any for a complete rule
 
     def finditer(self, text: str):
+        return self._finditer_from(text, 0, -1)
+
+    def _finditer_from(self, text: str, pos: int, stop: int):
+        """The matches that start at `pos` or later; with `stop` >= 0, only those that start before it."""
         self._compile()
+        if stop < 0:
+            stop = len(text) + 1
         if _LONG_WORD_RUN_RE.search(text) is None:
             # no word run of 200 characters: the vendored regex backtracks at most that far per keyword, and its C
             # loop is faster than this one on ordinary lines
             places = _shared_places(text, (self._prefix, self.flags), self._any, self._has_bounded_width())
-            if places is None:
-                yield from self._rx.finditer(text)
+            if places is None and stop > len(text):
+                yield from self._rx.finditer(text, pos)
                 return
+            if places is None:   # a search past `stop` would try each place there too
+                places = itertools.takewhile(stop.__gt__, (m.start() for m in _overlapping(self._any, text, pos)))
             # each match starts with the keyword group, so the regex runs only where the group matches. The six
             # keyword rules of detect-secrets share the group and its places (#129)
-            pos = 0
             for p in places:
                 if p < pos:
                     continue
+                if p >= stop:
+                    return
                 r = self._rx.match(text, p)
                 if r is not None:
                     yield r
@@ -69,12 +84,12 @@ class _KeywordTail:
             return
         tails: dict = {}
         word = _WORD_RUN_ANY_RE
-        pos, n = 0, len(text)
+        n = len(text)
         # the loop of long runs searches as before: places listed ahead would visit each keyword inside a run that
         # this loop jumps over in one step (Gate B of #129: 2 to 3 times slower on a run dense with keywords)
         while pos <= n:
             m = self._any.search(text, pos)
-            if m is None:
+            if m is None or m.start() >= stop:
                 return
             p = m.start()
             w = word.match(text, m.end())
@@ -195,6 +210,14 @@ def _places(text: str, rx, most: int) -> array.array:
     return got
 
 
+def _overlapping(rx, text: str, pos: int):
+    """Each match of `rx` from `pos` on, an overlapping one too."""
+    m = rx.search(text, pos)
+    while m is not None:
+        yield m
+        m = rx.search(text, m.start() + 1)
+
+
 class _HeadTail:
     """A match of _KeywordTail: the groups of the keyword from the head, the rest from the tail."""
     __slots__ = ("_text", "_h", "_t", "_n")
@@ -225,3 +248,130 @@ _WORD_RUN_ANY_RE = _LazyRx(r"\w+")
 _LONG_WORD_RUN_RE = _LazyRx(r"\w{200}")
 _LOOKAROUND_RE = _LazyRx(r"\(\?<?[=!][^()]*\)")
 _CROSS_CHARS_RE = _LazyRx(r"[ .\[-]|\\[sWdbBSD]")   # a space, a dot, a class, a hyphen or a non-word escape
+
+
+# the vendored rule ds-keyword-preceded-by-equal-comparison-signs-quotes-required starts with its opening quote:
+# ([\'"`])<value>(\1)<tail>. A value opened by a backtick may hold backticks, so the regex read the rest of the
+# quote run from each backtick of a line with a key word: `a`a`a… was quadratic (#246). A backtick opens a match only
+# when the run after it holds a closing backtick that the tail follows; _QuoteFirst runs the vendored regex at those
+# backticks only, and a copy without the backtick opener everywhere else: the same matches, in linear time
+class _QuoteFirst:
+    r"""A vendored keyword regex `([\'"`])<value>(\1)<tail>` matched in linear time."""
+    __slots__ = ("pattern", "flags", "_parts")
+    PREFIX = "([\\'\"`])"
+
+    def __init__(self, pattern: str, flags: int) -> None:
+        self.pattern, self.flags, self._parts = pattern, flags, None
+
+    def _compile(self) -> tuple:
+        if self._parts is None:
+            p, f = self.pattern, self.flags
+            first = _VALUE_START_RE.search(p)
+            self._parts = (re.compile(p, f), re.compile("([\\'\"])" + p[len(self.PREFIX):], f),
+                           re.compile(p[p.index("(\\1)") + len("(\\1)"):], f),
+                           re.compile(first.group(0) if first else "", f))   # one tuple: a thread takes it whole
+        return self._parts
+
+    def _openers(self, text: str, tail, first) -> list:
+        """The backticks after which the run up to the next quote or \v holds a backtick that closes a value: not
+        after a comma or a backtick, with the tail after it, and a value of one character at least."""
+        ticks = [m.start() for m in _BACKTICK_RE.finditer(text)]
+        ends = [m.start() for m in _RUN_END_RE.finditer(text)]
+        last: dict = {}
+        for c in ticks:
+            if c and text[c - 1] not in ",`" and tail.match(text, c + 1):
+                last[bisect.bisect_right(ends, c)] = c
+        return [o for o in ticks if last.get(bisect.bisect_right(ends, o), -1) >= o + 2 and first.match(text, o + 1)]
+
+    def finditer(self, text: str):
+        rx, plain, tail, first = self._compile()
+        openers = self._openers(text, tail, first) if "`" in text else []
+        if not openers:
+            yield from plain.finditer(text)
+            return
+        pos, i, ahead = 0, 0, None
+        while pos <= len(text):
+            while i < len(openers) and openers[i] < pos:
+                i += 1
+            if ahead is None or ahead.start() < pos:
+                ahead = plain.search(text, pos)
+            if ahead is not None and (i == len(openers) or ahead.start() < openers[i]):
+                yield ahead
+                pos = ahead.end()
+                continue
+            if i == len(openers):
+                return
+            m = rx.match(text, openers[i])
+            if m is None:
+                pos = openers[i] + 1
+                continue
+            yield m
+            pos = m.end()
+
+    def search(self, text: str):
+        return next(self.finditer(text), None)
+
+    @property
+    def groups(self) -> int:
+        return self._compile()[0].groups
+
+
+_BACKTICK_RE = _LazyRx("`")
+_RUN_END_RE = _LazyRx("['\"\\v]")
+_VALUE_START_RE = _LazyRx(r"\(\?=\[[^\]]*\]\)")
+
+
+# betterleaks' two curl rules start with `\bcurl\b` and then `.*` (or `.*?`) over up to 5 more lines before the -H or
+# -u part. RE2 runs that in linear time; Python's `re` scans the rest of the line again from each `curl`, and a line
+# with many of them took O(n^2) (32K characters: 10 s, past the hook's time limit). Here the -H/-u part (the tail)
+# is found on its own, and the nearest `curl` before it must stand within the same line breaks as the regex allows.
+_CURL_HEADS = (r"\bcurl\b(?:.*?|.*?(?:[\r\n]{1,2}.*?){1,5})", r"\bcurl\b(?:.*|.*(?:[\r\n]{1,2}.*){1,5})")
+_CURL_PARTS: dict = {}
+
+
+def _curl_parts(rule: Rule):
+    """(curl regex, tail regex) of a curl rule whose regex starts with a known head; None for any other rule, and
+    for a curl rule whose regex a sync changed (it then runs as it is: correct, only slower)."""
+    if not rule.id.startswith("curl-"):
+        return None
+    key = (rule.id, rule.regex.pattern, rule.regex.flags)
+    if key not in _CURL_PARTS and (rule.regex.flags or 0) & re.DOTALL:
+        _CURL_PARTS[key] = None   # the split bounds the lines between curl and its flag; a dot over every line has none
+    if key not in _CURL_PARTS:
+        p = rule.regex.pattern
+        flags = "(?i)" if p.startswith("(?i)") else ""
+        body = p[len(flags):]
+        head = next((h for h in _CURL_HEADS if body.startswith(h)), None)
+        tail = body[len(head):] if head else ""
+        if tail.endswith(r"(?:\s|\Z)"):
+            # the space after a credential was part of the match, so finditer skipped a credential that started
+            # right after it: `-u a:x --user b:y` lost b:y (Gate B of 0.6.15); a lookahead keeps it
+            tail = tail[:-len(r"(?:\s|\Z)")] + r"(?=\s|\Z)"
+        own = rule.regex.flags or 0
+        _CURL_PARTS[key] = None if head is None else (re.compile(flags + r"\bcurl\b", own),
+                                                      re.compile(flags + tail, own))
+    return _CURL_PARTS[key]
+
+
+class _TickOnlyIf(_KeywordTail):
+    r"""A vendored keyword rule `…([\'"`])<value>(\N);`: a value opened by a backtick read the rest of its quote run at
+    each backtick, so `password: `a, `a, … was quadratic (#246). Such a value ends at a backtick with a semicolon
+    after it, so past the last one the same rule runs without the backtick opener: the same matches."""
+    __slots__ = ("_quotes",)
+
+    def __init__(self, pattern: str, keywords_prefix: str, alts: list, flags: int, quotes: str) -> None:
+        super().__init__(pattern, keywords_prefix, alts, flags)
+        self._quotes = _KeywordTail(quotes, keywords_prefix, alts, flags)
+
+    def finditer(self, text: str):
+        """The rule with the backtick opener where a match can start before the last closing backtick, and the rule
+        without it after that point: past it, no value opened by a backtick can end."""
+        last = text.rfind("`;")
+        while last > 0 and text[last - 1] in ",`'\"\v":
+            last = text.rfind("`;", 0, last)
+        end = 0
+        if last > 0:
+            for m in self._finditer_from(text, 0, last):
+                end = m.end()
+                yield m
+        yield from self._quotes._finditer_from(text, max(end, last, 0), -1)

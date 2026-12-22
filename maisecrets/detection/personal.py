@@ -1238,6 +1238,28 @@ def _kv_record_hits(text: str) -> list:
 
 # JSON inside a JSON string and a Python dict repr: the JSON reader on a copy of the same length
 _JSON_STRING_RE = _lazy(r'"((?:[^"\\\n]|\\.){8,200000})"')
+_JSON_CONTENT_RE = _lazy(r'(?:[^"\\\n]|\\.)*')
+_QUOTE_RE = _lazy('"')
+
+
+def _json_strings(text: str):
+    """The matches of _JSON_STRING_RE, each part of the text read once. Each quote is a start, so an escaped quote too,
+    and a start inside a string ends where that string ends: `\\":\\"` many times with no plain quote read the rest
+    of the text from each quote (quadratic, #246). A start whose string ends at a line end skips to it."""
+    pos = 0
+    while True:
+        q = _QUOTE_RE.search(text, pos)
+        if q is None:
+            return
+        s = q.start()
+        e = _JSON_CONTENT_RE.match(text, s + 1).end()
+        closed = e < len(text) and text[e] == '"'
+        m = _JSON_STRING_RE.match(text, s) if closed else None
+        if m is not None:
+            yield m
+            pos = m.end()
+        else:   # each start before e ends at e too, with a shorter string; only one too long may get short enough
+            pos = s + 1 if closed and e - s - 1 > 200000 else e
 
 
 def _quoted_json_hits(text: str) -> list:
@@ -1247,7 +1269,7 @@ def _quoted_json_hits(text: str) -> list:
     if '\\":' in text:
         # each string that holds JSON, alone: the text around it blanked, its escaped quotes plain
         inner = [" "] * len(text)
-        for m in _JSON_STRING_RE.finditer(text):
+        for m in _json_strings(text):
             if '\\":' in m.group(1):
                 inner[m.start(1):m.end(1)] = m.group(1).replace('\\"', ' "')
         out += _json_record_hits("".join(inner))

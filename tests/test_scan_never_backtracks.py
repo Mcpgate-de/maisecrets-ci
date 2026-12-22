@@ -14,6 +14,8 @@ Every value is built from parts at run time, so no literal sits in the tree.
 from __future__ import annotations
 
 import os
+import re
+import subprocess
 import sys
 import unittest
 
@@ -41,6 +43,24 @@ def hits(text: str, channel: str, kind: str | None = None) -> list:
     return [(m.kind, m.start, m.end) for m in D.findings(text, channel=channel) if kind is None or m.kind == kind]
 
 
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+_CHILD = ("import sys; sys.path[:0] = [sys.argv[1], sys.argv[1] + '/tests']; import _isolate; "
+          "from maisecrets.detection import NO_REFERENCES, NO_SOURCES, Active, Detector, Host; "
+          "d = Detector(regions=Active(regions=['generic'], languages=['en'], source='test'), sources=NO_SOURCES, "
+          "references=NO_REFERENCES, host=Host(user='', year=2026)); t = sys.stdin.read(); "
+          "[d.findings(t, channel=c) for c in ('tool', 'prompt')]")
+
+
+def finishes(case: unittest.TestCase, text: str, seconds: float = 60.0) -> None:
+    """Both channels scan `text` in a child process within `seconds`. The regex engine holds the GIL, so a scan that
+    hangs in this process cannot be stopped: a regression would time out the CI job instead of failing a test."""
+    try:
+        subprocess.run([sys.executable, "-c", _CHILD, ROOT], input=text, text=True, timeout=seconds, check=True,
+                       capture_output=True)
+    except subprocess.TimeoutExpired:
+        case.fail(f"a scan of {len(text)} characters did not end in {seconds:.0f} s")
+
+
 def linear(case: unittest.TestCase, make, n: int) -> None:
     """make(n // 8) against make(n) in both channels. assert_linear also scans make(64) first: a run longer than n there
     hung the old regexes, so the run is at most n long."""
@@ -63,6 +83,8 @@ class ProseKeyValueTests(unittest.TestCase):
         linear(self, self.make, 34)
 
     def test_a_value_of_200_characters_after_a_key_word_scans_in_linear_time(self):
+        finishes(self, self.make(200))
+        finishes(self, "my key is " + "a" * 200 + "1X")
         linear(self, self.make, 200)
         linear(self, lambda n: "my key is " + "a" * n + "1X", 200)       # label-prose-key-owned, the same check
 
@@ -116,6 +138,76 @@ class BlankRunTests(unittest.TestCase):
                     self.assertEqual([h[1:] for h in got], [(at, at + len(KEY))], got)
 
 
+class BacktickTests(unittest.TestCase):
+    """A value of a vendored keyword rule opened by a backtick may hold backticks, so each backtick of a line read the
+    line to its end: a line of `a`a`a… with a key word was quadratic in ds-keyword-preceded-by-…-quotes-required and in
+    ds-keyword-quotes-and-semicolon. The first now runs the vendored regex only at a backtick that a closing one follows
+    (keyword_tail._QuoteFirst); the second drops the backtick opener after the last backtick with a semicolon after it
+    (keyword_tail._TickOnlyIf)."""
+
+    QUOTE_FIRST = "ds-keyword-preceded-by-equal-comparison-signs-quotes-required"
+    SEMICOLON = "ds-keyword-quotes-and-semicolon"
+
+    def test_backticks_on_a_line_with_a_key_word_scan_in_linear_time(self):
+        pw = J("pass", "word")
+        for make in (lambda n: pw + " " + "`a" * (n // 2), lambda n: "`a" * (n // 2) + "'`==" + pw,
+                     lambda n: "The " + pw + " field. " + "Set `retries` and `timeout` in `config.yml`. " * (n // 47)):
+            linear(self, make, 8000)
+
+    def test_backticks_after_a_key_word_and_a_comma_scan_in_linear_time(self):
+        pw = J("pass", "word")
+        for make in (lambda n: (pw + ": `a, ") * (n // 12), lambda n: "x = `k`; " + (pw + ": `a, ") * (n // 12)):
+            linear(self, make, 8000)
+
+    def test_the_two_rules_match_as_their_vendored_regexes(self):
+        pw = J("pass", "word")
+        lines = ["if (`" + KEY + "` == " + pw + ")", "`a`b` == " + pw, "'" + KEY + "' === " + pw + " `x`",
+                 "const " + pw + " = `" + KEY + "`;", pw + " = `" + KEY + "`; let b = `x`;",
+                 pw + ": `a, `b`; " + pw + " = '" + KEY + "';", "x = `k`; " + pw + " = \"" + KEY + "\";",
+                 pw + " `a,`; `" + KEY + "`;", pw + "w" * 250 + " = `" + KEY + "`;",
+                 ("x " * 2100) + pw + " = `" + KEY + "`; " + pw + " = '" + KEY + "';"]
+        for rule in D.rules():
+            if rule.id not in (self.QUOTE_FIRST, self.SEMICOLON):
+                continue
+            rx = getattr(rule.regex, "_full", rule.regex)
+            vendored = re.compile(rx.pattern, rx.flags)
+            for line in lines:
+                with self.subTest(rule=rule.id, line=line[:60]):
+                    self.assertEqual([(m.span(), [m.span(i) for i in range(1, vendored.groups + 1)])
+                                      for m in rx.finditer(line)],
+                                     [(m.span(), [m.span(i) for i in range(1, vendored.groups + 1)])
+                                      for m in vendored.finditer(line)])
+
+    def test_a_value_in_backticks_stays_a_hit(self):
+        pw = J("pass", "word")
+        for text, kind in (("if (`" + KEY + "` == " + pw + ")",
+                            "ds-keyword-preceded-by-equal-comparison-signs-quotes-required"),
+                           (pw + " = `" + KEY + "`", "ds-keyword-equal-signs"),
+                           (pw + ": `" + KEY + "`", "ds-keyword-colon"),
+                           ("const " + pw + " = `" + KEY + "`;", "ds-keyword-equal-signs")):
+            at = text.index(KEY)
+            for channel in CHANNELS:
+                with self.subTest(text=text, channel=channel):
+                    self.assertEqual(hits(text, channel), [(kind, at, at + len(KEY))])
+
+
+class JsonInJsonTests(unittest.TestCase):
+    """JSON inside a JSON string in a tool result (personal._quoted_json_hits): each quote, an escaped one too, starts
+    a string, so `\\":\\"` many times with no plain quote read the rest of the text from each quote."""
+
+    def test_escaped_quotes_scan_in_linear_time(self):
+        pw = J("pass", "word")
+        for make in (lambda n: (pw + '\\":\\"a, ') * (n // 14), lambda n: '{\\"a\\": ' + '\\"x\\", ' * (n // 6)):
+            assert_linear(self, lambda text: D.findings(text, channel="tool"), make, 8000)
+
+    def test_a_key_in_json_inside_a_json_string_stays_a_hit(self):
+        text = '{"body": "{\\"' + J("pass", "word") + '\\": \\"' + KEY + '\\", \\"user\\": \\"ci\\"}"}'
+        at = text.index(KEY)
+        for channel in CHANNELS:
+            with self.subTest(channel=channel):
+                self.assertEqual(hits(text, channel), [("ds-keyword-colon", at, at + len(KEY))])
+
+
 class NetrcTests(unittest.TestCase):
     """A run of digits after `machine` (label-netrc-password)."""
 
@@ -151,6 +243,13 @@ class MarkdownRowTests(unittest.TestCase):
             with self.subTest(row=row):
                 self.assertEqual(hits(row, "tool"), [("birth-date-after-label", at, at + len(d))])
         self.assertEqual(hits("| Date of Birth |    |", "tool"), [])
+
+    def test_a_cell_of_blanks_stays_no_hit(self):
+        # the old regex took a cell of blanks as a value and the filter after it refused it; the new one takes none
+        for row in ("| City |   |", "|Ab (|\t| "):
+            for channel in CHANNELS:
+                with self.subTest(row=row, channel=channel):
+                    self.assertEqual(hits(row, channel), [])
 
 
 
@@ -202,6 +301,7 @@ class ValueShapeTests(unittest.TestCase):
                 linear(self, lambda n: "see " + lead + "change" + "me" + "a" * n + "!", 24)
 
     def test_a_long_value_after_changeme_scans_in_linear_time(self):
+        finishes(self, "see --" + J("pass", "word") + " change" + "me" + "a" * 200 + "!")
         linear(self, lambda n: "see --" + J("pass", "word") + " change" + "me" + "a" * n + "!", 200)
 
     def test_capitals_after_a_password_colon_scan_in_linear_time(self):
@@ -227,6 +327,25 @@ class ValueShapeTests(unittest.TestCase):
 
 
 class MongoTests(unittest.TestCase):
+    URLS = ("mongodb://admin:" + J("Qz", "9xR7t") + "@db1.example.org:27017/appdb?ssl=true",
+            "mongodb+srv://admin:" + J("Qz", "9xR7t") + "@cluster0-a.example.net/",
+            "mongodb://ci_user:" + J("Qz", "9xR7t") + "@h1.example.org:27017,h2.example.org:27018"
+            "/admin?replicaSet=rs0&w=1",
+            "uri = 'mongodb://app_user:" + J("Qz", "9xR7t") + "@10.0.0.12/orders'")
+
+    def test_the_mongodb_rule_reads_the_parts_of_a_url_as_upstream_does(self):
+        import re
+        from maisecrets.detection import vendored_patches
+        patch = vendored_patches.BETTERLEAKS_PATCHES["mongodb-connection-string"]
+        rule = next(r for r in D.rules() if r.id == "mongodb-connection-string")
+        self.assertIn("[\\w.-]{1,252}", rule.regex.pattern)   # the patched rule is the one loaded
+        upstream = re.compile(patch["expect"])
+        for url in self.URLS:
+            with self.subTest(url=url):
+                got, want = rule.regex.search(url), upstream.search(url)
+                self.assertIsNotNone(got)
+                self.assertEqual((got.span(1), got.groupdict()), (want.span(1), want.groupdict()))
+
     def test_hyphens_after_a_mongodb_host_scan_in_linear_time(self):
         linear(self, lambda n: "see mongodb://" + J("us", "er") + ":aaa@aa" + "-" * n + "\x00", 8000)
 
@@ -243,10 +362,19 @@ class MongoTests(unittest.TestCase):
 class AddressLineTests(unittest.TestCase):
     """Many numbers of four parts on one line: each read its whole line, and each compiled a regex of its own."""
 
+    def test_a_package_file_name_far_along_the_line_still_makes_a_number_a_version(self):
+        # the line, not a window: a name 2,000 characters on still counts, and `.gzip` is no `.gz`
+        self.assertEqual(hits("see " + IP + "/" + "a/" * 1001 + IP + ".nupkg", "tool"), [])
+        text = "a " + IP + " " + "x" * 990 + IP + ".gzip"
+        self.assertEqual(hits(text, "tool"), [("ip#2", 2, 2 + len(IP))])
+        self.assertEqual(hits("a " + IP + " " + "b" * 2000 + "\n" + IP + ".gz", "tool"), [("ip#2", 2, 2 + len(IP))])
+
     def test_a_dotted_run_on_one_line_scans_in_linear_time(self):
         linear(self, lambda n: "see " + "1." * (n // 2) + "1\x00", 8000)
 
     def test_a_line_of_addresses_scans_in_linear_time(self):
+        # a guard for the index of the line: the old code grew only about 9 times for 8 times the line, so this passes
+        # there too; test_a_dotted_run_on_one_line_scans_in_linear_time is the witness of #246
         linear(self, lambda n: " ".join(J("81.169.", str(i % 200 + 10), ".", str(i % 250 + 1)) for i in range(n // 14)),
                8000)
 
