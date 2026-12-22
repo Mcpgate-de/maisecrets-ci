@@ -82,6 +82,21 @@ BETTERLEAKS_PATCHES = {
         "regex": r"""(?i)(?:\binflux(?:db)?(?:.|[\n\r]){0,64}?(?:\b|_)(?:token|api[_-]?key)\b(?:.|[\n\r]){0,32}?)"""
                  r"""[=:"'\s]{1,8}([A-Za-z0-9+/_-][A-Za-z0-9+/=_-]{87,255})(?![A-Za-z0-9+/=_-])"""
                  r"""(?:\\?['"\x60]|[\s;]|\\[nr]|$)"""},
+    # a run of host characters before no word boundary: the host [\w.-]+ and the database name [\w-]+ after it split
+    # the run in every way (`mongodb://user:pw@aa` and 8,000 hyphens: 3.9 s, #246). A host name has at most 253
+    # characters (RFC 1035) and a MongoDB database name at most 64
+    "mongodb-connection-string": {
+        "expect": (
+            r"""\b(mongodb(?:\+srv)?://(?P<username>[!-9;-~]{3,50}):(?P<password>[!-?A-~]{3,88})@(?P<host>(?:[a-zA-Z"""
+            r"""0-9][\w.-]+|\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})(?::\d{1,5})?(?:,(?:[a-zA-Z0-9][\w.-]+|\d{1,3}\.\d{1,"""
+            r"""3}\.\d{1,3}\.\d{1,3})(?::\d{1,5})?)*)/?(?:(?P<authdb>[\w-]+)?(?P<options>\?\w+=[\w@/.$-]+(?:&(?:amp;"""
+            r""")?\w+=[\w@/.$-]+)*)?)?)(?:['"\s;\x60]|\\[nr]|\b|$)"""),
+        "regex": (
+            r"""\b(mongodb(?:\+srv)?://(?P<username>[!-9;-~]{3,50}):(?P<password>[!-?A-~]{3,88})@(?P<host>(?:[a-zA-Z"""
+            r"""0-9][\w.-]{1,252}|\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})(?::\d{1,5})?(?:,(?:[a-zA-Z0-9][\w.-]{1,252}|\d"""
+            r"""{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})(?::\d{1,5})?)*)/?(?:(?P<authdb>[\w-]{1,64})?(?P<options>\?\w+=[\w@"""
+            r"""/.$-]+(?:&(?:amp;)?\w+=[\w@/.$-]+)*)?)?)(?:['"\s;\x60]|\\[nr]|\b|$)"""),
+        "reason": "the host and the database name split a long run in every way: quadratic (#246)"},
 }
 
 
