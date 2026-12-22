@@ -44,6 +44,22 @@ _AUTH_NAMES = frozenset(("authorization", "proxy-authorization", "proxy_authoriz
 _AUTH_LABEL = "authorization: "
 
 
+
+# a rule that the allow list switches off with another one: auth-scheme in any case with auth-scheme (#243)
+SWITCHED_WITH = {AUTH_ID: "auth-scheme"}
+
+
+def switched_off(rule_id: str, ids: frozenset) -> bool:
+    """A rule id on the allow list, also with the `#n` of one of several patterns of a Presidio rule (core.py
+    exports it as switched_off)."""
+    return rule_id in ids or rule_id.split("#", 1)[0] in ids or SWITCHED_WITH.get(rule_id) in ids
+
+
+def listed(rule_id: str, ids: frozenset) -> str:
+    """The id on the allow list that switches the rule off: auth-scheme for auth-scheme-any-case."""
+    return rule_id if rule_id in ids or rule_id.split("#", 1)[0] in ids else SWITCHED_WITH[rule_id]
+
+
 def auth_field(path) -> bool:
     """Whether a field path names an Authorization or Proxy-Authorization value, in any case (aUtHoRiZaTiOn,
     proxy_authorization, proxyAuthorization): its last str part, after any list index (headers.0.authorization,

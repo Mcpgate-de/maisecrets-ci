@@ -1712,7 +1712,6 @@ class Detector(_LabelNumbers):
         with _timing.counted(text) as done:   # where the time went (#114)
             with _late.held():   # the answer is read against these, as before the key rule; the key parts come last
                 found = self.findings(text, channel, path, fields=fields, deadline=deadline)
-            # filler (#236), under the rules and the allow list of this detector, as findings() above
             keys = self._run(_late.keys, text, found, channel, path, deadline, _late.auth_spans(fields))
             if remote is None:
                 return Result(_late.last(text, found, keys), done(len(text)) or OFF)
@@ -1774,13 +1773,7 @@ def _det() -> Detector:
     return _DEFAULT if d is None else d
 
 
-# a rule that the allow list switches off with another one: auth-scheme in any case with auth-scheme (#243)
-_SWITCHED_WITH = {"auth-scheme-any-case": "auth-scheme"}
-
-
-def switched_off(rule_id: str, ids: frozenset) -> bool:
-    """A rule id on the allow list, also with the `#n` of one of several patterns of a Presidio rule."""
-    return rule_id in ids or rule_id.split("#", 1)[0] in ids or _SWITCHED_WITH.get(rule_id) in ids
+switched_off = _late.switched_off   # a rule id on the allow list
 
 
 def _pii_regions() -> tuple[str, ...]:
@@ -2549,8 +2542,7 @@ def scan(text: str, enabled: set[str] | None = None, channel: str = "prompt", pa
     finally:
         _LATE_PASS.reset(held[1])
         _IN_SCAN.reset(held[0])
-    auth = _late.auth_spans(fields) if fields is not None else []   # the value of an Authorization field (#243)
-    return _late.added(text, hits, enabled, rule_list, channel, path, auth) if outer else hits
+    return _late.added(text, hits, enabled, rule_list, channel, path, _late.auth_spans(fields)) if outer else hits
 
 
 
@@ -3378,8 +3370,7 @@ def findings(text: str, channel: str = "prompt", path: str = "", *, fields=None,
     kept = [m for m in hits if not is_fixture(m, text, path)]
     if cut is not None:
         raise ScanIncomplete(kept, cut.reason)
-    auth = _late.auth_spans(fields) if fields is not None else []   # the value of an Authorization field (#243)
-    return _late.final(text, kept, channel, path, deadline, auth) if outer else kept   # last of all (#236)
+    return _late.final(text, kept, channel, path, deadline, _late.auth_spans(fields)) if outer else kept   # #236
 
 
 def explain_allowed(value: str) -> str | None:
@@ -3395,9 +3386,7 @@ def explain_allowed(value: str) -> str | None:
         if m.value in values or m.value.strip() in values:
             return "your allow list allows this exact value"
         if switched_off(m.kind, ids):
-            # the id the person listed: auth-scheme for auth-scheme-any-case
-            named = m.kind if m.kind in ids or m.kind.split("#", 1)[0] in ids else _SWITCHED_WITH[m.kind]
-            return f"your allow list switches off the rule {named}"
+            return f"your allow list switches off the rule {_late.listed(m.kind, ids)}"
     return None
 
 

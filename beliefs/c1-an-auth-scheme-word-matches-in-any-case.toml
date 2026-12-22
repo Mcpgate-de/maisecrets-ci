@@ -34,8 +34,8 @@ replace = '''    if True:
 
 [[proof]]
 path = "the allow list does not switch it off with auth-scheme"
-file = "maisecrets/detection/core.py"
-find = ''' or _SWITCHED_WITH.get(rule_id) in ids'''
+file = "maisecrets/detection/late_rules.py"
+find = ''' or SWITCHED_WITH.get(rule_id) in ids'''
 replace = ''''''
 
 [[proof]]
@@ -89,24 +89,22 @@ replace = '''        auth = []'''
 [[proof]]
 path = "core.scan takes no Authorization field"
 file = "maisecrets/detection/core.py"
-find = '''    auth = _late.auth_spans(fields) if fields is not None else []   # the value of an Authorization field (#243)
-    return _late.added('''
-replace = '''    auth = []
-    return _late.added('''
+find = '''path, _late.auth_spans(fields)) if outer else hits'''
+replace = '''path, ()) if outer else hits'''
 
 [[proof]]
 path = "core.findings takes no Authorization field"
 file = "maisecrets/detection/core.py"
-find = '''    auth = _late.auth_spans(fields) if fields is not None else []   # the value of an Authorization field (#243)
-    return _late.final('''
-replace = '''    auth = []
-    return _late.final('''
+find = '''deadline, _late.auth_spans(fields)) if outer else kept'''
+replace = '''deadline, ()) if outer else kept'''
 
 [[proof]]
 path = "findings_with gives no field to the key parts"
 file = "maisecrets/detection/core.py"
-find = '''deadline, _late.auth_spans(fields))'''
-replace = '''deadline, ())'''
+find = '''deadline, _late.auth_spans(fields))
+'''
+replace = '''deadline, ())
+'''
 
 [[proof]]
 path = "the first str part of a path names the field"
@@ -173,9 +171,9 @@ replace = '''            keys = _late.keys(text, found, channel, path, deadline,
 
 [[proof]]
 path = "the reason of the allow list names the other rule"
-file = "maisecrets/detection/core.py"
-find = '''            named = m.kind if m.kind in ids or m.kind.split("#", 1)[0] in ids else _SWITCHED_WITH[m.kind]'''
-replace = '''            named = m.kind'''
+file = "maisecrets/detection/late_rules.py"
+find = '''    return rule_id if rule_id in ids or rule_id.split("#", 1)[0] in ids else SWITCHED_WITH[rule_id]'''
+replace = '''    return rule_id'''
 
 [[proof]]
 path = "the field of a string is built for each late hit"
