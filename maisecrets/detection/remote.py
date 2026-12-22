@@ -1190,6 +1190,32 @@ def is_import_target(text: str, start: int, end: int) -> bool:
             and _IMPORT_TAIL_RE.match(text, end) is not None)
 
 
+# an HTTP auth scheme word (RFC 9110 11.1: any case) and the stand-in of a masked credential after it, behind spaces or
+# tabs (#243): the key of a secret (SECRET_c1 of the plugin, SECRET_1 of the gateway, a hint after a colon), a Sensitive
+# Reference of a credential kind, or the gateway's pseudonym of a credential (<CREDENTIAL_ and 12 hex digits). Any other
+# placeholder (an e-mail, a name) after the word is no evidence. The pseudonym types: pii_scrubber.py pseudonymize_pii
+# (a SECRET_PATTERNS key, a credential key of PII_PATTERNS, `credential` for a positional value such as an auth scheme
+# value), never a personal one (EMAIL, PHONE, IBAN, IP)
+_CREDENTIAL_PSEUDONYMS = (
+    "CREDENTIAL API_KEY JWT OAUTH_TOKEN AWS_KEY GITHUB_TOKEN GITHUB_FINE_GRAINED_PAT NPM_TOKEN SLACK_TOKEN STRIPE_KEY "
+    "GOOGLE_API_KEY GITLAB_PAT GITLAB_TOKEN LLM_API_KEY GATEWAY_TOKEN GATEWAY_HANDOVER_TOKEN").split()
+_AUTH_SCHEME_WORDS = frozenset("bearer basic digest negotiate token apikey x-api-key".split())
+_STAND_IN_AFTER_RE = re.compile(
+    r"[ \t]+(?:\u27e6(?:SECRET_c?[1-9][0-9]{0,8}(?::[^\u27e6\u27e7\n]{1,200})?"
+    r"|sref:(?:secret|credential|token|password|api_key):(?:[A-Za-z0-9_-]{20,128})"
+    r"(?::[^\u27e6\u27e7\r\n\u2028\u2029]{1,256})?)\u27e7"   # placeholder.py "sref", its kind narrowed
+    r"|<(?:" + "|".join(sorted(_CREDENTIAL_PSEUDONYMS, key=len, reverse=True)) + r")_[0-9a-f]{12}>)")
+
+
+def is_auth_scheme_before_stand_in(text: str, start: int, end: int) -> bool:
+    """Whether the NAME span text[start:end] is an auth scheme word (Bearer, basic, TOKEN) with the stand-in of a
+    masked credential right after it (_STAND_IN_AFTER_RE). The name service took `Bearer` before a placeholder for a
+    person (#243). "Token" in a sentence, before another placeholder or after a title (Mr Token) stays a name."""
+    return (text[start:end].lower() in _AUTH_SCHEME_WORDS
+            and _STAND_IN_AFTER_RE.match(text, end) is not None
+            and not _TITLE_BEFORE_RE.search(text, max(0, start - _TITLE_LOOKBACK), start))
+
+
 def is_no_person_in(text: str, start: int, end: int, brand: bool = True) -> bool:
     """The whole rule of the remote path for the NAME span text[start:end]: is_no_person, or a context the text
     shows (is_company_name, is_product_tail, is_hook_label_tail, is_tool_in_context, is_path_segment,
@@ -1199,6 +1225,8 @@ def is_no_person_in(text: str, start: int, end: int, brand: bool = True) -> bool
     stays a name."""
     if is_product_name(text[start:end]) and _TITLE_BEFORE_RE.search(text, max(0, start - _TITLE_LOOKBACK), start):
         return False
+    if brand and is_auth_scheme_before_stand_in(text, start, end):
+        return True                   # not right after another name span: a surname Basic after a first name stays
     return (is_no_person(text[start:end]) or is_company_name(text, start, end)
             or is_product_tail(text, start, end) or is_hook_label_tail(text, start, end)
             or is_tool_in_context(text, start, end) or is_path_segment(text, start, end)

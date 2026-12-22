@@ -276,6 +276,19 @@ class RecordGzipPoolTests(unittest.TestCase):
             self.assertLess(len(normalise.normalise(self.BOMB, ("decode",)).text), 10_000,
                             "the inner pool did not refill the outer one")
 
+    def test_a_run_after_an_authorization_label_inflates_once_per_record(self):
+        # #243: the late scan of auth-scheme-any-case runs when a text holds the word authorization; its copy runs no
+        # decode stage, so each record still opens its gzip run once, as before the rule
+        # Gate B: also the value of an Authorization key, and the pool bound of one call holds there too
+        for key, form in (("f", "Authorization: x\nKEY=" + ESC + "[0m{}" + ESC + "[0m"),
+                          ("f", "authorization: bearer KEY={}"), ("Authorization", ESC + "[0m{}" + ESC + "[0m"),
+                          ("Authorization", "&amp; {}")):
+            with self.subTest(key=key, form=form):
+                obj = [{key: form.format(self.BOMB)} for _ in range(100)]
+                total, calls, _found = self._inflated(obj)
+                self.assertEqual(calls, 100)
+                self.assertLessEqual(total, 65_536 + 4 * sum(len(r[key]) for r in obj), "the stated bound, in numbers")
+
     def test_a_run_whose_output_is_refused_does_not_inflate(self):
         """63 text runs take the candidates of a record; the gzip run then takes the last for its bytes, and the take
         of its output would refuse it. The inflate must not run, or each record inflates without paying the pool. The
@@ -358,6 +371,47 @@ class RecordGzipPoolTests(unittest.TestCase):
         masked = {leaf.value[m.start:m.end] for leaf, m in found if leaf is not None and m.type == "SECRET"}
         self.assertIn(zipped, masked, "the gzip key after a spent pool")
         self.assertIn(plain, masked, "the base64 key after a spent pool")
+
+
+class LateAuthScanScopeTests(unittest.TestCase):
+    """#243: the late scan of auth-scheme-any-case runs its own copies without the decode stage. A scan that a caller's
+    code starts during it (a References callback), and a task that this code creates, decode as before."""
+
+    TOKEN = "T243" + "9f3a7c1e5b" * 4
+    ENCODED = base64.b64encode(("Authorization: Bearer " + TOKEN).encode()).decode()
+
+    def test_a_scan_that_a_callback_starts_in_the_late_scan_decodes_its_copy(self):
+        import asyncio
+        from maisecrets.detection import Active, Detector, NO_REFERENCES, NO_SOURCES, References
+        from maisecrets.detection.late_rules import LATE_PASS
+        active = Active(regions=("generic", "de"), languages=("en", "de"), source="scope test")
+        inner = Detector(regions=active, sources=NO_SOURCES, references=NO_REFERENCES)
+
+        def kinds():
+            return sorted(m.kind for m in inner.scan(self.ENCODED, channel="tool"))
+        self.assertIn("auth-scheme", kinds(), "premise: the copy of the base64 run shows the exact scheme word")
+        loop = asyncio.new_event_loop()
+        self.addCleanup(loop.close)
+        seen, tasks = [], []
+
+        async def later():
+            return kinds()
+
+        class Calls(References):
+            def hit_is_a_reference(self, text, start, secret):
+                if LATE_PASS.get() and not seen:
+                    seen.append(kinds())
+                    tasks.append(loop.create_task(later()))   # the task copies the context of the late scan
+                return False
+        outer = Detector(regions=active, sources=NO_SOURCES, references=Calls())
+        hits = outer.scan("authorization: bearer " + "U243" + "8e2b6d0f4a" * 4, channel="tool")
+        self.assertIn("auth-scheme-any-case", [m.kind for m in hits], "premise: the late scan ran")
+        self.assertTrue(seen, "premise: the late scan asked the callback")
+        later_kinds = loop.run_until_complete(tasks[0])   # first, so that a failure leaves no task pending
+        with self.subTest("a scan in the callback"):
+            self.assertIn("auth-scheme", seen[0])
+        with self.subTest("a task after the outer scan"):
+            self.assertIn("auth-scheme", later_kinds)
 
 
 class GzipMembersTests(unittest.TestCase):

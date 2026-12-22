@@ -355,6 +355,18 @@ OWN_RULES: list[dict] = [
     {"id": "private-key-der-base64", "type": "SECRET", "late": True,
      "regex": r"(?:(?<![A-Za-z0-9+/=])|(?<=\\n)|(?<==))"
               r"(?:M[A-I][A-Za-z0-9+/]{58}|b3BlbnNzaC1rZXktdjE[A-Za-z0-9+/]{41})"},   # the end: der-key-end
+    # auth-scheme with the scheme word in any case (RFC 9110 11.1, #243), after an Authorization or Proxy-Authorization
+    # label only (a field of that name: late_rules.auth_field). The value, its filter and its fixture check as
+    # auth-scheme; `late`: it adds only where no hit is. A zero-width character before the scheme word does not stop
+    # it in the prompt channel, as it does not stop auth-scheme there. ASCII case only (?ai): no dotless i, no long s.
+    # After an escaped line break or tab of JSON text (a raw HTTP request in a tool result) the label counts too: an
+    # odd run of one, three or five backslashes before n, r or t (an even run is an escaped backslash)
+    {"id": "auth-scheme-any-case", "type": "SECRET", "secret_group": 1, "late": True,
+     "regex": r"(?:(?:(?<=(?<!\\)\\[nrt])|(?<=(?<!\\)\\\\\\[nrt])|(?<=(?<!\\)\\\\\\\\\\[nrt])"
+              r"|(?<![\w!#$%&*+.^|~-])(?<![\w!#$%&'*+.^|~`-]['`]))"
+              r"(?ai:(?:proxy-)?authorization)(?:\\?[\"'])?\]?[ \t]*[:=]"
+              r"[ \t\u200b-\u200d\u2060\ufeff]*(?:\\?[\"'`])?)"
+              r"(?<![\w-])(?ai:Bearer|Basic)[ \t]+([A-Za-z0-9._~+/=-]{16,})"},
     # token formats whose literal prefix is shorter than four characters, so not in rules/prefixes.txt (0.6.20). The
     # character after the prefix is checked by a lookbehind written after the prefix, so the regex still starts with
     # its literal and the engine skips a text without it. Sources: crates.io and NuGet from Nosey Parker (Apache-2.0),
