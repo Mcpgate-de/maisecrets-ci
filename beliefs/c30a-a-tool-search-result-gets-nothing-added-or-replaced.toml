@@ -1,0 +1,15 @@
+# c30a-a-tool-search-result-gets-nothing-added-or-replaced: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c30a-a-tool-search-result-gets-nothing-added-or-replaced"
+control = "C30a"
+serves = ["M1.2", "M1.7"]
+statement = "A ToolSearch result of Claude Code in its known shape (the names of the tools it loaded) gets no note and no replaced or withheld output from the result hook, also with a value in its query and while the name service cannot be asked: the API refuses any other block next to tool definitions, and the session stays broken (#255). Another shape or another tool is masked as before."
+runner = ["tests/test_tool_search_result.py::ToolSearchResultTests::test_a_tool_search_result_gets_no_note_while_the_name_service_is_down",
+          "tests/test_tool_search_result.py::ToolSearchResultTests::test_a_tool_search_result_is_never_withheld_with_unavailable_withhold",
+          "tests/test_tool_search_result.py::ToolSearchResultTests::test_a_value_in_a_tool_search_result_or_in_another_shape_is_masked_as_before",
+          "tests/test_tool_search_result.py::ToolSearchResultTests::test_a_value_in_the_query_of_a_tool_search_result_adds_nothing",
+          "tests/test_tool_search_result.py::ToolSearchResultTests::test_the_entry_point_answers_nothing_for_a_tool_search_result"]
+
+[proof]
+file = "maisecrets/hooks.py"
+find = "    if _tw.definitions_only(payload):\n        return {}       # #255: the API gets only the tool names; any added block makes it refuse them\n"
+replace = ""
