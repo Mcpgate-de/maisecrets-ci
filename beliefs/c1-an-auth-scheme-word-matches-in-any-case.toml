@@ -211,6 +211,6 @@ replace = '''for m in filter(None, (_FIELD_SCHEME_RE.match(text, i, b) for i in 
 path = "a scheme word in the copy of a field without disguises gives no part"
 file = "maisecrets/detection/late_rules.py"
 find = '''    if channel == "tool" and _DISGUISE_RE.search(text, a, b):
-        try:'''
+        field = text[a:b]'''
 replace = '''    if False:
-        try:'''
+        field = text[a:b]'''

@@ -75,13 +75,15 @@ def auth_spans(fields) -> list:
     return [(f[0], f[1]) for f in fields or () if auth_field(f[2])]
 
 
-def _normalised(text: str) -> str:
-    """The tool channel's copy of the text without disguises (core._scan_cleaned_copy reads the same)."""
+def _plain(text: str):
+    """The tool channel's copy of the text without disguises, but without the decode stage: a label or a scheme word in
+    base64 is not read (docs/KNOWN-GAPS.md), and a gzip run is inflated once per text, by the ordinary scan (#116).
+    None: a copy of detect.py without its sibling modules."""
     try:
-        from .normalise import normalise
-    except ImportError:   # a copy of detect.py without its sibling modules: the raw text alone
-        return text
-    return normalise(text).text
+        from .normalise import STAGES, normalise
+    except ImportError:
+        return None
+    return normalise(text, tuple(s for s in STAGES if s != "decode"))
 
 
 def _auth_hinted(text: str, channel: str) -> bool:
@@ -90,8 +92,8 @@ def _auth_hinted(text: str, channel: str) -> bool:
         return True
     if channel != "tool" or not _DISGUISE_RE.search(text):
         return False
-    n = _normalised(text)
-    return n is not text and bool(_AUTH_HINT_RE.search(n))
+    n = _plain(text)
+    return n is not None and n.text is not text and bool(_AUTH_HINT_RE.search(n.text))
 
 
 def _field_hinted(text: str, a: int, b: int, channel: str) -> bool:
@@ -110,13 +112,9 @@ def _scheme_parts(text: str, a: int, b: int, channel: str = "prompt") -> list:
     a disguise in it is read there, at its start."""
     parts = [(m.start(), _FIELD_TAIL_RE.match(text, m.end(), b).end()) for m in _FIELD_SCHEME_RE.finditer(text, a, b)]
     if channel == "tool" and _DISGUISE_RE.search(text, a, b):
-        try:
-            from .normalise import normalise
-        except ImportError:   # a copy of detect.py without its sibling modules: the raw parts alone
-            return parts
         field = text[a:b]
-        n = normalise(field)
-        if n.text is not field:
+        n = _plain(field)
+        if n is not None and n.text is not field:
             copy = []
             for m in _FIELD_SCHEME_RE.finditer(n.text):
                 x, y = n.span(m.start(), _FIELD_TAIL_RE.match(n.text, m.end()).end())   # its run ends in the copy
