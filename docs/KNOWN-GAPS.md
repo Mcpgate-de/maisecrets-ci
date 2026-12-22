@@ -32,9 +32,10 @@ a to-do.
   leaves `abcd` in the clear, where `Bearer` covers the whole value with one hit. A rest that the name service leaves
   needs the same 16 characters. Also not read as a label: a key in backticks (`` `Authorization`: bearer <value> ``)
   and a header line in base64. A field (fields=) that ends inside the value gives a hit up to the field end only; the
-  strings of a JSON object do not end inside a value. In such a field, a scheme word with a zero-width character
-  inside it (`bear<U+200B>er`), an HTML entity in it (`&#98;earer`) or a fullwidth letter in it is read only at the
-  start of the value; the exact word is read there anywhere in the tool channel. A string of a JSON object in layout
+  strings of a JSON object do not end inside a value. Two forms give one more hit than the exact words would: in
+  `basic <value>/Bearer <value>` (one word in another case) the first word reads its value with `/Bearer`, and the
+  exact `Bearer` still marks the value after it, where `Basic <value>/Bearer <value>` gives one hit; and a field
+  (fields=) that starts inside such a value is read from its own start. A string of a JSON object in layout
   json now gives the hit of layout lines where the JSON text writes a tab or a line break as an escape
   (`Basic  Bearer\t<value>`), also for the exact word: a hit that the code before #243 did not give.
 - **Terminal escapes in a tool result (#213).** The text of a window title (OSC 0,
