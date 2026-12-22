@@ -15,11 +15,12 @@ import re
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import urlsplit
 
-SCENARIO = json.load(open(sys.argv[1])) if len(sys.argv) > 1 else {"turns": [{"text": "ok"}]}
-OUT_DIR = sys.argv[2] if len(sys.argv) > 2 else "harness/out"
-PORT = int(sys.argv[3]) if len(sys.argv) > 3 else 8791
-os.makedirs(OUT_DIR, exist_ok=True)
+# set from the command line when the server starts (below); an import (harness/run.py, the tests) reads none of it
+SCENARIO: dict = {"turns": [{"text": "ok"}]}
+OUT_DIR = "harness/out"
+PORT = 8791
 _lock = threading.Lock()
 _state = {"n": 0, "turns": 0, "used": set()}
 
@@ -53,19 +54,50 @@ def _pick(i: int, body: bytes) -> dict:
     return {"text": "done"}
 
 
+def _decoded(content) -> str:
+    """The plain text of a message's content: a string, or its text blocks and tool results, one per line."""
+    if isinstance(content, str):
+        return content
+    parts = []
+    for block in content if isinstance(content, list) else []:
+        if not isinstance(block, dict):
+            continue
+        if block.get("type") == "text":
+            parts.append(str(block.get("text", "")))
+        elif block.get("type") == "tool_result":
+            parts.append(_decoded(block.get("content")))
+    return "\n".join(parts)
+
+
 def _with_input_from(turn: dict, body: bytes) -> dict:
-    """`input_from` {field: regex}: the field takes group 1 of the regex in the last user message, such as the
-    output file that the client names only at run time (#242). No match leaves the field out."""
+    """`input_from` {field: regex}: the field takes group 1 of the first match of the regex in the plain text of the
+    last user message, such as the output file that the client names only at run time (#242). No match leaves the
+    scripted value."""
     if "input_from" not in turn:
         return turn
-    last = json.loads(_last_text(body) or "{}")
-    text = json.dumps(last.get("content"))
+    text = _decoded(json.loads(_last_text(body) or "{}").get("content"))
     found = {}
     for field, pattern in turn["input_from"].items():
         m = re.search(pattern, text)
         if m:
             found[field] = m.group(1)
     return {**turn, "input": {**turn.get("input", {}), **found}}
+
+
+# the output file of a command in the background, as the client names it in a call's result ("Output is being written
+# to: PATH. You will …") or in a notice (<output-file>PATH</output-file>); a path may hold spaces
+OUTPUT_FILE = r"(?:written to: |<output-file>)(/.+?\.output)(?=[.<\s]|$)"
+
+
+def route(path: str) -> str | None:
+    """The endpoint of a request path: "messages", "count_tokens", or None. A provider may put a prefix before
+    /v1/messages (Foundry: /anthropic/v1/messages); the query string never counts."""
+    p = urlsplit(path).path.rstrip("/")
+    if p == "/v1/messages/count_tokens" or p.endswith("/v1/messages/count_tokens"):
+        return "count_tokens"
+    if p == "/v1/messages" or p.endswith("/v1/messages"):
+        return "messages"
+    return None
 
 
 def _sse(events: list[tuple[str, dict]]) -> bytes:
@@ -119,10 +151,10 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         n = int(self.headers.get("content-length", 0))
         body = self.rfile.read(n)
-        if "/v1/messages/count_tokens" in self.path:
+        if route(self.path) == "count_tokens":
             self._json(200, {"input_tokens": 100})
             return
-        if "/v1/messages" not in self.path:
+        if route(self.path) != "messages":
             self._json(404, {"error": "nope"})
             return
         with _lock:
@@ -179,4 +211,9 @@ class H(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) > 1:
+        SCENARIO = json.load(open(sys.argv[1]))
+    OUT_DIR = sys.argv[2] if len(sys.argv) > 2 else OUT_DIR
+    PORT = int(sys.argv[3]) if len(sys.argv) > 3 else PORT
+    os.makedirs(OUT_DIR, exist_ok=True)
     HTTPServer(("127.0.0.1", PORT), H).serve_forever()

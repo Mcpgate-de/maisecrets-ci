@@ -31,6 +31,8 @@ import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "harness"))
+from fake_anthropic import OUTPUT_FILE, _decoded  # noqa: E402  the output file of a command in the background
 GOLDEN = ROOT / "harness" / "golden"
 MARK = "glpat-" + "HARNESSxxx1234567890abcd"   # matches gitlab_pat; split so the repo scan stays clean
 MAIL = "harness.person@beispiel-gmbh.de"   # not example.org: a reserved domain is no hit (0.5.15)
@@ -56,6 +58,7 @@ MAKE_DOC = "import sys\nopen('account.html', 'w').write('<p>' + sys.argv[1] + '<
 REPORT_VALUE = "glpat-" + "HARNESSreport1234567890ab"   # a secret shape in a subagent's report, not the marker
 CRON_VALUE = "glpat-" + "HARNESScronQRSTUVWXYZ9876"     # a secret shape in a scheduled prompt the model wrote (#123)
 MCP_TASK_VALUE = "glpat-" + "HARNESSmcptask1234567890"   # the slow tool's result (harness/slow_mcp_server.py VALUE)
+LATE_VALUE = "glpat-" + "HARNESSlate1234567890abc"      # printed after a command moved to the background (#242)
 
 
 def _probe_png() -> str:
@@ -346,30 +349,38 @@ SCENARIOS = {
         "files": {"tok.txt": f"TOKEN={MARK}\n"},
         "turns": [{"tool": "Bash", "input": {"command": "cat tok.txt; sleep 3", "run_in_background": True,
                                              "description": "run the check"}},
-                  {"tool": "Read", "input": {"file_path": "/missing.output"},
-                   "input_from": {"file_path": r"(/[^\s\"\\<>]+\.output)"}},
+                  {"tool": "Read", "input": {"file_path": "/missing.output"}, "input_from": {"file_path": OUTPUT_FILE}},
                   {"match": "task-notification", "text": "done"},
                   {"text": "waiting"}],
         "expect_requests": [3, 4],
-        "expect_placeholders": ["TOKEN=\u27e6SECRET_c"],
-        "expect_in_requests": ["<task-notification>", "Output is being written to: "],
+        "expect_in_requests": ["<task-notification>"],
+        # a successful Read of the file that the Bash result names, with the masked fixture in it
+        "expect_output_read": ["TOKEN=\u27e6SECRET_c"],
     },
     # #242: a command that runs past its timeout moves to the background (CLAUDE_AUTO_BACKGROUND_TASKS). Measured on
-    # 2.1.354: its result holds the output so far, PostToolUse gets that output and masks it. The move of 2.1.352 for a
-    # message that waits (PostToolUse gets no output) happens only in the interactive client:
-    # harness/background_move_screen.py
+    # 2.1.354: its result holds the output so far, which PostToolUse masks; after the notice the model reads the output
+    # file, which holds the rest too, masked. The move of 2.1.352 for a message that waits (PostToolUse gets no output)
+    # happens only in the interactive client: harness/background_move_screen.py
     "timeout_move_output_masked": {
+        "needs_notification": True,
         "prompt": "Run the check, then wait for it.",
         "allowed_tools": "Bash,Read",
         "max_turns": 6,
-        "files": {"tok.txt": f"TOKEN={MARK}\n"},
+        "files": {"tok.txt": f"TOKEN={MARK}\n", "late.txt": f"LATE={LATE_VALUE}\n"},
         "env": {"CLAUDE_AUTO_BACKGROUND_TASKS": "1"},
-        "turns": [{"tool": "Bash", "input": {"command": "cat tok.txt; sleep 8", "timeout": 2000}},
-                  {"match": "task-notification", "text": "done"},
-                  {"text": "waiting"}],
-        "expect_requests": [2, 3],
-        "expect_placeholders": ["TOKEN=\u27e6SECRET_c"],
-        "expect_in_requests": ["moved to the background"],
+        "turns": [{"tool": "Bash", "input": {"command": "cat tok.txt; sleep 6; cat late.txt", "timeout": 2000}},
+                  {"match": "<task-notification>", "tool": "Read", "input": {"file_path": "/missing.output"},
+                   "input_from": {"file_path": OUTPUT_FILE}},
+                  {"match": "LATE=", "text": "done"},
+                  {"text": "waiting"}, {"text": "waiting"}],
+        "expect_requests": [4, 5],
+        "expect_in_requests": ["moved to the background", "<task-notification>"],
+        "expect_not_in_requests": [LATE_VALUE],
+        "expect_not_in_transcript": [LATE_VALUE],
+        # the output before the move, in the Bash result itself; then all of it in the Read of the output file
+        "expect_bash_result": ["TOKEN=\u27e6SECRET_c"],
+        "expect_bash_result_not": ["LATE="],
+        "expect_output_read": ["TOKEN=\u27e6SECRET_c", "LATE=\u27e6SECRET_c"],
     },
     "subagent_report_passes": {
         "needs_notification": True,
@@ -1315,6 +1326,80 @@ def _held_run(argv: list, cwd: Path, env: dict, message: str, seconds: float, ou
     return subprocess.CompletedProcess(argv, p.returncode, stdout, stderr)
 
 
+def notification_gate(name: str, sc: dict, notified: bool, version: tuple) -> tuple:
+    """(the scenario to judge, failures) for a scenario that waits for a task notification. A client that waits for
+    the notification in -p (2.1.285 and later) fails without one: the background path was not tested. An older one
+    (claude -p of 2.1.284 ended first, the Windows e2e of 2026-09-30) skips the expectations, but the scans of the
+    requests and the transcript for a leaked value still run."""
+    if not sc.get("needs_notification") or notified:
+        return sc, []
+    shown = ".".join(map(str, version))
+    if version >= (2, 1, 285):
+        return sc, [f"no task notification came before -p ended (client {shown}): the background path was not tested"]
+    print(f"[SKIP] {name}: this client ({shown}) sent no task notification before -p ended; only the leak scans run")
+    return {"turns": sc["turns"], "expect_requests": list(range(1000)),
+            **{k: sc[k] for k in ("expect_not_in_requests", "expect_not_in_transcript", "env") if k in sc}}, []
+
+
+def tool_exchanges(bodies: list) -> list:
+    """Each tool call of the model with its result (or None), joined by tool_use_id over all request bodies."""
+    calls, results = {}, {}
+    for b in bodies:
+        for msg in json.loads(Path(b).read_text()).get("messages", []):
+            for block in msg.get("content", []) if isinstance(msg.get("content"), list) else []:
+                if isinstance(block, dict) and block.get("type") == "tool_use":
+                    calls.setdefault(block.get("id"), block)
+                elif isinstance(block, dict) and block.get("type") == "tool_result":
+                    results.setdefault(block.get("tool_use_id"), block)
+    return [(c, results.get(i)) for i, c in calls.items()]
+
+
+def _named_output_files(bodies: list, exchanges: list) -> set:
+    """The output files that the client named for a Bash call of the model: in the call's own result, or in a
+    notification that names the call's tool_use_id."""
+    bash = {c.get("id") for c, _r in exchanges if c.get("name") == "Bash"}
+    paths = {m.group(1) for c, r in exchanges if c.get("name") == "Bash" and r
+             for m in re.finditer(OUTPUT_FILE, _decoded(r.get("content")))}
+    for b in bodies:
+        for msg in json.loads(Path(b).read_text()).get("messages", []):
+            text = _decoded(msg.get("content"))
+            for m in re.finditer(r"<tool-use-id>([^<]+)</tool-use-id>\s*(?:<task-type>[^<]*</task-type>\s*)?"
+                                 r"<output-file>([^<]+)</output-file>", text):
+                if m.group(1) in bash:
+                    paths.add(m.group(2))
+    return paths
+
+
+def output_read_failures(bodies: list, texts: list) -> list:
+    """A successful Read (no is_error) of an output file that the client named for a Bash call, whose result holds
+    each of `texts` (#242). A placeholder elsewhere in the conversation does not count."""
+    ex = tool_exchanges(bodies)
+    paths = _named_output_files(bodies, ex)
+    if not paths:
+        return ["no Bash result or notification named an output file"]
+    reads = [(c, r) for c, r in ex if c.get("name") == "Read" and (c.get("input") or {}).get("file_path") in paths]
+    if not reads:
+        return [f"no Read of the output file that the client named ({sorted(paths)[0]})"]
+    good = [r for _c, r in reads if r and not r.get("is_error")
+            and all(t in _decoded(r.get("content")) for t in texts)]
+    if not good:
+        return [f"the Read of the output file did not succeed with {texts!r} in its result"]
+    return []
+
+
+def bash_result_failures(bodies: list, texts: list, absent: list = ()) -> list:
+    """A successful Bash result that holds each of `texts` and none of `absent` (#242: the output before a move)."""
+    results = [_decoded(r.get("content")) for c, r in tool_exchanges(bodies)
+               if c.get("name") == "Bash" and r and not r.get("is_error")]
+    fails = []
+    if not any(all(t in res for t in texts) for res in results):
+        fails.append(f"no Bash result holds {texts!r}")
+    for t in absent:
+        if any(t in res for res in results):
+            fails.append(f"a Bash result holds {t!r}, which the command printed only after the move")
+    return fails
+
+
 def run_scenario(name: str, sc: dict, update_golden: bool) -> list[str]:
     fails: list[str] = []
     work = Path(tempfile.mkdtemp(prefix=f"maisecrets-h-{name}-"))
@@ -1516,15 +1601,10 @@ def run_scenario(name: str, sc: dict, update_golden: bool) -> list[str]:
             fails.append(f"the settings hook never saw {sc['expect_hook_prompt']!r} (prompts: {len(prompts)})")
     if "maisecrets@synced" in dbg and "not loaded" not in dbg and "disabled" not in dbg.lower():
         fails.append("a synced maisecrets copy is loaded next to the checkout; the run is not testing the working tree")
-    if sc.get("needs_notification") and not any(
-            "<task-notification>" in str(json.loads(pf.read_text(errors="ignore")).get("prompt", ""))
-            for pf in dump.glob("*UserPromptSubmit*.json")):
-        # claude -p of 2.1.284 ended before the background agent's notification came (the Windows e2e,
-        # 2026-09-30); 2.1.285 waits for it. No notification means nothing to test, neither a pass nor a block
-        ver = subprocess.run([shutil.which("claude") or "claude", "--version"], capture_output=True, text=True,
-                             timeout=30).stdout.strip()
-        print(f"[SKIP] {name}: this client ({ver}) sent no task notification before -p ended  out={out}")
-        return []
+    notified = any("<task-notification>" in str(json.loads(pf.read_text(errors="ignore")).get("prompt", ""))
+                   for pf in dump.glob("*UserPromptSubmit*.json"))
+    sc, missing = notification_gate(name, sc, notified, _client_version())
+    fails += missing
     bodies = sorted(glob.glob(str(out / "request_*.json")))
     # a list allows several counts: a background agent that finishes before the session's next request has its
     # notification sent in that same request (Linux runner, 2026-09-30: 3 requests, the report passed)
@@ -1617,6 +1697,10 @@ def run_scenario(name: str, sc: dict, update_golden: bool) -> list[str]:
         for f in fired:
             if not (home / "scheduled" / _name(f)).is_file():
                 fails.append("the fired text has no record of its scheduling call: it counts as typed")
+    if sc.get("expect_output_read"):
+        fails += output_read_failures(bodies, sc["expect_output_read"])
+    if sc.get("expect_bash_result"):
+        fails += bash_result_failures(bodies, sc["expect_bash_result"], sc.get("expect_bash_result_not", []))
     for text in sc.get("expect_in_requests", []):
         if text not in joined:
             fails.append(f"{text[:40]!r} never reached the model")
@@ -1776,8 +1860,10 @@ def run_scenario(name: str, sc: dict, update_golden: bool) -> list[str]:
         resp = payload.get("tool_response")
         if tool == "Bash" and (payload.get("tool_input") or {}).get("run_in_background"):
             gname = gname[:-5] + "_background.json"      # its own keys: description, backgroundTaskId (#123)
-        elif tool == "Bash" and "timeout" in (payload.get("tool_input") or {}):
-            gname = gname[:-5] + "_timeout.json"         # its own timeout: the client moves it at the end (#242)
+        elif tool == "Bash" and ("timedOutAfterMs" in resp if isinstance(resp, dict) else
+                                 ev == "PreToolUse" and "timeout" in (payload.get("tool_input") or {})):
+            # a call the client moved at its timeout (#242); before the call only the input's timeout tells it
+            gname = gname[:-5] + "_timeout.json"
         if isinstance(resp, dict) and "persistedOutputPath" in resp:
             # a large Bash output: Claude Code keeps it in a file and adds where (2.1.331, #105); only then
             resp = {k: v for k, v in resp.items() if k not in ("persistedOutputPath", "persistedOutputSize")}

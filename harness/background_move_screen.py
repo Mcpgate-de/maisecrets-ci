@@ -10,13 +10,15 @@ person types a message. When the task notification comes, the model reads the ou
 moved result and the notification hold no output, only the path of the output file. Checks:
 
 - the client moved the command for the message (else the scenario tested nothing);
-- the token is in no model request, no transcript and no debug log, on every path: the moved result, the
-  notification, and the Read of the output file;
-- the Read of the output file reached the model masked (a placeholder in that request).
+- a successful Read of the output file that the client named for that Bash call reached the model, with the token
+  masked and the line printed after the move (tool calls and results joined by tool_use_id);
+- the token is in no model request, no transcript and no debug log (each must exist), on every path: the moved
+  result, the notification, and the Read of the output file;
+- the run reached its end in time.
 
 A client before 2.1.352 skips (exit 0). `--disable-background-tasks` runs the same scenario with
-CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1: the command must then not move, and its output must reach the model masked
-through PostToolUse.
+CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1: the command must then not move, and its Bash result must reach the model
+masked. A failed or unreadable `claude --version` fails.
 
 Exit 0 when every check holds. Each run writes into a temp folder; nothing of the person's own config is read.
 """
@@ -40,8 +42,10 @@ from pathlib import Path
 
 import pyte
 
+import run as R
 import screen as S
 from _settle import settle
+from fake_anthropic import OUTPUT_FILE
 
 ROOT = Path(__file__).resolve().parent.parent
 PORT = int(os.environ.get("MAISECRETS_HARNESS_PORT") or 8791) + 23
@@ -51,7 +55,7 @@ SLEEP = 75          # s: the command runs on after the move
 END = "BGMOVE-42"   # printed as BGMOVE-$((40+2)): the command text never holds it
 MOVED = "moved to the background (ID: "
 FOR_MESSAGE = "so that a message that arrived while it was running can reach you"
-OUTPUT_FILE = r"(/[^\s\"\\<>]+\.output)"
+MASKED = "TOKEN=\u27e6SECRET_c"
 
 
 def run(disable: bool) -> list[str]:
@@ -108,50 +112,42 @@ def run(disable: bool) -> list[str]:
     return failures
 
 
-def tool_results(body: dict) -> list[str]:
-    """The text of each tool result in one request body."""
-    found = []
-    for msg in body.get("messages", []):
-        for block in msg.get("content", []) if isinstance(msg.get("content"), list) else []:
-            if isinstance(block, dict) and block.get("type") == "tool_result":
-                c = block.get("content")
-                found.append(c if isinstance(c, str) else json.dumps(c))
-    return found
+def reached(paths: list, disable: bool) -> list[str]:
+    """What the model must have got at the end: with the move, a successful Read of the output file that the client
+    named for the Bash call, masked; without it, the Bash result itself, masked. The failures, or none."""
+    if disable:
+        return R.bash_result_failures(paths, [MASKED, END])
+    return R.output_read_failures(paths, [MASKED, END])
 
 
 def check(run_dir: Path, disable: bool) -> list[str]:
     failures = []
     paths = sorted((run_dir / "upstream").glob("request_*.json"))
-    texts = [p.read_text(encoding="utf-8", errors="replace") for p in paths]
-    results = [r for t in texts for r in tool_results(json.loads(t))]
+    results = [R._decoded(r.get("content")) for c, r in R.tool_exchanges(paths) if c.get("name") == "Bash" and r]
     moved = any(MOVED in r for r in results)
     posts = [json.loads(p.read_text()) for p in sorted((run_dir / "dump").glob("*PostToolUse_Bash.json"))]
     bash_out = [str((p.get("tool_response") or {}).get("stdout", "")) for p in posts]
     print(f"     moved={moved} requests={len(paths)} PostToolUse Bash stdout={bash_out!r}")
     for r in sorted(set(results)):
-        print(f"     tool result: {r[:220]!r}")
+        print(f"     Bash result: {r[:220]!r}")
+    failures += reached(paths, disable)
     if disable:
         if moved:
             failures.append("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 and the command still moved to the background")
-        if not any("SECRET" in o for o in bash_out):
-            failures.append("PostToolUse of Bash did not get the output with the token")
     else:
         if not moved or not any(FOR_MESSAGE in r for r in results):
             failures.append("the client did not move the command for the waiting message: the scenario tested "
                             "nothing (a client before 2.1.352, or the move has another condition now)")
-        if any("SECRET" in o for o in bash_out):
-            print("     ~ PostToolUse of Bash got the output again: the empty success of 2.1.352 is gone")
-        reads = [r for r in results if END in r]
-        if not reads:
-            failures.append("the output file was not read after the notification: its path was not checked")
-        elif not all("\u27e6SECRET_c" in r for r in reads):
-            failures.append("the read of the output file reached the model without a placeholder")
+        if any("SECRET" in o for o in bash_out) or any("TOKEN=" in r for r in results if MOVED in r):
+            print("     ~ the moved call carries output again: the empty success of 2.1.352 is gone")
     transcripts = list((run_dir / "config" / "projects").rglob("*.jsonl"))
     if not transcripts:
         failures.append("no transcript was written: the check of the transcript would read nothing")
+    if not (run_dir / "debug.log").is_file():
+        failures.append("no debug log was written: the check of the debug log would read nothing")
     places = {"a model request": paths, "the transcript": transcripts, "the debug log": [run_dir / "debug.log"]}
     for where, files in places.items():
-        hits = sum(f.read_text(errors="replace").count(TOKEN) for f in files if f.exists())
+        hits = sum(f.read_text(errors="replace").count(TOKEN) for f in files if f.is_file())
         if hits:
             failures.append(f"LEAK: the token is in {where} ({hits} times)")
     return failures
@@ -181,7 +177,7 @@ def _drive(args, env, cwd, out, disable) -> list[str]:
         return got
 
     def done() -> bool:
-        return any(END in p.read_text(errors="replace") for p in out.glob("request_*.json"))
+        return not reached(sorted(out.glob("request_*.json")), disable)
 
     try:
         pump(10)   # the start: no sign tells when the client reads keys
@@ -198,7 +194,7 @@ def _drive(args, env, cwd, out, disable) -> list[str]:
         pump(0.4)
         os.write(fd, b"\r")
         # the command runs SLEEP s; then the notification, the read and its answer
-        settle(pump, SLEEP + 60, done, quiet=4.0)
+        ended = settle(pump, SLEEP + 60, done, quiet=4.0)
     finally:
         for b in (b"\x03", b"\x03"):
             try:
@@ -210,20 +206,30 @@ def _drive(args, env, cwd, out, disable) -> list[str]:
             os.kill(pid, 9)
         except OSError:
             pass
+    if not ended:
+        return [f"the run did not reach its end in {SLEEP + 60} s (the client ended, or the last answer never came)"]
     return []
 
 
-def client_version() -> tuple:
-    out = subprocess.run([shutil.which("claude") or "claude", "--version"], capture_output=True, text=True,
-                         timeout=30).stdout
-    m = re.search(r"(\d+)\.(\d+)\.(\d+)", out)
-    return tuple(int(x) for x in m.groups()) if m else (0, 0, 0)
+def client_version() -> tuple | None:
+    """The version of the claude on PATH, or None when `claude --version` fails or names none."""
+    try:
+        r = subprocess.run([shutil.which("claude") or "claude", "--version"], capture_output=True, text=True,
+                           timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    m = re.match(r"\s*(\d+)\.(\d+)\.(\d+)\b", r.stdout)
+    return tuple(int(x) for x in m.groups()) if r.returncode == 0 and m else None
 
 
 def main() -> int:
-    if client_version() < (2, 1, 352):
+    version = client_version()
+    if version is None:
+        print("FAIL `claude --version` failed or named no version: nothing was tested")
+        return 1
+    if version < (2, 1, 352):
         # the move for a waiting message comes with 2.1.352; an older client has nothing of it to test
-        print(f"SKIP  this client ({'.'.join(map(str, client_version()))}) does not move a command for a message")
+        print(f"SKIP  this client ({'.'.join(map(str, version))}) does not move a command for a message")
         return 0
     variants = [True] if "--disable-background-tasks" in sys.argv else [False]
     failures = []
