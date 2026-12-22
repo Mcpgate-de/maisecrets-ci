@@ -640,15 +640,33 @@ class ResearchedFormatTests(unittest.TestCase):
                     found = kinds(text, channel)
                     self.assertIn(("gitlab-job-scoped-runner-token", tok), found)
                     self.assertNotIn("jwt", [k for k, _v in found])
+        # the control: the same JWT without gljsrt- is a hit of the jwt rule, so the check above can fail
+        self.assertIn(("jwt", tok[7:]), kinds(f"here it is: {tok[7:]}, thanks", "tool"))
 
     def test_an_abbreviated_gitlab_job_token_of_the_docs_is_no_hit_of_its_rule(self):
         jwt = self._job_token()
         head, claims, sig = jwt.split(".")
-        for short in ("eyJa.eyJb.c", f"{head}.{claims}.{sig[:16]}", f"{head[:12]}.{claims}.{sig}",
-                      f"{head}.{claims[:30]}.{sig}", f"{head}.{claims}"):
-            with self.subTest(short=short[:14]):
+        # HS256 gives a signature of exactly 43 characters: 42, 44, 45 and 87 are no encoding of 32 bytes
+        shorts = {"docs": "eyJa.eyJb.c", "sig16": f"{head}.{claims}.{sig[:16]}",
+                  "head12": f"{head[:12]}.{claims}.{sig}",
+                  "claims30": f"{head}.{claims[:30]}.{sig}", "nosig": f"{head}.{claims}",
+                  "sig42": f"{head}.{claims}.{sig[:42]}", "sig44": f"{head}.{claims}.{sig}A",
+                  "sig45": f"{head}.{claims}.{sig}Ab", "sig87": f"{head}.{claims}.{sig}{sig}Q"}
+        for label, short in shorts.items():
+            with self.subTest(short=label):
                 self.assertNotIn("gitlab-job-scoped-runner-token",
                                  [k for k, _v in kinds("see gljs" + f"rt-{short} there", "tool")])
+
+    def test_repeated_starts_of_the_new_gitlab_and_gc_notify_rules_scan_in_linear_time(self):
+        # the instance-prefix lookbehind lets each "a-gljsrt-" start a match; with an unbounded header each start
+        # read to the end of the run (codex review of 1d849fd1: 4,000 repeats took 399 ms, 4 times 2,000). A letter
+        # outside ASCII before "gcntfy-" passes the edge too, and the name class reads such letters
+        from _timing import assert_linear
+        shapes = {"gljsrt": "a-gljsrt-eyJ", "gljsrt-header": "a-gljsrt-eyJ" + "x" * 17 + ".eyJ",
+                  "glhcat": "a-glhcat-x", "gcntfy": "\u00e9gcntfy-"}
+        for label, unit in shapes.items():
+            with self.subTest(shape=label):
+                assert_linear(self, lambda text: detect.scan(text, channel="tool"), lambda n, u=unit: u * n, 4000)
 
     def test_a_tuist_token_of_twenty_bytes_is_found_and_a_non_canonical_end_is_not(self):
         # 20 bytes in padded base64: the last character before "=" holds 4 bits of data and 2 zero bits
