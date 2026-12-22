@@ -110,18 +110,22 @@ class TokenCountRecordTests(unittest.TestCase):
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             self.port = sock.getsockname()[1]
+        self.err = (self.dir / "err").open("wb")
+        self.addCleanup(self.err.close)
         self.proc = subprocess.Popen([sys.executable, str(ROOT / "harness" / "fake_anthropic.py"),
                                       str(self.dir / "scenario.json"), str(self.dir / "out"), str(self.port)],
-                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                     stdout=subprocess.DEVNULL, stderr=self.err)
         self.addCleanup(self.proc.wait, 10)
         self.addCleanup(self.proc.terminate)
-        for _ in range(100):
+        deadline = time.monotonic() + 30   # a slow CI runner (macOS) needs more than 5 s for the start
+        while time.monotonic() < deadline and self.proc.poll() is None:
             try:
-                urllib.request.urlopen(f"http://127.0.0.1:{self.port}/", timeout=0.2)
+                urllib.request.urlopen(f"http://127.0.0.1:{self.port}/", timeout=0.5)
                 return
             except OSError:
-                time.sleep(0.05)
-        self.fail("the fake upstream did not start")
+                time.sleep(0.1)
+        self.fail(f"the fake upstream did not start (exit {self.proc.poll()}): "
+                  f"{(self.dir / 'err').read_text(errors='replace')[-400:]}")
 
     def post(self, path, body):
         req = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", data=json.dumps(body).encode(),
