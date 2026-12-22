@@ -40,11 +40,27 @@ def b64(s: str) -> str:
     return base64.b64encode(s.encode()).decode()
 
 
-def gz(data: bytes) -> bytes:
-    """gzip with a fixed header time (#249): gzip.compress writes the clock into the header, and in about 1 % of the
-    seconds the base64 of that header holds the start of a DER key (late_rules.hinted). The late rules then scan the
-    string a second time, and the result's gzip pool pays each run twice."""
-    return gzip.compress(data, mtime=0)
+def gz(data: bytes, mtime: int = 0) -> bytes:
+    """gzip with a fixed header time and level (#249): gzip.compress before Python 3.14 writes the clock into the
+    header, and in about 1 % of the seconds the base64 of that header holds the start of a DER key
+    (late_rules.hinted). The late rules then scan the string a second time, and the result's gzip pool pays each run
+    twice (#250). Python 3.15 changed the default level from 9 to 6."""
+    return gzip.compress(data, 9, mtime=mtime)
+
+
+# the gzip runs of the masked-key test, frozen (#249): another zlib (zlib-ng, another level) gives other bytes, whose
+# base64 can hold the hint of the late rules. The test decodes them back to their text
+FROZEN_BLOB = (
+    "H4sIAAAAAAAC/+3BMQEAAADCoErrn84aHkABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAAAAAAAAAwJ8BXaGPP+AoAQA="
+)
+FROZEN_KEY = (
+    "H4sIAAAAAAAC/+3Wu04CURSF4Z6nOC9AMnvvcwYwsTHxQkygwZqoDBcVhBnAy9MbS8u/sFvJalf1Nb9XXvfN+j5KVl1Uv0vjyc00tc3h1HTH1D"
+    "XtuVmkzS6Zp23X878Howenh6CHTA+FHmp6GNDDkB5G8GBU2qi0UWmj0kaljUoblTYqbVTaqLRTaafSTqWdSjuVdirtVNqptFNpp9JBpYNKB5UO"
+    "Kh1UOqh0UOmg0kGlg0pnKp2pdKbSmUpnKp2pdKbSmUpnKp2pdKHShUoXKl2odKHShUoXKl2odKHShUqrvdXeam+1t9pb7a32VnurvdXeam+1t9"
+    "pb7a32VnurvdXeam+1t9pb7a32VnurvdXeam+1t9pb7f0/7X07nt09XM1n0/vryeVqvZ8/7qrFIVbH+uVjtP1+3vuyK5vz8O3r6d2aNq9Pg9fP"
+    "3g9WoAmiUioAAA=="
+)
 
 
 def spans(text: str, channel: str = "tool") -> list[tuple[str, str]]:
@@ -463,8 +479,9 @@ class ResultGzipPoolTests(unittest.TestCase):
         from maisecrets import hooks
         token = "gh" + "p_" + "".join("abcdefghijklmnopqrstuvwxyz0123456789"[(i * 13) % 36] for i in range(36))
         log = "".join(f"2026-11-29 10:{i % 60:02d}:00 INFO request served in 12 ms\n" for i in range(220))
-        key = base64.b64encode(gz((log + f"GITHUB_TOKEN={token}\n").encode())).decode()
-        blob = base64.b64encode(gz(b"0" * 76000)).decode()
+        key, blob = FROZEN_KEY, FROZEN_BLOB
+        self.assertEqual(gzip.decompress(base64.b64decode(key)), (log + f"GITHUB_TOKEN={token}\n").encode())
+        self.assertEqual(gzip.decompress(base64.b64decode(blob)), b"0" * 76000)
         self.assertFalse(late_rules.hinted(blob) or late_rules.hinted(key), "premise: each run inflates once (#249)")
         inflated = []
         real = normalise._inflate
@@ -484,7 +501,7 @@ class ResultGzipPoolTests(unittest.TestCase):
 
     def test_a_run_costs_the_pool_its_output_above_its_own_part_once(self):
         """#249: the pool pays what a run inflates above its own part, once, and nothing for plain base64."""
-        blob = base64.b64encode(gz(b"0" * 76000)).decode()
+        blob = FROZEN_BLOB
         plain = b64("plain log line without a value\n" * 40)
         with normalise.one_gzip_pool(1_048_576):
             normalise.normalise("K=" + plain, ("decode",))
@@ -493,6 +510,29 @@ class ResultGzipPoolTests(unittest.TestCase):
             out = normalise.MAX_DECODED - len(base64.b64decode(blob))   # the text's budget, after the run's own bytes
             self.assertEqual(normalise._POOL.get()[0], 1_048_576 - (out - normalise.GZIP_OWN * len(blob)))
             self.assertEqual(normalise.pool_cuts(), 1, "premise: 76000 bytes are more than the text's budget")
+
+    def test_a_hinted_key_after_gzip_is_never_shown(self):
+        """#249: a gzip header time can make the base64 of a run hold the hint of the late rules, which then scan the
+        string again; that inflates each run a second time from the pool (#250). Past a spent pool the key is withheld;
+        inside it the key is withheld (#250) or masked, never shown. The hint sits in the header's time bytes, so it
+        does not depend on zlib."""
+        from maisecrets import hooks
+        token = "gh" + "p_" + "".join("abcdefghijklmnopqrstuvwxyz0123456789"[(i * 23) % 36] for i in range(36))
+        log = "".join(f"2026-11-29 10:{i % 60:02d}:00 INFO request served in 12 ms\n" for i in range(220))
+        key = base64.b64encode(gz((log + f"GITHUB_TOKEN={token}\n").encode(), 1797818816)).decode()
+        blob = base64.b64encode(gz(b"0" * 76000, 1797818816)).decode()
+        self.assertTrue(late_rules.hinted(blob) and late_rules.hinted(key), "premise: the hinted path")
+        for n, held in ((18, True), (8, False)):
+            with self.subTest(blobs=n):
+                items = [blob] * n + [key]
+                out = hooks.post_tool(self._payload(items))
+                # no updated output: the client shows the result as the tool gave it
+                last = out.get("hookSpecificOutput", {}).get("updatedToolOutput", {"items": items})["items"][-1]
+                if held:
+                    self.assertEqual(last, hooks.GZIP_HELD)
+                self.assertNotEqual(last, key)
+                self.assertNotIn(token, json.dumps(out))
+                self.assertNotIn(key[:40], json.dumps(out))
 
     def test_the_pool_closes_on_an_error_inside_it(self):
         """Gate A M1: the pool of a result ends with the hook call, also when a step inside it raises."""
