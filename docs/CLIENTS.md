@@ -220,14 +220,24 @@ connectors (behind OpenAI's apps gateway) relay a call the same way, and maisecr
 ## Claude Code: a result of tool definitions (ToolSearch)
 
 Claude Code sends the result of `ToolSearch` to the API as `tool_reference`
-blocks only. The client puts the `additionalContext` of a `PostToolUse` answer
-as a text block into the same `tool_result`, and the API refuses a text block
-next to tool definitions (400, "Tool definitions/code execution functions cannot
-be mixed with other content"). The session then stays broken until a rewind
-(#255). So the result hook answers nothing for such a result
-(`tool_withhold.definitions_only`): no note, no replaced or withheld output, no
-note of a withheld MCP result. The mod's second net leaves such a row as it is.
+blocks only. The client can put the `additionalContext` of a `PostToolUse`
+answer as a text block into the same `tool_result`, and the API refuses a text
+block next to tool definitions (400, "Tool definitions/code execution functions
+cannot be mixed with other content"). The session then stays broken until a
+rewind (#255). So for a `ToolSearch` result in its known shape (`matches`, a
+list of tool names, and `query` and `total_deferred_tools`), the result hook
+answers nothing when the masking found nothing (`tool_withhold.definitions_only`):
+no note of unchecked names, no withheld output, no note of a withheld MCP
+result. It still marks the call as run. A value in the result, another shape and
+any other tool take the usual way. The mod's second net leaves a `ToolSearch`
+row of `tool_reference` blocks only as it is, also when its handler throws.
 Codex has no `ToolSearch`; its answers do not change.
+
+Some failure answers still replace such a result with one text: the watchdog
+and a crash of the hook (`_fail_closed`, `_failure`), the launcher that cannot
+load the code (`hooks/dispatch.py`), and the fallback of `hooks/hooks.json` when
+the plugin folder is gone. The API accepts a result of text only, so the session
+goes on, but the tools of that search do not load.
 
 ## Sessions, subagents and headless runs
 

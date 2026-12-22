@@ -2,8 +2,8 @@
 belief = "c19-a-tool-search-result-does-not-carry-the-withheld-result-note"
 control = "C19"
 serves = ["M1.7"]
-statement = "The note on a withheld MCP result waits for the next answer that may carry it: a tool result that holds tool definitions only (ToolSearch) never carries it, because the API refuses a text block next to tool definitions (#255)."
-runner = ["tests/test_tool_search_result.py::ToolSearchResultTests::test_a_tool_search_result_does_not_carry_the_note_of_a_withheld_mcp_result"]
+statement = "The note on a withheld MCP result waits for the next answer that may carry it: a ToolSearch result in its known shape never carries it, because the API refuses a text block next to tool definitions (#255)."
+runner = ["tests/test_tool_search_result.py::ToolSearchResultTests::test_the_note_of_a_withheld_mcp_result_waits_for_the_first_result_that_may_carry_it"]
 
 [proof]
 file = "maisecrets/withheld_results.py"

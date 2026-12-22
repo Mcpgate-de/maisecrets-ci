@@ -31,21 +31,20 @@ FIRST = ("[maisecrets withheld {part} from the AI: the name service did not chec
 AGAIN = "[maisecrets withheld {part}: not checked by the name service]"
 
 
-def _references_only(blocks) -> bool:
-    return (isinstance(blocks, list) and bool(blocks)
-            and all(isinstance(b, dict) and b.get("type") == "tool_reference" for b in blocks))
+_SEARCH_KEYS = {"matches", "query", "total_deferred_tools"}   # the result of ToolSearch (harness/golden)
 
 
 def definitions_only(payload: dict) -> bool:
-    """#255: a result that holds tool definitions only (ToolSearch; the client sends it as tool_reference blocks). The
-    API refuses any other block next to them, and the session stays broken. So the hook adds no note, no replaced
-    output and no walk. Codex has no ToolSearch: its answers stay as they were."""
+    """#255: a ToolSearch result of Claude Code in its known shape: the names of the tools it loaded. The client sends
+    it to the API as tool_reference blocks, and the API refuses any other block next to them; the session stays broken.
+    Any other shape or tool goes the usual way. Codex has no ToolSearch: its answers stay as they were."""
     from .hooks import client_of
-    if not isinstance(payload, dict) or client_of(payload) == "codex":
+    if not isinstance(payload, dict) or payload.get("tool_name") != "ToolSearch" or client_of(payload) == "codex":
         return False
     response = payload.get("tool_response")
-    return (payload.get("tool_name") == "ToolSearch" or _references_only(response)
-            or isinstance(response, dict) and _references_only(response.get("content")))
+    names = response.get("matches") if isinstance(response, dict) else None
+    return (isinstance(response, dict) and set(response) <= _SEARCH_KEYS and isinstance(names, list) and bool(names)
+            and all(isinstance(n, str) for n in names))
 
 
 def cut(layer, s: str, found: list) -> tuple:
