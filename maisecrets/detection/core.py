@@ -971,6 +971,9 @@ def _keyword_regex(vendored: str, denylist: str, labels: list, flags: int, cjk: 
     # a character a password starts with may start one (not {, [, (, \\, /, <: code and paths), and
     # _ds_value_ok refuses a shell variable ($VAR, ${VAR}) as before
     regex = regex.replace("(?=\\w+)", "(?=[\\w!#$%&*+\\-@^~?.])")
+    # the vendored lookahead (?=[^\v'"]*) is always true, and it read to the end of the text at each blank that \s*
+    # gave back: `password:` and 8,000 blanks took 0.9 s (#246)
+    regex = regex.replace("(?=[^\\v\\'\\\"]*)", "", 1)
     # French typography puts a space (often a no-break space) before the colon, and people type
     # `password : x` in every language; the vendored colon rules allowed none, so
     # `mot de passe : <value>` and `password : <value>` were no hit (2026-09-28)
@@ -2271,7 +2274,8 @@ def _names_its_label(text: str, start: int, secret: str) -> bool:
 # keyword that opens a sentence in a markdown table cell
 # the words of a name (each with a vowel, or DB) and a counter of one or two digits: PROD-DB-PASS_7, MY_SECRET_VALUE_1;
 # a run of capitals without a vowel or with a longer suffix is a value (review of 0.6.24)
-_CONSTANT_NAME_RE = _LazyRx(r"(?:[A-Z]*[AEIOUY][A-Z]*|DB)(?:[-_](?:[A-Z]*[AEIOUY][A-Z]*|DB))+_\d{1,2}")
+# a word is the whole run of capitals, with a vowel in it: [A-Z]*[AEIOUY][A-Z]* tried each vowel of a long run (#246)
+_CONSTANT_NAME_RE = _LazyRx(r"(?:(?=[A-Z]*[AEIOUY])[A-Z]+|DB)(?:[-_](?:(?=[A-Z]*[AEIOUY])[A-Z]+|DB))+_\d{1,2}")
 _TIME_OR_RATIO_RE = _LazyRx(r"\d+:[a-z]+")
 # a number and then `,name:number` fields: a log of timings after a field name such as secret_shape_scan (#92)
 _NUMBER_LIST_RE = _LazyRx(r"\d+(?:\.\d+)?(?:,[A-Za-z_][\w.-]*:\d+(?:\.\d+)?)+")

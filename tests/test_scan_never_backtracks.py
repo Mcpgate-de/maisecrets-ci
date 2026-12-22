@@ -1,0 +1,260 @@
+"""A long run after a label scans in linear time (#246, #247), and the rewritten rules find what they found before.
+
+#247: the value check of label-prose-key read `see the docs. Bearer token ` and 38 small letters and `1X` for 5.8 s.
+Its regex of words run together (_WORDS_RUN_RE) split the run of letters in millions of ways before it refused the
+value. #246: a long run of blanks after a label (`token`, `password:`, `secret=`) made the scan quadratic: two blank
+runs side by side in label-prose-key, and an always-true lookahead in the vendored keyword rules that read to the end
+of the text at each blank, and the row of a Markdown table with two blank runs side by side. The netrc rule split a
+run of digits after `machine` the same way. The regex engine holds the GIL in C, so a scan deadline could not stop
+any of them.
+
+Run: python3 -m unittest tests.test_scan_never_backtracks -v
+Every value is built from parts at run time, so no literal sits in the tree.
+"""
+from __future__ import annotations
+
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import _isolate  # noqa: E402,F401  first: a temp vault home, never the real one
+from _timing import assert_linear  # noqa: E402
+
+from maisecrets.detection import NO_REFERENCES, NO_SOURCES, Active, Detector, Host  # noqa: E402
+from maisecrets.detection import value_checks  # noqa: E402
+
+D = Detector(regions=Active(regions=["generic"], languages=["en"], source="test"), sources=NO_SOURCES,
+             references=NO_REFERENCES, host=Host(user="", year=2026))
+CHANNELS = ("tool", "prompt")
+
+
+def J(*parts: str) -> str:
+    return "".join(parts)
+
+
+KEY = J("Zq8", "Lr2Wv5Tn9", "Kc4Hx7Bm3")     # a random shape of letters and digits: no words run together
+
+
+def hits(text: str, channel: str, kind: str | None = None) -> list:
+    return [(m.kind, m.start, m.end) for m in D.findings(text, channel=channel) if kind is None or m.kind == kind]
+
+
+def linear(case: unittest.TestCase, make, n: int) -> None:
+    """make(n // 8) against make(n) in both channels. assert_linear also scans make(64) first: a run longer than n there
+    hung the old regexes, so the run is at most n long."""
+    capped = (lambda k: make(min(k, n))) if n < 64 else make
+    for channel in CHANNELS:
+        with case.subTest(channel=channel):
+            assert_linear(case, lambda text: D.findings(text, channel=channel), capped, n)
+
+
+class ProseKeyValueTests(unittest.TestCase):
+    """#247: the value check of label-prose-key and label-prose-key-owned on a run of small letters."""
+
+    @staticmethod
+    def make(n: int) -> str:
+        return "see the docs. Bearer " + J("tok", "en ") + "a" * n + "1X"
+
+    def test_a_run_of_34_small_letters_after_a_key_word_scans_in_linear_time(self):
+        # 34 letters took 1.4 s before and 38 took 5.8 s (4 times each 2 more letters): this size fails in seconds when
+        # the run splits again, and does not hang
+        linear(self, self.make, 34)
+
+    def test_a_value_of_200_characters_after_a_key_word_scans_in_linear_time(self):
+        linear(self, self.make, 200)
+        linear(self, lambda n: "my key is " + "a" * n + "1X", 200)       # label-prose-key-owned, the same check
+
+    def test_the_run_of_letters_stays_a_value(self):
+        text = self.make(38)
+        for channel in CHANNELS:
+            self.assertEqual(hits(text, channel), [("label-prose-key", 27, len(text))])
+
+    def test_words_run_together_are_no_key_and_a_lone_letter_makes_one(self):
+        # the answers of the regex before #247, which split each run in every way it could
+        words = [J("Payments", "Service", "Prod", "2024"), J("HTTP", "Server", "Config", "2024"),
+                 J("SECRET_", "NAME_2024"),
+                 J("Auth", "entication", "123"), J("io", "Redis", "Client", "7"), J("HTTPs", "Server", "2")]
+        keys = [J("Payments", "Service", "V2", "Prod"), J("URL", "Parser.v2"), J("ab", "CD", "ef", "12"),
+                J("aB", "1c", "D2"), J("Ab", "C1"), J("AB", "c1"), J("HTTP", "Server", "X")]
+        for v in words:
+            self.assertTrue(value_checks._WORDS_RUN_RE.fullmatch(v), v)
+        for v in keys:
+            self.assertIsNone(value_checks._WORDS_RUN_RE.fullmatch(v), v)
+
+
+class BlankRunTests(unittest.TestCase):
+    """#246: a long run of blanks and tabs after a label."""
+
+    def test_blanks_after_a_key_word_scan_in_linear_time(self):
+        linear(self, lambda n: "see the Bearer " + J("tok", "en") + " \t" * (n // 2) + "x", 8000)
+        # the form of the review: a scheme word, blanks, the key word, blanks, five times
+        linear(self, lambda n: ("bearer" + " \t" * (n // 20) + J("tok", "en") + " " * (n // 10)) * 5, 8000)
+
+    def test_blanks_after_a_password_colon_scan_in_linear_time(self):
+        linear(self, lambda n: "see " + J("pass", "word:") + " " * n, 8000)
+
+    def test_blanks_after_a_secret_equals_sign_scan_in_linear_time(self):
+        linear(self, lambda n: "see " + J("sec", "ret=") + " \t" * (n // 2), 8000)
+
+    def test_a_key_word_and_its_value_stay_a_hit_with_blanks_and_a_sign_between(self):
+        for sep in (" ", "  \t ", " : ", ":\t", ",  ", " ( ", "\t:  "):
+            text = "the access " + J("tok", "en") + sep + KEY + " expires"
+            at = text.index(KEY)
+            for channel in CHANNELS:
+                with self.subTest(sep=sep, channel=channel):
+                    # label-prose-key, or a keyword rule of detect-secrets where a colon or a comma follows
+                    self.assertIn((at, at + len(KEY)), [h[1:] for h in hits(text, channel)])
+
+    def test_a_password_and_a_secret_after_blanks_stay_a_hit(self):
+        for text in (J("pass", "word:") + "    " + KEY, J("sec", "ret") + " =\t " + KEY):
+            at = text.index(KEY)
+            for channel in CHANNELS:
+                with self.subTest(text=text, channel=channel):
+                    got = [h for h in hits(text, channel) if h[0].startswith("ds-keyword")]
+                    self.assertEqual([h[1:] for h in got], [(at, at + len(KEY))], got)
+
+
+class NetrcTests(unittest.TestCase):
+    """A run of digits after `machine` (label-netrc-password)."""
+
+    def test_a_run_of_digits_after_machine_scans_in_linear_time(self):
+        # the rule runs only on a text with its keyword `password`: 8,000 digits took 2.3 s before
+        linear(self, lambda n: J("pass", "word") + "\nmachine " + "1" * n + "\n", 8000)
+
+    def test_a_netrc_password_stays_a_hit_and_a_host_without_a_dot_or_digit_stays_text(self):
+        pw = J("pw", "Q7", "rT9", "x")
+        for host, found in (("build1.example.org", True), ("10.0.0.7", True), ("localhost", True),
+                            ("host:8080", True), ("buildhost", False)):
+            text = "machine " + host + " login ci password " + pw + "\n"
+            at = text.index(pw)
+            for channel in CHANNELS:
+                with self.subTest(host=host, channel=channel):
+                    want = [("label-netrc-password", at, at + len(pw))] if found else []
+                    self.assertEqual(hits(text, channel, "label-netrc-password"), want)
+
+
+
+class MarkdownRowTests(unittest.TestCase):
+    """The row of a two-column Markdown table in a tool result (fields.md_key_value_hits)."""
+
+    def test_blanks_in_a_table_row_scan_in_linear_time(self):
+        for make in (lambda n: "| ab" + " " * n + "x\n", lambda n: "| ab | " + " " * n + "x\n"):
+            assert_linear(self, lambda text: D.findings(text, channel="tool"), make, 8000)
+
+    def test_a_date_of_birth_in_a_table_row_stays_a_hit(self):
+        d = J("19", "87-03-", "21")
+        for row in ("| Date of Birth | " + d + " |", "| **Date of Birth** :  |   " + d + "   |",
+                    "|Date of Birth:|" + d + "|"):
+            at = row.index(d)
+            with self.subTest(row=row):
+                self.assertEqual(hits(row, "tool"), [("birth-date-after-label", at, at + len(d))])
+        self.assertEqual(hits("| Date of Birth |    |", "tool"), [])
+
+
+
+DE = Detector(regions=Active(regions=["generic", "de"], languages=["en", "de"], source="test"), sources=NO_SOURCES,
+              references=NO_REFERENCES, host=Host(user="", year=2026))
+IP = J("81.169.", "145.73")
+FIRST, SECOND = J("030 897", "64512"), J("0171 442", "3187")
+
+
+class VersionWindowTests(unittest.TestCase):
+    """The 40 characters before an address of four numbers: `version` and a run of letters before it."""
+
+    def test_letters_after_version_before_an_address_scan_in_linear_time(self):
+        # 24 letters took 3.8 s before and 22 about 1 s (4 times each 2 more letters); the window holds 40 characters
+        linear(self, lambda n: "see version" + "a" * n + "! " + IP, 22)
+
+    def test_a_version_label_still_makes_an_address_a_version(self):
+        for label, found in (("version: ", False), ("app-version_2: ", False), ("release ", False), ("host ", True)):
+            text = label + IP
+            with self.subTest(label=label):
+                self.assertEqual(hits(text, "tool"), [("ip#2", len(label), len(text))] if found else [])
+
+
+class GermanPhoneTests(unittest.TestCase):
+    """A second number after a German phone number with `unter` (phone-after-phone-word, region de)."""
+
+    def test_blanks_after_a_phone_number_scan_in_linear_time(self):
+        assert_linear(self, lambda text: DE.findings(text, channel="tool"),
+                      lambda n: "Sie erreichen mich unter " + FIRST + " \t" * (n // 2) + "x", 8000)
+
+    def test_a_second_number_after_oder_or_blanks_stays_a_hit(self):
+        for sep in (" oder ", "\t\toder\t"):
+            text = "Sie erreichen mich unter " + FIRST + sep + SECOND + "."
+            a, b = text.index(FIRST), text.index(SECOND)
+            with self.subTest(sep=sep):
+                self.assertEqual([(m.kind, m.start, m.end) for m in DE.findings(text, channel="tool")],
+                                 [("phone-after-phone-word", a, a + len(FIRST)),
+                                  ("phone-after-phone-word", b, b + len(SECOND))])
+
+
+
+class ValueShapeTests(unittest.TestCase):
+    """The checks of a value after a label: a placeholder (changeme…), the name of a constant, a path."""
+
+    def test_letters_after_changeme_scan_in_linear_time(self):
+        # 22 letters took 0.3 s before (4 times each 2 more letters); 24 fail in seconds, 200 hung
+        for lead in ("--" + J("pass", "word") + " ", "the " + J("pass", "word") + " is "):
+            with self.subTest(lead=lead):
+                linear(self, lambda n: "see " + lead + "change" + "me" + "a" * n + "!", 24)
+
+    def test_a_long_value_after_changeme_scans_in_linear_time(self):
+        linear(self, lambda n: "see --" + J("pass", "word") + " change" + "me" + "a" * n + "!", 200)
+
+    def test_capitals_after_a_password_colon_scan_in_linear_time(self):
+        for unit in ("A", "AZ"):
+            with self.subTest(unit=unit):
+                linear(self, lambda n: "see " + J("pass", "word: ") + unit * (n // len(unit)) + "!", 8000)
+
+    def test_letters_after_a_slash_after_a_key_word_scan_in_linear_time(self):
+        linear(self, lambda n: "see api key access=/" + "a" * n + "1X", 8000)
+
+    def test_a_placeholder_a_constant_and_a_path_stay_text_and_a_key_stays_a_hit(self):
+        pw = J("pass", "word")
+        for text in ("the " + pw + " is CHANGE_ME_2024", "--" + pw + " change" + "me_Prod7", pw + ": PROD-DB-PASS_7",
+                     pw + ": MY_SECRET_VALUE_1", "api_key=/usr/local/bin/tool"):
+            for channel in CHANNELS:
+                with self.subTest(text=text, channel=channel):
+                    self.assertEqual(hits(text, channel), [])
+        for text, kind in (("--" + pw + " " + KEY, "label-cli-password"), ("access=/" + KEY, "generic-api-key"),
+                           (pw + ": XQZ-RTV_12", "ds-keyword-colon")):
+            for channel in CHANNELS:
+                with self.subTest(text=text, channel=channel):
+                    self.assertEqual([h[0] for h in hits(text, channel)], [kind])
+
+
+class MongoTests(unittest.TestCase):
+    def test_hyphens_after_a_mongodb_host_scan_in_linear_time(self):
+        linear(self, lambda n: "see mongodb://" + J("us", "er") + ":aaa@aa" + "-" * n + "\x00", 8000)
+
+    def test_a_mongodb_url_keeps_its_password_hit(self):
+        word = J("Qz", "9xR7t")
+        for url in ("mongodb://admin:" + word + "@db1.example.org:27017/appdb?ssl=true",
+                    "mongodb+srv://admin:" + word + "@cluster0-a.example.net/"):
+            at = url.index(word)
+            for channel in CHANNELS:
+                with self.subTest(url=url, channel=channel):
+                    self.assertEqual(hits(url, channel), [("ds-basic-auth", at, at + len(word))])
+
+
+class AddressLineTests(unittest.TestCase):
+    """Many numbers of four parts on one line: each read its whole line, and each compiled a regex of its own."""
+
+    def test_a_dotted_run_on_one_line_scans_in_linear_time(self):
+        linear(self, lambda n: "see " + "1." * (n // 2) + "1\x00", 8000)
+
+    def test_a_line_of_addresses_scans_in_linear_time(self):
+        linear(self, lambda n: " ".join(J("81.169.", str(i % 200 + 10), ".", str(i % 250 + 1)) for i in range(n // 14)),
+               8000)
+
+    def test_a_number_before_its_package_file_stays_a_version(self):
+        self.assertEqual(hits("see /" + IP + "/mypkg." + IP + ".nupkg", "tool"), [])
+        self.assertEqual(hits("host " + IP + " and " + IP + ".nupkg later", "tool"), [])
+        self.assertEqual(hits("a " + IP + " b", "tool"), [("ip#2", 2, 2 + len(IP))])
+
+
+if __name__ == "__main__":
+    unittest.main()

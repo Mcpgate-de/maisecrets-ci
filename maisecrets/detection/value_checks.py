@@ -146,7 +146,8 @@ _LABEL_WORDS_TAIL_RE = _LazyRx(r"(\\?[\"'])?([A-Za-z_][\w.-]*)\\?[\"']?\s*(?::=|
 # is an address, Nemotron, release gate of 0.8.5), or the extension of a package file after it or after the same number
 # later on its line (`/1.3.0.0/mypkg.1.3.0.0.nupkg`, `/metadata/mypkg/1.3.0.0.json`, the GitLab NuGet API; gateway
 # field report, 2026-10-29)
-_VERSION_BEFORE_RE = _LazyRx(r"(?i)(?:\b(?:[a-z0-9]+[_-])*version(?:[_-]?[a-z0-9]+)*|(?<=[a-z0-9])(?-i:Version)\w*"
+# the part after `version` splits a run of letters one way only: `version`, 24 letters and `!` took 3.8 s (#246)
+_VERSION_BEFORE_RE = _LazyRx(r"(?i)(?:\b(?:[a-z0-9]+[_-])*version(?:[_-]?[a-z0-9])*|(?<=[a-z0-9])(?-i:Version)\w*"
                              r"|\bver|\brelease|\bbuild)[\"']?[ \t]*[:=]?[ \t]*[\"']?v?$")
 _UPDATE_WORD_RE = _LazyRx(r"(?i)\b(?:upgrade[sd]?|downgrade[sd]?|update[sd]?|bump(?:ed|s)?|install(?:ed|s)?"
                           r"|pin(?:ned|s)?)\b[^\n.;]{0,30}?\bto[ \t]+v?$")
@@ -165,15 +166,31 @@ _UA_CONTEXT_BEFORE_RE = _LazyRx(r"(?:(?i:user[-_ ]?agent)[\"']?[ \t]*[:=][ \t]*[
 
 
 def _a_version(text: str, start: int, end: int, value: str) -> bool:
-    line_start = text.rfind("\n", 0, start) + 1
-    line_end = text.find("\n", end)
-    line_end = len(text) if line_end < 0 else line_end
+    # each window ends 400 characters before the number at most, and a package file name follows within 1,000: a long
+    # line of numbers read the whole line for each one (`1.1.1.1.1…`, quadratic, #246)
+    nl = text.rfind("\n", max(0, start - 400), start)
+    line_start = nl + 1 if nl >= 0 else max(0, start - 400)
+    line_end = text.find("\n", end, end + 1000)
+    line_end = min(len(text), end + 1000) if line_end < 0 else line_end
     window = max(line_start, start - 40)
     return bool(_PACKAGE_AFTER_RE.match(text, end) or _VERSION_BEFORE_RE.search(text, window, start)
                 or (_UA_PRODUCT_BEFORE_RE.search(text, max(line_start, start - 16), start)
                     and _UA_CONTEXT_BEFORE_RE.search(text, max(line_start, start - 400), start))
                 or _UPDATE_WORD_RE.search(text, window, start)
-                or re.search(re.escape(value) + "(?i:" + _PACKAGE_EXT + ")", text[end:line_end]))
+                or _package_after_value(text, value, end, line_end))
+
+
+def _package_after_value(text: str, value: str, end: int, line_end: int) -> bool:
+    """The same number and a package extension later in text[end:line_end]. One compiled regex: a regex built from each
+    number compiled anew for each address of a long list (#246)."""
+    if _PACKAGE_AFTER_RE.search(text, end, line_end) is None:
+        return False
+    at = text.find(value, end, line_end)
+    while at >= 0:
+        if _PACKAGE_AFTER_RE.match(text, at + len(value), line_end):
+            return True
+        at = text.find(value, at + 1, line_end)
+    return False
 
 
 # a year and a dot right before an IPv4 shape whose parts read as month, day, hour and minute: a date and time
@@ -766,7 +783,7 @@ _MARKER_RE = _LazyRx(r"\[[^\]]*\]|<[^>]*>|\{[^}]*\}")
 _LABEL_NOT_A_VALUE_RE = _LazyRx(
     r"\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?"
     r"|@[~.]?/[^\s]*|@[A-Za-z_][A-Za-z0-9_]*@"
-    r"|(?i:change[_-]?me)(?:[_-]?[A-Za-z0-9]+)*")
+    r"|(?i:change[_-]?me)(?:[_-]?[A-Za-z0-9])*")   # one way to read each character: `changeme` + 30 letters hung (#246)
 
 
 def _label_value_ok(v: str) -> bool:
@@ -834,8 +851,11 @@ _RULE_SIGNS_RE = _LazyRx(r"[/<>\u2264\u2265\[\]^$]")
 
 _DIGEST_PREFIX_RE = _LazyRx(r"(?i)(?:sha\d*|md5|blake\w*|h1)[-:]")
 # words and numbers run together: ProdDbPassword2024Rotated, Authentication123, SECRET_NAME_2024. A word has two
-# letters at least; a random key has a lone letter (a capital before a digit, a small letter between digits) in it
-_WORDS_RUN_RE = _LazyRx(r"(?:[A-Z][a-z]+|[a-z]{2,}|[A-Z]{2,}(?![a-z])|\d+|[_.-])+")
+# letters at least; a random key has a lone letter (a capital before a digit, a small letter between digits) in it.
+# Each part takes its whole run (#247): `[a-z]{2,}` beside `[A-Z][a-z]+` split 38 small letters in millions of ways
+# before a refusal (5.8 s). The capitals before a capitalised word (HTTPServer) are their own part
+_WORDS_RUN_RE = _LazyRx(r"(?:(?:[A-Z]{2,}(?=[A-Z][a-z]))?[A-Z][a-z]+(?![a-z])|[a-z]{2,}(?![a-z])|[A-Z]{2,}(?![A-Za-z])"
+                        r"|\d+(?!\d)|[_.-])+")
 
 
 def _keylike(v: str) -> bool:

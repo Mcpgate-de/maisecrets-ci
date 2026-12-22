@@ -1,0 +1,86 @@
+# c1-a-long-run-after-a-label-scans-in-linear-time: an invariant belief. Each mutation must turn at least one owning test red, and each owning test must be red under at least one mutation.
+belief = "c1-a-long-run-after-a-label-scans-in-linear-time"
+kind = "invariant"
+control = "C1"
+serves = ["M1.3"]
+statement = "Since #246 and #247, a long run of one kind of character after a label scans in linear time: no regex of a rule or of a value check can split the run in many ways. Letters after a key word (the words-run check of label-prose-key: 38 letters took 5.8 s), letters after changeme, after version before an address, capitals after password:, letters after access=/, blanks after a key word, after password: or secret= (an always-true lookahead of the vendored keyword rules), blanks after a German phone number and in a Markdown table row, digits after machine (netrc), hyphens after a MongoDB host, and a long line of numbers of four parts (each read its whole line). The regex engine holds the GIL, so a scan deadline cannot stop such a run."
+runner = ["tests/test_scan_never_backtracks.py::ProseKeyValueTests::test_a_run_of_34_small_letters_after_a_key_word_scans_in_linear_time", "tests/test_scan_never_backtracks.py::BlankRunTests::test_blanks_after_a_key_word_scan_in_linear_time", "tests/test_scan_never_backtracks.py::BlankRunTests::test_blanks_after_a_password_colon_scan_in_linear_time", "tests/test_scan_never_backtracks.py::NetrcTests::test_a_run_of_digits_after_machine_scans_in_linear_time", "tests/test_scan_never_backtracks.py::MarkdownRowTests::test_blanks_in_a_table_row_scan_in_linear_time", "tests/test_scan_never_backtracks.py::VersionWindowTests::test_letters_after_version_before_an_address_scan_in_linear_time", "tests/test_scan_never_backtracks.py::GermanPhoneTests::test_blanks_after_a_phone_number_scan_in_linear_time", "tests/test_scan_never_backtracks.py::ValueShapeTests::test_letters_after_changeme_scan_in_linear_time", "tests/test_scan_never_backtracks.py::ValueShapeTests::test_capitals_after_a_password_colon_scan_in_linear_time", "tests/test_scan_never_backtracks.py::ValueShapeTests::test_letters_after_a_slash_after_a_key_word_scan_in_linear_time", "tests/test_scan_never_backtracks.py::MongoTests::test_hyphens_after_a_mongodb_host_scan_in_linear_time", "tests/test_scan_never_backtracks.py::AddressLineTests::test_a_dotted_run_on_one_line_scans_in_linear_time"]
+
+[[proof]]
+path = "the words-run check splits a run of small letters again"
+file = "maisecrets/detection/value_checks.py"
+find = '''_WORDS_RUN_RE = _LazyRx(r"(?:(?:[A-Z]{2,}(?=[A-Z][a-z]))?[A-Z][a-z]+(?![a-z])|[a-z]{2,}(?![a-z])|[A-Z]{2,}(?![A-Za-z])"
+                        r"|\d+(?!\d)|[_.-])+")'''
+replace = '''_WORDS_RUN_RE = _LazyRx(r"(?:[A-Z][a-z]+|[a-z]{2,}|[A-Z]{2,}(?![a-z])|\d+|[_.-])+")'''
+
+[[proof]]
+path = "two blank runs side by side after the key word of label-prose-key"
+file = "maisecrets/detection/own_rules.py"
+find = '''token)s?(?:[ \t]+(?:is|was))?(?:[ \t]*[:,(])?[ \t]+'''
+replace = '''token)s?(?:[ \t]+(?:is|was))?[ \t]*[:,(]?[ \t]+'''
+
+[[proof]]
+path = "the vendored keyword rules keep their always-true lookahead"
+file = "maisecrets/detection/core.py"
+find = '''    regex = regex.replace("(?=[^\\v\\'\\\"]*)", "", 1)
+'''
+replace = ""
+
+[[proof]]
+path = "the netrc host splits a run of digits"
+file = "maisecrets/detection/own_rules.py"
+find = '''machine[ \t]+(?:(?=[^\s]*[.:0-9])[^\s]+|localhost)'''
+replace = '''machine[ \t]+(?:[^\s]*[.:0-9][^\s]*|localhost)'''
+
+[[proof]]
+path = "two blank runs side by side in a Markdown table row"
+file = "maisecrets/detection/fields.py"
+find = '''\1[ \t]*(?::[ \t]*)?\|[ \t]*"'''
+replace = '''\1[ \t]*:?[ \t]*\|[ \t]*"'''
+
+[[proof]]
+path = "the part after version splits a run of letters"
+file = "maisecrets/detection/value_checks.py"
+find = '''version(?:[_-]?[a-z0-9])*|'''
+replace = '''version(?:[_-]?[a-z0-9]+)*|'''
+
+[[proof]]
+path = "two blank runs side by side after a German phone number"
+file = "maisecrets/detection/phone_forms.py"
+find = '''_PHONE_DE_NEXT_RE = _LazyRx(r"(?i)[ \t]*(?:(?:,|;|oder|und)[ \t]*)?("'''
+replace = '''_PHONE_DE_NEXT_RE = _LazyRx(r"(?i)[ \t]*(?:,|;|oder|und)?[ \t]*("'''
+
+[[proof]]
+path = "the part after changeme splits a run of letters"
+file = "maisecrets/detection/value_checks.py"
+find = '''(?i:change[_-]?me)(?:[_-]?[A-Za-z0-9])*")'''
+replace = '''(?i:change[_-]?me)(?:[_-]?[A-Za-z0-9]+)*")'''
+
+[[proof]]
+path = "a word of a constant name tries each vowel of a run of capitals"
+file = "maisecrets/detection/core.py"
+find = '''_CONSTANT_NAME_RE = _LazyRx(r"(?:(?=[A-Z]*[AEIOUY])[A-Z]+|DB)(?:[-_](?:(?=[A-Z]*[AEIOUY])[A-Z]+|DB))+_\d{1,2}")'''
+replace = '''_CONSTANT_NAME_RE = _LazyRx(r"(?:[A-Z]*[AEIOUY][A-Z]*|DB)(?:[-_](?:[A-Z]*[AEIOUY][A-Z]*|DB))+_\d{1,2}")'''
+
+[[proof]]
+path = "the path check of generic-api-key splits a run of small letters"
+file = "maisecrets/detection/rules/own_secret_rules.json"
+find = '''(?![A-Z]{0,3}[a-z]*[0-9]*(?:[A-Z][a-z]*[0-9]*|(?<=[0-9])[a-z]+[0-9]*)?(?:/'''
+replace = '''(?![A-Z]{0,3}[a-z]*[0-9]*[A-Z]?[a-z]*[0-9]*(?:/'''
+
+[[proof]]
+path = "the MongoDB rule runs as upstream wrote it"
+file = "maisecrets/detection/vendored_patches.py"
+find = '''    "mongodb-connection-string": {'''
+replace = '''    "mongodb-connection-string-upstream": {'''
+
+[[proof]]
+path = "each number of four parts reads its whole line"
+file = "maisecrets/detection/value_checks.py"
+find = '''    nl = text.rfind("\n", max(0, start - 400), start)
+    line_start = nl + 1 if nl >= 0 else max(0, start - 400)
+    line_end = text.find("\n", end, end + 1000)
+    line_end = min(len(text), end + 1000) if line_end < 0 else line_end'''
+replace = '''    line_start = text.rfind("\n", 0, start) + 1
+    line_end = text.find("\n", end)
+    line_end = len(text) if line_end < 0 else line_end'''
