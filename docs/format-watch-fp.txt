@@ -1941,6 +1941,7 @@ envoyapikey	c02c59e6ddb7
 eraser	8c2db677de0d
 etherscan	e833edf0dec6
 ethplorer	7c529855ca4e
+eusend	8685628000c1
 eventbrite	558b1dbedb8c
 everhour	6dc5edc96ead
 exchangerateapi	aca3ed29b7d4
@@ -2005,7 +2006,7 @@ getgist	4ab325b73449
 getresponse	e2a145820d5f
 getsandbox	51d8fad3fe6a
 gitbook	1f1c9d100109
-github	0563316958d7
+github	e6cf5b8b5f28
 github_oauth2	7255ecd5da67
 githubapp	709ad93eaf25
 gitlab	7ee29b2abf05
