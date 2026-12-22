@@ -745,7 +745,8 @@ class Round5Tests(unittest.TestCase):
 
     def test_a_cut_key_wrapped_short_keeps_all_its_lines(self):
         """codex HIGH 3: the key material check read lines of 8 characters, the key lines only lines of 16."""
-        body = base64.b64encode(bytes(random.Random(63).randrange(256) for _ in range(500))).decode()
+        rng = random.Random(63)
+        body = base64.b64encode(bytes(rng.randrange(256) for _ in range(500))).decode()
         for w in (8, 12, 16, 32):
             b = f"{DASHES}BEGIN RSA PRIVATE KEY{DASHES}\n" + "\n".join(body[i:i + w] for i in range(0, len(body), w))
             text = self.CUT + "\n" + b
@@ -767,6 +768,11 @@ class Round5Tests(unittest.TestCase):
             text = self.CUT + "\n" + p
             with self.subTest(comment=name):
                 self.assertEqual(key_clear(text, p.rstrip("\n"), D.findings(text, channel="tool")), 0)
+        # escaped line breaks with spaces after them: the spaces keep the kind, so `&#10;` is text in the value
+        p = pgp(64, comment="see &#10; note").replace("\nComment: ", "\n  Comment: ").rstrip("\n").replace("\n", "\\n")
+        text = self.CUT.replace("\n", "\\n") + "\\n" + p
+        with self.subTest(comment="indented and escaped"):
+            self.assertEqual(key_clear(text, p, D.findings(text, channel="tool")), 0)
 
     def test_documents_with_one_material_line_and_prose_get_no_more_than_the_regex(self):
         """codex MEDIUM 5 and Gate B L3: a long versioned name after an armor line, or capital base64 lines, after a
@@ -792,6 +798,208 @@ class Round5Tests(unittest.TestCase):
                 with self.subTest(doc=name, channel=channel):
                     got = [(m.start, m.end) for m in D.findings(text, channel=channel) if m.kind == "private-key"]
                     self.assertEqual(got, [m.span() for m in UPSTREAM.finditer(text)])
+
+
+class Round6Tests(unittest.TestCase):
+    """codex and Gate B round 6 of #252: the widening of round 5 is narrowed where it brought false alarms."""
+
+    CUT = key(44, "RSA PRIVATE KEY")[:90]
+    H1, H2 = f"{DASHES}BEGIN RSA PRIVATE KEY{DASHES}", f"{DASHES}BEGIN EC PRIVATE KEY{DASHES}"
+    PROSE = " is the header of a PKCS#1 key, and the text after it is prose of more than 64 letters "
+    LINES = {
+        "a table": ["UserId2024 AccountName PrimaryEmail CreatedAt", "Customer99 Mustermann2 Hamburg2024 Premium2Plan",
+                    "Invoice2024x Amount1234 Currency2EUR Settled2Yes"],
+        "a heading": ["Production2026 Database Migration Checklist Deployment Rollback Procedures"],
+        "log lines": ["2024-11-02T10:00:01Z INFO KeyLoader2 loadedSuccessfully fromKeystore",
+                      "WARN Rotation2Scheduler nextRotation2025 pendingApproval"],
+        "identifiers": ["ConfigurationManager HttpClientFactory getUserById2",
+                        "UserRepository2Impl TransactionTemplate"],
+    }
+
+    def test_words_after_a_second_begin_header_get_no_more_than_the_regex(self):
+        """Both gates, round 6 HIGH: words of 8 to 15 characters between spaces counted as key lines."""
+        for name, lines in self.LINES.items():
+            for br in ("\n", "<br>", " "):
+                body = br.join(lines)
+                text = f"{self.H1}\n{self.PROSE}\n{self.H2}\n{body}\n"
+                for channel in CHANNELS:
+                    with self.subTest(lines=name, br=br, channel=channel):
+                        got = [(m.start, m.end) for m in D.findings(text, channel=channel) if m.kind == "private-key"]
+                        self.assertEqual(got, [m.span() for m in UPSTREAM.finditer(text)])
+
+    def test_paths_ids_and_repeated_lines_after_a_second_header_get_no_more_than_the_regex(self):
+        """Gate B fp6, round 6: paths and ids of 40 or more base64 characters on lines of their own, also a line
+        that repeats the one before, counted as key material."""
+        paths = ["src/main/java/com/Example/Service2/KeyLoader", "deploy/Helm/charts/Backend2/templates/Secret",
+                 "usr/Local/share/Keys2/backup/Archive2019"]
+        ids = ["dQw4w9WgXcQ3Lp9ZkQ2bVx7Tn4Rm1Ys8Wq5Ed6Fg", "QaZ2WsX3EdC4RfV5TgB6YhN7UjM8IkL9OpQ0WeR1"]
+        bodies = {"paths": paths, "a path twice": [paths[0], paths[0], paths[1]], "an id twice": [ids[0], ids[0]],
+                  "ids": ids}
+        for name, lines in bodies.items():
+            for br in ("\n", "<div>", "%0A"):
+                text = f"{self.H1}\n{self.PROSE}\n{self.H2}{br}{br.join(lines)}{br}"
+                with self.subTest(lines=name, br=br):
+                    got = [(m.start, m.end) for m in D.findings(text, channel="tool") if m.kind == "private-key"]
+                    self.assertEqual(got, [m.span() for m in UPSTREAM.finditer(text)])
+
+    def test_lines_after_a_header_that_a_match_ends_on_stay_clear_in_a_record(self):
+        """Gate B fp6, round 6: in layout lines, the body of a header that a match ends on went to the field end
+        (an END line later in the field) also when it held paths or ids, not a key cut short (next: clear)."""
+        end = f"{DASHES}END RSA PRIVATE KEY{DASHES}"
+        for lines in (["src/main/java/com/Example/Service2/KeyLoader", "usr/Local/share/Keys2/backup/Archive2019"],
+                      ["dQw4w9WgXcQ3Lp9ZkQ2bVx7Tn4Rm1Ys8Wq5Ed6Fg", "QaZ2WsX3EdC4RfV5TgB6YhN7UjM8IkL9OpQ0WeR1"],
+                      ["9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"]):
+            body = "\n".join(lines)
+            text = f"Notes:\n{self.CUT}\n{self.H2}\n{body}\n{end}\n"
+            at = text.index(body)
+            found = by_leaf({"m": text}).get(("m",), [])
+            with self.subTest(lines=lines[0]):
+                self.assertEqual(len(clear(text, found, at, at + len(body))), len(body) - body.count("\n"))
+
+    def test_words_in_a_later_field_after_a_cut_key_stay_clear(self):
+        """Gate B round 6: a field with table lines after a field with a cut key was masked (next: clear)."""
+        for name, lines in self.LINES.items():
+            obj = {"a": self.CUT, "b": self.H2 + "\n" + "\n".join(lines)}
+            got = by_leaf(obj).get(("b",), [])
+            text = obj["b"]
+            with self.subTest(lines=name):
+                self.assertEqual(len(clear(text, got, len(self.H2) + 1)), len(clear(text, [], len(self.H2) + 1)))
+
+    def test_an_armor_value_of_1024_characters_for_each_line_break(self):
+        """codex round 6 HIGH: the limit held the line break after the value, so 1,024 (or 1,023) failed."""
+        value = "".join("Note%03d " % i for i in range(200))[:1024]
+        for br in ("\n", "\r\n", "\\n", "<br>", "&#10;", "%0A", " | "):
+            k = pgp(65, comment=value).rstrip("\n").replace("\n", br)
+            text = self.CUT + "\n" + k
+            with self.subTest(br=br):
+                self.assertEqual(len(value), 1024)
+                self.assertEqual(key_clear(text, k, D.findings(text, channel="tool")), 0)
+
+    def test_key_lines_joined_by_any_short_tag_or_a_bar(self):
+        """Gate B round 6 MEDIUM: the narrow HTML set lost </li><li>, </td><td>, <span>, <tr> joins that round 5
+        masked; a legacy key joined by `|` without spaces stayed clear."""
+        legacy = (f"{DASHES}BEGIN RSA PRIVATE KEY{DASHES}\nProc-Type: 4,ENCRYPTED\n"
+                  f"DEK-Info: AES-128-CBC,0123456789ABCDEF0123456789ABCDEF\n\n"
+                  + key(66, "RSA PRIVATE KEY").split("\n", 1)[1])
+        for name, k in (("rsa", key(67, "RSA PRIVATE KEY")), ("legacy", legacy)):
+            for sep in ("</li><li>", "</td><td>", "<span>", "</pre><pre>", "<tr>", "|", " | "):
+                for end in ("with", "without"):
+                    lines = k.rstrip("\n").split("\n")
+                    b = sep.join(lines if end == "with" else lines[:-1])
+                    text = self.CUT + "\n" + b
+                    with self.subTest(key=name, sep=sep, end=end):
+                        self.assertEqual(key_clear(text, b, D.findings(text, channel="tool")), 0)
+
+    def test_a_long_run_of_separators_takes_one_step(self):
+        """Gate B round 6 HIGH, codex MEDIUM 3: one memo entry and one step per separator character took 325 MB for
+        1.6 million spaces. A run is one step, and the memo holds header starts only."""
+        import tracemalloc
+        text = f"{self.H2}\n" + " " * 200_000 + "Comment: a note\n" + " \n" * 50_000 + "Version: 2\n"
+        memo: dict = {}
+        tracemalloc.start()
+        try:
+            end = PM._lead_end(text, len(self.H2), len(text), memo)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertEqual(end, len(text))
+        self.assertLessEqual(len(memo), 2)
+        self.assertLess(peak, 100_000)
+
+    def test_a_tag_with_much_white_space_before_an_armor_line_raises_nothing(self):
+        """The kind of a run reads a block of 64 characters: a tag longer than that is no line break."""
+        text = f"{self.H2}<td{' ' * 100}>Comment: a note\n"
+        self.assertGreater(PM._lead_end(text, len(self.H2), len(text), {}), text.index("Comment"))
+
+
+class Round6GuardTests(unittest.TestCase):
+    """Each rule of the key material check of round 6 alone: a text that only that rule keeps from a false alarm, or
+    a key that only that rule lets through."""
+
+    H1, H2 = Round6Tests.H1, Round6Tests.H2
+    PROSE = Round6Tests.PROSE
+
+    def assert_regex_only(self, body: str):
+        text = f"{self.H1}\n{self.PROSE}\n{self.H2}\n{body}"
+        for channel in CHANNELS:
+            with self.subTest(channel=channel):
+                got = [(m.start, m.end) for m in D.findings(text, channel=channel) if m.kind == "private-key"]
+                self.assertEqual(got, [m.span() for m in UPSTREAM.finditer(text)])
+
+    def test_short_words_with_a_plus_between_spaces_are_no_key_lines(self):
+        self.assert_regex_only("Ab3+Cd4xEf Gh5+Ij6yKl Mn7+Op8zQr St9+Uv0wWx")
+
+    def test_short_cells_between_bars_are_no_key_lines(self):
+        """A `|` is no line break after a line under 64: a row of short cells is a table."""
+        self.assert_regex_only("|Ab3+Cd4xEf|Gh5+Ij6yKl|Mn7+Op8zQr|St9+Uv0wWx|Yz1+Ab2cDe|\n")
+
+    def test_lines_of_other_widths_are_no_key_lines(self):
+        self.assert_regex_only("Ab3+Cd4xEfGh5+Ij6y\nKl7+Mn8zOpQr9+St0wUv\nWx1+Yz2aBcDe3+Fg4hIjKl\nMn5+Op6qRs\n")
+
+    def test_a_line_that_repeats_the_one_before_is_no_key_line(self):
+        x, y = "Ab3+Cd4xEfGh5+Ij6yKl7+Mn8zOp", "Qr9+St0wUvWx1+Yz2aBcDe3+Fg4h"
+        self.assert_regex_only(f"{x}\n{x}\n{y}\n{y}x\n")
+
+    def test_path_lines_of_64_characters_are_no_key_lines(self):
+        a = "src/main/java/com/Acme2/Service/impl/KeyLoaderImplementation2xyz"
+        b = "lib/Core/Backend2/templates/Secret/Store/handlers/Rotation2abcde"
+        self.assertEqual((len(a), len(b)), (64, 64))
+        self.assert_regex_only(f"{a}\n{b}\n")
+
+    def test_mixed_case_hex_lines_of_64_characters_are_no_key_lines(self):
+        self.assert_regex_only("9F86D081884C7D659A2FEAA0C55AD015a3bf4f1b2b0b822cd15d6c15b0f00a08\n"
+                               "E3B0C44298FC1C149AFBF4C8996FB924ab41e4649b934ca495991b7852b855aa\n")
+
+    def test_a_table_of_short_base64_cells_is_no_key_lines(self):
+        self.assert_regex_only("".join(f"<td>{w}</td>" for w in ("MIIBcwIBAAJB", "AKj34GkxFhD9", "0Tq8gN2pLmZ4",
+                                                                       "Xy7Bv1Rk9Wq3")))
+
+    def test_words_after_a_key_line_are_not_taken(self):
+        """A key line of 64, then words of 16 or more between spaces: the words are no key lines."""
+        line = key(73, "RSA PRIVATE KEY").split("\n")[1]
+        words = "ConfigurationManager2x HttpClientFactory2yz"
+        text = f"{Round6Tests.CUT}\n{self.H2}\n{line}\n{words}\n"
+        at = text.index(words)
+        found = D.findings(text, channel="tool")
+        self.assertEqual(len(clear(text, found, at, at + len(words))), len(words) - 1)
+
+    def test_a_key_with_a_short_first_line_after_a_cut_key_is_masked(self):
+        """Gate B pk8-first-36: the first line is shorter than the lines of 64 after it."""
+        lines = key(74, "PRIVATE KEY").split("\n")
+        k = "\n".join([lines[0], lines[1][:36]] + lines[2:]).rstrip("\n")
+        text = Round6Tests.CUT + "\n" + k
+        self.assertEqual(key_clear(text, k, D.findings(text, channel="tool")), 0)
+
+    def test_a_key_wrapped_at_32_with_double_escaped_breaks_is_masked(self):
+        body = "".join(key(75, "RSA PRIVATE KEY").split("\n")[1:-2])
+        k = f"{self.H1}\\\\n" + "\\\\n".join(body[i:i + 32] for i in range(0, len(body), 32))
+        text = Round6Tests.CUT + "\\\\n" + k
+        self.assertEqual(key_clear(text, k, D.findings(text, channel="tool")), 0)
+
+    def test_a_pkcs8_key_wrapped_short_with_no_plus_or_slash_in_its_start_is_masked(self):
+        """Lines under 64 need a `+` or `/`, or a DER start: a PKCS#8 key starts with the same 50 characters."""
+        start = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQ"
+        def body_of(seed):
+            r = random.Random(seed)
+            return start + base64.b64encode(bytes(r.randrange(256) for _ in range(900))).decode()
+        body = next(b for b in map(body_of, range(200)) if not set("+/") & set(b[:64]))
+        for w, form in ((8, "text"), (12, "text"), (12, "json")):
+            k = (f"{DASHES}BEGIN PRIVATE KEY{DASHES}\n" + "\n".join(body[i:i + w] for i in range(0, len(body), w))
+                 + f"\n{DASHES}END PRIVATE KEY{DASHES}")
+            text = Round6Tests.CUT + "\n" + k
+            kk = k
+            if form == "json":
+                text, kk = json.dumps({"m": text}), json.dumps(k)[1:-1]
+            with self.subTest(width=w, form=form):
+                self.assertEqual(key_clear(text, kk, D.findings(text, channel="tool")), 0)
+
+    def test_a_full_key_after_a_cut_key_in_one_field_of_layout_lines_is_masked(self):
+        """The body of a header that a match ends on goes to the field end with key material (layout lines)."""
+        for name, k in (("rsa", key(76, "RSA PRIVATE KEY").rstrip("\n")), ("pgp", pgp(77).rstrip("\n"))):
+            value = Round6Tests.CUT + "\n" + k
+            found = by_leaf({"a": value}).get(("a",), [])
+            with self.subTest(key=name):
+                self.assertEqual(key_clear(value, k, found), 0)
 
 
 class FieldBoundTests(unittest.TestCase):

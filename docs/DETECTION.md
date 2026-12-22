@@ -367,15 +367,21 @@ for leaf, m in findings_by_leaf(detector, response):     # layout "lines", the d
   of the cleaned copy, #199); 6 since the next release (an unclosed vCard in one field ends with that field, #204);
   7 since the next release (a private key's match ends with the field it starts in, so it hides no phone number or
   IBAN of a later field; a full key after a key cut short, or glued to the END line of a key, is masked whole in
-  each field it is in when key material follows its BEGIN line. Key material is base64 lines of 8 characters or
-  more, read up to 64 characters: at least 40 of them, not all hex digits, with an upper and a lower case letter and
-  a digit, `+` or `/`; under 64 characters, only the end, a `-----` line, a quote or a last short line may follow.
-  Before the material, armor header lines (`Name: value`, such as `Proc-Type:`, `Version:`, `Comment:`) and line
-  breaks are skipped. A line break is a real one, `\n` or `\r` escaped, `\u000a`, `<br>`, `<p>` or `<div>` tags,
-  `&#10;`, `%0A` or ` | `. An armor value ends at the next line break of the kind before its header, so a `<b>`, a
-  `|` or a `%` of another kind is text in it; a value has at most 1,024 characters, and where no line break came
-  yet, it is one word. A token glued to the END line stays in the key's finding up to a next `-----BEGIN`. A key
-  cut short alone in its field stays as before, #252).
+  each field it is in when key material follows its BEGIN line. Key material is base64 lines of 64 characters, or
+  of 8 or more before a line break (not before a space or a `|`), all of one width but the first and the last, no
+  line the same as the line before. The first 64 characters hold at least 40, not all hex digits, with an upper and
+  a lower case letter and a digit, `+` or `/`, and a `/` in no more than one of 12 characters; two or more lines
+  under 64 hold a `+` or `/`. Under 64 characters, only the end, a `-----` line, a quote or a last short line may
+  follow. So words, a table, a log line, a path or a list of ids after a header is no key body. Before the
+  material, armor header lines (`Name: value`, such as `Proc-Type:`, `Version:`, `Comment:`) and line breaks are
+  skipped. A line break is a real one, `\n` or `\r` escaped, `\u000a`, `&#10;`, `%0A`, ` | ` or `|`, and between
+  key lines also a tag of 1 to 4 letters (`</td><td>`, `<span>`). An armor value ends at the next line break of
+  the kind before its header (`<br>`, `<p>` and `<div>` for HTML, the same tag for another tag), so a `<b>`, a `|`
+  or a `%` of another kind is text in it. A real line break ends a value of every kind. A value has at most 1,024
+  characters, the line break after it not counted; where no line break came yet, it is one word. In a record, the
+  body of a header that a match ends on goes to the field end only for a key cut short (one base64 run, then the
+  field end, a `-----` line or a quote); a key with key material there is found as a key of its own. A token glued to the END line stays in the key's finding up
+  to a next `-----BEGIN`. A key cut short alone in its field stays as before, #252).
   Some exclusions read past their field on purpose: record context that marks a value as no person's or as no
   secret. A scan of the field alone does not see that context and reports the value (#195, #198):
   - a Figma file, component or style key (22 to 24 letters and digits, or 40 hex) after `key` or `file_key` when a

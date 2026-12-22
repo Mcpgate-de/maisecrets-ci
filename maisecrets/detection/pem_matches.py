@@ -74,21 +74,33 @@ _BEGIN_RE = _LazyRx(r"(?i)-----BEGIN")
 # the shortest header: the regex may end one at its first PRIVATE KEY-----
 _PRIVATE_RE = _LazyRx(r"(?i)-----BEGIN[ A-Z0-9_-]{0,100}?PRIVATE KEY(?: BLOCK)?-----")
 _HEADER_MAX = 132   # -----BEGIN, 100 characters, PRIVATE KEY BLOCK-----
-# a line break between key lines: also escaped, as HTML (<br>, </p><p>), as &#10;, URL-encoded, or " | "
+# a line break: escaped, &#10;, URL-encoded, and as HTML <br>, <p> or <div> (the end of an armor value or a short line)
 _BREAK = r"\\+(?:[nrt]|u000[aAdD])|</?(?i:br|p|div)\s*/?>|&#(?:1[03]|x0?[aAdD]);|%0[aAdD]"
-_SEP = rf"(?:\s|{_BREAK}|\|)"
-_SEP_RE = _LazyRx(_SEP)
-# key lines after a BEGIN line: chunks of 8 or more, then a last short line that ends the key
-_LINES_RE = _LazyRx(rf"(?:{_SEP}*[A-Za-z0-9+/=]{{8,}})*"
+# between key lines also any short tag (</td><td>, <span>) and a `|`
+_SEP = r"(?:\s|\\+(?:[nrt]|u000[aAdD])|</?[A-Za-z]{1,4}\s*/?>|&#(?:1[03]|x0?[aAdD]);|%0[aAdD]|\|)"
+# one separator of a run: white space and `|` as one class, so a long run of them is one step. A run is read token by
+# token in _lead_end: a repeated group in one regex keeps state per repetition (325 MB for 1.6 million breaks)
+_SEP_TOKEN_RE = _LazyRx(r"[\s|]+|\\+(?:[nrt]|u000[aAdD])|</?[A-Za-z]{1,4}\s*/?>|&#(?:1[03]|x0?[aAdD]);|%0[aAdD]")
+_NARROW_TAG_RE = _LazyRx(r"</?(?i:br|p|div)\s*/?>")
+# a line under 64 characters is a key line only before a line break, not before a space or a `|`: words and table
+# cells are no key lines (a key joined with spaces has lines of 64 or more)
+_EOL = rf"(?=[ \t]*(?:[\n\r]|{_BREAK}|$|-----|[\"']))"
+_EOL_RE = _LazyRx(_EOL)
+# key lines after a BEGIN line, then a last short line that ends the key
+_LINES_RE = _LazyRx(rf"(?:{_SEP}*(?:[A-Za-z0-9+/=]{{64,}}|[A-Za-z0-9+/=]{{8,63}}{_EOL}))*"
                     rf"(?:{_SEP}*[A-Za-z0-9+/]{{1,7}}(?:={{1,2}}|(?={_SEP}*(?:$|-----|[\"']))))?")
 _HEADER_RE = _LazyRx(r"[A-Za-z][A-Za-z0-9-]{1,30}: ")   # an armor header line: Proc-Type:, Version:, Comment:
-_VALUE_MAX = 1024
-# the end of an armor value, by the kind of line break before its header (a `<b>` or `|` in a value is text)
+_VALUE_MAX = 1024   # characters of an armor value, without the line break after it
+_BREAK_MAX = 64     # the longest line break read after a value of _VALUE_MAX
+# the end of an armor value, by the kind of line break before its header; a real line break ends every kind
 _VALUE_ENDS = {"lf": _LazyRx(r"[\n\r]"), "esc": _LazyRx(r"\\+(?:[nrt]|u000[aAdD])|[\n\r]"),
                "html": _LazyRx(r"</?(?i:br|p|div)\s*/?>|[\n\r]"), "ent": _LazyRx(r"&#(?:1[03]|x0?[aAdD]);|[\n\r]"),
-               "pct": _LazyRx(r"%0[aAdD]|[\n\r]"), "pipe": _LazyRx(r" \| |[\n\r]"),
+               "pct": _LazyRx(r"%0[aAdD]|[\n\r]"), "pipe": _LazyRx(r" \| |[\n\r]"), "bar": _LazyRx(r"\||[\n\r]"),
                "": _LazyRx(rf"{_BREAK}| \| |\s")}   # no line break yet (a key joined with spaces): one word
 _HEX = frozenset("0123456789abcdefABCDEF")
+_DER_STARTS = ("M", "b3BlbnNzaC1rZXktdjE")   # base64 of a DER SEQUENCE (0x30), or of "openssh-key-v1"
+_B64_RUN_RE = _LazyRx(r"[A-Za-z0-9+/=]+")
+_CUT_END_RE = _LazyRx(rf"{_SEP}*(?:$|-----|[\"'])")
 _CHUNK_RE = _LazyRx(rf"{_SEP}*([A-Za-z0-9+/=]{{1,64}})")
 # what may follow key material of under 64 characters: the end, a `-----` line, a quote, or a last short line
 _AFTER_RE = _LazyRx(rf"{_SEP}*(?:[A-Za-z0-9+/]{{1,7}}={{0,2}}{_SEP}*)?(?:$|-----|[\"'])")
@@ -104,35 +116,73 @@ def tail_end(text: str, end: int) -> int:
     return len(text) if m is None else m.start()
 
 
-def _kind(sep: str) -> str:
-    c = sep[0]
-    return ("lf" if c in "\n\r" else "esc" if c == "\\" else "html" if c == "<" else "ent" if c == "&"
-            else "pct" if c == "%" else "pipe" if c == "|" else "")
+def _value_end(kind: str):
+    """The regex that ends an armor value of this kind."""
+    rx = _VALUE_ENDS.get(kind)
+    if rx is None:
+        rx = _LazyRx(rf"(?i:</?{re.escape(kind[4:])}\s*/?>)|[\n\r]")
+        if len(_VALUE_ENDS) < 64:   # a few tag names are kept, not every name a text holds
+            _VALUE_ENDS[kind] = rx
+    return rx
+
+
+def _kind(text: str, a: int, b: int) -> str:
+    """The kind of the last line break in the run of separators text[a:b]: "" if the run holds only spaces. It
+    copies no more than a block of the run."""
+    j = b
+    while j > a:
+        blk = text[max(a, j - 4096):j]
+        k = len(blk.rstrip(" \t\f\v"))
+        if k:
+            j = j - len(blk) + k
+            break
+        j -= len(blk)
+    if j <= a:
+        return ""
+    r = text[max(a, j - 64):j]
+    c = r[-1]
+    if c in "\n\r":
+        return "lf"
+    if c == ">":   # <br>, <p>, <div>; another tag (</li><li>) is ended only by that tag
+        at = r.rfind("<")   # -1 for a tag with more white space in it than the block read: no name
+        return "html" if _NARROW_TAG_RE.fullmatch(r, at) else "tag:" + r[at:].strip("</>").strip().lower()
+    if c == ";":
+        return "ent"
+    if c == "|":
+        return "pipe" if r[-2:-1] in (" ", "\t") else "bar"   # " | " or a `|` without spaces
+    if r[-3:-1] in ("%0",) and c in "aAdD":
+        return "pct"
+    return "esc" if "\\" in r[-6:] else ""
 
 
 def _lead_end(text: str, pos: int, hi: int, memo: dict) -> int:
     """The end of the separators and armor header lines after a BEGIN line, not past hi (the end of the field in a
-    record). An armor value runs to the next line break of the kind before its header, at most _VALUE_MAX characters.
-    memo holds the end for each (position, kind) that a scan passed: an armor value can hold a later BEGIN line, and
-    its scan stops where an earlier one went on. So all scans of one text read each line once: linear."""
+    record). An armor value runs to the next line break of the kind before its header (a real line break ends every
+    kind), at most _VALUE_MAX characters. A run of separators is one step. memo holds the end for each (header start,
+    kind) that a scan passed: an armor value can hold a later BEGIN line, and its scan stops where an earlier one
+    went on. So all scans of one text read each line once: linear, and one memo entry per header line."""
     p, kind, seen = pos, "", []
     while p < hi:
+        t = _SEP_TOKEN_RE.match(text, p, hi)
+        if t is not None:
+            last = prev = (p, p)
+            while t is not None:
+                prev, last = last, t.span()
+                t = _SEP_TOKEN_RE.match(text, last[1], hi)
+            kind = _kind(text, *last) or _kind(text, *prev)   # the last line break; spaces after it keep its kind
+            p = last[1]
+            if p >= hi:
+                break
         if (p, kind) in memo:
             p = memo[p, kind]
             break
-        seen.append((p, kind))
-        m = _SEP_RE.match(text, p, hi)
-        if m is not None:
-            k = _kind(m.group())
-            kind = k or kind
-            p = m.end()
-            continue
-        m = _HEADER_RE.match(text, p, hi)
-        if m is None:
+        h = _HEADER_RE.match(text, p, hi)
+        if h is None:
             break
-        e = _VALUE_ENDS[kind].search(text, m.end(), min(hi, m.end() + _VALUE_MAX))
-        if e is None:
-            if m.end() + _VALUE_MAX < hi:
+        seen.append((p, kind))
+        e = _value_end(kind).search(text, h.end(), min(hi, h.end() + _VALUE_MAX + _BREAK_MAX))
+        if e is None or e.start() > h.end() + _VALUE_MAX:
+            if e is not None or h.end() + _VALUE_MAX < hi:
                 break   # a value over the limit: no armor line
             p = hi
             break
@@ -143,19 +193,37 @@ def _lead_end(text: str, pos: int, hi: int, memo: dict) -> int:
 
 
 def _material(text: str, p: int, hi: int) -> bool:
-    """Key material at p, after the lead of a BEGIN line: base64 lines of 8 characters or more, read up to 64
-    characters, at least 40, not all hex digits, with an upper and a lower case letter and a digit, `+` or `/`. Under
-    64 characters, only the end, a `-----` line, a quote or a last short line may follow. So a hash, a name (also
-    with a version digit) or prose after a header in a document is no key body (#252)."""
-    got = ""
+    """Key material at p, after the lead of a BEGIN line: base64 lines of 64 characters, or of 8 or more before a
+    line break (not a space or a `|`), all of one width but the first and the last, no line the same as the one
+    before. Read up to 64 characters: at least 40, not all hex digits, with an upper and a lower case letter and a
+    digit, `+` or `/`; a "/" in no more than one of 12 characters (a path has more); two or more lines under 64 hold
+    a "+" or "/" or start as DER or OpenSSH (ids do not). Under 64 characters, only the end, a `-----` line, a quote
+    or a last short line may follow. So a hash, a name, a path, ids, a table or prose after a header in a document is
+    no key body (#252)."""
+    got, width = "", 0
     while len(got) < 64:
         c = _CHUNK_RE.match(text, p, hi)
-        if c is None or len(c.group(1)) < 8:
+        n = 0 if c is None else len(c.group(1))
+        if n < 8 or (n < 64 and _EOL_RE.match(text, c.end(), hi) is None):
             break
-        got, p = got + c.group(1), c.end()
+        if width and (n != width and _AFTER_RE.match(text, c.end(), hi) is None and not (n == 64 and len(got) == width)
+                      or got.endswith(c.group(1))):
+            break   # key lines have one width (the first may be short, the last is), and no line repeats the one before
+        got, p, width = got + c.group(1), c.end(), n if n == 64 else width or n
     return (len(got) >= 40 and not _HEX.issuperset(got) and any(x.isupper() for x in got)
             and any(x.islower() for x in got) and any(x.isdigit() or x in "+/" for x in got)
+            and got.count("/") * 12 <= len(got)
+            and (width >= 64 or len(got) == width or "+" in got or "/" in got or got.startswith(_DER_STARTS))
             and (len(got) >= 64 or _AFTER_RE.match(text, p, hi) is not None))
+
+
+def _key_line(text: str, at: int, hi: int, memo: dict) -> bool:
+    """A key cut short after the BEGIN line that a match ends on: after its lead, one run of base64 characters, not
+    all hex digits, and then only the field end, a `-----` line or a quote. Words, log lines, paths, ids or a table
+    after that header are none: its body goes to the field end only when it is such a cut key; a key with key
+    material there is a piece of _joined already (round 6, #252)."""
+    m = _B64_RUN_RE.match(text, _lead_end(text, at, hi, memo), hi)
+    return m is not None and not _HEX.issuperset(m.group()) and _CUT_END_RE.match(text, m.end(), hi) is not None
 
 
 def _split(text: str, pieces: list, quote: int, at: int, end: int) -> None:
@@ -246,6 +314,7 @@ def pem_matches(regex, text: str):
         pass
     last = tail.start() if tail is not None else -1   # the regex needs a KEY----- 64 characters after the header
     pos = 0
+    memo: dict = {}   # the leads of the record, as in _joined (each lead stays in its field)
     while True:
         b = _BEGIN_RE.search(text, pos)
         if b is None:
@@ -260,6 +329,6 @@ def pem_matches(regex, text: str):
         # be the BEGIN line the last match ends on (a body under 16 characters): then its body goes on from there
         h = next((h for h in _PRIVATE_RE.finditer(text, max(b.start(), done - _HEADER_MAX), fe) if h.end() >= done),
                  None)
-        if h is not None and last >= h.end() + 64:
+        if h is not None and last >= h.end() + 64 and (h.end() > done or _key_line(text, h.end(), fe, memo)):
             yield _Span(text, max(h.start(), done), fe)
         pos = fe
