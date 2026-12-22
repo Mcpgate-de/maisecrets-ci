@@ -1,0 +1,11 @@
+# c2-the-mod-leaves-a-row-of-tool-definitions-as-it-is: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c2-the-mod-leaves-a-row-of-tool-definitions-as-it-is"
+control = "C2"
+serves = ["M1.2", "M1.7"]
+statement = "The mod's second net leaves a tool_result row of tool_reference blocks only (ToolSearch) as it is: no note of unchecked names, no masking note and no withheld text, so the API does not refuse the next request (#255)."
+runner = ["tests/mod.test.ts::a ToolSearch row of tool_reference blocks only stays as it is: no note, no withheld text (#255)"]
+
+[proof]
+file = "claude-mod/maisecrets-mod.mjs"
+find = "    if (b?.type !== 'tool_result' || refused(session, b) || definitionsOnly(b)) continue\n"
+replace = "    if (b?.type !== 'tool_result' || refused(session, b)) continue\n"

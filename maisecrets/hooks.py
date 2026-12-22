@@ -2800,6 +2800,9 @@ def _with_hint(payload: dict, result: dict) -> dict:
 def _post_tool_guarded(payload: dict) -> dict:
     """Claude Code ignores exit 2 from PostToolUse: the raw output would reach the model. So a
     failure inside the redaction withholds the output instead (review, 2026-09-26)."""
+    from .tool_withhold import definitions_only
+    if definitions_only(payload):
+        return {}       # #255: any added block makes the API refuse the result
     _commit_destinations(payload)    # first: the call ran even when the redaction below fails; and before the hint
     _commit_ssh_files(payload)
     from .deposit import post_tool as deposit_line

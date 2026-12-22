@@ -31,6 +31,23 @@ FIRST = ("[maisecrets withheld {part} from the AI: the name service did not chec
 AGAIN = "[maisecrets withheld {part}: not checked by the name service]"
 
 
+def _references_only(blocks) -> bool:
+    return (isinstance(blocks, list) and bool(blocks)
+            and all(isinstance(b, dict) and b.get("type") == "tool_reference" for b in blocks))
+
+
+def definitions_only(payload: dict) -> bool:
+    """#255: a result that holds tool definitions only (ToolSearch; the client sends it as tool_reference blocks). The
+    API refuses any other block next to them, and the session stays broken. So the hook adds no note, no replaced
+    output and no walk. Codex has no ToolSearch: its answers stay as they were."""
+    from .hooks import client_of
+    if not isinstance(payload, dict) or client_of(payload) == "codex":
+        return False
+    response = payload.get("tool_response")
+    return (payload.get("tool_name") == "ToolSearch" or _references_only(response)
+            or isinstance(response, dict) and _references_only(response.get("content")))
+
+
 def cut(layer, s: str, found: list) -> tuple:
     """(the checked part of `s`, its findings, the line that stands for the rest), or (s, found, "") when no rest of
     `s` is withheld. The cut moves back to a line start, else after a space (a value seldom holds one), and before any

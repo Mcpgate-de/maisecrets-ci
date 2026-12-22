@@ -1,0 +1,11 @@
+# c19-a-tool-search-result-does-not-carry-the-withheld-result-note: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c19-a-tool-search-result-does-not-carry-the-withheld-result-note"
+control = "C19"
+serves = ["M1.7"]
+statement = "The note on a withheld MCP result waits for the next answer that may carry it: a tool result that holds tool definitions only (ToolSearch) never carries it, because the API refuses a text block next to tool definitions (#255)."
+runner = ["tests/test_tool_search_result.py::ToolSearchResultTests::test_a_tool_search_result_does_not_carry_the_note_of_a_withheld_mcp_result"]
+
+[proof]
+file = "maisecrets/withheld_results.py"
+find = "    if event == \"post-tool\" and definitions_only(payload):\n        return obj          # #255: the note would break the result; the next answer carries it\n"
+replace = ""

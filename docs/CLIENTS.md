@@ -217,6 +217,18 @@ agent or dynamic source is refused as well, an over-refusal. Codex sends no `mcp
 connectors (behind OpenAI's apps gateway) relay a call the same way, and maisecrets does not detect them
 (KNOWN-GAPS).
 
+## Claude Code: a result of tool definitions (ToolSearch)
+
+Claude Code sends the result of `ToolSearch` to the API as `tool_reference`
+blocks only. The client puts the `additionalContext` of a `PostToolUse` answer
+as a text block into the same `tool_result`, and the API refuses a text block
+next to tool definitions (400, "Tool definitions/code execution functions cannot
+be mixed with other content"). The session then stays broken until a rewind
+(#255). So the result hook answers nothing for such a result
+(`tool_withhold.definitions_only`): no note, no replaced or withheld output, no
+note of a withheld MCP result. The mod's second net leaves such a row as it is.
+Codex has no `ToolSearch`; its answers do not change.
+
 ## Sessions, subagents and headless runs
 
 A reference resolves in the session that created it or admitted it. A Claude

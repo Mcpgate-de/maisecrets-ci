@@ -741,6 +741,21 @@ SCENARIOS = {
         "with_mod": {"expect_debug": ["maisecrets names: ", "the name service does not answer → /maisecrets ner"],
                      "expect_no_debug": ["of this turn was not checked for names"]},
     },
+    # #255: a ToolSearch result goes to the API as tool_reference blocks only, and the API refuses a text block next
+    # to them. While the name service cannot be asked (as above), its result must carry no note. The field sessions had
+    # the note inside the result; `claude -p` of 2.1.354 sends it as a system message after it (measured, no fix)
+    "tool_search_result_gets_no_note": {
+        "prompt": "Load the slow lookup tool.",
+        "config": {"remote_detector": {"url": "http://127.0.0.1:9/", "format": "hf", "timeout_ms": 1000}},
+        "mcp": {"slow": {"command": sys.executable, "args": [str(ROOT / "harness" / "slow_mcp_server.py")]}},
+        "env": {"ENABLE_TOOL_SEARCH": "true"},
+        "turns": [{"tool": "ToolSearch", "input": {"query": "select:mcp__slow__lookup", "max_results": 1}},
+                  {"text": "done"}],
+        "expect_requests": 2,
+        # the result's content is the one tool_reference block and nothing else (the request body as sent)
+        "expect_in_requests": ['"content":[{"type":"tool_reference","tool_name":"mcp__slow__lookup"}]'],
+        "expect_not_in_requests": ["the name service did not check the names"],
+    },
     "bash_echo": {
         "prompt": "print the env",
         "files": {".env": f"TOKEN={MARK}\n"},

@@ -2203,6 +2203,9 @@ function resultTexts(block) {
 }
 // true when the block holds anything but text (an image, a document): the scan reads text only
 const hasMedia = (block) => Array.isArray(block.content) && block.content.some(c => c?.type !== 'text')
+// #255: tool definitions only (ToolSearch): the API refuses any block next to them, so the row stays as it is
+const definitionsOnly = (block) => Array.isArray(block?.content) && block.content.length > 0 &&
+  block.content.every(c => c?.type === 'tool_reference')
 
 function withTexts(block, texts, note) {
   if (typeof block.content === 'string') return { ...block, content: (note ? note + '\n\n' : '') + texts[0] }
@@ -2306,7 +2309,7 @@ async function secondNet($, e, next) {
   let passed = 0
   for (let i = 0; i < content.length; i++) {
     const b = content[i]
-    if (b?.type !== 'tool_result' || refused(session, b)) continue
+    if (b?.type !== 'tool_result' || refused(session, b) || definitionsOnly(b)) continue
     let r = null
     try { r = await passingReceipt($, session, b) } catch { r = null }
     if (r) { usePassed($, r, r.checkedAt, session); passed += 1; continue }

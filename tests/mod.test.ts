@@ -1941,6 +1941,25 @@ test('a result with no receipt is masked by the second net: no maisecrets hook r
   expect(toasts[0]).not.toContain('TOKENWORD')
 })
 
+test('a ToolSearch row of tool_reference blocks only stays as it is: no note, no withheld text (#255)', async ($, on) => {
+  const runs: any[] = []
+  const NAMES_NOTE = 'maisecrets: the name service did not check the names in this tool result'
+  netWorld(on, 'net-255', ($, e) => {
+    runs.push(e)
+    const q = JSON.parse(e.init.stdin)
+    return resultAnswer({ texts: q.texts, changed: false, note: NAMES_NOTE })
+  })
+  const refs = (names) => names.map(n => ({ type: 'tool_reference', tool_name: n }))
+  const one = refs(['mcp__notes__get_page'])
+  const three = refs(['mcp__notes__get_page', 'mcp__notes__search', 'SendMessage'])
+  expect(stored(await $.session.append(resultRow('tu-255-1', one, 'ToolSearch')))).toEqual(one)
+  expect(stored(await $.session.append(resultRow('tu-255-3', three, 'ToolSearch')))).toEqual(three)
+  expect(asks(runs).length).toBe(0)
+  // the control: a text row with no receipt gets the note of the unchecked names
+  expect(JSON.stringify(stored(await $.session.append(resultRow('tu-255-t'))))).toContain(NAMES_NOTE)
+  expect(asks(runs).length).toBe(1)
+})
+
 test('a row that is not the one the receipt names is masked: another hook changed it, or the client dropped the answer',
   async ($, on) => {
     const runs: any[] = []
