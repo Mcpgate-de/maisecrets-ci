@@ -25,7 +25,7 @@ if TYPE_CHECKING:
 class _KeywordTail:
     r"""A vendored keyword regex `(<alternatives>)\w*<tail>` matched without backtracking into the word run."""
     __slots__ = ("pattern", "flags", "_prefix", "_alts", "_any", "_tail", "_heads", "_alone", "_cross", "_rx",
-                 "_bounded")
+                 "_bounded", "_runs")
 
     def __init__(self, pattern: str, keywords_prefix: str, alts: list, flags: int) -> None:
         self.pattern, self.flags, self._prefix, self._alts = pattern, flags, keywords_prefix, alts
@@ -50,16 +50,23 @@ class _KeywordTail:
         self._heads = [None] * len(self._alts)
         self._tail = re.compile("()" * groups + tail, self.flags)   # empty groups keep the numbers of backreferences
         self._cross = re.compile("(?<!mai)(?:" + "|".join(cross) + ")", self.flags) if cross else None
+        self._runs = _run_labels(self._alts, self.flags)
         self._any = any_   # last: another thread takes a set _any for a complete rule
 
     def finditer(self, text: str):
+        return self._finditer_on(text, text)
+
+    def _finditer_on(self, text: str, view: str):
+        """The matches in `view`, `text` or a copy of the same length that the key words read alike: the places shared
+        by the keyword rules are those of `text`."""
         self._compile()
-        if _LONG_WORD_RUN_RE.search(text) is None:
+        runs = self._runs
+        if not (runs and runs[3].search(view)) and _LONG_WORD_RUN_RE.search(view) is None:
             # no word run of 200 characters: the vendored regex backtracks at most that far per keyword, and its C
             # loop is faster than this one on ordinary lines
             places = _shared_places(text, (self._prefix, self.flags), self._any, self._has_bounded_width())
             if places is None:
-                yield from self._rx.finditer(text)
+                yield from self._rx.finditer(view)
                 return
             # each match starts with the keyword group, so the regex runs only where the group matches. The six
             # keyword rules of detect-secrets share the group and its places (#129)
@@ -67,11 +74,12 @@ class _KeywordTail:
             for p in places:
                 if p < pos:
                     continue
-                r = self._rx.match(text, p)
+                r = self._rx.match(view, p)
                 if r is not None:
                     yield r
                     pos = r.end() if r.end() > p else p + 1
             return
+        text = view
         tails: dict = {}
         word = _WORD_RUN_ANY_RE
         pos, n = 0, len(text)
@@ -83,7 +91,8 @@ class _KeywordTail:
                 return
             p = m.start()
             w = word.match(text, m.end())
-            if w is None or w.end() - m.end() < 200:
+            u = runs[0].match(text, p) if runs else None   # a label that ends in a run of any length (Thai)
+            if u is None and (w is None or w.end() - m.end() < 200):
                 # a short word run after the keyword: the vendored regex at p backtracks at most that far, and it is
                 # the same regex. Only a keyword before a long run takes the loop below (codex verification of 0.6.16:
                 # one long word made the whole text slow)
@@ -118,6 +127,13 @@ class _KeywordTail:
                     # Only an alternative that leaves the run can start a match before its end
                     c = self._cross.search(text, pos, e + 256) if self._cross is not None else None
                     pos = c.start() if c is not None and c.start() < e else e
+                if u is not None:
+                    # the label took its whole run: a label later in the run ends there too, with the same \w* and
+                    # tail, and fails. Only a label of bounded length may start a match in the run
+                    r = runs[1].match(text, p)
+                    if r is not None and r.end() == u.end() > pos:
+                        c = runs[2].search(text, p + 1, u.end() + 256) if runs[2] is not None else None
+                        pos = max(pos, c.start() if c is not None and c.start() < u.end() else u.end())
                 continue
             yield hit
             pos = hit.end() if hit.end() > p else p + 1
@@ -200,6 +216,32 @@ def _places(text: str, rx, most: int) -> array.array:
     return got
 
 
+def _run_labels(alts: list, flags: int):
+    r"""(the labels that end in a run of any length, the run, the other labels, a run of 64), or None: a Thai label ends in
+    [\u0E00-\u0E7F]*, and the vendored regex gave its run back to \w* one letter at a time (quadratic). None when there
+    is no such label, or the runs differ, or another label is longer than 200 characters."""
+    widths = [_max_width(a, flags) for a in alts]
+    long = [a for a, w in zip(alts, widths) if w >= 1000]
+    ends = {_RUN_END_CLASS_RE.search(a) for a in long}
+    if not long or None in ends or len({m.group(1) for m in ends}) != 1 or any(200 < w < 1000 for w in widths):
+        return None
+    short = [a for a, w in zip(alts, widths) if w < 1000]
+    run = ends.pop().group(1)
+    return (re.compile("(?<!mai)(?:" + "|".join(long) + ")", flags), re.compile(run + "+", flags),
+            re.compile("(?<!mai)(?:" + "|".join(short) + ")", flags) if short else None, re.compile(run + "{64}", flags))
+
+
+def _max_width(pattern: str, flags: int) -> int:
+    try:
+        import re._parser as parser
+    except ImportError:            # Python before 3.11
+        import sre_parse as parser
+    try:
+        return parser.parse(pattern, flags).getwidth()[1]
+    except Exception:  # noqa: BLE001 - not known: of any length
+        return 1 << 30
+
+
 class _HeadTail:
     """A match of _KeywordTail: the groups of the keyword from the head, the rest from the tail."""
     __slots__ = ("_text", "_h", "_t", "_n")
@@ -228,6 +270,7 @@ class _HeadTail:
 
 _WORD_RUN_ANY_RE = _LazyRx(r"\w+")
 _LONG_WORD_RUN_RE = _LazyRx(r"\w{200}")
+_RUN_END_CLASS_RE = _LazyRx(r"(\[[^\]]*\])\*\Z")
 _LOOKAROUND_RE = _LazyRx(r"\(\?<?[=!][^()]*\)")
 _CROSS_CHARS_RE = _LazyRx(r"[ .\[-]|\\[sWdbBSD]")   # a space, a dot, a class, a hyphen or a non-word escape
 
@@ -248,10 +291,9 @@ class _QuoteFirst:
     def _compile(self) -> tuple:
         if self._parts is None:
             p, f = self.pattern, self.flags
-            first = _VALUE_START_RE.search(p)
             self._parts = (re.compile(p, f), re.compile("([\\'\"])" + p[len(self.PREFIX):], f),
                            re.compile(p[p.index("(\\1)") + len("(\\1)"):], f),
-                           re.compile(first.group(0) if first else "", f))   # one tuple: a thread takes it whole
+                           _value_start(p, 0, f))   # one tuple: a thread takes it whole
         return self._parts
 
     def _openers(self, text: str, tail, first) -> list:
@@ -305,6 +347,15 @@ _UNSEARCHED = object()
 _BACKTICK_RE = _LazyRx("`")
 _RUN_END_RE = _LazyRx("['\"\\v]")
 _VALUE_START_RE = _LazyRx(r"\(\?=\[[^\]]*\]\)")
+_TICK_OPENER = "([\\'\"`])"
+
+
+def _value_start(pattern: str, opener: int, flags: int):
+    """The lookahead on the first character of the value, right after the opening quote group at `opener`."""
+    found = _VALUE_START_RE.match(pattern, opener + len(_TICK_OPENER) + 1)
+    if found is None or pattern[opener + len(_TICK_OPENER)] != "(":
+        raise ValueError("no lookahead right after the opening quote: " + pattern[opener:opener + 40])
+    return re.compile(found.group(0), flags)
 
 
 # betterleaks' two curl rules start with `\bcurl\b` and then `.*` (or `.*?`) over up to 5 more lines before the -H or
@@ -348,13 +399,12 @@ class _IdleBackticks(_KeywordTail):
 
     def finditer(self, text: str):
         if not hasattr(self, "_first"):
-            found = _VALUE_START_RE.search(self.pattern)
-            self._first = re.compile(found.group(0) if found else "", self.flags)
+            self._first = _value_start(self.pattern, self.pattern.rindex(_TICK_OPENER), self.flags)
         copy = _commas_for_idle_backticks(text, self._first)
         if copy is text:
             yield from super().finditer(text)
             return
-        for m in super().finditer(copy):
+        for m in self._finditer_on(text, copy):
             yield _OnText(text, m)
 
 

@@ -27,7 +27,7 @@ import _isolate  # noqa: E402,F401  first: a temp vault home, never the real one
 from _timing import assert_linear  # noqa: E402
 
 from maisecrets.detection import NO_REFERENCES, NO_SOURCES, Active, Detector, Host  # noqa: E402
-from maisecrets.detection import personal, value_checks  # noqa: E402
+from maisecrets.detection import core, personal, value_checks  # noqa: E402
 
 D = Detector(regions=Active(regions=["generic"], languages=["en"], source="test"), sources=NO_SOURCES,
              references=NO_REFERENCES, host=Host(user="", year=2026))
@@ -164,7 +164,8 @@ class BacktickTests(unittest.TestCase):
     def test_a_quote_between_the_backticks_and_the_closer_scans_in_linear_time(self):
         pw = J("pass", "word")
         for make in (lambda n: (pw + ": `a, ") * (n // 12) + "' x`;", lambda n: (pw + " `a, ") * (n // 11) + "'x`;",
-                     lambda n: (pw + "`") * (n // 9) + "'a`;"):
+                     lambda n: (pw + "`") * (n // 9) + "'a`;", lambda n: (pw + " `a, ") * (n // 11) + ",`;",
+                     lambda n: (pw + " `a, ") * (n // 11) + "``;"):
             linear(self, make, 8000)
 
     def test_many_values_in_backticks_scan_in_linear_time(self):
@@ -209,6 +210,46 @@ class BacktickTests(unittest.TestCase):
             for channel in CHANNELS:
                 with self.subTest(text=text, channel=channel):
                     self.assertEqual(hits(text, channel), [(kind, at, at + len(KEY))])
+
+
+class ThaiLabelTests(unittest.TestCase):
+    """A Thai label ends in a run of Thai letters of any length ([\u0E00-\u0E7F]*), and \\w* after it can take the same
+    letters: the vendored regex gave the run back one letter at a time, and each label in the run read it again."""
+
+    TH = Detector(regions=Active(regions=["generic"], languages=["en", "th"], source="test"), sources=NO_SOURCES,
+                  references=NO_REFERENCES, host=Host(user="", year=2026))
+    KO, MARK = "\u0e01", "\u0e31"
+
+    @staticmethod
+    def labels() -> list:
+        path = os.path.join(ROOT, "maisecrets", "detection", "rules", "labels", "th.txt")
+        with open(path, encoding="utf-8") as f:
+            return [line.split("\t")[0] for line in f if line.strip() and not line.startswith("#")]
+
+    def test_a_long_run_after_a_thai_label_scans_in_linear_time(self):
+        for label in self.labels():
+            for make in (lambda n: label + self.KO * n + "`", lambda n: label * (n // len(label)) + "`",
+                         lambda n: (label + self.KO * 50) * (n // (len(label) + 50)) + "`",
+                         lambda n: label + (self.KO + self.MARK) * (n // 2) + "="):
+                with self.subTest(label=label, shape=make(20)[:12]):
+                    assert_linear(self, lambda text: self.TH.findings(text, channel="tool"), make, 2000)
+
+    def test_the_keyword_rules_match_as_their_vendored_regexes_after_thai_labels(self):
+        pw = J("pass", "word")
+        lines = []
+        for label in self.labels():
+            lines += [label + ": " + KEY, label + self.KO * 80 + " = '" + KEY + "';", label * 30 + ": " + KEY,
+                      (label + self.KO * 70) * 3 + "=" + KEY, label + self.MARK * 90 + ":" + KEY,
+                      label + self.KO * 120 + "x9_" + "`" + KEY + "`;", pw + " " + label + self.KO * 100 + ": " + KEY,
+                      self.KO * 100 + label + "\u0e50" * 80 + ' = "' + KEY + '"']
+        for rule in core._load_detect_secrets(("en", "th")):
+            rx = rule.regex._build(rule.regex._labels) if isinstance(rule.regex, core._LabelSubset) else rule.regex
+            vendored = re.compile(rx.pattern, rx.flags)
+            n = vendored.groups
+            for line in lines:
+                with self.subTest(rule=rule.id, line=line[:30]):
+                    self.assertEqual([[m.span(i) for i in range(n + 1)] for m in rx.finditer(line)],
+                                     [[m.span(i) for i in range(n + 1)] for m in vendored.finditer(line)])
 
 
 class JsonInJsonTests(unittest.TestCase):
