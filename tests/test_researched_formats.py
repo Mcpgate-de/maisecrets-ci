@@ -9,6 +9,8 @@ Every token is generated at run time from that pattern, seeded by the rule id; n
 """
 from __future__ import annotations
 
+import base64
+import json
 import os
 import random
 import sys
@@ -74,7 +76,7 @@ SOURCES = dict([
     ('buildkite-portal-token-long-lived-ephemeral-user-invoked',
      'bkpat_[A-Za-z0-9_-]{54}'),
     ('canadian-digital-service-gc-notify-api-key',
-     'gcntfy-[a-z0-9_]+-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'),
+     'gcntfy-[a-z0-9_-]+-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'),
     ('cashfree-secret-key-production',
      'cfsk_ma_prod_[A-Za-z0-9_]{20,}'),
     ('cashfree-secret-key-sandbox',
@@ -515,10 +517,17 @@ SOURCES = dict([
     ('rsa-pkcs1-key-der-base64', 'MII[A-Za-z0-9+/]{3}IBAAKC[A-Za-z0-9+/]{300}'),
     # 0.9.7, the format watch (trufflehog's detector)
     ('serval-secret-key', 'svl_secret_(pk|wk|mk)_[0-9A-Za-z]{49}'),
+    # 0.9.67, the format intake of 2026-12-21 (GitLab's secret_detection_patterns.js, Tuist's token code)
+    ('gitlab-health-check-access-token',
+     'glhcat-[0-9A-Za-z_-]{23,300}\\.[0-9a-z]{2}\\.[0-9a-z]{2}[0-9a-z]{7}'),
+    ('gitlab-job-scoped-runner-token',
+     'gljsrt-eyJ[0-9A-Za-z_-]{17,60}\\.eyJ[0-9A-Za-z_-]{37,300}\\.[0-9A-Za-z_-]{43}'),
+    ('tuist-api-token',
+     'tuist_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}_[A-Za-z0-9+/]{26}[AEIMQUYcgkosw048]='),
 ])
 # formats whose body has no upper length and a short lower one: any cut of a token is again one
 OPEN_ENDED = {"aws-bedrock-short-term-api-key"}
-N_RULES = 250
+N_RULES = 253
 
 
 def token(rule_id: str) -> str:
@@ -574,6 +583,140 @@ class ResearchedFormatTests(unittest.TestCase):
         # a query parameter is no ODBC string: `?pwd={password}` is a placeholder (fp_corpus, pw16)
         query = "https://example.com/login?" + pwd + "x1y2z3w4}"
         self.assertNotIn("odbc-braced-password", [k for k, _v in kinds(query, "tool")])
+
+    def test_a_gc_notify_key_whose_name_holds_a_hyphen_is_found_whole(self):
+        # GC Notify keeps "-" in the key name (email_safe in notification-admin); the rule took [a-z0-9_] only
+        r = random.Random(1221)
+        uuids = ["-".join("".join(r.choice("0123456789abcdef") for _ in range(n)) for n in (8, 4, 4, 4, 12))
+                 for _u in range(2)]
+        tok = "gcntfy" + "-billing-prod-" + "-".join(uuids)
+        for text in (tok, f"the key is {tok}. thanks"):
+            with self.subTest(text=text[:12]):
+                self.assertIn(("canadian-digital-service-gc-notify-api-key", tok), kinds(text, "tool"))
+
+    def test_a_gitlab_health_check_token_without_a_cell_id_is_found_whole(self):
+        # without a cell id the routing payload encodes to 23 characters, not 27 (secret_detection_patterns.js)
+        r = random.Random(1222)
+        b36 = "0123456789abcdefghijklmnopqrstuvwxyz"
+        b64 = b36 + "ABCDEFGHIJKLMNOPQRSTUVWXYZ_-"
+        payload, tail = "".join(r.choice(b64) for _ in range(23)), "".join(r.choice(b36) for _ in range(9))
+        tok = "glhc" + "at-" + payload + ".01." + tail
+        self.assertIn(("gitlab-health-check-access-token", tok), kinds(f"the token is {tok}. thanks", "tool"))
+
+    def test_a_gc_notify_key_with_a_non_latin_name_is_found_whole(self):
+        # email_safe() keeps every character that str.isalnum() takes, in lower case: a name in any script
+        r = random.Random(1223)
+        uuids = ["-".join("".join(r.choice("0123456789abcdef") for _ in range(n)) for n in (8, 4, 4, 4, 12))
+                 for _u in range(2)]
+        for name in ("\u6771\u4eac-prod", "\u043a\u043b\u044e\u0447_1"):
+            tok = "gcntfy-" + name + "-" + "-".join(uuids)
+            with self.subTest(name=name):
+                self.assertIn(("canadian-digital-service-gc-notify-api-key", tok), kinds(f"key {tok} here", "tool"))
+
+    def test_a_gitlab_token_after_an_instance_prefix_is_found_from_its_own_prefix(self):
+        # GitLab puts `<alnum>-` before a token when the instance sets a prefix (PrefixHelper, INSTANCE_PREFIX_PATTERN)
+        for rule_id in ("gitlab-health-check-access-token", "gitlab-job-scoped-runner-token"):
+            tok = token(rule_id)
+            for text in (f"acme-{tok}", f"the token is acme7-{tok}. thanks"):
+                with self.subTest(rule=rule_id, text=text[:10]):
+                    self.assertIn((rule_id, tok), kinds(text, "tool"))
+
+    @staticmethod
+    def _job_token() -> str:
+        def seg(obj) -> str:
+            return base64.urlsafe_b64encode(json.dumps(obj, separators=(",", ":")).encode()).decode().rstrip("=")
+        r = random.Random(1224)
+        claims = {"iss": "gitlab.example.com", "aud": "gitlab-runner-job-updates", "sub": "4711", "exp": 1800000000,
+                  "runner_id": 12, "runner_manager_id": 34, "runner_token_sha": "%064x" % r.getrandbits(256)}
+        sig = base64.urlsafe_b64encode(bytes(r.getrandbits(8) for _ in range(32))).decode().rstrip("=")
+        return seg({"alg": "HS256", "typ": "JWT"}) + "." + seg(claims) + "." + sig
+
+    def test_a_gitlab_job_token_is_one_hit_of_its_rule_with_its_prefix(self):
+        # the jwt rule finds the JWT inside: the whole token with gljsrt- must be the GitLab rule's hit
+        tok = "gljs" + "rt-" + self._job_token()
+        for channel in ("tool", "prompt"):
+            for text in (tok, f"here it is: {tok}, thanks", f"RUNNER_TOKEN={tok}\n"):
+                with self.subTest(channel=channel, text=text[:8]):
+                    found = kinds(text, channel)
+                    self.assertIn(("gitlab-job-scoped-runner-token", tok), found)
+                    self.assertNotIn("jwt", [k for k, _v in found])
+        # the control: the same JWT without gljsrt- is a hit of the jwt rule, so the check above can fail
+        self.assertIn(("jwt", tok[7:]), kinds(f"here it is: {tok[7:]}, thanks", "tool"))
+
+    def test_an_abbreviated_gitlab_job_token_of_the_docs_is_no_hit_of_its_rule(self):
+        jwt = self._job_token()
+        head, claims, sig = jwt.split(".")
+        # HS256 gives a signature of exactly 43 characters: 42, 44, 45 and 87 are no encoding of 32 bytes
+        shorts = {"docs": "eyJa.eyJb.c", "sig16": f"{head}.{claims}.{sig[:16]}",
+                  "head12": f"{head[:12]}.{claims}.{sig}",
+                  "claims30": f"{head}.{claims[:30]}.{sig}", "nosig": f"{head}.{claims}",
+                  "sig42": f"{head}.{claims}.{sig[:42]}", "sig44": f"{head}.{claims}.{sig}A",
+                  "sig45": f"{head}.{claims}.{sig}Ab", "sig87": f"{head}.{claims}.{sig}{sig}Q"}
+        for label, short in shorts.items():
+            with self.subTest(short=label):
+                self.assertNotIn("gitlab-job-scoped-runner-token",
+                                 [k for k, _v in kinds("see gljs" + f"rt-{short} there", "tool")])
+
+    def test_repeated_starts_of_the_new_gitlab_and_gc_notify_rules_scan_in_linear_time(self):
+        # the instance-prefix lookbehind lets each "a-gljsrt-" start a match; with an unbounded header each start
+        # read to the end of the run (codex review of 1d849fd1: 4,000 repeats took 399 ms, 4 times 2,000). A letter
+        # outside ASCII before "gcntfy-" passes the edge too, and the name class reads such letters. 8,000 repeats:
+        # at 4,000 the unbounded header still passed on Python 3.12 (codex review of b68ccfd0)
+        from _timing import assert_linear
+        shapes = {"gljsrt": "a-gljsrt-eyJ", "gljsrt-header": "a-gljsrt-eyJ" + "x" * 17 + ".eyJ",
+                  "glhcat": "a-glhcat-x", "gcntfy": "\u00e9gcntfy-"}
+        for label, unit in shapes.items():
+            with self.subTest(shape=label):
+                assert_linear(self, lambda text: detect.scan(text, channel="tool"), lambda n, u=unit: u * n, 8000)
+
+    def test_the_job_token_rule_takes_header_and_claims_of_its_bounds_and_no_more(self):
+        # header 20 to 80 characters, claims 40 to 8103 (GitLab refuses a job token over 8192 bytes), signature 43
+        r = random.Random(1226)
+        b64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-"
+
+        def part(n: int) -> str:
+            return "eyJ" + "".join(r.choice(b64) for _ in range(n - 3))
+        sig = "".join(r.choice(b64) for _ in range(43))
+        cases = [(20, 40, True), (19, 40, False), (80, 40, True), (81, 40, False),
+                 (36, 40, True), (36, 39, False), (36, 8103, True), (36, 8104, False)]
+        for head, claims, hit in cases:
+            tok = "gljs" + "rt-" + part(head) + "." + part(claims) + "." + sig
+            got = kinds(f"token: {tok}\n", "tool")
+            with self.subTest(head=head, claims=claims):
+                if hit:
+                    self.assertIn(("gitlab-job-scoped-runner-token", tok), got)
+                else:   # no hit of the kind at all: a cut-off span would also be wrong
+                    self.assertNotIn("gitlab-job-scoped-runner-token", [k for k, _v in got])
+
+    def test_a_gc_notify_name_is_taken_up_to_765_characters_after_normalisation(self):
+        # notification-api keeps 255 characters of the name, and email_safe() then splits each character by NFD:
+        # a Hangul syllable gives three (U+AC01 is the largest split of a kept character in Unicode 13 to 17)
+        import unicodedata
+        r = random.Random(1227)
+        uuids = ["-".join("".join(r.choice("0123456789abcdef") for _ in range(n)) for n in (8, 4, 4, 4, 12))
+                 for _u in range(2)]
+        for count, extra, hit in ((85, "", True), (86, "", True), (255, "", True), (255, "a", False), (256, "", False)):
+            name = unicodedata.normalize("NFD", "\uac01" * count) + extra
+            tok = "gcntfy-" + name + "-" + "-".join(uuids)
+            got = kinds(f"key {tok} here", "tool")
+            with self.subTest(count=count, extra=extra):
+                if hit:
+                    self.assertIn(("canadian-digital-service-gc-notify-api-key", tok), got)
+                else:
+                    self.assertNotIn("canadian-digital-service-gc-notify-api-key", [k for k, _v in got])
+
+    def test_a_tuist_token_of_twenty_bytes_is_found_and_a_non_canonical_end_is_not(self):
+        # 20 bytes in padded base64: the last character before "=" holds 4 bits of data and 2 zero bits
+        r = random.Random(1225)
+        for _n in range(8):
+            u = "%032x" % r.getrandbits(128)
+            uid = "-".join((u[:8], u[8:12], u[12:16], u[16:20], u[20:]))
+            body = base64.b64encode(bytes(r.getrandbits(8) for _ in range(20))).decode()
+            tok = "tui" + "st_" + uid + "_" + body
+            with self.subTest(tok=tok[:10]):
+                self.assertIn(("tuist-api-token", tok), kinds(f"token: {tok}\n", "tool"))
+                odd = tok[:-2] + "B="   # B carries a set low bit: no encoding of 20 bytes ends so
+                self.assertNotIn("tuist-api-token", [k for k, _v in kinds(f"token: {odd}\n", "tool")])
 
     def test_an_akamai_host_name_is_no_token(self):
         # an EdgeGrid host is the client token's shape followed by ".luna.akamaiapis.net"
