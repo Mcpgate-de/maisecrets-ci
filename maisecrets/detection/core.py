@@ -81,7 +81,7 @@ from .text_index import (  # noqa: F401
     _NL_RE, _TEXT_INDEX, _text_index, _newlines, _line_start, _line_end, _positions, LABEL_RULES, KEYWORD_RULES,
     _TEST_PATH_RE, _REAL_VALUE_FILE_RE, _TEST_MARKER_RE, _TEST_METHOD_RE, _CLASS_LINE_RE, _TEST_CLASS_LINE_RE,
     _DIFF_FILE_RE, _GREP_PATH_RE, _TEST_LOOKBACK_LINES, is_test_path, in_test_code, field_start, copy_spans,
-    window_spans,
+    window_spans, copy_fields, window_fields,
 )
 from .own_rules import (  # noqa: F401
     _CJK, _CJK_RANGES, _NOT_CJK_WORD, _CJK_CHAR_RE, _has_cjk, _without_cjk, _is_cjk, _PW_COMPOUND, _SENTENCE_VALUE,
@@ -3152,36 +3152,15 @@ def _changed_windows_scan(text: str, norm, enabled, channel: str = "prompt", pat
                 windows.append([wa, wb])
         a = b + 1
     out = []
-    fields = _copy_fields(text, starts)
+    fields = copy_fields(text, starts)
     spans = copy_spans(text, starts)
     for wa, wb in windows:
         w = copy[wa:wb]
-        with _window_fields(w, fields, wa, wb), window_spans(w, spans, wa, wb):
+        with window_fields(w, fields, wa, wb), window_spans(w, spans, wa, wb):
             found = _scan(w, enabled, _copy=True, channel=channel, path=path)
         for m in found:
             out.append(Match(m.kind, m.type, m.value, m.start + wa, m.end + wa, m.score, m.label))
     return out
-
-
-def _copy_fields(text: str, starts) -> tuple | None:
-    """The field starts and value starts of a record scan (text_index.record_fields) in the offsets of its cleaned copy,
-    or None outside a record scan: a negative context counts only inside its field in the copy too (#198 L2)."""
-    from .text_index import _FIELDS
-    fields = _FIELDS.get()
-    if fields is None or fields[0] is not text:
-        return None
-    return ([bisect.bisect_left(starts, s) for s in fields[1]], [bisect.bisect_left(starts, s) for s in fields[2]])
-
-
-def _window_fields(w: str, fields, wa: int, wb: int):
-    """The record fields of one window of the copy, for its scan; a window that starts inside a field starts it."""
-    from .text_index import record_fields
-    if fields is None:
-        return contextlib.nullcontext()
-    starts, values = fields
-    inside = starts[bisect.bisect_right(starts, wa):bisect.bisect_left(starts, wb)]
-    held = values[bisect.bisect_left(values, wa):bisect.bisect_left(values, wb)]
-    return record_fields(w, [0] + [c - wa for c in inside], [c - wa for c in held])
 
 
 def _scan_cleaned_copy(text: str, enabled, found: list, taken_starts: list, taken_ends: list,

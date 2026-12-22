@@ -238,6 +238,25 @@ def in_test_code(text: str, start: int, path: str = "") -> bool:
     return bool(_TEST_CLASS_LINE_RE.match(text, classes[c]))
 
 
+def copy_fields(text: str, starts) -> tuple | None:
+    """The field starts and value starts of a record scan (record_fields) in the offsets of its cleaned copy,
+    or None outside a record scan: a negative context counts only inside its field in the copy too (#198 L2)."""
+    fields = _FIELDS.get()
+    if fields is None or fields[0] is not text:
+        return None
+    return ([bisect.bisect_left(starts, s) for s in fields[1]], [bisect.bisect_left(starts, s) for s in fields[2]])
+
+
+def window_fields(w: str, fields, wa: int, wb: int):
+    """The record fields of one window of the copy, for its scan; a window that starts inside a field starts it."""
+    if fields is None:
+        return contextlib.nullcontext()
+    starts, values = fields
+    inside = starts[bisect.bisect_right(starts, wa):bisect.bisect_left(starts, wb)]
+    held = values[bisect.bisect_left(values, wa):bisect.bisect_left(values, wb)]
+    return record_fields(w, [0] + [c - wa for c in inside], [c - wa for c in held])
+
+
 def copy_spans(text: str, starts) -> list | None:
     """The fields= spans of `text` (spans_of) in the offsets of its cleaned copy, or None without any: a header that
     starts a field in the copy starts it there too (#232)."""

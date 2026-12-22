@@ -518,34 +518,56 @@ def _spread(out: list, every: list, source=None, deadline=None) -> list:
             count[run] = count.get(run, 0) + 1
     by_run: dict = {}
     loose = []
+    key_of: dict = {}   # value -> (its rarest run, where that run first stands in it as a whole run)
     for value, runs in runs_of.items():
         if runs:
-            by_run.setdefault(min(runs, key=lambda r: (count[r], -len(r))), []).append(value)   # a tie: cost only
+            key = min(runs, key=lambda r: (count[r], -len(r)))   # a tie: cost only
+            by_run.setdefault(key, []).append(value)
+            key_of[value] = key, next(r.start() for r in _RUN.finditer(value) if r.group() == key)
         else:
             loose.append(value)
-    added, done = [], set()
-    for leaf in every:
-        if _keeps(leaf):
-            continue
-        if deadline is not None and time.monotonic() >= deadline:   # read: the strings it searched (#245)
+    added, done, steps = [], set(), 0
+
+    def late() -> bool:   # past the deadline: read holds the strings searched to their end (#245)
+        if deadline is not None and time.monotonic() >= deadline:
             raise ScanIncomplete(out + added, "deadline", [x for x in every if id(x) in done or _keeps(x)])
-        done.add(id(leaf))
-        text = leaf.value
-        here = set(_RUN.findall(text))      # a value at a whole word: each of its runs is a run of the string
-        hits = {v for run in here for v in by_run.get(run, ()) if here.issuperset(runs_of[v])}
-        if not hits and not loose:
+        return False
+    for leaf in every:
+        if _keeps(leaf) or late():
             continue
-        index = _Taken(taken.get(id(leaf), ()))
+        text = leaf.value
+        here: dict = {}   # each run of the string -> where it stands: a value at a whole word starts at its key run
+        for r in _RUN.finditer(text):
+            here.setdefault(r.group(), []).append(r.start())
+        hits = {v for run in here for v in by_run.get(run, ()) if all(r in here for r in runs_of[v])}
+        if not hits and not loose:
+            done.add(id(leaf))
+            continue
+        index = _Taken(taken.get(id(leaf), ()), len(text))
         for value in sorted(hits.union(loose), key=order.__getitem__):
             m = values[value]
-            at = text.find(value)
-            while at >= 0:
+            if value in key_of:   # the places of its key run, not a search of the whole string per value
+                key, k = key_of[value]
+                places = (p - k for p in here[key] if p >= k and text.startswith(value, p - k))
+            else:
+                places = _places(text, value)
+            for at in places:
+                steps += 1
+                if not steps % 512:
+                    late()
                 end = at + len(value)
                 if not (at and text[at - 1].isalnum()) and not (end < len(text) and text[end].isalnum()) \
                         and index.take(at, end):
                     added.append((leaf, dataclasses.replace(m, start=at, end=end, value=value)))
-                at = text.find(value, at + 1)
+        done.add(id(leaf))
     return out + added
+
+
+def _places(text: str, value: str):
+    at = text.find(value)
+    while at >= 0:
+        yield at
+        at = text.find(value, at + 1)
 
 
 # the containers whose text nodes form one sentence: the paragraphs of Atlassian's document format

@@ -183,7 +183,8 @@ d.findings("0171 4829173", channel="tool")                                      
   strings as any value does. A detector of your own that wraps one (no `_run`) does not take the step in a record.
   Past the deadline the step and its spread raise ScanIncomplete; `read` leaves out each string that the step has not
   read yet and each string that the spread of its values has not searched. A span apart from the spans before it is
-  always read; spans that nest are read up to twice the text's length, and past that a nested span is not read alone.
+  always read; spans that nest are read up to twice the text's length and 4,096 characters more (their own characters),
+  and past that a nested span is not read alone.
   A rule of your own that goes over its time budget in these reads leaves the detector as in any scan, also where the
   scan of before alone would have kept it. `scan(fields=)` and layout "json" do not take this step. A hit that a
   finding covers in part adds nothing, a match that needs the text after a `fields=` span (a lookahead that must see

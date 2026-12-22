@@ -942,6 +942,116 @@ class FourthReview(unittest.TestCase):
         self.assertEqual(e.exception.read, [])
 
 
+
+class FifthReview(unittest.TestCase):
+    """Gate B and Codex round 5 on 88225898: a cut at each tick of a fake clock, and the cut of each long loop."""
+
+    def setUp(self):
+        self.d = detector()
+
+    def test_a_cut_of_findings_with_at_any_tick_keeps_what_it_found_before(self):
+        # Gate B MEDIUM-1: the step raised without the key parts found before it: a DER key before the last finding
+        # was dropped. At each tick of a fake clock, no finding of the whole call before the last one raised is lost
+        import base64
+        import time
+        from unittest import mock
+        der = base64.b64encode(bytes.fromhex("302e020100300506032b657004220420") + bytes(range(32))).decode()
+        v1, v2 = "Synth" + "4Token9Value2Xy", "Synth" + "7Value8Abc3Qz"
+        text = f"key {der}\nnotes: AUTH {v1}\nOK\nmore: AUTH {v2}\nOK\nbody: y"
+        a1, b1 = text.index("AUTH"), text.index("\nmore")
+        a2, b2 = text.index("AUTH", b1), text.index("\nbody")
+        fields = [(a1, b1, ("notes",)), (a2, b2, ("more",))]
+        whole = [(m.kind, m.start, m.end) for m in
+                 self.d.findings_with(text, "tool", fields=fields, deadline=time.monotonic() + 600).findings]
+        self.assertTrue(any(k.startswith("label-redis") for k, _a, _b in whole), "premise: the step finds them")
+        clock = [0.0]
+
+        def tick():
+            clock[0] += 1.0
+            return clock[0]
+        from maisecrets.detection import field_lines
+        real_added, in_step = field_lines.added, []
+
+        def added(*a, **k):   # a cut that the step raises: the key parts came before it
+            try:
+                return real_added(*a, **k)
+            except ScanIncomplete:
+                in_step.append(True)
+                raise
+        key = [x for x in whole if x[0] == "private-key-der-base64"]
+        self.assertTrue(key, "premise: a key part")
+        with mock.patch.object(time, "monotonic", tick):
+            self.d.findings_with(text, "tool", fields=fields, deadline=1e18)
+        cuts, step_cuts, total = 0, 0, int(clock[0])
+        for cut in range(1, total + 2, 3):   # each third tick of a whole call
+            clock[0] = 0.0
+            in_step.clear()
+            with mock.patch.object(time, "monotonic", tick), mock.patch.object(field_lines, "added", added):
+                try:
+                    self.d.findings_with(text, "tool", fields=fields, deadline=float(cut))
+                    continue
+                except ScanIncomplete as e:
+                    got = [(m.kind, m.start, m.end) for m in e.findings]
+            cuts += 1
+            last = max((b for _k, _a, b in got), default=0)
+            with self.subTest(cut=cut):
+                self.assertEqual([x for x in whole if x not in got and x[2] <= last], [])
+                if in_step:
+                    step_cuts += 1
+                    self.assertEqual([x for x in key if x not in got], [], "a cut in the step keeps the key part")
+        self.assertGreater(step_cuts, 10, "premise: the clock cuts the step at many places")
+
+    def test_a_cut_while_the_step_checks_its_hits_keeps_no_hit_unchecked(self):
+        # Codex MEDIUM: the fixture check of the step's hits ran after the deadline was reset; it checks it now
+        import time
+        from maisecrets.detection import core, field_lines
+        text = "x" * 4000
+        todo = [(i, [Match("label-redis-auth", "SECRET", "x" * 3, 0, 3)]) for i in range(0, 3000, 3)]
+        token = core._deadline.set_for(time.monotonic() - 1)
+        try:
+            with self.assertRaises(ScanIncomplete) as e:
+                field_lines._kept(text, "", field_lines._Taken([], len(text)), todo)
+        finally:
+            core._deadline.reset(token)
+        self.assertEqual(e.exception.findings, [])
+
+    def test_a_spread_cut_inside_a_string_leaves_that_string_out_of_read(self):
+        # Codex MEDIUM: one string's places of a value ran without a check of the deadline. At each tick of a fake
+        # clock, each string in read has the findings of the spread that ran to its end
+        import time
+        from unittest import mock
+        from maisecrets.detection import leaves
+        every = [leaves.Leaf(("a",), SHAPES["redis_auth"], 0, 0, ()),
+                 leaves.Leaf(("b",), (SAMPLE + " ") * 2000, 0, 0, ()),
+                 leaves.Leaf(("c",), f"x {SAMPLE} y", 0, 0, ())]
+        out = [(every[0], Match("label-redis-auth", "SECRET", SAMPLE, 5, 5 + len(SAMPLE)))]
+        whole: dict = {}
+        for leaf, m in leaves._spread(out, every, out):
+            whole.setdefault(leaf.path, set()).add((m.start, m.end))
+        clock = [0.0]
+
+        def tick():
+            clock[0] += 1.0
+            return clock[0]
+        seen_b_out = False
+        for cut in range(1, 20):
+            clock[0] = 0.0
+            with mock.patch.object(time, "monotonic", tick):
+                try:
+                    leaves._spread(out, every, out, float(cut))
+                    break
+                except ScanIncomplete as e:
+                    part: dict = {}
+                    for leaf, m in e.findings:
+                        part.setdefault(leaf.path, set()).add((m.start, m.end))
+                    read = [x.path for x in e.read]
+            seen_b_out = seen_b_out or (("b",) not in read and len(part.get(("b",), ())) > 0)
+            for path in read:
+                with self.subTest(cut=cut, path=path):
+                    self.assertEqual(part.get(path, set()), whole.get(path, set()))
+        self.assertTrue(seen_b_out, "a cut inside the string of 2,000 places")
+
+
 class Cost(unittest.TestCase):
     """The view of the text is made once per scan and read once per rule: the cost grows with the text."""
 
@@ -986,6 +1096,27 @@ class Cost(unittest.TestCase):
             text, spans = arg
             self.assertEqual(len(self.d.findings(text, "tool", fields=spans)), len(spans))
         assert_linear(self, run, make, 2048)
+
+    def test_spread_values_in_another_order_than_in_the_string_cost_linear_time(self):
+        # Codex round 5, HIGH: the places taken were a list with an insertion per place; values found in one order
+        # and standing in the other order in a string each went to the front of it
+        from maisecrets.detection import leaves
+
+        def make(n):
+            values = ["Zq7v" + f"{i:06d}" + "Xk" for i in range(n)]
+            source = " ".join(values)
+            every = [leaves.Leaf(("a",), source, 0, 0, ()),
+                     leaves.Leaf(("b",), " ".join(reversed(values)), 0, 0, ())]
+            out, at = [], 0
+            for v in values:
+                out.append((every[0], Match("label-redis-auth", "SECRET", v, at, at + len(v))))
+                at += len(v) + 1
+            return every, out
+
+        def run(arg):
+            every, out = arg
+            self.assertEqual(len(leaves._spread(out, every, out)), 2 * len(out))
+        assert_linear(self, run, make, 16384)
 
     def test_a_spread_value_many_times_in_a_string_costs_linear_time(self):
         # Codex round 4, H3: each place of a value was tested against every place taken before it in the string

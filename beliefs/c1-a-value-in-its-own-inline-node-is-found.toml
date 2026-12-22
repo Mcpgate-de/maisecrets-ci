@@ -33,9 +33,9 @@ replace = '''        return len(value) >= 4'''
 [[proof]]
 path = "a spread overrides a field whose key names no secret"
 file = "maisecrets/detection/leaves.py"
-find = '''        if _keeps(leaf):
+find = '''        if _keeps(leaf) or late():
             continue'''
-replace = '''        pass'''
+replace = '''        late()'''
 
 [[proof]]
 path = "a common shape spreads"
