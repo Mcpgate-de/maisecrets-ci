@@ -1713,6 +1713,9 @@ class Detector(_LabelNumbers):
         with _timing.counted(text) as done:   # where the time went (#114)
             with _late.held():   # the answer is read against these, as before the key rule; the key parts come last
                 found = self.findings(text, channel, path, fields=fields, deadline=deadline)
+            if fields:   # the last step of findings() that _late.held() leaves out (#245)
+                from .field_lines import added
+                found = self._run(added, text, found, fields, channel, path, deadline)
             keys = self._run(_late.keys, text, found, channel, path, deadline, _late.auth_spans(fields))
             if remote is None:
                 return Result(_late.last(text, found, keys), done(len(text)) or OFF)
@@ -3356,10 +3359,10 @@ def findings(text: str, channel: str = "prompt", path: str = "", *, fields=None,
     if cut is not None:
         raise ScanIncomplete(kept, cut.reason)
     kept = _late.final(text, kept, channel, path, deadline, _late.auth_spans(fields)) if outer else kept   # #236
-    if not (outer and spans):
+    if not (outer and fields):
         return kept
     from .field_lines import added   # a span with a line break starts a line, read last (#245)
-    return added(text, kept, [sp[:2] for sp in spans], channel, path, deadline)
+    return added(text, kept, fields, channel, path, deadline)
 
 
 def explain_allowed(value: str) -> str | None:

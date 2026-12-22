@@ -488,12 +488,12 @@ def _keeps(leaf) -> bool:
     return (words == ["key"] or fields.names_no_secret(words) or fields.is_a_revision(words, leaf.value))
 
 
-def _spread(out: list, every: list) -> list:
+def _spread(out: list, every: list, source=None) -> list:
     """A value found in one string of the response is masked in the other strings that hold it as a whole word: Slack
     writes a message's value once in text, after its cue, and once in a bold or code element of its blocks, where no
-    cue stands before it (gateway review, 2026-11-04)."""
+    cue stands before it (gateway review, 2026-11-04). `source`: the findings whose values spread (default: all)."""
     values: dict = {}
-    for leaf, m in out:
+    for leaf, m in (out if source is None else source):
         # without the marks of Slack's mrkdwn around it (*bold*, `code`): the blocks hold the value without them
         value = leaf.value[m.start:m.end].strip("*_~`") if leaf is not None else ""
         if _spreads(value, m.type):
@@ -681,10 +681,15 @@ def findings_by_leaf(detector, obj, channel: str = "tool", layout: str = "lines"
         found = _late_last(detector, found, every, channel, kwargs, _layout_place(jtext, lab))
         if jtext is not None:
             return found
-        # last: a string with a line break after its label read alone, as at a line start (#245)
+        # last: a string with a line break after its label read alone, as at a line start; its new values spread (#245)
         from .field_lines import record_added
-        run = getattr(detector, "_run", None) or (lambda fn, *a: fn(*a))
-        return run(record_added, found, every, lab, channel, kwargs)
+        run = getattr(detector, "_run", None)
+        try:
+            new = run(record_added, found, every, lab, channel, kwargs) if run else \
+                record_added(found, every, lab, channel, kwargs, detector)
+        except ScanIncomplete as e:
+            raise _timing.attach(e) from None
+        return _spread(found + new, every, new) if new else found
 
 
 def _layout_place(jtext, lab):

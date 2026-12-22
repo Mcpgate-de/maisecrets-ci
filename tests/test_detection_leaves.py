@@ -583,7 +583,7 @@ class NameAboveBankBlockInALeafTests(unittest.TestCase):
         # would find the name without the holder line's reading of the string start
         from unittest import mock
         from maisecrets.detection import field_lines
-        patch = mock.patch.object(field_lines, "record_added", lambda found, *_a: found)
+        patch = mock.patch.object(field_lines, "record_added", lambda *_a: [])
         patch.start()
         self.addCleanup(patch.stop)
 

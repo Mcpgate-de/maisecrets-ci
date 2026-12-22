@@ -167,17 +167,24 @@ d.findings("0171 4829173", channel="tool")                                      
   `api_key`, `secret_key` are labels as in text, and so is `token` alone), the cursor of a paged list
   (`nextPageToken`, `syncToken`, `continuationToken`, `purchaseToken`; not `PrevAuthToken`), and a name with a line
   break, `:`, `=` or a quote, or longer than 64 characters. `build_number` stays text.
-- **A string after its label starts a line** (since the next release, #245): in findings() with `fields=` and in
-  findings_by_leaf (layout lines), a span or a string that holds a line break and whose start no line break comes just
-  before (`notes: AUTH …`, `notes: | Date of Birth | … |`) is read once more alone, as a text of its own, after the
-  whole scan: by each rule that reads a line start (`^` in multi-line mode, or a lookbehind that tells a line break from
-  a space: `(?<![^\n])`, `(?<=\x0a)`; a rule of your own too, while its time budget holds), the label and literal rules
-  (a Kubernetes env entry), the key/value and bank-block readers (when the first line holds `:` or `=`, or the string
-  names an IBAN, a Konto or an account) and the Markdown key/value rows. A hit of the string
-  alone is added only where it overlaps no finding: the scan of before stays as it was. It reads nothing past its
-  string (no next field, no lookahead past a span's end). Spans that nest are read up to twice the text's length; past
-  that a span is not read alone. `scan(fields=)` does not take this step. A hit that a finding covers in part adds
-  nothing, and a match that the gateway's record scan read on into the next field is not read.
+- **A string after its label starts a line** (since the next release, #245): in findings() and findings_with() with
+  `fields=` (a span with or without a label) and in findings_by_leaf (layout lines), a span or a string that holds a
+  line break, whose first line holds more than blanks and whose start no line break comes just before (`notes: AUTH
+  …`, `notes: | Date of Birth | … |`) is read once more alone, after the whole scan, as the gateway's second scan reads
+  it: after a line break, and before what follows it (a line break in a record, the next two characters of the text
+  with `fields=`). It is read by each rule that reads a line start (`^` in multi-line mode, or a lookbehind that tells
+  a line break from a space: `(?<![^\n])`, `(?<=\n)`; a rule of your own too, while its time budget holds), the label
+  and literal rules (a Kubernetes env entry), the key/value and bank-block readers (when the first line holds `:` or
+  `=`, or the string names an IBAN, a Konto or an account) and the Markdown key/value rows. A hit inside the string is
+  added only where it overlaps no finding: the scan of before stays as it was. A label-rule hit is a fixture as in the
+  scan of the text (with `fields=` a test marker before the span counts). In a record a new value spreads to the other
+  strings as any value does. A detector of your own that wraps one (no `_run`) reads the string with its own
+  `findings()`. Past the deadline the step raises ScanIncomplete; `read` leaves out the strings it did not read. A
+  span apart from the spans before it is always read; spans that nest are read up to twice the text's length, and past
+  that a nested span is not read alone. A rule of your own that goes over its time budget in these reads leaves the
+  detector as in any scan, also where the scan of before alone would have kept it. `scan(fields=)` and layout "json"
+  do not take this step. A hit that a finding covers in part adds nothing, and a value that only the record around the
+  string gives (a key/value block of several fields) stays with the record scan.
 - **Without `fields`** (or with an empty list) a scan is the one of before: `scripts/detection_fingerprint.py` gives
   the same bytes. Each field costs two scans of its value, one with the label and one bare. In `findings()` with no
   `path`, a field over the whole text costs one, since the scan of the text is its bare scan; `scan(..., fields=)`

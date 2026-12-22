@@ -7,12 +7,14 @@ Behind `notes: ` a Redis `AUTH <value>`, a Kubernetes env entry, a Markdown key/
 starts with a person key stayed text. The ai-gateway therefore scanned each record with a line break once more, its
 label on a line of its own, and took both scans: 42 to 46 % more CPU on answers with line breaks.
 
-The oracle is that second scan. For the 16 shapes of the gateway's difference probe (a description field and a note
-body, the library's label and the caller's label, and the scan with fields=), the single scan gives exactly what the
-gateway gets from both scans: no finding less, none more. The scan of before runs first and stays as it is; then each
-string with a line break that stands after its label is read alone by the rules that read a line start, and a hit is
-added only where no finding lies. Nothing goes beyond both scans of the gateway, and the cost stays linear. Synthetic
-values only.
+The oracle is that second scan, frozen on 075bdc37 (FROZEN_*: the record scan and both scans, each apart; the code
+under test enters no expectation). For the 16 shapes of the gateway's difference probe (a description field and a note
+body, the library's label and the caller's label, and the scan with fields=) and for the review cases, the single scan
+gives exactly what the gateway gets from both scans. The scan of before runs first and stays as it is; then each
+string with a line break that stands after its label is read alone, after a line break, by the rules that read a line
+start, and a hit is added only where no finding lies. The string alone is no record: on other texts the step can find
+a value that both scans miss (a key/value line that the record scan joined with the line before it). The cost stays
+linear. Synthetic values only.
 
 Run: python3 -m unittest tests.test_field_start_is_a_line_start -v
 """
@@ -91,6 +93,28 @@ PAST_THE_SPAN = {
 # Gate B, round 2: a step that read the string again changed the rule of a finding of before (a name after its label
 # became a key/value cell)
 KIND_KEPT = {"title": "t", "f": "first_name: Synthia\nlast_name: Testperson\nbirthday: 14.03.1985\n"}
+# the gateway's oracle, frozen on 075bdc37 per case: (the record scan, the record scan and the second scan); the code
+# under test enters no expectation (Codex review 3 of #245)
+SPREAD = "synthetic-testpass-424242"
+GATEWAY_CASES = {
+    "a test marker in another field": (None, {"code": "def test_login():\n    assert True\n",
+                                              "notes": SHAPES["redis_auth"]}),
+    "a sentence": (None, {"notes": f"run it with AUTH {SAMPLE} later", "body": f"the SSN: {SSN} rule\nis prose"}),
+    "a rule of your own with ^": (r"(?m)^[ \t]*SYNTH-TICKET-(\d{6})\b",
+                                  {"notes": "SYNTH-TICKET-424242 is open\nnext line",
+                                   "title": "x SYNTH-TICKET-434343"}),
+    "a rule of your own with a lookbehind": (r"(?<![^\n])SYNTH-TICKET-(\d{6})\b",
+                                             {"notes": "SYNTH-TICKET-424242 is open\nnext line",
+                                              "title": "x SYNTH-TICKET-434343"}),
+    "a positive lookbehind on a line break": (r"(?<=\n)SYNTH-TICKET-(\d{6})", {"notes": "SYNTH-TICKET-424242\nnext"}),
+    "a match that needs the label": (r"(?m)^notes:\nSYNTH-TICKET-(\d{6})\b",
+                                     {"title": "synthetic", "notes": "SYNTH-TICKET-424242 is open\nnext line"}),
+    "an end of text after the string": (r"(?m)^SYNTH-TICKET-(\d{6})\nEND\Z",
+                                        {"notes": "SYNTH-TICKET-424242\nEND", "body": "more"}),
+    "a value spreads to another string": (None, {"description": f"AUTH {SPREAD}\nOK", "note": SPREAD}),
+    "a value spreads in its own string": (None, {"description": f"AUTH {SPREAD}\nOK {SPREAD}"}),
+    **{f"a line break first: {name}": (None, {"notes": "\n" + text}) for name, text in SHAPES.items()},
+}
 CONTAINERS = {
     "description": lambda t: {"issue": {"title": "synthetic", "description": t}},
     "note_body": lambda t: [{"id": 7, "body": t, "author": "synthetic"}],
@@ -212,6 +236,32 @@ FROZEN_ROW_PAST = []
 FROZEN_KIND_KEPT = [(('f',), 12, 19, 'name-single-after-label'), (('f',), 31, 41, 'kv-personal-field'),
                     (('f',), 52, 62, 'birth-date-after-label')]
 
+FROZEN_GATEWAY = {'a line break first: app_keys': ([(('notes',), 10, 34), (('notes',), 35, 59)],
+                                  [(('notes',), 10, 34), (('notes',), 35, 59)]),
+ 'a line break first: k8s_env': ([(('notes',), 31, 53)], [(('notes',), 31, 53)]),
+ 'a line break first: k8s_env_indented': ([(('notes',), 35, 57)], [(('notes',), 35, 57)]),
+ 'a line break first: md_key_value_row': ([(('notes',), 19, 29)], [(('notes',), 19, 29)]),
+ 'a line break first: md_key_value_row_bold': ([(('notes',), 23, 33)], [(('notes',), 23, 33)]),
+ 'a line break first: person_key': ([(('notes',), 6, 17)], [(('notes',), 6, 17)]),
+ 'a line break first: person_key_compose': ([(('notes',), 7, 18)], [(('notes',), 7, 18)]),
+ 'a line break first: person_key_crlf': ([(('notes',), 6, 17)], [(('notes',), 6, 17)]),
+ 'a line break first: person_key_env': ([(('notes',), 5, 16)], [(('notes',), 5, 16)]),
+ 'a line break first: person_key_leading_space': ([(('notes',), 7, 18)], [(('notes',), 7, 18)]),
+ 'a line break first: person_key_print_r_ssn': ([(('notes',), 14, 25)], [(('notes',), 14, 25)]),
+ 'a line break first: person_key_print_r_tax_id': ([(('notes',), 17, 28)], [(('notes',), 17, 28)]),
+ 'a line break first: person_key_yaml_indented': ([(('notes',), 8, 19)], [(('notes',), 8, 19)]),
+ 'a line break first: person_key_yaml_list': ([(('notes',), 8, 19)], [(('notes',), 8, 19)]),
+ 'a line break first: redis_auth': ([(('notes',), 6, 28)], [(('notes',), 6, 28)]),
+ 'a line break first: redis_auth_user': ([(('notes',), 14, 36)], [(('notes',), 14, 36)]),
+ 'a match that needs the label': ([], []),
+ 'a positive lookbehind on a line break': ([], [(('notes',), 13, 19)]),
+ 'a rule of your own with ^': ([], [(('notes',), 13, 19)]),
+ 'a rule of your own with a lookbehind': ([], [(('notes',), 13, 19)]),
+ 'a sentence': ([], []),
+ 'a test marker in another field': ([], [(('notes',), 5, 27)]),
+ 'a value spreads in its own string': ([], [(('description',), 5, 30), (('description',), 34, 59)]),
+ 'a value spreads to another string': ([], [(('description',), 5, 30), (('note',), 0, 25)]),
+ 'an end of text after the string': ([], [])}
 
 def detector() -> Detector:
     return Detector(regions=Active(regions=("generic", "de"), languages=("en", "de"), source="test"),
@@ -251,7 +301,9 @@ def record(d, obj, label=None) -> set:
 
 
 def gateway_record(d, obj, label=None) -> set:
-    """Both record scans of the gateway today, the second in the string's coordinates (from_label_lines)."""
+    """Both record scans of the gateway today, the second in the string's coordinates (from_label_lines). It freezes
+    the oracle on 075bdc37 (FROZEN_GATEWAY); a test compares with the frozen value, never with this on the code under
+    test."""
     texts = dict(_strings(obj))
     out = record(d, obj, label)
     for p, s, e in record(d, _label_lines(obj), label):
@@ -262,6 +314,11 @@ def gateway_record(d, obj, label=None) -> set:
         out.add((p, s, e))
     return out
 
+
+
+def union(key) -> set:
+    """The findings of both record scans of the gateway on 075bdc37 for a case of GATEWAY_CASES."""
+    return set(FROZEN_GATEWAY[key][1])
 
 def given(patterns) -> Detector:
     """A detector with rules of your own, in this order: one pattern or a tuple of them."""
@@ -322,8 +379,8 @@ class GatewayShapes(unittest.TestCase):
 
     def test_a_test_marker_in_another_field_hides_no_shape_at_a_field_start(self):
         # the string is read alone: a test marker in another field does not count there
-        obj = {"code": "def test_login():\n    assert True\n", "notes": f"AUTH {SAMPLE}\nOK\n"}
-        want = gateway_record(self.d, obj)
+        obj = GATEWAY_CASES["a test marker in another field"][1]
+        want = union("a test marker in another field")
         self.assertIn((("notes",), 5, 5 + len(SAMPLE)), want, "premise: the second scan finds it")
         self.assertEqual(record(self.d, obj), want)
 
@@ -345,13 +402,12 @@ class GatewayShapes(unittest.TestCase):
 
     def test_a_text_with_no_field_start_inside_a_line_is_read_as_before(self):
         # the label on a line of its own already: the value starts a line, nothing more to read
-        for name, text in SHAPES.items():
+        for name in SHAPES:
             with self.subTest(shape=name):
-                obj = {"notes": "\n" + text}
-                self.assertEqual(record(self.d, obj), gateway_record(self.d, obj))
+                key = f"a line break first: {name}"
+                self.assertEqual(record(self.d, GATEWAY_CASES[key][1]), union(key))
         # in a sentence the forms stay text: the field start is not inside the sentence
-        obj = {"notes": f"run it with AUTH {SAMPLE} later", "body": f"the SSN: {SSN} rule\nis prose"}
-        self.assertEqual(record(self.d, obj), gateway_record(self.d, obj))
+        self.assertEqual(record(self.d, GATEWAY_CASES["a sentence"][1]), union("a sentence"))
 
     def test_the_same_text_without_its_span_is_read_as_plain_text_again(self):
         # the field starts are kept per text, record fields and spans: a text scanned again with no span (the same
@@ -386,7 +442,10 @@ class EveryAnchoredRule(unittest.TestCase):
                 got = record(d, obj)
                 self.assertIn((("notes",), 13, 19), got)
                 self.assertNotIn(("title",), {p for p, _s, _e in got}, "inside a line the anchor still holds")
-                self.assertEqual(got, gateway_record(d, obj))
+                key = "a rule of your own with ^" if pattern.startswith("(?m)") else \
+                    "a rule of your own with a lookbehind"
+                self.assertEqual(GATEWAY_CASES[key][1], obj)
+                self.assertEqual(got, union(key))
 
 
     def test_a_match_that_needs_a_line_break_before_the_string_counts_nowhere(self):
@@ -402,7 +461,7 @@ class EveryAnchoredRule(unittest.TestCase):
                      references=NO_REFERENCES, host=Host(user="", year=2026))
         obj = {"title": "synthetic", "notes": "SYNTH-TICKET-424242 is open\nnext line"}
         self.assertEqual(record(d, obj), set())
-        self.assertEqual(record(d, obj), gateway_record(d, obj))
+        self.assertEqual(union("a match that needs the label"), set())
 
     def test_the_review_cases_keep_the_text_and_stay_inside_both_scans(self):
         # Gate A of #245: a match at a field start never displaces a match of the text and never reads past its own
@@ -415,6 +474,8 @@ class EveryAnchoredRule(unittest.TestCase):
                 got = record(d, obj)
                 self.assertLessEqual(covered(base), covered(got), "every character the text's scan covered")
                 self.assertLessEqual(covered(got), covered(union), "no character beyond both scans")
+                if name.startswith("a lookbehind"):
+                    self.assertEqual(got, set(union), "the capture of the second scan")
                 for leaf, m in leaves.findings_by_leaf(d, obj, "tool"):
                     self.assertEqual(m.value, leaf.value[m.start:m.end], "a part keeps its own value")
 
@@ -479,6 +540,10 @@ class EveryAnchoredRule(unittest.TestCase):
         self.assertNotEqual(self.d.findings(text, "tool", fields=[(7, len(text), ("notes",))]), [],
                             "premise: the span gives the shape outside a test file")
         self.assertEqual(self.d.findings(text, "tool", path, fields=[(7, len(text), ("notes",))]), [])
+        # and in a record scan of that file
+        obj = {"title": "synthetic", "notes": SHAPES["redis_auth"]}
+        self.assertTrue(record(self.d, obj), "premise: the string gives the shape outside a test file")
+        self.assertEqual(leaves.findings_by_leaf(self.d, obj, "tool", path=path), [])
 
     def test_a_rule_your_budget_took_out_reads_no_string_alone(self):
         # a rule of your own over its time budget leaves the scan; the last step does not run it again (Codex review 2)
@@ -491,7 +556,8 @@ class EveryAnchoredRule(unittest.TestCase):
             if rule.regex.pattern == pattern:
                 calls.append(text)
             return real(rule, text, channel)
-        with mock.patch.object(core, "_matches", spy), mock.patch.object(core, "USER_RULE_BUDGET", -1.0):
+        with mock.patch.object(core, "_matches", spy), mock.patch.object(core, "USER_RULE_BUDGET", 0.0), \
+                mock.patch.object(core, "USER_RULE_BUDGET_PER_MB", 0.0):
             got = record(d, {"title": "synthetic", "notes": "SYNTH-TICKET-424242 is open\nnext line"})
         self.assertEqual(len(calls), 1, "the scan of the record only")
         self.assertNotIn((("notes",), 13, 19), got)
@@ -552,9 +618,9 @@ class EveryAnchoredRule(unittest.TestCase):
         text = "title\nSYNTH-TICKET-424242 is open\nnext line"
         d, real, read = given(r"(?m)^SYNTH-TICKET-(\d{6})\b"), field_lines._alone, []
 
-        def spy(part, *a):
+        def spy(part, *a, **k):
             read.append(part)
-            return real(part, *a)
+            return real(part, *a, **k)
         with mock.patch.object(field_lines, "_alone", spy):
             at_line = d.findings(text, "tool", fields=[(6, len(text), ("notes",))])
             inside = d.findings("notes: " + text[6:], "tool", fields=[(7, len(text) + 1, ("notes",))])
@@ -581,6 +647,167 @@ class EveryAnchoredRule(unittest.TestCase):
         self.assertTrue(calls, "premise: the late step runs")
         self.assertEqual(with_step, calls, "the step adds no run of the late step")
 
+
+class ThirdReview(unittest.TestCase):
+    """The findings of Codex review 3 of #245, each against the oracle frozen on 075bdc37."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.d = detector()
+
+    def case(self, key) -> set:
+        pattern, obj = GATEWAY_CASES[key]
+        return record(self.d if pattern is None else given(pattern), obj)
+
+    def test_a_value_found_at_a_field_start_spreads_as_after_the_second_scan(self):
+        # B1: the gateway's second scan spreads what it finds; the step spreads its new values too
+        for key in ("a value spreads to another string", "a value spreads in its own string"):
+            with self.subTest(case=key):
+                self.assertEqual(len(union(key)), 2, "premise: both places on 075bdc37")
+                self.assertEqual(self.case(key), union(key))
+
+    def test_a_positive_lookbehind_on_a_line_break_matches_at_a_field_start(self):
+        # H1: the string alone is read after a line break, as the second scan reads it
+        key = "a positive lookbehind on a line break"
+        self.assertEqual(union(key), {(("notes",), 13, 19)})
+        self.assertEqual(self.case(key), union(key))
+        d, text = given(GATEWAY_CASES[key][0]), "notes: SYNTH-TICKET-424242\nnext"
+        self.assertEqual([(m.start, m.end) for m in d.findings(text, "tool", fields=[(7, len(text), ("notes",))])],
+                         [(20, 26)])
+
+    def test_the_end_of_a_string_is_no_end_of_the_text(self):
+        # M2: the string alone is read before what follows it (a line break in a record, the next characters with
+        # fields=), so an end-of-text anchor does not match at its end
+        key = "an end of text after the string"
+        self.assertEqual(union(key), set(), "premise: neither scan of 075bdc37 finds it")
+        self.assertEqual(self.case(key), set())
+        d, text = given(GATEWAY_CASES[key][0]), "notes: SYNTH-TICKET-424242\nEND\nbody: more"
+        span = [(7, text.index("\nbody"), ("notes",))]
+        self.assertEqual(d.findings(text, "tool", fields=span), [])
+        # at the true end of the text it is the end of the text
+        text = "notes: SYNTH-TICKET-424242\nEND"
+        self.assertEqual([(m.start, m.end) for m in d.findings(text, "tool", fields=[(7, len(text), ("notes",))])],
+                         [(20, 26)])
+
+    def test_a_span_without_a_label_starts_a_line_too(self):
+        # M3: fields.checked drops a field whose name is no label; its span still starts a line
+        text = SHAPES["redis_auth"]
+        want = with_fields(self.d, "x: ", text, ("notes",))
+        self.assertEqual(want, {(5, 5 + len(SAMPLE))}, "premise: a field with a label")
+        for path in (("items",), ("nextPageToken",), ("",), (0,)):
+            with self.subTest(path=path):
+                self.assertEqual(with_fields(self.d, "x: ", text, path), want)
+
+    def test_a_deadline_in_the_last_step_raises_with_the_strings_read(self):
+        # B2: the step stops at the deadline like the rest of the scan: ScanIncomplete, never a normal answer
+        import time
+        from unittest import mock
+        from maisecrets.detection import ScanIncomplete, core, field_lines
+
+        def cut(*_a, **_k):
+            raise core.ScanIncomplete([])
+        obj = {"title": "synthetic", "notes": SHAPES["redis_auth"]}
+        with mock.patch.object(field_lines, "_alone", cut):
+            with self.assertRaises(ScanIncomplete) as got:
+                leaves.findings_by_leaf(self.d, obj, "tool", deadline=time.monotonic() + 60)
+            read = [leaf.path for leaf in got.exception.read]
+            self.assertIn(("title",), read)
+            self.assertNotIn(("notes",), read, "the string the step did not read is not complete")
+            self.assertIsNotNone(got.exception.timing)
+            text = "notes: " + SHAPES["redis_auth"]
+            with self.assertRaises(ScanIncomplete):
+                self.d.findings(text, "tool", fields=[(7, len(text), ("notes",))], deadline=time.monotonic() + 60)
+
+    def test_a_detector_that_wraps_one_reads_the_string_with_its_own_rules(self):
+        # H2: a detector of the caller without _run reads the string alone with its own findings(): its allow list
+        # holds there, not the one of the active detector
+        class Allow(Sources):
+            def allow_list(self):
+                return frozenset({SAMPLE}), frozenset()
+        allowing = Detector(regions=Active(regions=("generic",), languages=("en",), source="test"), sources=Allow(),
+                            references=NO_REFERENCES, host=Host(user="", year=2026))
+
+        class Wrap:
+            def __init__(self, inner):
+                self.inner = inner
+
+            def findings(self, text, channel="prompt", **kw):
+                return self.inner.findings(text, channel, **kw)
+        obj = {"title": "synthetic", "notes": SHAPES["redis_auth"]}
+        self.assertIn((("notes",), 5, 5 + len(SAMPLE)), record(Wrap(self.d), obj), "premise: found without it")
+        self.assertEqual(record(allowing, obj), set())
+        self.assertEqual(record(Wrap(allowing), obj), set())
+
+    def test_a_span_apart_from_nested_spans_is_always_read(self):
+        # H4: the cap on the reads of nested spans leaves a span apart from them alone
+        prose = "".join(f"line {i} of synthetic prose text\n" for i in range(200))
+        text = "a: " + prose + "notes: " + SHAPES["redis_auth"]
+        at = text.index("AUTH")
+        spans = [(3 + i, at - 7, ("a",)) for i in range(12)] + [(at, len(text), ("notes",))]
+        self.assertIn((at + 5, at + 5 + len(SAMPLE)), [(m.start, m.end) for m in self.d.findings(text, "tool",
+                                                                                                    fields=spans)])
+
+    def test_a_rule_retired_by_one_string_alone_does_not_read_the_next(self):
+        # M1: a rule of your own that goes over its time budget while the step reads one string is not read on the
+        # strings after it (the scan that measured it still reports, as everywhere)
+        from unittest import mock
+        from maisecrets.detection import core, field_lines
+        pattern = r"(?m)^SYNTH-TICKET-(\d{6})\b"
+        d, real, real_alone, calls = given(pattern), core._matches, field_lines._alone, []
+
+        def spy(rule, text, channel="prompt"):
+            if rule.regex.pattern == pattern and text.startswith("\n"):
+                calls.append(text)
+            return real(rule, text, channel)
+
+        def alone(*a, **k):   # the budget ends once the step reads: the first read takes the rule out
+            with mock.patch.object(core, "USER_RULE_BUDGET", 0.0), \
+                    mock.patch.object(core, "USER_RULE_BUDGET_PER_MB", 0.0):
+                return real_alone(*a, **k)
+        obj = {"a": "SYNTH-TICKET-424242 is open\nnext line", "b": "SYNTH-TICKET-434343 is open\nnext line"}
+        with mock.patch.object(core, "_matches", spy), mock.patch.object(field_lines, "_alone", alone):
+            got = record(d, obj)
+        self.assertEqual(len(calls), 1, calls)
+        self.assertIn((("a",), 13, 19), got, "the read that measured it still reports")
+
+    def test_a_test_marker_before_a_span_makes_its_hit_a_fixture(self):
+        # Gate B round 3, HIGH-1: the fixture check of a hit at a span start reads the whole text, as the scan of the
+        # text does: pasted test code that holds the span keeps its value a fixture
+        cases = (("import pytest\n\ndef test_auth():\n    payload = {'notes': '", SHAPES["redis_auth"], "'}\n"),
+                 ("import unittest\n\nclass TestEnv(unittest.TestCase):\n    def test_env(self):\n"
+                  "        m = \"\"\"env: ",
+                  SHAPES["k8s_env"], '\"\"\"\n'))
+        for pre, value, post in cases:
+            text = pre + value + post
+            with self.subTest(value=value[:10]):
+                self.assertEqual(self.d.findings(text, "tool", fields=[(len(pre), len(pre) + len(value), ("notes",))]),
+                                 [])
+                # the premise: without the test code the value is found at the span start
+                plain = "notes: " + value
+                self.assertTrue(self.d.findings(plain, "tool", fields=[(7, len(plain), ("notes",))]))
+
+    def test_findings_with_and_fields_takes_the_step_too(self):
+        # Gate B round 3, M-2: Detector.findings_with holds the late step back and calls findings() inside it
+        text = "notes: " + SHAPES["redis_auth"]
+        span = [(7, len(text), ("notes",))]
+        want = [(m.start, m.end) for m in self.d.findings(text, "tool", fields=span)]
+        self.assertEqual(want, [(12, 12 + len(SAMPLE))])
+        self.assertEqual([(m.start, m.end) for m in self.d.findings_with(text, "tool", fields=span).findings], want)
+
+    def test_a_string_whose_first_line_is_blank_is_not_read_again(self):
+        # Gate B round 3, L-4: such a string starts a line in the record already; reading it alone costs time only
+        from unittest import mock
+        from maisecrets.detection import field_lines
+        real, read = field_lines._alone, []
+
+        def spy(part, *a, **k):
+            read.append(part)
+            return real(part, *a, **k)
+        with mock.patch.object(field_lines, "_alone", spy):
+            got = record(self.d, {"a": "\n" + SHAPES["redis_auth"], "b": " \n" + SHAPES["redis_auth"],
+                                  "c": SHAPES["redis_auth"]})
+        self.assertEqual(read, [SHAPES["redis_auth"]])
+        self.assertEqual({p for p, _s, _e in got}, {("a",), ("b",), ("c",)})
 
 class Cost(unittest.TestCase):
     """The view of the text is made once per scan and read once per rule: the cost grows with the text."""
@@ -610,6 +837,20 @@ class Cost(unittest.TestCase):
             text, spans = arg
             self.d._run(field_lines.added, text, [], spans, "tool")
         assert_linear(self, run, make, 65536, wall=20.0)
+
+    def test_many_disjoint_spans_with_findings_cost_linear_time(self):
+        # each span adds a finding; the overlap test is one bisect in an index built once (Codex review 3 of #245).
+        # The strings are the same, so the step's cache reads one: what grows is the overlap test
+        from maisecrets.detection import field_lines
+        part = "notes: " + SHAPES["redis_auth"]
+
+        def make(n):
+            return part * n, [(i * len(part) + 7, (i + 1) * len(part)) for i in range(n)]
+
+        def run(arg):
+            got = self.d._run(field_lines.added, arg[0], [], arg[1], "tool")
+            self.assertEqual(len(got), len(arg[1]))
+        assert_linear(self, run, make, 8192, wall=20.0)
 
     def test_one_long_field_with_many_lines_costs_linear_time(self):
         def make(n):
