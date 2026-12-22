@@ -30,8 +30,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _isolate  # noqa: E402,F401  first: a temp vault home, never the real one
 from _timing import assert_linear  # noqa: E402
 
-from maisecrets.detection import (NO_REFERENCES, NO_SOURCES, Active, Detector, Host, Sources,  # noqa: E402
-                                  leaves, user_rule)
+from maisecrets.detection import (NO_REFERENCES, NO_SOURCES, Active, Detector, Host, Match,  # noqa: E402
+                                  ScanIncomplete, Sources, leaves, user_rule)
 
 SAMPLE = "Synth-Pass-424242-Kp7x"
 SSN = "078-05-1120"     # the SSN printed on a sample card in 1938: a known non-personal example
@@ -718,9 +718,9 @@ class ThirdReview(unittest.TestCase):
             with self.assertRaises(ScanIncomplete):
                 self.d.findings(text, "tool", fields=[(7, len(text), ("notes",))], deadline=time.monotonic() + 60)
 
-    def test_a_detector_that_wraps_one_reads_the_string_with_its_own_rules(self):
-        # H2: a detector of the caller without _run reads the string alone with its own findings(): its allow list
-        # holds there, not the one of the active detector
+    def test_a_detector_that_wraps_one_takes_no_last_step(self):
+        # Codex round 4, H2: a detector of the caller without _run does not take the step in a record: its findings()
+        # of a text made for the step ran every rule of it, also one that reads the start of the text (\\A)
         class Allow(Sources):
             def allow_list(self):
                 return frozenset({SAMPLE}), frozenset()
@@ -734,9 +734,13 @@ class ThirdReview(unittest.TestCase):
             def findings(self, text, channel="prompt", **kw):
                 return self.inner.findings(text, channel, **kw)
         obj = {"title": "synthetic", "notes": SHAPES["redis_auth"]}
-        self.assertIn((("notes",), 5, 5 + len(SAMPLE)), record(Wrap(self.d), obj), "premise: found without it")
-        self.assertEqual(record(allowing, obj), set())
+        self.assertIn((("notes",), 5, 5 + len(SAMPLE)), record(self.d, obj), "premise: the step finds it")
+        self.assertEqual(record(Wrap(self.d), obj), set())
         self.assertEqual(record(Wrap(allowing), obj), set())
+        d = given(r"\ASYNTH-TICKET-(\d{6})|\A\nSYNTH-TICKET-(\d{6})")
+        obj = {"title": "synthetic", "notes": "see SYNTH-TICKET-424242\nnext line"}
+        self.assertEqual(record(d, obj), set())
+        self.assertEqual(record(Wrap(d), obj), set())
 
     def test_a_span_apart_from_nested_spans_is_always_read(self):
         # H4: the cap on the reads of nested spans leaves a span apart from them alone
@@ -809,6 +813,135 @@ class ThirdReview(unittest.TestCase):
         self.assertEqual(read, [SHAPES["redis_auth"]])
         self.assertEqual({p for p, _s, _e in got}, {("a",), ("b",), ("c",)})
 
+
+class FourthReview(unittest.TestCase):
+    """Codex round 4 on 490ad49b: each reproducer, with the answer of 075bdc37 frozen where it gives one."""
+
+    def setUp(self):
+        self.d = detector()
+
+    def test_findings_with_keeps_every_late_finding_whole(self):
+        # B1: findings_with ran the step before the key parts of the late rules; a hit of the step split the late
+        # finding, and its rest fell below the minimum. 075bdc37 gives [(42, 65)] through both entry points
+        d = given(r"(?m)^SYNTH-TICKET Authorization: bEaReR .{7}(.{8})")
+        # in parts: scan_tree reads this file
+        text = "notes: SYNTH-TICKET Authorization: bEaReR " + "SYNTHabc-12345-xyz12345\nnext line"
+        f = [(7, len(text), ("notes",))]
+        want = [(42, 65, "auth-scheme-any-case")]
+        self.assertEqual([(m.start, m.end, m.kind) for m in d.findings(text, "tool", fields=f)], want)
+        self.assertEqual([(m.start, m.end, m.kind) for m in d.findings_with(text, "tool", fields=f).findings], want)
+
+    def test_a_match_counts_only_inside_its_span_and_with_the_real_text_after_it(self):
+        # H1: the span was read with two characters after it; a match could run past the span, and a cut tail read as
+        # the end of the text. 075bdc37 finds none of these. The text after the span: 1, 2 or 3 characters
+        for n in (1, 2, 3):
+            text = "notes: SYNTH-TICKET-424242\nEND" + "XYZ"[:n]
+            f = [(7, len(text) - n, ("notes",))]
+            for pattern, want in ((r"(?m)^SYNTH-TICKET-(\d{6})\nENDXY\Z", []),   # runs past the span
+                                  (r"(?m)^SYNTH-TICKET-(\d{6})\nEND(?!XYZ)", [(20, 26)] if n < 3 else []),
+                                  (r"(?m)^SYNTH-TICKET-(\d{6})\nEND(?=XYZ)", [])):   # needs what follows: not read
+                with self.subTest(n=n, pattern=pattern[-9:]):
+                    got = given(pattern).findings(text, "tool", fields=f)
+                    self.assertEqual([(m.start, m.end) for m in got], want)
+
+    def test_an_int_subclass_as_a_span_edge_starts_a_line_too(self):
+        # M1: fields.checked takes an int subclass (not a bool); the step read only an exact int
+        class Edge(int):
+            pass
+        text = "notes: " + SHAPES["redis_auth"]
+        want = [(m.start, m.end) for m in self.d.findings(text, "tool", fields=[(7, len(text), ("notes",))])]
+        self.assertEqual(want, [(12, 12 + len(SAMPLE))])
+        got = self.d.findings(text, "tool", fields=[(Edge(7), Edge(len(text)), ("notes",))])
+        self.assertEqual([(m.start, m.end) for m in got], want)
+
+    def test_a_cut_in_the_step_of_findings_with_carries_its_timing(self):
+        # Gate B round 4, LOW-1: the ScanIncomplete of the step in findings_with had no timing record
+        import time
+        from unittest import mock
+        from maisecrets.detection import field_lines
+
+        def alone(*a, **k):
+            raise ScanIncomplete([])
+        text = "notes: " + SHAPES["redis_auth"]
+        with mock.patch.object(field_lines, "_alone", alone):
+            with self.assertRaises(ScanIncomplete) as e:
+                self.d.findings_with(text, "tool", fields=[(7, len(text), ("notes",))], deadline=time.monotonic() + 60)
+        self.assertIsNotNone(e.exception.timing)
+
+    def assert_read_is_whole(self, d, obj, cut):
+        """Each leaf in the read of a cut scan has the findings of the scan that ran to its end (deadline.py)."""
+        from maisecrets.detection import leaves
+        full: dict = {}
+        for leaf, m in leaves.findings_by_leaf(d, obj, "tool"):
+            full.setdefault(leaf.path, set()).add((m.start, m.end))
+        with cut:
+            with self.assertRaises(ScanIncomplete) as e:
+                leaves.findings_by_leaf(d, obj, "tool")
+        part: dict = {}
+        for leaf, m in e.exception.findings:
+            part.setdefault(leaf.path, set()).add((m.start, m.end))
+        read = [leaf.path for leaf in e.exception.read]
+        for path in read:
+            self.assertEqual(part.get(path, set()), full.get(path, set()), path)
+        return read, full
+
+    def test_a_cut_before_the_last_step_leaves_its_strings_out_of_read(self):
+        # B2 (a): a cut in the late step of a later field listed an earlier string as read whose read alone had not run
+        from unittest import mock
+        from maisecrets.detection import late_rules
+        real = late_rules.final
+        token = "Bearer " + "synthetic-token-" + "424242-abcdef"   # in parts: scan_tree reads this file
+
+        def final(text, *a, **k):
+            if text == token:
+                raise ScanIncomplete([])
+            return real(text, *a, **k)
+        obj = {"notes": SHAPES["redis_auth"], "headers": {"Authorization": token}, "title": "synthetic"}
+        read, full = self.assert_read_is_whole(self.d, obj, mock.patch.object(late_rules, "final", final))
+        self.assertIn(("notes",), full, "premise: the step finds the value")
+        self.assertNotIn(("notes",), read)
+        self.assertIn(("title",), read)
+        # a cut at the end of the scan itself, whose read lists every string
+        from maisecrets.detection import leaves
+        real_layout = leaves._scan_layout
+
+        def layout(*a, **k):
+            found, every, jtext = real_layout(*a, **k)
+            raise ScanIncomplete(found, "deadline", list(every))
+        read, _full = self.assert_read_is_whole(self.d, obj, mock.patch.object(leaves, "_scan_layout", layout))
+        self.assertNotIn(("notes",), read)
+        self.assertIn(("title",), read)
+
+    def test_a_cut_in_the_last_step_spreads_what_it_found_or_leaves_it_out_of_read(self):
+        # B2 (b): a cut after the step read a string listed a string with the same value as read without its finding
+        from unittest import mock
+        from maisecrets.detection import field_lines
+        real = field_lines._alone
+
+        def alone(part, *a, **k):
+            if part.startswith("second"):
+                raise ScanIncomplete([])
+            return real(part, *a, **k)
+        obj = {"a": SHAPES["redis_auth"], "b": SHAPES["redis_auth"], "c": f"the value {SAMPLE} again",
+               "d": "second string\nof prose", "title": "synthetic"}
+        read, full = self.assert_read_is_whole(self.d, obj, mock.patch.object(field_lines, "_alone", alone))
+        self.assertTrue({("a",), ("b",), ("c",)} <= set(full), "premise: the step finds it, the spread carries it")
+        self.assertNotIn(("d",), read)
+        self.assertIn(("c",), read, "the spread of what the step found ran")
+
+    def test_a_spread_past_its_deadline_raises_with_the_strings_it_searched(self):
+        # H3: the spread of the step's values ran past the deadline and returned as if complete
+        import time
+        from maisecrets.detection import leaves
+        every = [leaves.Leaf(("a",), SHAPES["redis_auth"], 0, 0, ()), leaves.Leaf(("b",), f"x {SAMPLE} y", 0, 0, ())]
+        m = Match("label-redis-auth", "SECRET", SAMPLE, 5, 5 + len(SAMPLE))
+        out = [(every[0], m)]
+        self.assertEqual(len(leaves._spread(out, every, out)), 2, "premise: it spreads")
+        with self.assertRaises(ScanIncomplete) as e:
+            leaves._spread(out, every, out, time.monotonic() - 1)
+        self.assertEqual(e.exception.read, [])
+
+
 class Cost(unittest.TestCase):
     """The view of the text is made once per scan and read once per rule: the cost grows with the text."""
 
@@ -837,6 +970,37 @@ class Cost(unittest.TestCase):
             text, spans = arg
             self.d._run(field_lines.added, text, [], spans, "tool")
         assert_linear(self, run, make, 65536, wall=20.0)
+
+    def test_spans_with_a_different_value_each_cost_linear_time(self):
+        # Gate B round 4, HIGH-1: the fixture check of each hit read the whole text while each read alone had replaced
+        # its index: the index was built once per hit. A different value per span: no read comes from the cache
+        def make(n):
+            parts = ["notes: AUTH " + "Zq7vR2mXk9Lp" + f"{i:06d}" + "\nOK\n" for i in range(n)]
+            spans, at = [], 0
+            for part in parts:
+                spans.append((at + 7, at + len(part), ("notes",)))
+                at += len(part) + 1
+            return " ".join(parts), spans
+
+        def run(arg):
+            text, spans = arg
+            self.assertEqual(len(self.d.findings(text, "tool", fields=spans)), len(spans))
+        assert_linear(self, run, make, 2048)
+
+    def test_a_spread_value_many_times_in_a_string_costs_linear_time(self):
+        # Codex round 4, H3: each place of a value was tested against every place taken before it in the string
+        from maisecrets.detection import leaves
+        m = Match("label-redis-auth", "SECRET", SAMPLE, 5, 5 + len(SAMPLE))
+
+        def make(n):
+            every = [leaves.Leaf(("a",), SHAPES["redis_auth"], 0, 0, ()),
+                     leaves.Leaf(("b",), (SAMPLE + " ") * n, 0, 0, ())]
+            return every, [(every[0], m)]
+
+        def run(arg):
+            every, out = arg
+            self.assertEqual(len(leaves._spread(out, every, out)), int(len(every[1].value) / (len(SAMPLE) + 1)) + 1)
+        assert_linear(self, run, make, 16384)
 
     def test_many_disjoint_spans_with_findings_cost_linear_time(self):
         # each span adds a finding; the overlap test is one bisect in an index built once (Codex review 3 of #245).

@@ -1,13 +1,13 @@
 """A string with a line break that stands after its label starts a line there (#245): the last step of findings()
-with fields= and of findings_by_leaf. It runs after the whole scan of before, which it never changes. It reads each
-such string alone, as the gateway's second scan reads it: after a line break, and before what follows it (a line
-break in a record, the next two characters of the text for fields=). The rules that read a line start (a regex that
-anchors at one, the label and literal rules), the key/value and bank-block readers of the personal step and the
-table rows of fields.md_key_value_hits read it. A string whose first line holds only blanks starts a line already
-and is not read. A hit inside the string that overlaps no finding and is no fixture (with fields= checked in the
-whole text) is added; in a
-record its value spreads to the other strings (leaves._spread). A detector that wraps one reads the string with its
-own findings(). Past the deadline the step raises ScanIncomplete."""
+and findings_with() with fields= and of findings_by_leaf. It runs after the whole scan of before, which it never
+changes. It reads each such string alone, as the gateway's second scan reads it: after a line break, and before what
+follows it (a line break in a record; for fields= the text after the span, and nothing: a hit counts if both reads give
+it). The rules that read a line start (a regex that anchors at one, the label and literal rules), the key/value and
+bank-block readers of the personal step and the table rows of fields.md_key_value_hits read it. A string whose first
+line holds only blanks starts a line already and is not read. A hit inside the string that overlaps no finding and is
+no fixture (with fields= checked in the whole text) is added; in a record its value spreads to the other strings
+(leaves._spread). A detector that wraps one (no _run) does not take the step in a record. Past the deadline the step
+raises ScanIncomplete."""
 from __future__ import annotations
 
 import bisect
@@ -29,6 +29,8 @@ _PERSONAL = ("kv-personal-field", "name-after-label")
 # a cap on the characters read for fields= spans that nest: a span from each position to the end of the text would
 # read the text once per span. Past it a span is not read (its findings of before stay)
 _NESTED_READS = 2
+_LAST: tuple = (None, None)   # (a rule list, _enabled() of it): one record reads it once per call, not per rule
+_TAIL = 256   # the characters after a fields= span that its read sees (a lookahead, `$`, `\b`)
 
 
 def _anchored(rx) -> bool:
@@ -132,8 +134,13 @@ def _enabled() -> tuple:
     from . import core
     from .key_values import KINDS
     from .value_checks import _LITERAL_IDS
-    ids = frozenset(r.id for r in core.rules() if r.id in _LITERAL_IDS or anchors(r.regex))
-    return ids, ids.union(_PERSONAL, KINDS)
+    rules, last = core.rules(), _LAST
+    if last[0] is rules:   # a retired rule gives the detector a new list: the same list, the same answer
+        return last[1]
+    ids = frozenset(r.id for r in rules if r.id in _LITERAL_IDS or anchors(r.regex))
+    on = ids, ids.union(_PERSONAL, KINDS)
+    globals()["_LAST"] = (rules, on)
+    return on
 
 
 # what the personal readers need in a string to find anything at its start: a key and its value on the first line
@@ -146,26 +153,22 @@ def _on(part: str, on: tuple) -> frozenset:
     return on[1] if _KEY_ON_FIRST_LINE.match(part) or _BANK_WORD.search(part) else on[0]
 
 
-def _alone(part: str, on: frozenset, channel: str, path: str, tail: str, read=None, fixtures=True) -> list:
+def _alone(part: str, on: frozenset, channel: str, path: str, tail: str, fixtures=True) -> list:
     """The hits of the string alone, read as the gateway's second scan reads it: after a line break, and before `tail`
     (what follows it in the text: a line break in a record, the next two characters for fields=). The rules `on`, then
     the table rows (their label scan with every rule), without the fixtures of a pasted test. A hit outside the string
-    is dropped. `read`, for a detector of the caller without _run (a wrapper): its own findings() of the text.
-    `fixtures=False`: the caller checks the fixtures in its own text."""
+    is dropped. `fixtures=False`: the caller checks the fixtures in its own text."""
     from . import core
     from . import fields as _fields
     ch, w = "tool" if channel == "tool" else "prompt", "\n" + part + tail
-    if read is not None:
-        hits = read(w)
-    else:
-        held = core._IN_SCAN.set(True)   # a scan inside a scan: no late step of its own
-        try:
-            hits = core._scan(w, on, channel=ch, path=path or "")
-            if ch == "tool" and "|" in part:
-                hits = _fields.md_key_value_hits(w, hits, lambda t: core.scan(t, None, ch, ""))
-        finally:
-            core._IN_SCAN.reset(held)
-        hits = [m for m in hits if not (fixtures and core.is_fixture(m, w, path))]
+    held = core._IN_SCAN.set(True)   # a scan inside a scan: no late step of its own
+    try:
+        hits = core._scan(w, on, channel=ch, path=path or "")
+        if ch == "tool" and "|" in part:
+            hits = _fields.md_key_value_hits(w, hits, lambda t: core.scan(t, None, ch, ""))
+    finally:
+        core._IN_SCAN.reset(held)
+    hits = [m for m in hits if not (fixtures and core.is_fixture(m, w, path))]
     return [core.Match(m.kind, m.type, m.value, m.start - 1, m.end - 1, m.score, m.label)
             for m in hits if 1 <= m.start and m.end <= len(part) + 1]
 
@@ -174,8 +177,8 @@ class _Taken:
     """The spans taken in a text: the findings of before (sorted once, with the furthest end up to each) and the hits
     added since (which never overlap each other). An overlap test is one bisect in each."""
 
-    def __init__(self, hits) -> None:
-        spans = sorted((m.start, m.end) for m in hits)
+    def __init__(self, spans) -> None:
+        spans = sorted(spans)
         self.starts, self.reach, top = [x for x, _y in spans], [], -1
         for _x, y in spans:
             top = max(top, y)
@@ -205,6 +208,15 @@ def _add(taken: _Taken, a: int, found: list, fixture=None) -> list:
     return [m for m in moved if not (fixture and fixture(m)) and taken.take(m.start, m.end)]
 
 
+def _kept(text: str, path: str, taken: _Taken, todo: list) -> list:
+    """The hits of the spans read (todo: (start, hits of the span alone)) that are no fixture and overlap nothing
+    taken, in span order. The fixture check reads the whole text, as its scan does (a test marker before the span
+    counts), after every read: a read alone replaces the text's index, which each check would build again."""
+    from . import core
+    return _add(taken, 0, [core.Match(m.kind, m.type, m.value, m.start + a, m.end + a, m.score, m.label)
+                           for a, found in todo for m in found], lambda m: core.is_fixture(m, text, path))
+
+
 def _starts_lines(text: str, spans) -> list:
     """The spans, each once and in order, whose string holds a line break and whose start no line break comes just
     before: one bisect each over the line breaks of the text, so nested spans cost linear time."""
@@ -232,21 +244,25 @@ def _spans(text: str, fields) -> list:
             a, b = sp[0], sp[1]
         except (TypeError, IndexError, KeyError):
             continue
-        if type(a) is int and type(b) is int and 0 <= a < b <= len(text):
-            out.append((a, b))
+        if all(isinstance(v, int) and not isinstance(v, bool) for v in (a, b)) and 0 <= a < b <= len(text):
+            out.append((int(a), int(b)))   # an int subclass too, as fields.checked takes it
     return out
 
 
-def added(text: str, hits: list, fields, channel: str = "tool", path: str = "", deadline=None) -> list:
-    """`hits` and each hit of a span of `fields` read alone that overlaps nothing taken, for each span that holds a
-    line break and starts inside a line. A span apart from the ones before is always read; spans that nest are read
-    up to twice the text's length. Past the deadline it raises ScanIncomplete with the hits so far."""
+def added(text: str, hits: list, fields, channel: str = "tool", path: str = "", deadline=None, also=()) -> list:
+    """`hits` and each hit of a span of `fields` read alone that overlaps nothing taken (`hits` and `also`: the key
+    parts of findings_with), for each span that holds a line break and starts inside a line. The span is read with the
+    text after it (up to _TAIL characters) and with nothing after it; a hit counts only if both reads give it, so no
+    match runs past the span or reads an end that the text does not have. A span apart from the ones before is always
+    read; spans that nest are read up to twice the text's length. Past the deadline it raises ScanIncomplete with the
+    hits so far."""
     from . import core
     spans = _starts_lines(text, _spans(text, fields))
     if not spans:
         return hits
     token = core._deadline.set_for(deadline)
-    out, budget, seen, far, taken = list(hits), _NESTED_READS * len(text) + 4096, {}, 0, _Taken(hits)
+    out, budget, seen, far, todo = list(hits), _NESTED_READS * len(text) + 4096, {}, 0, []
+    taken = _Taken([(m.start, m.end) for m in hits] + [(m.start, m.end) for m in also])
     try:
         on = _enabled()
         for a, b in spans:
@@ -257,19 +273,38 @@ def added(text: str, hits: list, fields, channel: str = "tool", path: str = "", 
                 if budget < 0:
                     continue
             far = max(far, b)
-            part, tail = text[a:b], text[b:b + 2]
+            part, tail = text[a:b], text[b:b + _TAIL]
             if (part, tail) not in seen:
-                seen[part, tail] = _alone(part, _on(part, on), channel, path, tail, fixtures=False)
-            # a test marker before the span counts as for the scan of the text (Gate B, round 3)
-            out += _add(taken, a, seen[part, tail], lambda m: core.is_fixture(m, text, path))
+                got = _alone(part, _on(part, on), channel, path, tail, fixtures=False)
+                if got and tail:   # hits are rare: the second read costs only where the first finds something
+                    bare = {(m.kind, m.start, m.end) for m in _alone(part, _on(part, on), channel, path, "", False)}
+                    got = [m for m in got if (m.kind, m.start, m.end) in bare]
+                seen[part, tail] = got
+            todo.append((a, seen[part, tail]))
     except core.ScanIncomplete as cut:
+        out += _kept(text, path, taken, todo)
         raise core.ScanIncomplete(sorted(out, key=lambda m: (m.start, m.end)), cut.reason) from None
     finally:
         core._deadline.reset(token)
+    out += _kept(text, path, taken, todo)
     return sorted(out, key=lambda m: (m.start, m.end)) if len(out) > len(hits) else hits
 
 
-def record_added(found: list, every: list, lab, channel: str, kwargs: dict, detector=None) -> list:
+def after_keys(text: str, found: list, keys: list, fields, channel: str, path: str, deadline) -> list:
+    """findings_with(): the step of findings() after the key parts of the late rules, which it takes as taken: a hit of
+    the step never splits a late finding. A ScanIncomplete carries the timing record."""
+    from . import timing
+    with timing.rules(text, deadline):   # as Detector.findings: its time, and the record on a ScanIncomplete
+        return added(text, found, fields, channel, path, deadline, keys)
+
+
+def waits(lab):
+    """Whether record_added reads a leaf (findings_by_leaf, layout lines): until it ran, the leaf is not read whole."""
+    return lambda leaf: bool(lab(leaf.path)) and any(c in leaf.value for c in _BREAK) \
+        and not _BLANK_FIRST.match(leaf.value)
+
+
+def record_added(found: list, every: list, lab, channel: str, kwargs: dict) -> list:
     """findings_by_leaf (layout lines): the new (leaf, match) of each string with a line break after its label read
     alone, where no finding of that string lies. Past the deadline it raises ScanIncomplete with `found` and the new
     hits so far; its `read` holds the strings read to their end."""
@@ -279,22 +314,21 @@ def record_added(found: list, every: list, lab, channel: str, kwargs: dict, dete
         if leaf is not None:
             mine.setdefault(id(leaf), []).append(m)
     # a string whose first line is empty starts a line in the record already (the gateway's label-lines copy)
-    todo = [leaf for leaf in every if lab(leaf.path) and any(c in leaf.value for c in _BREAK)
-            and not _BLANK_FIRST.match(leaf.value)]
+    wait = waits(lab)
+    todo = [leaf for leaf in every if wait(leaf)]
     if not todo:
         return []
     token = core._deadline.set_for(kwargs.get("deadline"))
     new, seen, i = [], {}, 0
     try:
-        on = _enabled() if detector is None else None
-        read = None if detector is None else (lambda w: detector.findings(w, channel=channel, **kwargs))
+        on = _enabled()
         for i, leaf in enumerate(todo):
             if core._deadline.passed():
                 raise core.ScanIncomplete([])
             if leaf.value not in seen:
-                seen[leaf.value] = _alone(leaf.value, on and _on(leaf.value, on), channel, kwargs.get("path", ""),
-                                          "\n", read)
-            new += [(leaf, m) for m in _add(_Taken(mine.get(id(leaf), [])), 0, seen[leaf.value])]
+                seen[leaf.value] = _alone(leaf.value, _on(leaf.value, on), channel, kwargs.get("path", ""), "\n")
+            taken = _Taken([(m.start, m.end) for m in mine.get(id(leaf), [])])
+            new += [(leaf, m) for m in _add(taken, 0, seen[leaf.value])]
     except core.ScanIncomplete as cut:
         left = {id(x) for x in todo[i:]}
         raise core.ScanIncomplete(found + new, cut.reason, [x for x in every if id(x) not in left]) from None

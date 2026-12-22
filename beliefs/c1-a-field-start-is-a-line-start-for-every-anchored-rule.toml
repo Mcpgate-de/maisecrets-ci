@@ -22,30 +22,39 @@ runner = ["tests/test_field_start_is_a_line_start.py::GatewayShapes::test_a_reco
           "tests/test_field_start_is_a_line_start.py::ThirdReview::test_the_end_of_a_string_is_no_end_of_the_text",
           "tests/test_field_start_is_a_line_start.py::ThirdReview::test_a_span_without_a_label_starts_a_line_too",
           "tests/test_field_start_is_a_line_start.py::ThirdReview::test_a_deadline_in_the_last_step_raises_with_the_strings_read",
-          "tests/test_field_start_is_a_line_start.py::ThirdReview::test_a_detector_that_wraps_one_reads_the_string_with_its_own_rules",
+          "tests/test_field_start_is_a_line_start.py::ThirdReview::test_a_detector_that_wraps_one_takes_no_last_step",
           "tests/test_field_start_is_a_line_start.py::ThirdReview::test_a_span_apart_from_nested_spans_is_always_read",
           "tests/test_field_start_is_a_line_start.py::ThirdReview::test_a_rule_retired_by_one_string_alone_does_not_read_the_next",
           "tests/test_field_start_is_a_line_start.py::ThirdReview::test_a_test_marker_before_a_span_makes_its_hit_a_fixture",
           "tests/test_field_start_is_a_line_start.py::ThirdReview::test_findings_with_and_fields_takes_the_step_too",
-          "tests/test_field_start_is_a_line_start.py::ThirdReview::test_a_string_whose_first_line_is_blank_is_not_read_again"]
+          "tests/test_field_start_is_a_line_start.py::ThirdReview::test_a_string_whose_first_line_is_blank_is_not_read_again",
+          "tests/test_field_start_is_a_line_start.py::FourthReview::test_findings_with_keeps_every_late_finding_whole",
+          "tests/test_field_start_is_a_line_start.py::FourthReview::test_a_match_counts_only_inside_its_span_and_with_the_real_text_after_it",
+          "tests/test_field_start_is_a_line_start.py::FourthReview::test_an_int_subclass_as_a_span_edge_starts_a_line_too",
+          "tests/test_field_start_is_a_line_start.py::FourthReview::test_a_cut_before_the_last_step_leaves_its_strings_out_of_read",
+          "tests/test_field_start_is_a_line_start.py::FourthReview::test_a_cut_in_the_last_step_spreads_what_it_found_or_leaves_it_out_of_read",
+          "tests/test_field_start_is_a_line_start.py::FourthReview::test_a_spread_past_its_deadline_raises_with_the_strings_it_searched",
+          "tests/test_field_start_is_a_line_start.py::Cost::test_a_spread_value_many_times_in_a_string_costs_linear_time",
+          "tests/test_field_start_is_a_line_start.py::FourthReview::test_a_cut_in_the_step_of_findings_with_carries_its_timing",
+          "tests/test_field_start_is_a_line_start.py::Cost::test_spans_with_a_different_value_each_cost_linear_time"]
 
 [[proof]]
 path = "a rule of your own that anchors at a line start"
 file = "maisecrets/detection/field_lines.py"
-find = '''    ids = frozenset(r.id for r in core.rules() if r.id in _LITERAL_IDS or anchors(r.regex))'''
-replace = '''    ids = frozenset(r.id for r in core.rules() if r.id in _LITERAL_IDS)'''
+find = '''    ids = frozenset(r.id for r in rules if r.id in _LITERAL_IDS or anchors(r.regex))'''
+replace = '''    ids = frozenset(r.id for r in rules if r.id in _LITERAL_IDS)'''
 
 [[proof]]
 path = "a Kubernetes env entry (a literal rule)"
 file = "maisecrets/detection/field_lines.py"
-find = '''    ids = frozenset(r.id for r in core.rules() if r.id in _LITERAL_IDS or anchors(r.regex))'''
+find = '''    ids = frozenset(r.id for r in rules if r.id in _LITERAL_IDS or anchors(r.regex))'''
 replace = '''    ids = frozenset(r.id for r in core.rules() if anchors(r.regex))'''
 
 [[proof]]
 path = "a key/value block and a name above a bank block"
 file = "maisecrets/detection/field_lines.py"
-find = '''    return ids, ids.union(_PERSONAL, KINDS)'''
-replace = '''    return ids, ids'''
+find = '''    on = ids, ids.union(_PERSONAL, KINDS)'''
+replace = '''    on = ids, ids'''
 
 [[proof]]
 path = "a Markdown key/value row"
@@ -62,8 +71,10 @@ replace = '''and filled[i] > a:'''
 [[proof]]
 path = "a string of one line keeps its reading"
 file = "maisecrets/detection/field_lines.py"
-find = '''    todo = [leaf for leaf in every if lab(leaf.path) and any(c in leaf.value for c in _BREAK)'''
-replace = '''    todo = [leaf for leaf in every if lab(leaf.path)'''
+find = '''    return lambda leaf: bool(lab(leaf.path)) and any(c in leaf.value for c in _BREAK) \
+'''
+replace = '''    return lambda leaf: bool(lab(leaf.path)) \
+'''
 
 [[proof]]
 path = "a key on the first line runs the personal readers"
@@ -98,20 +109,20 @@ replace = '''        if False:'''
 [[proof]]
 path = "the string alone ends with its span"
 file = "maisecrets/detection/field_lines.py"
-find = '''            part, tail = text[a:b], text[b:b + 2]'''
-replace = '''            part, tail = text[a:], ""'''
+find = '''            part, tail = text[a:b], text[b:b + _TAIL]'''
+replace = '''            part, tail = text[a:b], ""'''
 
 [[proof]]
 path = "a span is read before what follows it"
 file = "maisecrets/detection/field_lines.py"
-find = '''            part, tail = text[a:b], text[b:b + 2]'''
-replace = '''            part, tail = text[a:b], ""'''
+find = '''            part, tail = text[a:b], text[b:b + _TAIL]'''
+replace = '''            part, tail = text[a:b], text[b:b + 2]'''
 
 [[proof]]
 path = "a record string is read before a line break"
 file = "maisecrets/detection/field_lines.py"
-find = '''                                          "\n", read)'''
-replace = '''                                          "", read)'''
+find = '''_on(leaf.value, on), channel, kwargs.get("path", ""), "\n")'''
+replace = '''_on(leaf.value, on), channel, kwargs.get("path", ""), "")'''
 
 [[proof]]
 path = "the string alone is read after a line break"
@@ -134,20 +145,22 @@ replace = '''    return added(text, kept, [sp[:2] for sp in spans], channel, pat
 [[proof]]
 path = "a record scan reads its strings"
 file = "maisecrets/detection/leaves.py"
-find = '''        return _spread(found + new, every, new) if new else found'''
-replace = '''        return found'''
+find = '''            new = run(record_added, found, every, lab, channel, kwargs)
+'''
+replace = '''            new = []
+'''
 
 [[proof]]
 path = "a new value spreads"
 file = "maisecrets/detection/leaves.py"
-find = '''        return _spread(found + new, every, new) if new else found'''
-replace = '''        return found + new'''
+find = '''            out = _spread(found + new, every, new, kwargs.get("deadline"))'''
+replace = '''            out = found + new'''
 
 [[proof]]
 path = "a shape in a test file stays a fixture"
 file = "maisecrets/detection/field_lines.py"
-find = '''        hits = [m for m in hits if not (fixtures and core.is_fixture(m, w, path))]'''
-replace = '''        hits = list(hits)'''
+find = '''    hits = [m for m in hits if not (fixtures and core.is_fixture(m, w, path))]'''
+replace = '''    hits = list(hits)'''
 
 [[proof]]
 path = "a deadline in a span stops the scan"
@@ -168,12 +181,6 @@ find = '''        raise core.ScanIncomplete(found + new, cut.reason, [x for x in
 replace = '''        raise core.ScanIncomplete(found + new, cut.reason, list(every)) from None'''
 
 [[proof]]
-path = "a detector that wraps one reads with its own rules"
-file = "maisecrets/detection/leaves.py"
-find = '''                record_added(found, every, lab, channel, kwargs, detector)'''
-replace = '''                record_added(found, every, lab, channel, kwargs)'''
-
-[[proof]]
 path = "a span apart from nested spans is always read"
 file = "maisecrets/detection/field_lines.py"
 find = '''            if a < far:'''
@@ -182,17 +189,88 @@ replace = '''            if True:'''
 [[proof]]
 path = "a test marker before a span makes a fixture"
 file = "maisecrets/detection/field_lines.py"
-find = '''            out += _add(taken, a, seen[part, tail], lambda m: core.is_fixture(m, text, path))'''
-replace = '''            out += _add(taken, a, seen[part, tail])'''
+find = '''                           for a, found in todo for m in found], lambda m: core.is_fixture(m, text, path))'''
+replace = '''                           for a, found in todo for m in found])'''
 
 [[proof]]
 path = "findings_with takes the step"
 file = "maisecrets/detection/core.py"
-find = '''                found = self._run(added, text, found, fields, channel, path, deadline)'''
+find = '''                found = self._run(after_keys, text, found, keys, fields, channel, path, deadline)'''
 replace = '''                pass'''
 
 [[proof]]
 path = "a string with a blank first line is not read"
 file = "maisecrets/detection/field_lines.py"
-find = '''            and not _BLANK_FIRST.match(leaf.value)]'''
-replace = '''            ]'''
+find = '''        and not _BLANK_FIRST.match(leaf.value)
+'''
+replace = '''
+'''
+
+[[proof]]
+path = "findings_with keeps the key parts whole"
+file = "maisecrets/detection/field_lines.py"
+find = '''        return added(text, found, fields, channel, path, deadline, keys)'''
+replace = '''        return added(text, found, fields, channel, path, deadline)'''
+
+[[proof]]
+path = "a hit counts only if the span read alone gives it too"
+file = "maisecrets/detection/field_lines.py"
+find = '''                    got = [m for m in got if (m.kind, m.start, m.end) in bare]'''
+replace = '''                    pass'''
+
+[[proof]]
+path = "an int subclass is a span edge"
+file = "maisecrets/detection/field_lines.py"
+find = '''        if all(isinstance(v, int) and not isinstance(v, bool) for v in (a, b)) and 0 <= a < b <= len(text):'''
+replace = '''        if type(a) is int and type(b) is int and 0 <= a < b <= len(text):'''
+
+[[proof]]
+path = "a cut before the step leaves its strings out of read"
+file = "maisecrets/detection/leaves.py"
+find = '''                          and not (wait and wait(x))]'''
+replace = '''                          ]'''
+
+[[proof]]
+path = "a cut in the late step leaves the step's strings out of read"
+file = "maisecrets/detection/leaves.py"
+find = '''                e.read = [x for x in e.read if not wait(x)]'''
+replace = '''                pass'''
+
+[[proof]]
+path = "a cut in the step spreads what it found"
+file = "maisecrets/detection/leaves.py"
+find = '''            new, read = e.findings[len(found):], {id(x) for x in e.read}   # the new values spread before it raises'''
+replace = '''            raise _timing.attach(e) from None'''
+
+[[proof]]
+path = "a spread past its deadline raises"
+file = "maisecrets/detection/leaves.py"
+find = '''        if deadline is not None and time.monotonic() >= deadline:   # read: the strings it searched (#245)'''
+replace = '''        if False:'''
+
+[[proof]]
+path = "a spread tests an overlap with one bisect"
+file = "maisecrets/detection/leaves.py"
+find = '''                        and index.take(at, end):
+                    added.append((leaf, dataclasses.replace(m, start=at, end=end, value=value)))'''
+replace = '''                        and not any(a < end and at < b for a, b in taken.get(id(leaf), ())):
+                    taken.setdefault(id(leaf), []).append((at, end))
+                    added.append((leaf, dataclasses.replace(m, start=at, end=end, value=value)))'''
+
+[[proof]]
+path = "a wrapper takes no last step"
+file = "maisecrets/detection/leaves.py"
+find = '''        if jtext is not None or run is None:   # a detector of your own that wraps one: no last step (#245)'''
+replace = '''        if jtext is not None:'''
+
+[[proof]]
+path = "a cut in findings_with carries its timing"
+file = "maisecrets/detection/field_lines.py"
+find = '''    with timing.rules(text, deadline):   # as Detector.findings: its time, and the record on a ScanIncomplete'''
+replace = '''    if True:'''
+
+[[proof]]
+path = "the fixtures are checked after every read"
+file = "maisecrets/detection/field_lines.py"
+find = '''            todo.append((a, seen[part, tail]))'''
+replace = '''            out += _kept(text, path, taken, [(a, seen[part, tail])])'''

@@ -1713,10 +1713,10 @@ class Detector(_LabelNumbers):
         with _timing.counted(text) as done:   # where the time went (#114)
             with _late.held():   # the answer is read against these, as before the key rule; the key parts come last
                 found = self.findings(text, channel, path, fields=fields, deadline=deadline)
-            if fields:   # the last step of findings() that _late.held() leaves out (#245)
-                from .field_lines import added
-                found = self._run(added, text, found, fields, channel, path, deadline)
             keys = self._run(_late.keys, text, found, channel, path, deadline, _late.auth_spans(fields))
+            if fields:   # #245
+                from .field_lines import after_keys
+                found = self._run(after_keys, text, found, keys, fields, channel, path, deadline)
             if remote is None:
                 return Result(_late.last(text, found, keys), done(len(text)) or OFF)
             spans, status = _late.ask(remote, text, found, keys, deadline)
