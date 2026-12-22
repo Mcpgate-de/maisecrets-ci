@@ -53,7 +53,7 @@ from . import checksums
 from . import public_values as _pv
 from .card_shape import _card_shaped
 from .lazy_regex import LazyRx as _LazyRx
-from .keyword_tail import _KeywordTail, _HeadTail, _QuoteFirst, _TickOnlyIf, _curl_parts  # noqa: F401
+from .keyword_tail import _KeywordTail, _HeadTail, _QuoteFirst, _IdleBackticks, _curl_parts  # noqa: F401
 from .export_cells import _EXPORT_DELIMITERS, _csv_cells, _export_column, _not_a_cell_value  # noqa: F401
 from .presidio_regex import PRESIDIO_NOT_AFTER_PLUS, PRESIDIO_LEFT_SUBFIELD, PRESIDIO_CARD_FIRST  # noqa: F401
 from .presidio_regex import _label_consumed, _presidio_regex
@@ -960,9 +960,6 @@ def _load_detect_secrets(languages: tuple[str, ...] = ("en",)) -> list[Rule]:
     return out
 
 
-_TICK_OPEN, _TICK_TAIL = "([\\'\"`])", "(\\2);"
-
-
 def _keyword_regex(vendored: str, denylist: str, labels: list, flags: int, cjk: bool):
     """The regex of a vendored keyword rule with the label words of `labels` beside its denylist."""
     # the product's own name carries "secret": `/maisecrets:shortcut` was stored as a secret
@@ -990,8 +987,8 @@ def _keyword_regex(vendored: str, denylist: str, labels: list, flags: int, cjk: 
             regex = regex.replace(_COLON_AFTER_LABEL_ESCAPED, _COLON_AFTER_LABEL_ESCAPED[:-1] + "[:\uff1a]", 1)
     if regex.startswith(keywords + "\\w*") and len(regex) > len(keywords) + 3:
         alts = denylist.split("|") + [lab.regex for lab in labels]
-        if regex.endswith(_TICK_TAIL):   # quotes-and-semicolon: no backtick opener on a line without `; (#246)
-            return _TickOnlyIf(regex, keywords, alts, flags, regex.replace(_TICK_OPEN, "([\\'\"])", 1))
+        if regex.endswith("(\\2);"):   # quotes-and-semicolon: idle backticks read as commas (#246)
+            return _IdleBackticks(regex, keywords, alts, flags)
         return _KeywordTail(regex, keywords, alts, flags)
     return _QuoteFirst(regex, flags) if regex.startswith(_QuoteFirst.PREFIX) else _Lazy(regex, flags)
 

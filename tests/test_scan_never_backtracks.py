@@ -13,10 +13,12 @@ Every value is built from parts at run time, so no literal sits in the tree.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
 import sys
+import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -25,7 +27,7 @@ import _isolate  # noqa: E402,F401  first: a temp vault home, never the real one
 from _timing import assert_linear  # noqa: E402
 
 from maisecrets.detection import NO_REFERENCES, NO_SOURCES, Active, Detector, Host  # noqa: E402
-from maisecrets.detection import value_checks  # noqa: E402
+from maisecrets.detection import personal, value_checks  # noqa: E402
 
 D = Detector(regions=Active(regions=["generic"], languages=["en"], source="test"), sources=NO_SOURCES,
              references=NO_REFERENCES, host=Host(user="", year=2026))
@@ -142,8 +144,8 @@ class BacktickTests(unittest.TestCase):
     """A value of a vendored keyword rule opened by a backtick may hold backticks, so each backtick of a line read the
     line to its end: a line of `a`a`a… with a key word was quadratic in ds-keyword-preceded-by-…-quotes-required and in
     ds-keyword-quotes-and-semicolon. The first now runs the vendored regex only at a backtick that a closing one follows
-    (keyword_tail._QuoteFirst); the second drops the backtick opener after the last backtick with a semicolon after it
-    (keyword_tail._TickOnlyIf)."""
+    (keyword_tail._QuoteFirst); the second reads each backtick that neither opens nor closes a value as a comma
+    (keyword_tail._IdleBackticks)."""
 
     QUOTE_FIRST = "ds-keyword-preceded-by-equal-comparison-signs-quotes-required"
     SEMICOLON = "ds-keyword-quotes-and-semicolon"
@@ -159,13 +161,31 @@ class BacktickTests(unittest.TestCase):
         for make in (lambda n: (pw + ": `a, ") * (n // 12), lambda n: "x = `k`; " + (pw + ": `a, ") * (n // 12)):
             linear(self, make, 8000)
 
+    def test_a_quote_between_the_backticks_and_the_closer_scans_in_linear_time(self):
+        pw = J("pass", "word")
+        for make in (lambda n: (pw + ": `a, ") * (n // 12) + "' x`;", lambda n: (pw + " `a, ") * (n // 11) + "'x`;",
+                     lambda n: (pw + "`") * (n // 9) + "'a`;"):
+            linear(self, make, 8000)
+
+    def test_many_values_in_backticks_scan_in_linear_time(self):
+        # each value in backticks searched the rest of the text again for a value in quotes
+        pw = J("pass", "word")
+        for rule in D.rules():
+            if rule.id == self.QUOTE_FIRST:
+                rx = getattr(rule.regex, "_full", rule.regex)
+                for end in ("\v", "'", '"'):
+                    with self.subTest(end=end):
+                        assert_linear(self, lambda text: list(rx.finditer(text)),
+                                      lambda n: ("`a` == " + pw + end) * (n // 16), 64000)
+
     def test_the_two_rules_match_as_their_vendored_regexes(self):
         pw = J("pass", "word")
         lines = ["if (`" + KEY + "` == " + pw + ")", "`a`b` == " + pw, "'" + KEY + "' === " + pw + " `x`",
                  "const " + pw + " = `" + KEY + "`;", pw + " = `" + KEY + "`; let b = `x`;",
                  pw + ": `a, `b`; " + pw + " = '" + KEY + "';", "x = `k`; " + pw + " = \"" + KEY + "\";",
                  pw + " `a,`; `" + KEY + "`;", pw + "w" * 250 + " = `" + KEY + "`;",
-                 ("x " * 2100) + pw + " = `" + KEY + "`; " + pw + " = '" + KEY + "';"]
+                 ("x " * 2100) + pw + " = `" + KEY + "`; " + pw + " = '" + KEY + "';",
+                 (pw + ": `a, ") * 40 + "' x`;", ("`a` == " + pw + "'") * 40, pw + " `a`b, `c`; `d`;'`e`;"]
         for rule in D.rules():
             if rule.id not in (self.QUOTE_FIRST, self.SEMICOLON):
                 continue
@@ -200,12 +220,34 @@ class JsonInJsonTests(unittest.TestCase):
         for make in (lambda n: (pw + '\\":\\"a, ') * (n // 14), lambda n: '{\\"a\\": ' + '\\"x\\", ' * (n // 6)):
             assert_linear(self, lambda text: D.findings(text, channel="tool"), make, 8000)
 
-    def test_a_key_in_json_inside_a_json_string_stays_a_hit(self):
-        text = '{"body": "{\\"' + J("pass", "word") + '\\": \\"' + KEY + '\\", \\"user\\": \\"ci\\"}"}'
-        at = text.index(KEY)
-        for channel in CHANNELS:
-            with self.subTest(channel=channel):
-                self.assertEqual(hits(text, channel), [("ds-keyword-colon", at, at + len(KEY))])
+    def test_a_string_longer_than_the_limit_after_escaped_quotes_scans_once(self):
+        # each escaped quote before a string of more than 200,000 parts read the whole string again: 400 took 5 s
+        def make(n: int) -> str:
+            return '{"a": "' + '\\":' * n + "b" * 200001 + '"}'
+        base = min(self._timed(make(0)) for _ in range(2))
+        self.assertLess(self._timed(make(400)), 2 * base + 0.5)
+
+    @staticmethod
+    def _timed(text: str) -> float:
+        started = time.process_time()
+        D.findings(text, channel="tool")
+        return time.process_time() - started
+
+    def test_the_reader_finds_the_strings_of_the_regex_around_the_limit(self):
+        rx = re.compile(personal._JSON_STRING_RE.pattern)
+        for size in (199999, 200000, 200001):
+            for head in ("", '\\":', '\\":' * 3, "a" * 9 + '\\":'):
+                text = 'x "' + head + "b" * (size - len(head) + head.count("\\")) + '" "' + "c" * 9 + '"'
+                with self.subTest(size=size, head=head):
+                    self.assertEqual([m.span(1) for m in personal._json_strings(text)],
+                                     [m.span(1) for m in rx.finditer(text)])
+
+    def test_a_birth_date_in_json_inside_a_json_string_stays_a_hit(self):
+        # only the JSON reader finds this one: no keyword rule reads `date_of_birth`
+        value = J("19", "84-03-17")
+        text = json.dumps({"body": json.dumps({"date_of_birth": value})})
+        at = text.index(value)
+        self.assertEqual(hits(text, "tool"), [("json-personal-field", at, at + len(value))])
 
 
 class NetrcTests(unittest.TestCase):

@@ -3,7 +3,6 @@ builds them)."""
 from __future__ import annotations
 
 import array
-import bisect
 import itertools
 import re
 import threading
@@ -54,29 +53,20 @@ class _KeywordTail:
         self._any = any_   # last: another thread takes a set _any for a complete rule
 
     def finditer(self, text: str):
-        return self._finditer_from(text, 0, -1)
-
-    def _finditer_from(self, text: str, pos: int, stop: int):
-        """The matches that start at `pos` or later; with `stop` >= 0, only those that start before it."""
         self._compile()
-        if stop < 0:
-            stop = len(text) + 1
         if _LONG_WORD_RUN_RE.search(text) is None:
             # no word run of 200 characters: the vendored regex backtracks at most that far per keyword, and its C
             # loop is faster than this one on ordinary lines
             places = _shared_places(text, (self._prefix, self.flags), self._any, self._has_bounded_width())
-            if places is None and stop > len(text):
-                yield from self._rx.finditer(text, pos)
+            if places is None:
+                yield from self._rx.finditer(text)
                 return
-            if places is None:   # a search past `stop` would try each place there too
-                places = itertools.takewhile(stop.__gt__, (m.start() for m in _overlapping(self._any, text, pos)))
             # each match starts with the keyword group, so the regex runs only where the group matches. The six
             # keyword rules of detect-secrets share the group and its places (#129)
+            pos = 0
             for p in places:
                 if p < pos:
                     continue
-                if p >= stop:
-                    return
                 r = self._rx.match(text, p)
                 if r is not None:
                     yield r
@@ -84,12 +74,12 @@ class _KeywordTail:
             return
         tails: dict = {}
         word = _WORD_RUN_ANY_RE
-        n = len(text)
+        pos, n = 0, len(text)
         # the loop of long runs searches as before: places listed ahead would visit each keyword inside a run that
         # this loop jumps over in one step (Gate B of #129: 2 to 3 times slower on a run dense with keywords)
         while pos <= n:
             m = self._any.search(text, pos)
-            if m is None or m.start() >= stop:
+            if m is None:
                 return
             p = m.start()
             w = word.match(text, m.end())
@@ -210,14 +200,6 @@ def _places(text: str, rx, most: int) -> array.array:
     return got
 
 
-def _overlapping(rx, text: str, pos: int):
-    """Each match of `rx` from `pos` on, an overlapping one too."""
-    m = rx.search(text, pos)
-    while m is not None:
-        yield m
-        m = rx.search(text, m.start() + 1)
-
-
 class _HeadTail:
     """A match of _KeywordTail: the groups of the keyword from the head, the rest from the tail."""
     __slots__ = ("_text", "_h", "_t", "_n")
@@ -277,11 +259,14 @@ class _QuoteFirst:
         after a comma or a backtick, with the tail after it, and a value of one character at least."""
         ticks = [m.start() for m in _BACKTICK_RE.finditer(text)]
         ends = [m.start() for m in _RUN_END_RE.finditer(text)]
-        last: dict = {}
-        for c in ticks:
+        run, j, last = [], 0, {}
+        for c in ticks:   # the run of each backtick, with a cursor over the run ends
+            while j < len(ends) and ends[j] < c:
+                j += 1
+            run.append(j)
             if c and text[c - 1] not in ",`" and tail.match(text, c + 1):
-                last[bisect.bisect_right(ends, c)] = c
-        return [o for o in ticks if last.get(bisect.bisect_right(ends, o), -1) >= o + 2 and first.match(text, o + 1)]
+                last[j] = c
+        return [o for o, r in zip(ticks, run) if last.get(r, -1) >= o + 2 and first.match(text, o + 1)]
 
     def finditer(self, text: str):
         rx, plain, tail, first = self._compile()
@@ -289,12 +274,12 @@ class _QuoteFirst:
         if not openers:
             yield from plain.finditer(text)
             return
-        pos, i, ahead = 0, 0, None
+        pos, i, ahead = 0, 0, _UNSEARCHED
         while pos <= len(text):
             while i < len(openers) and openers[i] < pos:
                 i += 1
-            if ahead is None or ahead.start() < pos:
-                ahead = plain.search(text, pos)
+            if ahead is _UNSEARCHED or (ahead is not None and ahead.start() < pos):
+                ahead = plain.search(text, pos)   # None stays: no match after pos, so none after a later one
             if ahead is not None and (i == len(openers) or ahead.start() < openers[i]):
                 yield ahead
                 pos = ahead.end()
@@ -316,6 +301,7 @@ class _QuoteFirst:
         return self._compile()[0].groups
 
 
+_UNSEARCHED = object()
 _BACKTICK_RE = _LazyRx("`")
 _RUN_END_RE = _LazyRx("['\"\\v]")
 _VALUE_START_RE = _LazyRx(r"\(\?=\[[^\]]*\]\)")
@@ -353,25 +339,68 @@ def _curl_parts(rule: Rule):
     return _CURL_PARTS[key]
 
 
-class _TickOnlyIf(_KeywordTail):
+class _IdleBackticks(_KeywordTail):
     r"""A vendored keyword rule `…([\'"`])<value>(\N);`: a value opened by a backtick read the rest of its quote run at
-    each backtick, so `password: `a, `a, … was quadratic (#246). Such a value ends at a backtick with a semicolon
-    after it, so past the last one the same rule runs without the backtick opener: the same matches."""
-    __slots__ = ("_quotes",)
-
-    def __init__(self, pattern: str, keywords_prefix: str, alts: list, flags: int, quotes: str) -> None:
-        super().__init__(pattern, keywords_prefix, alts, flags)
-        self._quotes = _KeywordTail(quotes, keywords_prefix, alts, flags)
+    each backtick, so `password: `a, `a, … was quadratic (#246). It runs on a copy of the text with a comma for each
+    backtick that neither opens nor closes a value. The rule reads both the same way except as an opener or a closer
+    (the key words have no comma or backtick), so the matches are the same, and no opener reads a run in vain."""
+    __slots__ = ("_first",)
 
     def finditer(self, text: str):
-        """The rule with the backtick opener where a match can start before the last closing backtick, and the rule
-        without it after that point: past it, no value opened by a backtick can end."""
-        last = text.rfind("`;")
-        while last > 0 and text[last - 1] in ",`'\"\v":
-            last = text.rfind("`;", 0, last)
-        end = 0
-        if last > 0:
-            for m in self._finditer_from(text, 0, last):
-                end = m.end()
-                yield m
-        yield from self._quotes._finditer_from(text, max(end, last, 0), -1)
+        if not hasattr(self, "_first"):
+            found = _VALUE_START_RE.search(self.pattern)
+            self._first = re.compile(found.group(0) if found else "", self.flags)
+        copy = _commas_for_idle_backticks(text, self._first)
+        if copy is text:
+            yield from super().finditer(text)
+            return
+        for m in super().finditer(copy):
+            yield _OnText(text, m)
+
+
+def _commas_for_idle_backticks(text: str, first) -> str:
+    """`text` with a comma for each backtick that is no closer (a backtick with `;` after it, not after one of
+    ,`'"\v) and no opener of a value up to a closer in the same run between ', " and \v. The text itself if none."""
+    if "`" not in text:
+        return text
+    ticks = [m.start() for m in _BACKTICK_RE.finditer(text)]
+    ends = [m.start() for m in _RUN_END_RE.finditer(text)]
+    run, j, last, keep = [], 0, {}, set()
+    for c in ticks:   # the run of each backtick, with a cursor over the run ends
+        while j < len(ends) and ends[j] < c:
+            j += 1
+        run.append(j)
+        if c and text[c - 1] not in ",`'\"\v" and text.startswith(";", c + 1):
+            last[j] = c
+            keep.add(c)
+    for c, r in zip(ticks, run):
+        if last.get(r, -1) >= c + 2 and first.match(text, c + 1):
+            keep.add(c)
+    if len(keep) == len(ticks):
+        return text
+    chars = list(text)
+    for c in ticks:
+        if c not in keep:
+            chars[c] = ","
+    return "".join(chars)
+
+
+class _OnText:
+    """A match on a copy of the same length, its groups read from the text."""
+    __slots__ = ("_text", "_m")
+
+    def __init__(self, text: str, m) -> None:
+        self._text, self._m = text, m
+
+    def group(self, i: int = 0):
+        a, b = self._m.span(i)
+        return None if a < 0 else self._text[a:b]
+
+    def start(self, i: int = 0) -> int:
+        return self._m.start(i)
+
+    def end(self, i: int = 0) -> int:
+        return self._m.end(i)
+
+    def span(self, i: int = 0) -> tuple:
+        return self._m.span(i)
