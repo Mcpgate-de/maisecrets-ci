@@ -312,6 +312,14 @@ SCENARIOS = {
 }
 
 
+
+def _codex_records(codex_home: Path) -> str:
+    """The text of every *.jsonl Codex wrote under CODEX_HOME (sessions, history). The installed plugin copy under
+    plugins/cache is left out: without --tree it is this checkout, whose test data may hold the marker's tail by chance
+    (a betterleaks regex with "23456789", #248). The plugin writes nothing there (the content hash check)."""
+    cache = codex_home / "plugins" / "cache"
+    return "".join(p.read_text(errors="ignore") for p in codex_home.rglob("*.jsonl") if cache not in p.parents)
+
 def marketplace() -> str:
     """What `codex plugin marketplace add` gets: this checkout, or with --tree=codex a marketplace folder whose
     `.agents/plugins/marketplace.json` names the built `release-codex` commit in a local Git repository."""
@@ -509,7 +517,7 @@ def run_scenario(name: str, sc: dict) -> list[str]:
     out = r.stdout + "\n--- stderr ---\n" + r.stderr
     (work / "codex_out.txt").write_text(out)
     final = last.read_text() if last.exists() else ""
-    rollouts = "".join(p.read_text(errors="ignore") for p in codex_home.rglob("*.jsonl"))
+    rollouts = _codex_records(codex_home)
     if MARK in rollouts or MARK[-8:] in rollouts:
         fails.append("LOCAL: the marker is in the rollout transcript on disk (upstream requests were clean)"
                      if MARK not in bodies else "LEAK: the marker is in the rollout transcript")
@@ -686,7 +694,7 @@ def _demo_second_prompt(home: Path, env: dict, cwd: Path, work: Path) -> list[st
     (work / "codex_out2.txt").write_text(said.replace(MARK, "<MARK>").replace(MAIL, "<MAIL>"))
     fails = []
     bodies = "".join(p.read_text(errors="ignore") for p in out2.glob("request_*.json"))
-    rollouts = "".join(p.read_text(errors="ignore") for p in Path(env["CODEX_HOME"]).rglob("*.jsonl"))
+    rollouts = _codex_records(Path(env["CODEX_HOME"]))
     if MARK in bodies or MAIL in bodies:
         fails.append("LEAK: a value of the demo prompt reached the upstream")
     elif bodies:

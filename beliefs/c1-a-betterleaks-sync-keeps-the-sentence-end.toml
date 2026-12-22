@@ -1,0 +1,12 @@
+# c1-a-betterleaks-sync-keeps-the-sentence-end: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c1-a-betterleaks-sync-keeps-the-sentence-end"
+control = "C1"
+serves = ["M1.3"]
+statement = "Each vendored betterleaks rule that ends with an end form of betterleaks after v1.10.1 (891f99f: 219 rules with \")\", 148 token rules with \"&@#,|]}<\") gets the sentence end of 0.7.11 in place of that end, its body unchanged (366 rules; nuget-api-key is left out). Of these, 32 are skipReport rules that never load, so 334 reach the detector: a token before . : ! ? stays a hit after the next sync, and a bare comma or pipe after it does not end it."
+runner = ["tests/test_vendored_sentence_end.py::UpstreamEndFormTests::test_every_rule_of_891f99f_with_a_new_end_form_gets_the_sentence_end"]
+
+[proof]
+file = "maisecrets/detection/vendored_patches.py"
+find = '''    r"""(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])""",
+'''
+replace = ""
