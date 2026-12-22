@@ -77,7 +77,8 @@ def auth_spans(fields) -> list:
 
 def _plain(text: str):
     """The tool channel's copy of the text without disguises, but without the decode stage: a label or a scheme word in
-    base64 is not read (docs/KNOWN-GAPS.md), and a gzip run is inflated once per text, by the ordinary scan (#116).
+    another case inside a base64, hex or gzip run is not read, also in the value of an Authorization field
+    (docs/KNOWN-GAPS.md), and a gzip run is inflated once per text, by the ordinary scan (#116).
     None: a copy of detect.py without its sibling modules."""
     try:
         from .normalise import STAGES, normalise

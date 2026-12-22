@@ -279,11 +279,15 @@ class RecordGzipPoolTests(unittest.TestCase):
     def test_a_run_after_an_authorization_label_inflates_once_per_record(self):
         # #243: the late scan of auth-scheme-any-case runs when a text holds the word authorization; its copy runs no
         # decode stage, so each record still opens its gzip run once, as before the rule
-        for form in ("Authorization: x\nKEY=" + ESC + "[0m{}" + ESC + "[0m", "authorization: bearer KEY={}"):
-            with self.subTest(form=form):
-                obj = [{"f": form.format(self.BOMB)} for _ in range(100)]
-                _total, calls, _found = self._inflated(obj)
+        # Gate B: also the value of an Authorization key, and the pool bound of one call holds there too
+        for key, form in (("f", "Authorization: x\nKEY=" + ESC + "[0m{}" + ESC + "[0m"),
+                          ("f", "authorization: bearer KEY={}"), ("Authorization", ESC + "[0m{}" + ESC + "[0m"),
+                          ("Authorization", "&amp; {}")):
+            with self.subTest(key=key, form=form):
+                obj = [{key: form.format(self.BOMB)} for _ in range(100)]
+                total, calls, _found = self._inflated(obj)
                 self.assertEqual(calls, 100)
+                self.assertLessEqual(total, 65_536 + 4 * sum(len(r[key]) for r in obj), "the stated bound, in numbers")
 
     def test_a_run_whose_output_is_refused_does_not_inflate(self):
         """63 text runs take the candidates of a record; the gzip run then takes the last for its bytes, and the take

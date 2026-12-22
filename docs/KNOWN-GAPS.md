@@ -30,8 +30,9 @@ a to-do.
   rule finds it. Where another rule finds a part of the value first (a DER key body, a GitHub token), that hit keeps
   its span and kind, and the rest of the value is added only with 16 characters and more: `bearer <DER body>abcd`
   leaves `abcd` in the clear, where `Bearer` covers the whole value with one hit. A rest that the name service leaves
-  needs the same 16 characters. Also not read as a label: a key in backticks (`` `Authorization`: bearer <value> ``)
-  and a header line in base64. A field (fields=) that ends inside the value gives a hit up to the field end only; the
+  needs the same 16 characters. Also not read as a label: a key in backticks (`` `Authorization`: bearer <value> ``).
+  A label or a scheme word in another case inside a base64, hex or gzip run is not read, also in the value of an
+  Authorization field; the exact word is read there. A field (fields=) that ends inside the value gives a hit up to the field end only; the
   strings of a JSON object do not end inside a value. Two forms give one more hit than the exact words would: in
   `basic <value>/Bearer <value>` (one word in another case) the first word reads its value with `/Bearer`, and the
   exact `Bearer` still marks the value after it, where `Basic <value>/Bearer <value>` gives one hit; and a field
