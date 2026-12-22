@@ -263,6 +263,24 @@ FROZEN_GATEWAY = {'a line break first: app_keys': ([(('notes',), 10, 34), (('not
  'a value spreads to another string': ([], [(('description',), 5, 30), (('note',), 0, 25)]),
  'an end of text after the string': ([], [])}
 
+_BUDGET: list = []
+
+
+def setUpModule():
+    # the rules of your own here are about where a line starts, not about their time. Their budget
+    # (core.USER_RULE_BUDGET, wall time) took one out on a loaded host while the belief replay ran its jobs in
+    # parallel. The tests of the budget set it to 0.0 themselves
+    from unittest import mock
+    from maisecrets.detection import core
+    _BUDGET.append(mock.patch.object(core, "USER_RULE_BUDGET", 60.0))
+    _BUDGET[-1].start()
+
+
+def tearDownModule():
+    while _BUDGET:
+        _BUDGET.pop().stop()
+
+
 def detector() -> Detector:
     return Detector(regions=Active(regions=("generic", "de"), languages=("en", "de"), source="test"),
                     sources=NO_SOURCES, references=NO_REFERENCES, host=Host(user="", year=2026))
@@ -1209,6 +1227,100 @@ def _shared_values(n: int) -> list:
     """n values that share their only run: Shared7Run and a distinct tail of punctuation."""
     marks = "!#$%&+=?@^"
     return ["Shared7Run" + "".join(marks[int(d)] for d in f"{i:06d}") for i in range(n)]
+
+
+class Work(unittest.TestCase):
+    """The work of the spread, counted with no clock: it reads the clock once per 512 of its steps (a place tried, a run
+    indexed, a value searched; a search of the whole string counts once per 4,096 characters). The cost tests measure
+    time; these count the same work exactly, so a loaded host cannot turn them red (the belief replay runs them in
+    parallel jobs)."""
+
+    @staticmethod
+    def reads(n_values, strings, source_too=False, values=None):
+        import time
+        from unittest import mock
+        from maisecrets.detection import leaves
+        values = values or _shared_values(n_values)
+        source = leaves.Leaf(("a",), " ".join(values), 0, 0, ())
+        every = [leaves.Leaf(("b", i), text, 0, 0, ()) for i, text in enumerate(strings)]
+        if source_too:
+            every.append(source)
+        out, at = [], 0
+        for v in values:
+            out.append((source, Match("label-redis-auth", "SECRET", v, at, at + len(v))))
+            at += len(v) + 1
+        count = [0]
+
+        def clock():
+            count[0] += 1
+            return 0.0
+        with mock.patch.object(time, "monotonic", clock):
+            found = leaves._spread(out, every, out, 1e18)
+        return count[0], len(found) - len(out)
+
+    def test_short_strings_with_a_crowded_run_search_each_value_once(self):
+        # Gate B round 7, LOW 2: 64 places of a shared run in a string of 448 characters took the path of the places,
+        # 64 tries per value and string. One search per value and string: 200 x 500 steps
+        reads, added = self.reads(200, ["Shared7Run; " * 64] * 500)
+        self.assertEqual(added, 0)
+        self.assertLess(reads, 2 * 200 * 500 // 512 + 2 * 500)
+
+    def test_values_that_share_a_crowded_run_search_the_string_once_each(self):
+        # Codex round 6, HIGH 2: values that share their only run tried each of its 20,000 places. One search per
+        # value: 512 values x (1 + 260,000 // 4,096) steps
+        reads, added = self.reads(512, ["Shared7Run;; " * 20000])
+        self.assertEqual(added, 0)
+        self.assertLess(reads, 2 * 512 * 64 // 512 + 10)
+
+    def test_each_place_of_a_spread_value_is_tested_against_the_index_of_the_string(self):
+        # Codex round 4, H3: each place of a value was tested against every place taken before it in the string, a
+        # list scan. Each place goes to the index of the string (one bisect and one read of its own characters)
+        from unittest import mock
+        from maisecrets.detection import field_lines, leaves
+        value = "Zq7v" + "123456" + "Xk"
+        every = [leaves.Leaf(("a",), value, 0, 0, ()), leaves.Leaf(("b",), (value + " ") * 300, 0, 0, ())]
+        out = [(every[0], Match("label-redis-auth", "SECRET", value, 0, len(value)))]
+        real, places = field_lines._Taken.take, []
+
+        def take(index, x, y):
+            places.append((x, y))
+            return real(index, x, y)
+        with mock.patch.object(field_lines._Taken, "take", take):
+            found = leaves._spread(out, every, out)
+        self.assertEqual(len(found), 301)
+        self.assertEqual(len(places), 301, "its place in its own string and the 300 in the other")
+
+    def test_the_index_of_the_text_is_built_a_few_times_not_once_per_span(self):
+        # Gate B round 4, HIGH-1: the fixture check of each hit read the whole text while each read alone had replaced
+        # its index: the index of the text was built once per span with a hit. 200 spans, a different value each
+        from unittest import mock
+        from maisecrets.detection import text_index
+        parts = ["notes: AUTH " + "Zq7vR2mXk9Lp" + f"{i:06d}" + "\nOK\n" for i in range(200)]
+        spans, at = [], 0
+        for part in parts:
+            spans.append((at + 7, at + len(part), ("notes",)))
+            at += len(part) + 1
+        text, real, builds = " ".join(parts), text_index._NL_RE, [0]
+
+        class Counting:
+            def finditer(self, s, *a):
+                builds[0] += s is text
+                return real.finditer(s, *a)
+
+            def __getattr__(self, name):
+                return getattr(real, name)
+        with mock.patch.object(text_index, "_NL_RE", Counting()):
+            found = detector().findings(text, "tool", fields=spans)
+        self.assertEqual(len(found), len(spans))
+        self.assertLess(builds[0], 10)
+
+    def test_values_with_a_rare_run_are_tried_at_its_places(self):
+        # Codex round 5, HIGH: each value was searched in the whole string, which holds 16,384 values: a key run that
+        # stands once is tried there, 1 step per value and place instead of a search of 200,000 characters
+        values = ["Zq7v" + f"{i:06d}" + "Xk" for i in range(16384)]
+        reads, added = self.reads(0, [" ".join(reversed(values))], values=values)
+        self.assertEqual(added, len(values))
+        self.assertLess(reads, 4 * 16384 // 512 + 100)
 
 
 class Cost(unittest.TestCase):

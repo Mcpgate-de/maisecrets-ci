@@ -554,15 +554,16 @@ def _spread(out: list, every: list, source=None, deadline=None) -> list:
             continue
         index, size, at_run = _Taken(taken.get(id(leaf), ()), len(text)), len(text), None
         for value in sorted(hits.union(loose), key=order.__getitem__):
-            steps += weight   # a search that finds nothing counts too, by the length it reads
-            if steps >= due:
-                due = steps + 512
-                late()
             m = values[value]
             key, k = key_of.get(value, ("", 0))
             # the places of its key run, not a search of the whole string per value; a run that stands in many places
             # (values that share it: Shared7Run#1 …) is searched as before, so no value costs more than one search
-            if key and (count[key] <= _FEW or count[key] * _SPARSE <= size):
+            by_key = key and (count[key] <= _FEW or count[key] * _SPARSE <= size)
+            steps += 1 if by_key else weight   # a search that finds nothing counts too, by the length it reads
+            if steps >= due:
+                due = steps + 512
+                late()
+            if by_key:
                 if at_run is None:   # where each run stands: once per string, only where a value needs it
                     at_run = {}
                     for i, r in enumerate(_RUN.finditer(text)):

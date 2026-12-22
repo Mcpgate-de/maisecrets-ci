@@ -32,21 +32,21 @@ runner = ["tests/test_field_start_is_a_line_start.py::GatewayShapes::test_a_reco
           "tests/test_field_start_is_a_line_start.py::FourthReview::test_a_match_counts_only_inside_its_span_and_with_the_real_text_after_it",
           "tests/test_field_start_is_a_line_start.py::FourthReview::test_an_int_subclass_as_a_span_edge_starts_a_line_too",
           "tests/test_field_start_is_a_line_start.py::FourthReview::test_a_cut_before_the_last_step_leaves_its_strings_out_of_read",
-          "tests/test_field_start_is_a_line_start.py::FourthReview::test_a_cut_in_the_last_step_spreads_what_it_found_or_leaves_it_out_of_read",
           "tests/test_field_start_is_a_line_start.py::FourthReview::test_a_spread_past_its_deadline_raises_with_the_strings_it_searched",
-          "tests/test_field_start_is_a_line_start.py::Cost::test_a_spread_value_many_times_in_a_string_costs_linear_time",
           "tests/test_field_start_is_a_line_start.py::FourthReview::test_a_cut_in_the_step_of_findings_with_carries_its_timing",
-          "tests/test_field_start_is_a_line_start.py::Cost::test_spans_with_a_different_value_each_cost_linear_time",
           "tests/test_field_start_is_a_line_start.py::FifthReview::test_a_cut_of_findings_with_at_any_tick_keeps_what_it_found_before",
                     "tests/test_field_start_is_a_line_start.py::FifthReview::test_a_spread_cut_inside_a_string_leaves_that_string_out_of_read",
-          "tests/test_field_start_is_a_line_start.py::Cost::test_spread_values_in_another_order_than_in_the_string_cost_linear_time",
           "tests/test_field_start_is_a_line_start.py::FifthReview::test_a_deadline_that_passes_while_the_step_checks_its_hits_loses_none",
           "tests/test_field_start_is_a_line_start.py::FifthReview::test_a_cut_in_a_later_field_keeps_the_hits_of_the_fields_read_before",
           "tests/test_field_start_is_a_line_start.py::FifthReview::test_a_spread_cut_fires_while_it_tries_the_places_of_a_crowded_run",
           "tests/test_field_start_is_a_line_start.py::FifthReview::test_the_spread_reads_the_clock_for_the_places_and_the_values_it_tries",
-          "tests/test_field_start_is_a_line_start.py::Cost::test_values_that_share_a_crowded_run_cost_no_more_than_one_search_each",
           "tests/test_field_start_is_a_line_start.py::FifthReview::test_a_cut_in_test_code_keeps_every_finding_before_the_last_one",
-          "tests/test_field_start_is_a_line_start.py::Cost::test_short_strings_with_a_crowded_run_cost_no_more_than_one_search_each"]
+          "tests/test_field_start_is_a_line_start.py::Work::test_short_strings_with_a_crowded_run_search_each_value_once",
+          "tests/test_field_start_is_a_line_start.py::Work::test_values_that_share_a_crowded_run_search_the_string_once_each",
+          "tests/test_field_start_is_a_line_start.py::Work::test_values_with_a_rare_run_are_tried_at_its_places",
+          "tests/test_field_start_is_a_line_start.py::Work::test_each_place_of_a_spread_value_is_tested_against_the_index_of_the_string",
+          "tests/test_field_start_is_a_line_start.py::FourthReview::test_a_cut_in_the_last_step_spreads_what_it_found_or_leaves_it_out_of_read",
+          "tests/test_field_start_is_a_line_start.py::Work::test_the_index_of_the_text_is_built_a_few_times_not_once_per_span"]
 
 [[proof]]
 path = "a rule of your own that anchors at a line start"
@@ -320,8 +320,8 @@ replace = '''                    added.append((leaf, dataclasses.replace(m, star
 [[proof]]
 path = "a spread value is tried only at its key run"
 file = "maisecrets/detection/leaves.py"
-find = '''            if key and (count[key] <= _FEW or count[key] * _SPARSE <= size):'''
-replace = '''            if False:'''
+find = '''            by_key = key and (count[key] <= _FEW or count[key] * _SPARSE <= size)'''
+replace = '''            by_key = False'''
 
 [[proof]]
 path = "the first read of a span ends with the span"
@@ -332,8 +332,8 @@ replace = '''                got = _alone(part, _on(part, on), channel, path, ta
 [[proof]]
 path = "a crowded key run is searched as before"
 file = "maisecrets/detection/leaves.py"
-find = '''            if key and (count[key] <= _FEW or count[key] * _SPARSE <= size):'''
-replace = '''            if key:'''
+find = '''            by_key = key and (count[key] <= _FEW or count[key] * _SPARSE <= size)'''
+replace = '''            by_key = key'''
 
 [[proof]]
 path = "a place tried that does not hold the value counts towards the deadline"
@@ -348,9 +348,8 @@ replace = '''        if p >= k and text.startswith(value, p - k):
 [[proof]]
 path = "a search that finds nothing counts towards the deadline"
 file = "maisecrets/detection/leaves.py"
-find = '''            steps += weight   # a search that finds nothing counts too, by the length it reads
-'''
-replace = ''''''
+find = '''            steps += 1 if by_key else weight   # a search that finds nothing counts too, by the length it reads'''
+replace = '''            steps += 1 if by_key else 0'''
 
 [[proof]]
 path = "the fixture check of the step runs with no deadline"
@@ -363,3 +362,9 @@ path = "a few places of a key run, not 64, take the path of the places"
 file = "maisecrets/detection/leaves.py"
 find = '''_FEW, _SPARSE = 8, 2048'''
 replace = '''_FEW, _SPARSE = 64, 2048'''
+
+[[proof]]
+path = "a search counts by the length it reads"
+file = "maisecrets/detection/leaves.py"
+find = '''            steps += 1 if by_key else weight   # a search that finds nothing counts too, by the length it reads'''
+replace = '''            steps += 1'''
