@@ -233,6 +233,10 @@ class ThaiLabelTests(unittest.TestCase):
                          lambda n: label + (self.KO + self.MARK) * (n // 2) + "="):
                 with self.subTest(label=label, shape=make(20)[:12]):
                     assert_linear(self, lambda text: self.TH.findings(text, channel="tool"), make, 2000)
+            # the label repeated: each later label in a failed run read the run again, which 8000 characters show
+            with self.subTest(label=label, shape="repeated"):
+                assert_linear(self, lambda text: self.TH.findings(text, channel="tool"),
+                              lambda n: label * (n // len(label)) + "`", 8000)
 
     def test_a_run_just_below_the_threshold_costs_no_more_than_one_above_it(self):
         # Thai letters and 130 Latin letters after the label, 80 times: below a threshold the vendored regex split them
@@ -251,10 +255,10 @@ class ThaiLabelTests(unittest.TestCase):
 
     def test_a_run_with_a_mark_or_a_quote_costs_no_more_below_the_word_threshold_than_above_it(self):
         # a Thai mark ends a word run, and a quote ends the value: 31 letters, a mark and 31 letters after the label
-        # took 0.88 s, 32 letters 0.12 s. Both labels, at 16 word characters and one less and one more
+        # took 0.88 s, 32 letters 0.12 s. Both labels, at the thresholds and one less and one more
         labels = self.labels()
         for label in labels[:2]:
-            for below, above in ((15, 16), (16, 17), (31, 32)):
+            for below, above in ((7, 8), (8, 9), (31, 32)):
                 for shape in ("{k}" + self.MARK + "{k}'", "{k}'"):
                     best = {}
                     for k in (below, above) * 2:
@@ -264,6 +268,60 @@ class ThaiLabelTests(unittest.TestCase):
                         best[k] = min(best.get(k, 9e9), time.process_time() - started)
                     with self.subTest(label=labels.index(label), below=below, shape=shape.count(self.MARK)):
                         self.assertLess(best[below], 4 * best[above] + 0.05)
+
+    @staticmethod
+    def keyword_tails() -> list:
+        from maisecrets.detection.keyword_tail import _KeywordTail
+        tails = []
+        for rule in core._load_detect_secrets(("en", "th")):
+            rx = rule.regex
+            full = rx._build(rx._labels) if isinstance(rx, core._LabelSubset) else rx
+            if isinstance(full, _KeywordTail):
+                full._compile()
+                tails.append(full)
+        return tails
+
+    def test_a_thai_label_takes_the_loop_of_long_runs_from_16_characters_or_8_word_characters(self):
+        # the gate decides alone which path a label takes: a timing pair cannot see a threshold between its two ends
+        tails = [t for t in self.keyword_tails() if t._runs]
+        self.assertTrue(tails)
+        for label in self.labels()[:2]:
+            marked = (self.KO * 3 + self.MARK) * 4                   # 16 characters of the run, word runs of 3
+            for after, opens in ((self.KO * 7 + "'", False), (self.KO * 8 + "'", True), (self.KO * 7 + "x", True),
+                                 (marked[:-1] + " ", False), (marked + " ", True), (self.MARK * 15 + "x", False)):
+                for t in tails:
+                    with self.subTest(label=self.labels().index(label), after=len(after), opens=opens):
+                        self.assertEqual(t._runs[3].match(label + after) is not None, opens)
+
+    def test_thai_prose_after_a_label_costs_no_more_than_the_vendored_regex(self):
+        # a Thai phrase of 18 word characters and a blank, 500 times: the search for a short label in each run made the
+        # loop 3 times slower than the vendored regex (codex)
+        phrase = J("\u0e23\u0e2b\u0e31\u0e2a\u0e1c\u0e48\u0e32\u0e19",
+                   "\u0e02\u0e2d\u0e07\u0e23\u0e30\u0e1a\u0e1a\u0e07\u0e32\u0e19",
+                   "\u0e2a\u0e32\u0e23\u0e2a\u0e19\u0e40\u0e17\u0e28")
+        tails = self.keyword_tails()
+        vendored = [re.compile(t.pattern, t.flags) for t in tails]
+        for sep in (" ", "\n", ". "):
+            text = (phrase + sep) * 500
+            best = {}
+            for name, rules in (("ours", tails), ("vendored", vendored)) * 3:
+                started = time.process_time()
+                for rx in rules:
+                    for _ in rx.finditer(text):
+                        pass
+                best[name] = min(best.get(name, 9e9), time.process_time() - started)
+            with self.subTest(sep=repr(sep)):
+                self.assertLess(best["ours"], 1.5 * best["vendored"] + 0.01)
+
+    def test_a_short_label_that_may_start_with_a_run_letter_keeps_its_search(self):
+        from maisecrets.detection.keyword_tail import _may_start_with, _run_letters
+        letters = _run_letters("[\\u0E00-\\u0E7F]", re.IGNORECASE)
+        for pattern, may in (("\u0e01x", True), ("(?:ab|\u0e01)", True), ("x?\u0e01", True), ("(?:x)*\u0e01", True),
+                             ("[^a]", True), (".", True), ("\\w", True), ("(?<!a)\u0e01", True), ("k", False),
+                             ("(?:ab|cd)", False), ("\\bpass", False), ("[a-z]+", False), ("(?:x){2}\u0e01", False),
+                             ("\u30d1\u30b9", False)):
+            with self.subTest(pattern=pattern):
+                self.assertEqual(_may_start_with(pattern, re.IGNORECASE, letters), may)
 
     def test_the_keyword_rules_match_as_their_vendored_regexes_after_thai_labels(self):
         pw = J("pass", "word")

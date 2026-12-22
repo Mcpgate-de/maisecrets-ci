@@ -220,20 +220,86 @@ def _run_labels(alts: list, flags: int):
     r"""(the labels that end in a run of any length, the run, the other labels, such a label with a long run), or None:
     a Thai label ends in [\u0E00-\u0E7F]*, and the vendored regex gave its run back to \w* one letter at a time
     (quadratic). A long run is _RUN_GATE characters of the run, or _WORDS_GATE word characters in a row that start in
-    it: below both, the vendored regex is at most about 3 times slower than this loop, and below 16 word characters it
-    is faster. A lower run gate makes Thai prose slower: a Thai mark ends a word run, so prose stays below 16. None
-    when there is no such label, or the runs differ, or another label is longer than 200 characters."""
+    it: with a shorter run the vendored regex reads a few characters at most. None when there is no such label, or
+    the runs differ, or another label is longer than 200 characters."""
     widths = [_max_width(a, flags) for a in alts]
     long = [a for a, w in zip(alts, widths) if w >= 1000]
     ends = {_RUN_END_CLASS_RE.search(a) for a in long}
     if not long or None in ends or len({m.group(1) for m in ends}) != 1 or any(200 < w < 1000 for w in widths):
         return None
-    short = [a for a, w in zip(alts, widths) if w < 1000]
     run = ends.pop().group(1)
+    # only a short label that can start with a letter of the run can start inside the run: the search for the others
+    # read every place of the run and found nothing (Thai prose: 3 times the cost of the vendored regex, codex)
+    starts = _run_letters(run, flags)
+    short = [a for a, w in zip(alts, widths) if w < 1000 and (starts is None or _may_start_with(a, flags, starts))]
     heads = "|".join(a[:-len(run) - 1] for a in long)
     return (re.compile("(?<!mai)(?:" + "|".join(long) + ")", flags), re.compile(run + "+", flags),
             re.compile("(?<!mai)(?:" + "|".join(short) + ")", flags) if short else None,
             re.compile("(?<!mai)(?:%s)(?:%s{%d}|%s*?\\w{%d})" % (heads, run, _RUN_GATE, run, _WORDS_GATE), flags))
+
+
+def _parser():
+    try:
+        import re._parser as parser
+    except ImportError:            # Python before 3.11
+        import sre_parse as parser
+    return parser
+
+
+def _run_letters(run: str, flags: int):
+    """The code points of a run class and their other cases, or None when it is not a short list of ranges."""
+    parser = _parser()
+    try:
+        (op, av), = parser.parse(run, flags)
+    except Exception:  # noqa: BLE001 - not known
+        return None
+    if op is not parser.IN or any(o not in (parser.LITERAL, parser.RANGE) for o, _ in av):
+        return None
+    letters = set()
+    for o, v in av:
+        lo, hi = (v, v) if o is parser.LITERAL else v
+        if hi - lo > 4096:
+            return None
+        for x in range(lo, hi + 1):
+            letters.update([x] + [ord(c) for c in (chr(x).lower(), chr(x).upper()) if len(c) == 1])
+    return letters
+
+
+def _may_start_with(pattern: str, flags: int, letters: set) -> bool:
+    """Whether a match of `pattern` may start with one of `letters` (True where not known)."""
+    parser = _parser()
+    try:
+        return _first_meets(parser.parse(pattern, flags), letters, parser)
+    except Exception:  # noqa: BLE001 - not known
+        return True
+
+
+def _first_meets(items, letters: set, parser) -> bool:
+    for op, av in items:
+        if op in (parser.AT, parser.ASSERT, parser.ASSERT_NOT):
+            continue                       # reads no character
+        if op is parser.LITERAL:
+            return av in letters
+        if op is parser.IN:
+            for o, v in av:
+                if o is parser.LITERAL and v in letters or o not in (parser.LITERAL, parser.RANGE):
+                    return True
+                if o is parser.RANGE and any(v[0] <= x <= v[1] for x in letters):
+                    return True
+            return False
+        if op is parser.SUBPATTERN:
+            subs, empty = [av[-1]], av[-1].getwidth()[0] == 0
+        elif op is parser.BRANCH:
+            subs, empty = av[1], any(b.getwidth()[0] == 0 for b in av[1])
+        elif op in (parser.MAX_REPEAT, parser.MIN_REPEAT, getattr(parser, "POSSESSIVE_REPEAT", None)):
+            subs, empty = [av[2]], av[0] == 0 or av[2].getwidth()[0] == 0
+        else:
+            return True
+        if any(_first_meets(s, letters, parser) for s in subs):
+            return True
+        if not empty:
+            return False
+    return True
 
 
 def _max_width(pattern: str, flags: int) -> int:
@@ -275,7 +341,7 @@ class _HeadTail:
 
 _WORD_RUN_ANY_RE = _LazyRx(r"\w+")
 _LONG_WORD_RUN_RE = _LazyRx(r"\w{200}")
-_RUN_GATE, _WORDS_GATE = 64, 16   # a label with a run this long, or this many word characters, takes the loop
+_RUN_GATE, _WORDS_GATE = 16, 8   # a label with a run this long, or this many word characters, takes the loop
 _RUN_END_CLASS_RE = _LazyRx(r"(\[[^\]]*\])\*\Z")
 _LOOKAROUND_RE = _LazyRx(r"\(\?<?[=!][^()]*\)")
 _CROSS_CHARS_RE = _LazyRx(r"[ .\[-]|\\[sWdbBSD]")   # a space, a dot, a class, a hyphen or a non-word escape

@@ -4,7 +4,7 @@ kind = "invariant"
 control = "C1"
 serves = ["M1.3"]
 statement = "Since #246 and #247, a long run of one kind of character after a label scans in linear time: no regex of a rule or of a value check can split the run in many ways. Letters after a key word (the words-run check of label-prose-key: 38 letters took 5.8 s), letters after changeme, after version before an address, capitals after password:, letters after access=/, blanks after a key word, after password: or secret= (an always-true lookahead of the vendored keyword rules), blanks after a German phone number and in a Markdown table row, digits after machine (netrc), hyphens after a MongoDB host, a long line of numbers of four parts (each read its whole line), backticks on a line with a key word (the vendored rule that starts with its quote, and the one with a semicolon), escaped quotes of JSON inside a JSON string, and a long run of Thai letters after a Thai label. The regex engine holds the GIL, so a scan deadline cannot stop such a run."
-runner = ["tests/test_scan_never_backtracks.py::ProseKeyValueTests::test_a_run_of_34_small_letters_after_a_key_word_scans_in_linear_time", "tests/test_scan_never_backtracks.py::BlankRunTests::test_blanks_after_a_key_word_scan_in_linear_time", "tests/test_scan_never_backtracks.py::BlankRunTests::test_blanks_after_a_password_colon_scan_in_linear_time", "tests/test_scan_never_backtracks.py::NetrcTests::test_a_run_of_digits_after_machine_scans_in_linear_time", "tests/test_scan_never_backtracks.py::MarkdownRowTests::test_blanks_in_a_table_row_scan_in_linear_time", "tests/test_scan_never_backtracks.py::VersionWindowTests::test_letters_after_version_before_an_address_scan_in_linear_time", "tests/test_scan_never_backtracks.py::GermanPhoneTests::test_blanks_after_a_phone_number_scan_in_linear_time", "tests/test_scan_never_backtracks.py::ValueShapeTests::test_letters_after_changeme_scan_in_linear_time", "tests/test_scan_never_backtracks.py::ValueShapeTests::test_capitals_after_a_password_colon_scan_in_linear_time", "tests/test_scan_never_backtracks.py::ValueShapeTests::test_letters_after_a_slash_after_a_key_word_scan_in_linear_time", "tests/test_scan_never_backtracks.py::MongoTests::test_hyphens_after_a_mongodb_host_scan_in_linear_time", "tests/test_scan_never_backtracks.py::AddressLineTests::test_a_dotted_run_on_one_line_scans_in_linear_time", "tests/test_scan_never_backtracks.py::BacktickTests::test_backticks_on_a_line_with_a_key_word_scan_in_linear_time", "tests/test_scan_never_backtracks.py::JsonInJsonTests::test_escaped_quotes_scan_in_linear_time", "tests/test_scan_never_backtracks.py::BacktickTests::test_backticks_after_a_key_word_and_a_comma_scan_in_linear_time", "tests/test_scan_never_backtracks.py::BacktickTests::test_a_quote_between_the_backticks_and_the_closer_scans_in_linear_time", "tests/test_scan_never_backtracks.py::BacktickTests::test_many_values_in_backticks_scan_in_linear_time", "tests/test_scan_never_backtracks.py::JsonInJsonTests::test_a_string_longer_than_the_limit_after_escaped_quotes_scans_once", "tests/test_scan_never_backtracks.py::JsonInJsonTests::test_a_birth_date_in_json_inside_a_json_string_stays_a_hit", "tests/test_scan_never_backtracks.py::ThaiLabelTests::test_a_long_run_after_a_thai_label_scans_in_linear_time", "tests/test_scan_never_backtracks.py::ThaiLabelTests::test_a_run_just_below_the_threshold_costs_no_more_than_one_above_it", "tests/test_scan_never_backtracks.py::ThaiLabelTests::test_a_run_with_a_mark_or_a_quote_costs_no_more_below_the_word_threshold_than_above_it"]
+runner = ["tests/test_scan_never_backtracks.py::ProseKeyValueTests::test_a_run_of_34_small_letters_after_a_key_word_scans_in_linear_time", "tests/test_scan_never_backtracks.py::BlankRunTests::test_blanks_after_a_key_word_scan_in_linear_time", "tests/test_scan_never_backtracks.py::BlankRunTests::test_blanks_after_a_password_colon_scan_in_linear_time", "tests/test_scan_never_backtracks.py::NetrcTests::test_a_run_of_digits_after_machine_scans_in_linear_time", "tests/test_scan_never_backtracks.py::MarkdownRowTests::test_blanks_in_a_table_row_scan_in_linear_time", "tests/test_scan_never_backtracks.py::VersionWindowTests::test_letters_after_version_before_an_address_scan_in_linear_time", "tests/test_scan_never_backtracks.py::GermanPhoneTests::test_blanks_after_a_phone_number_scan_in_linear_time", "tests/test_scan_never_backtracks.py::ValueShapeTests::test_letters_after_changeme_scan_in_linear_time", "tests/test_scan_never_backtracks.py::ValueShapeTests::test_capitals_after_a_password_colon_scan_in_linear_time", "tests/test_scan_never_backtracks.py::ValueShapeTests::test_letters_after_a_slash_after_a_key_word_scan_in_linear_time", "tests/test_scan_never_backtracks.py::MongoTests::test_hyphens_after_a_mongodb_host_scan_in_linear_time", "tests/test_scan_never_backtracks.py::AddressLineTests::test_a_dotted_run_on_one_line_scans_in_linear_time", "tests/test_scan_never_backtracks.py::BacktickTests::test_backticks_on_a_line_with_a_key_word_scan_in_linear_time", "tests/test_scan_never_backtracks.py::JsonInJsonTests::test_escaped_quotes_scan_in_linear_time", "tests/test_scan_never_backtracks.py::BacktickTests::test_backticks_after_a_key_word_and_a_comma_scan_in_linear_time", "tests/test_scan_never_backtracks.py::BacktickTests::test_a_quote_between_the_backticks_and_the_closer_scans_in_linear_time", "tests/test_scan_never_backtracks.py::BacktickTests::test_many_values_in_backticks_scan_in_linear_time", "tests/test_scan_never_backtracks.py::JsonInJsonTests::test_a_string_longer_than_the_limit_after_escaped_quotes_scans_once", "tests/test_scan_never_backtracks.py::JsonInJsonTests::test_a_birth_date_in_json_inside_a_json_string_stays_a_hit", "tests/test_scan_never_backtracks.py::ThaiLabelTests::test_a_long_run_after_a_thai_label_scans_in_linear_time", "tests/test_scan_never_backtracks.py::ThaiLabelTests::test_a_run_just_below_the_threshold_costs_no_more_than_one_above_it", "tests/test_scan_never_backtracks.py::ThaiLabelTests::test_a_run_with_a_mark_or_a_quote_costs_no_more_below_the_word_threshold_than_above_it", "tests/test_scan_never_backtracks.py::ThaiLabelTests::test_a_thai_label_takes_the_loop_of_long_runs_from_16_characters_or_8_word_characters", "tests/test_scan_never_backtracks.py::ThaiLabelTests::test_thai_prose_after_a_label_costs_no_more_than_the_vendored_regex", "tests/test_scan_never_backtracks.py::ThaiLabelTests::test_a_short_label_that_may_start_with_a_run_letter_keeps_its_search"]
 
 [[proof]]
 path = "the words-run check splits a run of small letters again"
@@ -118,14 +118,40 @@ replace = '''        if _LONG_WORD_RUN_RE.search(view) is None:'''
 [[proof]]
 path = "a Thai run of 63 letters and Latin letters after a Thai label takes the vendored regex"
 file = "maisecrets/detection/keyword_tail.py"
-find = '''_RUN_GATE, _WORDS_GATE = 64, 16'''
-replace = '''_RUN_GATE, _WORDS_GATE = 64, 100000'''
+find = '''_RUN_GATE, _WORDS_GATE = 16, 8'''
+replace = '''_RUN_GATE, _WORDS_GATE = 100000, 100000'''
 
 [[proof]]
 path = "31 Thai letters, a mark and 31 letters after a Thai label take the vendored regex"
 file = "maisecrets/detection/keyword_tail.py"
-find = '''_RUN_GATE, _WORDS_GATE = 64, 16'''
+find = '''_RUN_GATE, _WORDS_GATE = 16, 8'''
 replace = '''_RUN_GATE, _WORDS_GATE = 64, 32'''
+
+[[proof]]
+path = "a label with 8 to 23 Thai word characters takes the vendored regex"
+file = "maisecrets/detection/keyword_tail.py"
+find = '''_RUN_GATE, _WORDS_GATE = 16, 8'''
+replace = '''_RUN_GATE, _WORDS_GATE = 16, 24'''
+
+[[proof]]
+path = "a label with 16 to 23 characters of the Thai range takes the vendored regex"
+file = "maisecrets/detection/keyword_tail.py"
+find = '''_RUN_GATE, _WORDS_GATE = 16, 8'''
+replace = '''_RUN_GATE, _WORDS_GATE = 24, 8'''
+
+[[proof]]
+path = "the loop searches each Thai run for a short label that cannot start with a Thai letter"
+file = "maisecrets/detection/keyword_tail.py"
+find = '''    short = [a for a, w in zip(alts, widths) if w < 1000 and (starts is None or _may_start_with(a, flags, starts))]'''
+replace = '''    short = [a for a, w in zip(alts, widths) if w < 1000]'''
+
+[[proof]]
+path = "a short label that starts with a Thai letter loses its search"
+file = "maisecrets/detection/keyword_tail.py"
+find = '''        if op is parser.LITERAL:
+            return av in letters'''
+replace = '''        if op is parser.LITERAL:
+            return False'''
 
 [[proof]]
 path = "the vendored regex gives the run after a Thai label back one letter at a time"
