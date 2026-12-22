@@ -6,8 +6,10 @@ matched. pem_matches() cuts the regex's matches into pieces and adds to them: pa
 BEGIN line with key material after it, the regex's match from that line, or that key's lines when the regex matches
 nothing there. The union of the pieces holds the union of the regex's matches. Key material is checked by _material:
 a name, a hash or prose after a header is none. In a record scan of findings_by_leaf each field is read alone, as a
-scan of that string alone reads it: a match never takes a later field, and so never hides a finding there. core.py
-stops this rule's token tail before a `-----` (tail_end). Moved out of core.py (its size limit)."""
+scan of that string alone reads it: a match never takes a later field, and so never hides a finding there. Whether
+a key cut short at its field end is masked depends on a KEY----- anywhere later in the record, as the regex on the
+whole record reads it: the spans are bounded by the field, that one decision is not. core.py
+stops this rule's token tail before a next BEGIN line (tail_end). Moved out of core.py (its size limit)."""
 from __future__ import annotations
 
 import re
@@ -75,33 +77,42 @@ _HEADER_MAX = 132   # -----BEGIN, 100 characters, PRIVATE KEY BLOCK-----
 # a line break between key lines: also escaped, as HTML (<br>, </p><p>, &#10;), URL-encoded, or " | "
 _SEP = r"(?:\s|\\+(?:[nrt]|u000[aAdD])|</?[A-Za-z]{1,4}\s*/?>|&#(?:1[03]|x0?[aAdD]);|%0[aAdD]|\|)"
 _LINES_RE = _LazyRx(rf"(?:{_SEP}*[A-Za-z0-9+/=]{{16,}})*")   # key lines after a BEGIN line
+# a line break inside an armor header value: escaped, HTML, URL-encoded or " | " (a `<`, `&` or `%` alone is text)
+_VALUE_END = r"\\+(?:[nrt]|u000[aAdD])|</?[A-Za-z]{1,4}\s*/?>|&#(?:1[03]|x0?[aAdD]);|%0[aAdD]| \| "
 # separators and armor header lines (Proc-Type:, DEK-Info:, Version:, Comment:) before a key body
-_LEAD_RE = _LazyRx(rf"(?:{_SEP}|[A-Za-z][A-Za-z0-9-]{{1,30}}: [^\n\r\\<|%&]{{0,200}})*")
+_LEAD_RE = _LazyRx(rf"(?:{_SEP}|[A-Za-z][A-Za-z0-9-]{{1,30}}: (?:(?!{_VALUE_END})[^\n\r]){{0,200}})*")
+_LEAD_MAX = 1024    # an armor value can hold a later BEGIN line: the lead of each header is bounded (Gate B, #252)
+_HEX = frozenset("0123456789abcdefABCDEF")
 _CHUNK_RE = _LazyRx(rf"{_SEP}*([A-Za-z0-9+/=]{{1,64}})")
 _TAIL_RE = _LazyRx(r"(?i)KEY(?: BLOCK)?-----")
 
 
 def tail_end(text: str, end: int) -> int:
-    """Where the token tail of core.py stops after a private key: before a `-----` (#252). It takes a token glued
-    to the END line, as on next, but never the BEGIN line of a next key, which the overlap step would then drop."""
-    i = text.find("-----", end, end + 133)
-    return len(text) if i < 0 else i
+    """Where the token tail of core.py stops after a private key: before a `-----BEGIN` (#252). It takes a token
+    glued to the END line, as on next, but never the BEGIN line of a next key, which the overlap step would then
+    drop."""
+    m = _BEGIN_RE.search(text, end, end + 133)
+    return len(text) if m is None else m.start()
 
 
-def _material(text: str, pos: int) -> bool:
-    """Key material after a BEGIN line: after separators and armor header lines, base64 lines of 8 characters or
-    more, up to 64 characters, at least 16, with an upper and a lower case letter and a digit, `+` or `/`. So a
-    hex hash, a CamelCase name or prose after a header in a document is no key body (codex and Gate B, #252)."""
-    p, got = _LEAD_RE.match(text, pos).end(), ""
+def _lead_end(text: str, pos: int, hi: int) -> int:
+    """The end of the separators and armor header lines after a BEGIN line, at most _LEAD_MAX characters on and not
+    past hi (the end of the field in a record)."""
+    return _LEAD_RE.match(text, pos, min(hi, pos + _LEAD_MAX)).end()
+
+
+def _material(text: str, p: int, hi: int) -> bool:
+    """Key material at p, after the lead of a BEGIN line: base64 lines of 8 characters or more, read up to 64
+    characters, at least 40, not all hex digits, with an upper and a lower case letter and a digit, `+` or `/`. So a
+    hash, a name (also with a version digit) or prose after a header in a document is no key body (#252)."""
+    got = ""
     while len(got) < 64:
-        c = _CHUNK_RE.match(text, p)
-        if c is None:
+        c = _CHUNK_RE.match(text, p, hi)
+        if c is None or len(c.group(1)) < 8:
             break
         got, p = got + c.group(1), c.end()
-        if len(c.group(1)) < 8:
-            break
-    return (len(got) >= 16 and any(x.isupper() for x in got) and any(x.islower() for x in got)
-            and any(x.isdigit() or x in "+/" for x in got))
+    return (len(got) >= 40 and not _HEX.issuperset(got) and any(x.isupper() for x in got)
+            and any(x.islower() for x in got) and any(x.isdigit() or x in "+/" for x in got))
 
 
 def _split(text: str, pieces: list, quote: int, at: int, end: int) -> None:
@@ -121,7 +132,8 @@ def _joined(rx, text: str, lo: int, hi: int):
     to the end of the regex's match from there, or over that key's lines when the regex matches nothing there, so
     another finding before it (a password between the keys) keeps the next key masked. A BEGIN line inside a match
     starts a piece only after a `"` (its own JSON string, see _split). So a list of BEGIN lines stays one finding.
-    The union of the pieces holds the union of the regex's matches. Each BEGIN line is tried once: linear."""
+    The union of the pieces holds the union of the regex's matches. Each BEGIN line is tried once, and its lead is
+    bounded (_LEAD_MAX): linear in the text, beside the regex's own matches."""
     pieces: list = []
     pos = lo
     quote, scanned = -1, lo     # the last `"` in the last piece, read up to `scanned`; -1: none
@@ -154,22 +166,23 @@ def _joined(rx, text: str, lo: int, hi: int):
             quote, scanned = (q if q >= 0 else quote), max(scanned, h.start())
             pos = h.end()
             at_end = h.end() == last[1]
-            if not ((at_end or quote >= 0) and _material(text, h.end())):
+            if not (at_end or quote >= 0):
+                continue
+            lead = _lead_end(text, h.end(), hi)
+            if not _material(text, lead, hi):
                 continue
             nxt = rx.match(text, h.start(), hi)
             if nxt is not None:
                 end = max(nxt.end(), last[1]) if at_end else last[1]
             elif at_end:    # a key cut short after the match: its key lines, which the body rules no longer take
-                end = _LINES_RE.match(text, h.end(), hi).end()
+                end = _LINES_RE.match(text, lead, hi).end()
             else:
                 end = last[1]
             if quote >= 0:
                 _split(text, pieces, quote, h.start(), end)
-            elif nxt is not None:
+            else:   # its own piece: a placeholder word in the lines of a cut key B drops B, not the key before it
                 pieces.append([h.start(), end])
                 last[1] = h.start()
-            else:
-                last[1] = end
             quote = -1
             if nxt is None:     # then none from a later BEGIN line either: [\s\S-] takes any text
                 break
