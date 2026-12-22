@@ -681,9 +681,12 @@ class ResearchedFormatTests(unittest.TestCase):
                  (36, 40, True), (36, 39, False), (36, 8103, True), (36, 8104, False)]
         for head, claims, hit in cases:
             tok = "gljs" + "rt-" + part(head) + "." + part(claims) + "." + sig
-            found = ("gitlab-job-scoped-runner-token", tok) in kinds(f"token: {tok}\n", "tool")
+            got = kinds(f"token: {tok}\n", "tool")
             with self.subTest(head=head, claims=claims):
-                self.assertEqual(found, hit)
+                if hit:
+                    self.assertIn(("gitlab-job-scoped-runner-token", tok), got)
+                else:   # no hit of the kind at all: a cut-off span would also be wrong
+                    self.assertNotIn("gitlab-job-scoped-runner-token", [k for k, _v in got])
 
     def test_a_gc_notify_name_is_taken_up_to_765_characters_after_normalisation(self):
         # notification-api keeps 255 characters of the name, and email_safe() then splits each character by NFD:
@@ -695,9 +698,12 @@ class ResearchedFormatTests(unittest.TestCase):
         for count, extra, hit in ((85, "", True), (86, "", True), (255, "", True), (255, "a", False), (256, "", False)):
             name = unicodedata.normalize("NFD", "\uac01" * count) + extra
             tok = "gcntfy-" + name + "-" + "-".join(uuids)
-            found = ("canadian-digital-service-gc-notify-api-key", tok) in kinds(f"key {tok} here", "tool")
+            got = kinds(f"key {tok} here", "tool")
             with self.subTest(count=count, extra=extra):
-                self.assertEqual(found, hit)
+                if hit:
+                    self.assertIn(("canadian-digital-service-gc-notify-api-key", tok), got)
+                else:
+                    self.assertNotIn("canadian-digital-service-gc-notify-api-key", [k for k, _v in got])
 
     def test_a_tuist_token_of_twenty_bytes_is_found_and_a_non_canonical_end_is_not(self):
         # 20 bytes in padded base64: the last character before "=" holds 4 bits of data and 2 zero bits
