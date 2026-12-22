@@ -169,10 +169,15 @@ d.findings("0171 4829173", channel="tool")                                      
   break, `:`, `=` or a quote, or longer than 64 characters. `build_number` stays text.
 - **The start of a span is a line start** (since the next release, #245): a span that holds a line break and whose start
   no line break comes just before (`notes: AUTH …`, `notes: | Date of Birth | … |`) starts a line for every rule that
-  anchors at a line start (`^` in multi-line mode or a lookbehind on a line break, a rule of your own too), as the value
-  after its label on a line of its own would. It only adds what a copy of the text with a line break there gives; a
-  match of a rule counts only where it starts at a span or a record string. Each such rule reads the text and that one
-  copy, never each field again.
+  reads a line start (`^` in multi-line mode, or a lookbehind that tells a line break from a space: `(?<![^\n])`,
+  `(?<=\x0a)`; a rule of your own too), as the value after its label on a line of its own would. Such a rule reads the
+  text, then, after every other rule, a copy of the text with a line break before each such start. It only adds: a match
+  of the copy that a match of the text already holds adds nothing, one that a span of the same rule holds in part adds
+  the rest, one that a span of another rule holds adds nothing. A match of the copy reads no line break that another
+  start put in, and a match from the start of a span ends with the span. The rule's time budget counts both passes. The
+  personal step reads a key/value record and a name above a bank block at such a start too; it takes them after every
+  other hit, only where none lies. A match of the copy that starts before the line break (a pattern `\nAUTH`) or a
+  `\b` at a span inside a word is not read.
 - **Without `fields`** (or with an empty list) a scan is the one of before: `scripts/detection_fingerprint.py` gives
   the same bytes. Each field costs two scans of its value, one with the label and one bare. In `findings()` with no
   `path`, a field over the whole text costs one, since the scan of the text is its bare scan; `scan(..., fields=)`

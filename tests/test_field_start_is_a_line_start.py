@@ -51,11 +51,146 @@ SHAPES = {
     "person_key_print_r_ssn": f"    [ssn] => {SSN}\n    [city] => Musterstadt\n",
     "person_key_print_r_tax_id": "    [tax_id] => 12345678901\n    [city] => Musterstadt\n",
 }
+# rules of the caller's own from the review of the first fix (Gate A of #245): pattern, secret group, record
+REPRODUCERS = {
+    "a text match the copy would displace": (r"(?m)(?:^SYNTH-TICKET-|TICKET-123 )(\d{4} \d{4}|\d{3} \d{4})",
+                                             {"notes": "SYNTH-TICKET-123 4242 5678\nok"}),
+    "a match through the next field's start": (r"(?m)^BEGIN\nOK\nbody:\nSYNTH-TICKET-(\d{6})",
+                                               {"notes": "BEGIN\nOK", "body": "SYNTH-TICKET-424242\nok"}),
+    "the same match with another capture": (r"(?m)(?:^SYNTH-TICKET-|SYNTH-TICKET-123)(\d+)\b",
+                                            {"notes": "SYNTH-TICKET-123424242\nok"}),
+    "a lookbehind on \\x0a": (r"(?<=\x0a)SYNTH-TICKET-(\d{6})", {"notes": "SYNTH-TICKET-424242\nok"}),
+    "a lookbehind on [^\\n] in a group": (r"(?:(?<![^\n])|(?<=,))SYNTH-TICKET-(\d{6})",
+                                         {"notes": "SYNTH-TICKET-424242\nok", "title": "x SYNTH-TICKET-434343"}),
+    "a match into the next field's label": (r"(?m)^BEGIN\n(OK)\nbody",
+                                            {"notes": "BEGIN\nOK", "body": "SYNTH-TICKET-424242\nok"}),
+    "a rule before it holds a part": ((r"TICKET-\d{3}\.(\d{3})", r"(?m)^SYNTH-TICKET-(\d{3}\.\d)"),
+                                      {"notes": "SYNTH-TICKET-424.242 x\nok"}),
+}
+# records of the second review (Gate B of #245) where a match of the copy took a span first and a finding of the text
+# was lost: a key block whose header stands in two fields, and a name the record spreads (label: the caller's own)
+KEY_HEADER = "-----" + "BEGIN PRIVATE " + "KEY-----"
+TEXT_FIRST = {
+    "a key block in two fields": ({"name0": "  " + KEY_HEADER, "title": {
+        "body": {"user7": "AUTH default Synth4Token9Value2Xy\n"}, "password": KEY_HEADER}}, False),
+    "a name the record spreads": ({"b4": "| Name | Synthia Testperson", "name": f"SSN: {SSN}name: Synthia Testperson"
+                                   "\nemail: synthia@example.org"}, True),
+}
 CONTAINERS = {
     "description": lambda t: {"issue": {"title": "synthetic", "description": t}},
     "note_body": lambda t: [{"id": 7, "body": t, "author": "synthetic"}],
 }
 
+
+# The oracle, frozen: what the gateway's two scans gave on origin/next (075bdc37, before this change), computed there
+# with gateway_record and with_fields below. A finding of this code never enters its own expectation.
+FROZEN_RECORD = {
+ ('app_keys', 'description', 'caller'): [(('issue', 'description'), 9, 33), (('issue', 'description'), 34, 58)],
+ ('app_keys', 'description', 'library'): [(('issue', 'description'), 9, 33), (('issue', 'description'), 34, 58)],
+ ('app_keys', 'note_body', 'caller'): [((0, 'body'), 9, 33), ((0, 'body'), 34, 58)],
+ ('app_keys', 'note_body', 'library'): [((0, 'body'), 9, 33), ((0, 'body'), 34, 58)],
+ ('k8s_env', 'description', 'caller'): [(('issue', 'description'), 30, 52)],
+ ('k8s_env', 'description', 'library'): [(('issue', 'description'), 30, 52)],
+ ('k8s_env', 'note_body', 'caller'): [((0, 'body'), 30, 52)],
+ ('k8s_env', 'note_body', 'library'): [((0, 'body'), 30, 52)],
+ ('k8s_env_indented', 'description', 'caller'): [(('issue', 'description'), 34, 56)],
+ ('k8s_env_indented', 'description', 'library'): [(('issue', 'description'), 34, 56)],
+ ('k8s_env_indented', 'note_body', 'caller'): [((0, 'body'), 34, 56)],
+ ('k8s_env_indented', 'note_body', 'library'): [((0, 'body'), 34, 56)],
+ ('md_key_value_row', 'description', 'caller'): [(('issue', 'description'), 18, 28)],
+ ('md_key_value_row', 'description', 'library'): [(('issue', 'description'), 18, 28)],
+ ('md_key_value_row', 'note_body', 'caller'): [((0, 'body'), 18, 28)],
+ ('md_key_value_row', 'note_body', 'library'): [((0, 'body'), 18, 28)],
+ ('md_key_value_row_bold', 'description', 'caller'): [(('issue', 'description'), 22, 32)],
+ ('md_key_value_row_bold', 'description', 'library'): [(('issue', 'description'), 22, 32)],
+ ('md_key_value_row_bold', 'note_body', 'caller'): [((0, 'body'), 22, 32)],
+ ('md_key_value_row_bold', 'note_body', 'library'): [((0, 'body'), 22, 32)],
+ ('person_key', 'description', 'caller'): [(('issue', 'description'), 5, 16)],
+ ('person_key', 'description', 'library'): [(('issue', 'description'), 5, 16)],
+ ('person_key', 'note_body', 'caller'): [((0, 'body'), 5, 16)],
+ ('person_key', 'note_body', 'library'): [((0, 'body'), 5, 16)],
+ ('person_key_compose', 'description', 'caller'): [(('issue', 'description'), 6, 17)],
+ ('person_key_compose', 'description', 'library'): [(('issue', 'description'), 6, 17)],
+ ('person_key_compose', 'note_body', 'caller'): [((0, 'body'), 6, 17)],
+ ('person_key_compose', 'note_body', 'library'): [((0, 'body'), 6, 17)],
+ ('person_key_crlf', 'description', 'caller'): [(('issue', 'description'), 5, 16)],
+ ('person_key_crlf', 'description', 'library'): [(('issue', 'description'), 5, 16)],
+ ('person_key_crlf', 'note_body', 'caller'): [((0, 'body'), 5, 16)],
+ ('person_key_crlf', 'note_body', 'library'): [((0, 'body'), 5, 16)],
+ ('person_key_env', 'description', 'caller'): [(('issue', 'description'), 4, 15)],
+ ('person_key_env', 'description', 'library'): [(('issue', 'description'), 4, 15)],
+ ('person_key_env', 'note_body', 'caller'): [((0, 'body'), 4, 15)],
+ ('person_key_env', 'note_body', 'library'): [((0, 'body'), 4, 15)],
+ ('person_key_leading_space', 'description', 'caller'): [(('issue', 'description'), 6, 17)],
+ ('person_key_leading_space', 'description', 'library'): [(('issue', 'description'), 6, 17)],
+ ('person_key_leading_space', 'note_body', 'caller'): [((0, 'body'), 6, 17)],
+ ('person_key_leading_space', 'note_body', 'library'): [((0, 'body'), 6, 17)],
+ ('person_key_print_r_ssn', 'description', 'caller'): [(('issue', 'description'), 13, 24)],
+ ('person_key_print_r_ssn', 'description', 'library'): [(('issue', 'description'), 13, 24)],
+ ('person_key_print_r_ssn', 'note_body', 'caller'): [((0, 'body'), 13, 24)],
+ ('person_key_print_r_ssn', 'note_body', 'library'): [((0, 'body'), 13, 24)],
+ ('person_key_print_r_tax_id', 'description', 'caller'): [(('issue', 'description'), 16, 27)],
+ ('person_key_print_r_tax_id', 'description', 'library'): [(('issue', 'description'), 16, 27)],
+ ('person_key_print_r_tax_id', 'note_body', 'caller'): [((0, 'body'), 16, 27)],
+ ('person_key_print_r_tax_id', 'note_body', 'library'): [((0, 'body'), 16, 27)],
+ ('person_key_yaml_indented', 'description', 'caller'): [(('issue', 'description'), 7, 18)],
+ ('person_key_yaml_indented', 'description', 'library'): [(('issue', 'description'), 7, 18)],
+ ('person_key_yaml_indented', 'note_body', 'caller'): [((0, 'body'), 7, 18)],
+ ('person_key_yaml_indented', 'note_body', 'library'): [((0, 'body'), 7, 18)],
+ ('person_key_yaml_list', 'description', 'caller'): [(('issue', 'description'), 7, 18)],
+ ('person_key_yaml_list', 'description', 'library'): [(('issue', 'description'), 7, 18)],
+ ('person_key_yaml_list', 'note_body', 'caller'): [((0, 'body'), 7, 18)],
+ ('person_key_yaml_list', 'note_body', 'library'): [((0, 'body'), 7, 18)],
+ ('redis_auth', 'description', 'caller'): [(('issue', 'description'), 5, 27)],
+ ('redis_auth', 'description', 'library'): [(('issue', 'description'), 5, 27)],
+ ('redis_auth', 'note_body', 'caller'): [((0, 'body'), 5, 27)],
+ ('redis_auth', 'note_body', 'library'): [((0, 'body'), 5, 27)],
+ ('redis_auth_user', 'description', 'caller'): [(('issue', 'description'), 13, 35)],
+ ('redis_auth_user', 'description', 'library'): [(('issue', 'description'), 13, 35)],
+ ('redis_auth_user', 'note_body', 'caller'): [((0, 'body'), 13, 35)],
+ ('redis_auth_user', 'note_body', 'library'): [((0, 'body'), 13, 35)]}
+FROZEN_FIELDS = {('app_keys', 'body'): [(9, 33), (34, 58)],
+ ('app_keys', 'description'): [(9, 33), (34, 58)],
+ ('k8s_env', 'body'): [(30, 52)],
+ ('k8s_env', 'description'): [(30, 52)],
+ ('k8s_env_indented', 'body'): [(34, 56)],
+ ('k8s_env_indented', 'description'): [(34, 56)],
+ ('md_key_value_row', 'body'): [(18, 28)],
+ ('md_key_value_row', 'description'): [(18, 28)],
+ ('md_key_value_row_bold', 'body'): [(22, 32)],
+ ('md_key_value_row_bold', 'description'): [(22, 32)],
+ ('person_key', 'body'): [(5, 16)],
+ ('person_key', 'description'): [(5, 16)],
+ ('person_key_compose', 'body'): [(6, 17)],
+ ('person_key_compose', 'description'): [(6, 17)],
+ ('person_key_crlf', 'body'): [(5, 16)],
+ ('person_key_crlf', 'description'): [(5, 16)],
+ ('person_key_env', 'body'): [(4, 15)],
+ ('person_key_env', 'description'): [(4, 15)],
+ ('person_key_leading_space', 'body'): [(6, 17)],
+ ('person_key_leading_space', 'description'): [(6, 17)],
+ ('person_key_print_r_ssn', 'body'): [(13, 24)],
+ ('person_key_print_r_ssn', 'description'): [(13, 24)],
+ ('person_key_print_r_tax_id', 'body'): [(16, 27)],
+ ('person_key_print_r_tax_id', 'description'): [(16, 27)],
+ ('person_key_yaml_indented', 'body'): [(7, 18)],
+ ('person_key_yaml_indented', 'description'): [(7, 18)],
+ ('person_key_yaml_list', 'body'): [(7, 18)],
+ ('person_key_yaml_list', 'description'): [(7, 18)],
+ ('redis_auth', 'body'): [(5, 27)],
+ ('redis_auth', 'description'): [(5, 27)],
+ ('redis_auth_user', 'body'): [(13, 35)],
+ ('redis_auth_user', 'description'): [(13, 35)]}
+FROZEN_REPRODUCERS = {'a lookbehind on [^\\n] in a group': ([], [(('notes',), 13, 19)]),
+ 'a lookbehind on \\x0a': ([], [(('notes',), 13, 19)]),
+ "a match into the next field's label": ([], [(('notes',), 6, 8)]),
+ "a match through the next field's start": ([], []),
+ 'a rule before it holds a part': ([(('notes',), 17, 20)], [(('notes',), 17, 20)]),
+ 'a text match the copy would displace': ([(('notes',), 17, 26)], [(('notes',), 13, 21), (('notes',), 17, 26)]),
+ 'the same match with another capture': ([(('notes',), 16, 22)], [(('notes',), 13, 22), (('notes',), 16, 22)])}
+FROZEN_NESTED = []
+FROZEN_TEXT_FIRST = {'a key block in two fields': [(('name0',), 2, 29)],
+ 'a name the record spreads': [(('b4',), 9, 27), (('name',), 22, 40)]}
 
 def detector() -> Detector:
     return Detector(regions=Active(regions=("generic", "de"), languages=("en", "de"), source="test"),
@@ -107,6 +242,23 @@ def gateway_record(d, obj, label=None) -> set:
     return out
 
 
+def given(patterns) -> Detector:
+    """A detector with rules of your own, in this order: one pattern or a tuple of them."""
+    patterns = (patterns,) if isinstance(patterns, str) else patterns
+    rules = [user_rule(f"synth-ticket-{i}", "SECRET", p, keywords=("synth-ticket",), secret_group=1)
+             for i, p in enumerate(patterns)]
+
+    class Given(Sources):
+        def user_rules(self):
+            return rules
+    return Detector(regions=Active(regions=("generic",), languages=("en",), source="test"), sources=Given(),
+                    references=NO_REFERENCES, host=Host(user="", year=2026))
+
+
+def covered(found) -> set:
+    return {(p, i) for p, s, e in found for i in range(s, e)}
+
+
 def with_fields(d, prefix: str, text: str, path) -> set:
     key = prefix + text
     return {(m.start - len(prefix), m.end - len(prefix))
@@ -127,7 +279,7 @@ class GatewayShapes(unittest.TestCase):
                 path = next(p for p, t in _strings(obj) if t == text)
                 for mode, label in (("library", None), ("caller", last_key)):
                     with self.subTest(shape=name, container=cname, label=mode):
-                        want = gateway_record(self.d, obj, label)
+                        want = set(FROZEN_RECORD[(name, cname, mode)])
                         self.assertTrue(any(p == path for p, _s, _e in want), "premise: the second scan finds it")
                         self.assertEqual(record(self.d, obj, label), want)
 
@@ -136,7 +288,7 @@ class GatewayShapes(unittest.TestCase):
             for path in (("issue", "description"), (0, "body")):
                 with self.subTest(shape=name, path=path):
                     prefix = f"{path[-1]}: "
-                    want = with_fields(self.d, prefix, text, path) | with_fields(self.d, prefix + "\n", text, path)
+                    want = set(FROZEN_FIELDS[(name, path[-1])])
                     self.assertTrue(want, "premise: the label on a line of its own finds it")
                     self.assertEqual(with_fields(self.d, prefix, text, path), want)
 
@@ -146,6 +298,52 @@ class GatewayShapes(unittest.TestCase):
         want = with_fields(self.d, "notes: ", body, ("notes",)) | with_fields(self.d, "notes: \n", body, ("notes",))
         self.assertIn((0, 18), want, "premise: the label on a line of its own finds the holder")
         self.assertEqual(with_fields(self.d, "notes: ", body, ("notes",)), want)
+
+    def test_a_name_only_a_span_start_gives_only_adds(self):
+        # the name the text gives no line start for is a span-only cell: taken after every other hit, where none lies
+        from unittest import mock
+
+        from maisecrets.detection import holder_line, personal
+        body = "Synthia Testperson\nIBAN: DE00 0000 0000 0000 0000 00\n"
+        seen = []
+        real = holder_line.names_above_bank
+
+        def spy(text):
+            out = real(text)
+            seen.append((text, out, set(personal.span_cells())))
+            return out
+        with mock.patch.object(holder_line, "names_above_bank", spy):
+            with_fields(self.d, "notes: ", body, ("notes",))
+            with_fields(self.d, "notes:\n", body, ("notes",))
+            with_fields(self.d, "notes:\n ", " " + body, ("notes",))   # the span starts in the blanks of a line
+        at = len("notes: ")
+        (_t, span, cells), = [x for x in seen if x[1] and x[0].startswith("notes: ")]
+        (_t, line, line_cells), = [x for x in seen if x[1] and x[0].startswith("notes:\nS")]
+        self.assertIn((at, at + 18), span, "premise: the span start gives the name")
+        self.assertIn((at, at + 18), cells)
+        self.assertIn((at, at + 18), line, "premise: a line start gives the name")
+        self.assertNotIn((at, at + 18), line_cells, "a name a line start gives is taken in its turn")
+        (_t, both, both_cells), = [x for x in seen if x[1] and x[0].startswith("notes:\n  ")]
+        self.assertIn((at + 2, at + 20), both, "premise: the line start and the span start give the name")
+        self.assertNotIn((at + 2, at + 20), both_cells, "a name a line start gives too is taken in its turn")
+
+    def test_a_record_only_a_span_start_gives_only_adds(self):
+        # a key/value record of the copy is a span-only cell too: no hit of another step loses its place to it
+        from unittest import mock
+
+        from maisecrets.detection import personal
+        seen = []
+        real = personal._field_line_cells
+
+        def spy(text, channel, out):
+            extra = real(text, channel, out)
+            seen.append((extra, set(personal.span_cells())))
+            return extra
+        with mock.patch.object(personal, "_field_line_cells", spy):
+            with_fields(self.d, "notes: ", SHAPES["person_key"], ("notes",))
+        extra, cells = next(x for x in seen if x[0])
+        self.assertTrue(extra, "premise: the span start gives a record")
+        self.assertLessEqual({h[:2] for h in extra}, cells)
 
     def test_a_test_marker_in_another_field_hides_no_shape_at_a_field_start(self):
         # the copy keeps the fields of the record: a test marker counts only inside its own field there too
@@ -227,11 +425,100 @@ class EveryAnchoredRule(unittest.TestCase):
         self.assertEqual(record(d, obj), set())
         self.assertEqual(record(d, obj), gateway_record(d, obj))
 
+    def test_the_review_cases_give_what_both_scans_gave(self):
+        # Gate A of #245: a match of the copy never displaces a match of the text, never reads past its own string, a
+        # second capture of the same match counts, and a lookbehind on a line break counts in any spelling
+        for name, (pattern, obj) in REPRODUCERS.items():
+            with self.subTest(case=name):
+                base, union = FROZEN_REPRODUCERS[name]
+                d = given(pattern)
+                got = record(d, obj)
+                self.assertLessEqual(covered(base), covered(got), "every character the text's scan covered")
+                self.assertEqual(covered(got), covered(union))
+                for leaf, m in leaves.findings_by_leaf(d, obj, "tool"):
+                    self.assertEqual(m.value, leaf.value[m.start:m.end], "a part keeps its own value")
+
+    def test_a_match_of_the_copy_through_a_nested_span_counts_nowhere(self):
+        # fields= spans may nest: the line break that the inner span's start puts into the copy is no line break of the
+        # outer span's string. Each span alone after its label on a line of its own finds nothing here (on 075bdc37)
+        text = "notes: BEGIN\nOK x SYNTH-TICKET-424242\nok"
+        inner = text.index("SYNTH")
+        d = given(r"(?m)^BEGIN\nOK x\nSYNTH-TICKET-(\d{6})")
+        self.assertEqual(FROZEN_NESTED, [])
+        self.assertEqual(d.findings(text, "tool", fields=[(7, len(text), ("notes",)), (inner, len(text), ("id",))]),
+                         FROZEN_NESTED)
+        # and a match from a span's start ends with the span: its string alone holds no more
+        text = "notes: BEGIN\nOK\nrest SYNTH-TICKET-424242"
+        self.assertEqual(given(r"(?m)^BEGIN\n(OK)\nrest").findings(text, "tool", fields=[(7, 15, ("notes",))]), [])
+
+    def test_a_match_of_the_copy_hides_no_finding_of_the_text(self):
+        # the matches of the copy come after every finding of the text and only where none lies (Gate B of #245)
+        d = detector()
+        for name, (obj, labelled) in TEXT_FIRST.items():
+            with self.subTest(case=name):
+                base = FROZEN_TEXT_FIRST[name]
+                self.assertTrue(base, "premise: the scan of 075bdc37 finds it")
+                got = record(d, obj, last_key if labelled else None)
+                self.assertLessEqual(covered(base), covered(got))
+
+    def test_a_part_of_a_match_of_the_copy_has_its_own_value(self):
+        # a match of the copy that a match of the text covers in part adds the rest, with the characters of the rest
+        text = "notes: SYNTH-TICKET-123 4242 5678\nok"
+        d = given(REPRODUCERS["a text match the copy would displace"][0])
+        got = d.findings(text, "tool", fields=[(7, len(text), ("notes",))])
+        self.assertGreater(len(got), 1, "premise: the text's match and a part of the copy's")
+        for m in got:
+            self.assertEqual(m.value, text[m.start:m.end])
+
+    def test_a_reader_keeps_each_match_of_the_text(self):
+        # with_field_lines, the reader of the built-in steps: a match of the copy never displaces one of the text and
+        # never reads the line break that another span's start put into the copy
+        import re
+        from maisecrets.detection import text_index
+        text = "notes: SYNTH-TICKET-123 4242 5678\nok"
+        rx = re.compile(REPRODUCERS["a text match the copy would displace"][0])
+        with text_index.field_spans(text, [(7, len(text))]):
+            got = [m.span() for m in text_index.with_field_lines(rx.finditer, text, re.Match.start)]
+        self.assertEqual(got, [m.span() for m in rx.finditer(text)])
+        text = "notes: BEGIN\nOK x SYNTH-TICKET-424242\nok"
+        rx = re.compile(r"(?m)^BEGIN\nOK x\nSYNTH-TICKET-(\d{6})")
+        with text_index.field_spans(text, [(7, len(text)), (text.index("SYNTH"), len(text))]):
+            self.assertEqual(text_index.with_field_lines(rx.finditer, text, re.Match.start), [])
+
+    def test_both_passes_of_a_rule_of_your_own_run_inside_its_timing(self):
+        # the time budget of a rule of your own (core._timed) and the deadline see the pass over the copy too: the
+        # matches are read lazily, inside the timed loop, never collected before it (Gate A of #245)
+        import threading
+        from unittest import mock
+        from maisecrets.detection import core
+        pattern = r"(?m)^SYNTH-TICKET-(\d{6})\b"
+        d, real, seen = given(pattern), core._matches, []
+
+        def spy(rule, text, channel="prompt"):
+            if rule.regex.pattern != pattern:
+                return real(rule, text, channel)
+
+            def run():
+                running = core._det()._running.get(threading.get_ident())
+                seen.append(running is not None and running[0] is rule)
+                yield from real(rule, text, channel)
+            return run()
+        with mock.patch.object(core, "_matches", spy):
+            got = record(d, {"title": "synthetic", "notes": "SYNTH-TICKET-424242 is open\nnext line"})
+        self.assertIn((("notes",), 13, 19), got)
+        self.assertGreaterEqual(len(seen), 2, "premise: the text and the copy are read")
+        self.assertTrue(all(seen), "each pass while the rule's clock runs")
+        ids = [rid for rid, rule in d._regex_rule.items() if rule.regex.pattern == pattern]
+        self.assertTrue(ids and d._regex_time.get(ids[0], 0) > 0, "the rule's regex time is counted")
+
     def test_only_a_rule_that_anchors_at_a_line_start_reads_the_copy(self):
         # the cost stays with these rules: a caret in a class, or without multi-line mode, anchors at no field start
         from maisecrets.detection import text_index
         for pattern, anchored in ((r"(?m)^[ \t]*AUTH\b", True), (r"(?im:^x)", True), (r"(?<![^\n])default", True),
-                                  (r"(?<=\n)x", True), (r"(?:^|[^A-Za-z0-9_-])tok_\w+", False),
+                                  (r"(?<=\n)x", True), (r"(?<=\x0a)x", True), (r"(?:(?<![^\n])|,)x", True),
+                                  (r"(?<![\d ])x", True), (r"(?<![^\r\n])x", True), (r"(?<!\S)x", False),
+                                  (r"(?<![A-Za-z0-9])x", False),
+                                  (r"(?m)(?-m:^)x", False), (r"^x", False), (r"(?:^|[^A-Za-z0-9_-])tok_\w+", False),
                                   (r"[\w!#$%&*+\-@^~?.]+", False), (r"[^\s]{8}", False), (r"\^x", False)):
             with self.subTest(pattern=pattern):
                 self.assertIs(text_index._anchored(user_rule("probe", "SECRET", pattern).regex), anchored)
@@ -250,6 +537,23 @@ class Cost(unittest.TestCase):
         def make(n):
             return [{"id": i, "body": rows[i % len(rows)], "note": f"AUTH {SAMPLE}{i}\n"} for i in range(n)]
         assert_linear(self, lambda obj: leaves.findings_by_leaf(self.d, obj, "tool"), make, 512, wall=20.0)
+
+    def test_nested_spans_over_a_long_blank_run_cost_linear_time(self):
+        # fields= spans may overlap: a span from each position to the end of the text. The field starts test each span
+        # for a line break with one bisect, and the holder line reads a run of blanks once (Gate A of #245)
+        from maisecrets.detection import holder_line, text_index
+        tail = "Synthia Testperson\nIBAN: DE00 0000 0000 0000 0000 00\n"
+
+        def make(n):
+            text = " " * n + tail
+            return text, [(i, len(text)) for i in range(1, n)]
+
+        def run(arg):
+            text, spans = arg
+            with text_index.field_spans(text, spans):
+                text_index.field_line_starts(text)
+                holder_line.names_above_bank(text)
+        assert_linear(self, run, make, 65536, wall=20.0)
 
     def test_one_long_field_with_many_lines_costs_linear_time(self):
         def make(n):

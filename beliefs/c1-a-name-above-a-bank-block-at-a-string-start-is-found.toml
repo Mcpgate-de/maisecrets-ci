@@ -7,5 +7,5 @@ runner = ["tests/test_detection_leaves.py::NameAboveBankBlockInALeafTests::test_
 
 [proof]
 file = "maisecrets/detection/holder_line.py"
-find = '''    starts += field_line_starts(text)   # and a fields= span (#245)'''
-replace = '''    starts += []'''
+find = '''    starts = sorted(known | set(field_line_starts(text)))   # and a fields= span (#245)'''
+replace = '''    starts = sorted(set(starts))'''
