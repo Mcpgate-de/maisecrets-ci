@@ -125,11 +125,31 @@ def reached(paths: list, disable: bool) -> list[str]:
     return R.background_failures(KEPT_EXPECT if disable else MOVED_EXPECT, paths)
 
 
+def moved_payload_failures(posts: list, moved_ids: set) -> list[str]:
+    """The PostToolUse payload of the moved call (by its tool_use_id) must be the empty success of 2.1.352: a
+    tool_response with stdout and stderr, both empty."""
+    mine = [p for p in posts if p.get("tool_use_id") in moved_ids]
+    if moved_ids and not mine:
+        return ["no PostToolUse payload of the moved call (by its tool_use_id): the hook's view of it was not checked"]
+    fails = []
+    for p in mine:
+        resp = p.get("tool_response")
+        if not isinstance(resp, dict) or "stdout" not in resp or "stderr" not in resp:
+            fails.append("the PostToolUse payload of the moved call has no tool_response with stdout and stderr: "
+                         "find out what changed")
+        elif str(resp["stdout"]).strip() or str(resp["stderr"]).strip():
+            fails.append("PostToolUse of the moved call got output, not the empty success of 2.1.352: find out "
+                         "what changed and update docs/THREAT-MODEL.md")
+    return fails
+
+
 def check(run_dir: Path, disable: bool) -> list[str]:
     failures = []
     paths = sorted((run_dir / "upstream").glob("request_*.json"))
-    results = [R._decoded(r.get("content")) for c, r in R.tool_exchanges(paths) if c.get("name") == "Bash" and r]
-    moved = any(MOVED in r for r in results)
+    calls = [(c, R._decoded(r.get("content"))) for c, r in R.tool_exchanges(paths) if c.get("name") == "Bash" and r]
+    results = [t for _c, t in calls]
+    moved_ids = {c.get("id") for c, t in calls if MOVED in t}
+    moved = bool(moved_ids)
     posts = [json.loads(p.read_text()) for p in sorted((run_dir / "dump").glob("*PostToolUse_Bash.json"))]
     bash_out = [str((p.get("tool_response") or {}).get("stdout", "")) for p in posts]
     print(f"     moved={moved} requests={len(paths)} PostToolUse Bash stdout={bash_out!r}")
@@ -145,9 +165,7 @@ def check(run_dir: Path, disable: bool) -> list[str]:
         if not moved or not any(FOR_MESSAGE in r for r in results):
             failures.append("the client did not move the command for the waiting message: the scenario tested "
                             "nothing (a client before 2.1.352, or the move has another condition now)")
-        if any(o.strip() for o in bash_out):
-            failures.append("PostToolUse of the moved call got output, not the empty success of 2.1.352: find out "
-                            "what changed and update docs/THREAT-MODEL.md")
+        failures += moved_payload_failures(posts, moved_ids)
     transcripts = list((run_dir / "config" / "projects").rglob("*.jsonl"))
     if not transcripts:
         failures.append("no transcript was written: the check of the transcript would read nothing")

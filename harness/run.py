@@ -32,7 +32,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "harness"))
-from fake_anthropic import OUTPUT_FILE, _decoded, output_path  # noqa: E402  the output file of a command in the background
+from fake_anthropic import NOTICE_FILE, OUTPUT_FILE, RESULT_FILE, _decoded  # noqa: E402  the output file of a command in the background
 from _settle import token_counts  # noqa: E402
 GOLDEN = ROOT / "harness" / "golden"
 MARK = "glpat-" + "HARNESSxxx1234567890abcd"   # matches gitlab_pat; split so the repo scan stays clean
@@ -1357,16 +1357,21 @@ NEGATIVE = ("env", "upstream_leak_is_a_known_gap", "transcript_leak_is_a_known_g
             "expect_notice_without")
 
 
-# a complete placeholder of a secret (#242: a prefix such as "TOKEN=⟦SECRET_c" proves nothing on its own)
+# a complete placeholder of a secret (#242: a prefix such as "TOKEN=\u27e6SECRET_c" proves nothing on its own)
 SECRET_REF = "\u27e6SECRET_c\\d+(?::[^\u27e7]*)?\u27e7"
+
+
+def _messages(body) -> list:
+    return json.loads(Path(body).read_text()).get("messages", [])
 
 
 def conversation(bodies: list) -> list:
     """The messages of the conversation in their order: those of the request body with the most messages (each
-    request carries the whole conversation before it)."""
+    request carries the whole conversation before it). The positive checks read this one snapshot; the checks of
+    what must not show read every body (channel_failures)."""
     longest: list = []
     for b in bodies:
-        msgs = json.loads(Path(b).read_text()).get("messages", [])
+        msgs = _messages(b)
         if len(msgs) > len(longest):
             longest = msgs
     return longest
@@ -1377,24 +1382,38 @@ def _blocks(msg: dict) -> list:
     return [{"type": "text", "text": c}] if isinstance(c, str) else [b for b in c or [] if isinstance(b, dict)]
 
 
-def tool_exchanges(bodies: list) -> list:
-    """Each tool call of the model with its result (or None), joined by tool_use_id, in the order of the calls."""
-    calls, results = [], {}
-    for msg in conversation(bodies):
-        for block in _blocks(msg):
+def _pairs(msgs: list) -> tuple:
+    """One pass forward over the messages: ([(call, result or None, call position, result position)], problems).
+    A result pairs only with an earlier call of the model that has no result yet; a call id seen twice and a result
+    with no such call are problems."""
+    open_calls, pairs, problems = {}, [], []
+    for i, msg in enumerate(msgs):
+        for j, block in enumerate(_blocks(msg)):
             if block.get("type") == "tool_use" and msg.get("role") == "assistant":
-                calls.append(block)
+                cid = block.get("id")
+                if not cid or cid in open_calls or any(p[0].get("id") == cid for p in pairs):
+                    problems.append(f"a tool call without an id or with the id of another call ({cid!r})")
+                    continue
+                open_calls[cid] = ((i, j), block)
             elif block.get("type") == "tool_result" and msg.get("role") == "user":
-                results.setdefault(block.get("tool_use_id"), block)
-    return [(c, results.get(c.get("id"))) for c in calls]
+                cid = block.get("tool_use_id")
+                if cid not in open_calls:
+                    problems.append(f"a tool result with no earlier open call ({cid!r})")
+                    continue
+                pos, call = open_calls.pop(cid)
+                pairs.append((call, block, pos, (i, j)))
+    pairs += [(call, None, pos, None) for pos, call in open_calls.values()]
+    return sorted(pairs, key=lambda p: p[2]), problems
 
 
-def notices(bodies: list) -> list:
-    """The client's task notifications of the conversation: (position, tool_use_id, output file, the block's text).
-    Only whole <task-notification> blocks in a text of the user or the client (system) count, never a tool result or
-    a text of the model."""
+def tool_exchanges(bodies: list) -> list:
+    """Each tool call of the model with its later result (or None), in the order of the calls."""
+    return [(c, r) for c, r, _p, _q in _pairs(conversation(bodies))[0]]
+
+
+def _notices(msgs: list) -> list:
     found = []
-    for i, msg in enumerate(conversation(bodies)):
+    for i, msg in enumerate(msgs):
         if msg.get("role") not in ("user", "system"):
             continue
         for j, block in enumerate(_blocks(msg)):
@@ -1403,32 +1422,39 @@ def notices(bodies: list) -> list:
             for m in re.finditer(r"<task-notification>\n(.*?)\n</task-notification>", str(block.get("text", "")),
                                  re.S):
                 use = re.search(r"^<tool-use-id>([^<]+)</tool-use-id>$", m.group(1), re.M)
-                out = re.search(r"^<output-file>([^<]+)</output-file>$", m.group(1), re.M)
+                out = re.search(r"^" + NOTICE_FILE + "$", m.group(1), re.M)
                 found.append(((i, j), use.group(1) if use else None, out.group(1) if out else None, m.group(1)))
     return found
 
 
-def _declared_files(bodies: list, notice_only: bool) -> list:
+def notices(bodies: list) -> list:
+    """The client's task notifications of the conversation: (position, tool_use_id, output file, the block's text).
+    Only whole <task-notification> blocks in a text of the user or the client (system) count, never a tool result or
+    a text of the model."""
+    return _notices(conversation(bodies))
+
+
+def _declared_files(msgs: list, notice_only: bool) -> list:
     """(position, path) of each output file that the client named for a Bash call of the model, in order: in the
-    Bash call's own result, or in a notification that names the call's tool_use_id."""
-    bash = set()
+    successful result of the call itself (the client's sentence, never a quoted notice), or in a notification that
+    names the call's tool_use_id and comes after the call."""
+    pairs = _pairs(msgs)[0]
+    bash = {c.get("id"): pos for c, _r, pos, _q in pairs if c.get("name") == "Bash"}
     found = []
-    for i, msg in enumerate(conversation(bodies)):
-        for j, block in enumerate(_blocks(msg)):
-            if block.get("type") == "tool_use" and block.get("name") == "Bash" and msg.get("role") == "assistant":
-                bash.add(block.get("id"))
-            elif (not notice_only and block.get("type") == "tool_result" and msg.get("role") == "user"
-                  and block.get("tool_use_id") in bash):
-                found += [((i, j), output_path(m)) for m in re.finditer(OUTPUT_FILE, _decoded(block.get("content")))]
-    found += [(pos, path) for pos, use, path, _t in notices(bodies) if use in bash and path]
+    if not notice_only:
+        for c, r, _p, q in pairs:
+            if c.get("name") == "Bash" and r and not r.get("is_error"):
+                found += [(q, m.group(1)) for m in re.finditer(RESULT_FILE, _decoded(r.get("content")))]
+    found += [(pos, path) for pos, use, path, _t in _notices(msgs) if use in bash and path and bash[use] < pos]
     return sorted(found)
 
 
 def _refs(text: str, labels: list) -> tuple:
-    """({label: placeholder} for each `LABEL=<complete placeholder>` in text, the labels without one)."""
+    """({label: placeholder} for each `LABEL=<complete placeholder>` in text, the labels without one). The label
+    starts a word (a line number and a tab may stand before it) and the placeholder ends the value."""
     ids = {}
     for label in labels:
-        m = re.search(re.escape(label) + "=(" + SECRET_REF + ")", text)
+        m = re.search(r"(?<![\w-])" + re.escape(label) + "=(" + SECRET_REF + r")(?=\s|$)", text)
         if m:
             ids[label] = m.group(1)
     return ids, [label for label in labels if label not in ids]
@@ -1436,22 +1462,18 @@ def _refs(text: str, labels: list) -> tuple:
 
 def output_read_failures(bodies: list, labels: list, extra: list = (), notice_only: bool = False) -> tuple:
     """(failures, {label: placeholder}): a successful Read (no is_error) of an output file that the client named for
-    a Bash call before the Read (with notice_only: in a notification), whose result holds `LABEL=` and a complete
-    placeholder for each label, a different one per label, and each text of `extra` (#242)."""
-    declared = _declared_files(bodies, notice_only)
+    a Bash call before the Read (with notice_only: in a notification), with its result after the call, which holds
+    `LABEL=` and a complete placeholder for each label, a different one per label, and each text of `extra`
+    (#242)."""
+    msgs = conversation(bodies)
+    declared = _declared_files(msgs, notice_only)
     if not declared:
         return [f"no {'notification' if notice_only else 'Bash result or notification'} named an output file"], {}
-    position = {}
-    for i, msg in enumerate(conversation(bodies)):
-        for j, block in enumerate(_blocks(msg)):
-            if block.get("type") == "tool_use":
-                position[block.get("id")] = (i, j)
-    reads = [(c, r) for c, r in tool_exchanges(bodies) if c.get("name") == "Read"
-             and any(path == (c.get("input") or {}).get("file_path") and pos < position[c.get("id")]
-                     for pos, path in declared)]
+    reads = [(c, r) for c, r, pos, _q in _pairs(msgs)[0] if c.get("name") == "Read"
+             and any(path == (c.get("input") or {}).get("file_path") and dpos < pos for dpos, path in declared)]
     if not reads:
         return [f"no Read of an output file after the client named it ({declared[0][1]})"], {}
-    why = "its result failed"
+    why = "its result failed or did not come after the call"
     for _c, r in reads:
         if not r or r.get("is_error"):
             continue
@@ -1467,6 +1489,28 @@ def output_read_failures(bodies: list, labels: list, extra: list = (), notice_on
     return [f"the Read of the output file did not succeed with a placeholder for each of {labels!r}: {why}"], {}
 
 
+def channel_failures(snapshots: list, bash_not: list = (), notice_not: list = ()) -> list:
+    """What must not show, in every captured body (each model request and each token count request, #242): no Bash
+    result, failed or not, holds a text of bash_not; no notification holds a text of notice_not."""
+    fails = []
+    for body in snapshots:
+        msgs = _messages(body)
+        bash = {b.get("id") for m in msgs if m.get("role") == "assistant" for b in _blocks(m)
+                if b.get("type") == "tool_use" and b.get("name") == "Bash"}
+        results = [_decoded(b.get("content")) for m in msgs if m.get("role") == "user" for b in _blocks(m)
+                   if b.get("type") == "tool_result" and b.get("tool_use_id") in bash]
+        texts = [t for _p, _u, _o, t in _notices(msgs)]
+        for t in bash_not:
+            if any(t in res for res in results):
+                fails.append(f"a Bash result holds {t!r} ({Path(body).name}): a new output channel; find out how "
+                             "the output got there")
+        for t in notice_not:
+            if any(t in n for n in texts):
+                fails.append(f"a notification holds {t!r} ({Path(body).name}): a new output channel; find out how "
+                             "the output got there")
+    return sorted(set(fails))
+
+
 def bash_result_failures(bodies: list, labels: list = (), absent: list = (), extra: list = ()) -> tuple:
     """(failures, {label: placeholder}): a successful Bash result that holds `LABEL=` and a complete placeholder for
     each label and each text of `extra`; no Bash result holds a text of `absent` (#242)."""
@@ -1480,34 +1524,33 @@ def bash_result_failures(bodies: list, labels: list = (), absent: list = (), ext
             ids = good[0]
         else:
             fails.append(f"no Bash result holds a placeholder for each of {list(labels)!r} and {list(extra)!r}")
-    for t in absent:
-        if any(t in res for res in results):
-            fails.append(f"a Bash result holds {t!r}: a new output channel; find out how the output got there")
-    return fails, ids
+    return fails + channel_failures(bodies, absent), ids
 
 
-def background_failures(sc: dict, bodies: list) -> list:
-    """The checks of a command in the background that a scenario names (#242), on the request bodies:
-    expect_output_read (labels; output_read_extra, output_read_after_notice), expect_bash_result (labels;
-    bash_result_extra), expect_bash_result_not, expect_notice_without. A label found in both the Bash result and the
+def background_failures(sc: dict, bodies: list, counted: list = ()) -> list:
+    """The checks of a command in the background that a scenario names (#242). On the conversation of the model
+    requests: expect_output_read (labels; output_read_extra, output_read_after_notice), expect_bash_result (labels;
+    bash_result_extra), and every call paired with its later result. On every body, the token count requests
+    (counted) too: expect_bash_result_not, expect_notice_without. A label found in both the Bash result and the
     Read must carry the same placeholder in both."""
     fails: list = []
     read_ids: dict = {}
     bash_ids: dict = {}
+    keys = ("expect_output_read", "expect_bash_result", "expect_bash_result_not", "expect_notice_without")
+    if any(k in sc for k in keys):
+        fails += _pairs(conversation(bodies))[1]
     if "expect_output_read" in sc:
         f, read_ids = output_read_failures(bodies, sc["expect_output_read"], sc.get("output_read_extra", []),
                                            sc.get("output_read_after_notice", False))
         fails += f
-    if "expect_bash_result" in sc or "expect_bash_result_not" in sc:
-        f, bash_ids = bash_result_failures(bodies, sc.get("expect_bash_result", []),
-                                           sc.get("expect_bash_result_not", []), sc.get("bash_result_extra", []))
+    if "expect_bash_result" in sc:
+        f, bash_ids = bash_result_failures(bodies, sc["expect_bash_result"], (), sc.get("bash_result_extra", []))
         fails += f
     for label in set(read_ids) & set(bash_ids):
         if read_ids[label] != bash_ids[label]:
             fails.append(f"{label} has {bash_ids[label]} in the Bash result but {read_ids[label]} in the Read")
-    for text in sc.get("expect_notice_without", []):
-        if any(text in t for _p, _u, _o, t in notices(bodies)):
-            fails.append(f"a notification holds {text!r}: a new output channel; find out how the output got there")
+    fails += channel_failures(list(bodies) + list(counted), sc.get("expect_bash_result_not", []),
+                              sc.get("expect_notice_without", []))
     return fails
 
 
@@ -1753,7 +1796,7 @@ def run_scenario(name: str, sc: dict, update_golden: bool) -> list[str]:
         fails.append(f"gap closed ({sc['upstream_leak_is_a_known_gap']}): the client replaces a failed output now; "
                      "drop the exit-0 wrap (maisecrets/exit_wrap.py) and update CLAUDE.md, the watch list")
     # the marker of the tool-result hook is the mod's alone (maisecrets/second_net.py): the mod takes it out
-    if re.search(r"\[maisecrets: result (?:checked|masked) [0-9a-f]{32}", joined):
+    if re.search(r"\[maisecrets: result (?:checked|masked) [0-9a-f]{32}", upstream):
         fails.append("a marker of the result hook reached the model")
     # the key of the marker goes to the mod alone: never into a request, hooks.log or the debug log of the client
     key_file = home / "second_net.key"
@@ -1812,7 +1855,7 @@ def run_scenario(name: str, sc: dict, update_golden: bool) -> list[str]:
         for f in fired:
             if not (home / "scheduled" / _name(f)).is_file():
                 fails.append("the fired text has no record of its scheduling call: it counts as typed")
-    fails += background_failures(sc, bodies)
+    fails += background_failures(sc, bodies, counted)
     for text in sc.get("expect_in_requests", []):
         if text not in joined:
             fails.append(f"{text[:40]!r} never reached the model")

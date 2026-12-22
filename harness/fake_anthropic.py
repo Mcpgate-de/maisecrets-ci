@@ -85,9 +85,11 @@ def _with_input_from(turn: dict, body: bytes) -> dict:
 
 
 # the output file of a command in the background, as the client names it in a notice (<output-file>PATH</output-file>,
-# to the closing tag) or in a call's result ("Output is being written to: PATH. You will …", up to the sentence end:
-# ".output" then ". ", "." at the end, or the end); a path may hold spaces and ".output" inside
-OUTPUT_FILE = r"<output-file>([^<]+)</output-file>|written to: (/.+?\.output)(?=\.(?:\s|$)|$)"
+# to the closing tag) or in a call's result ("Output is being written to: PATH. You will be notified …": the path
+# ends where that next sentence starts, or at the end); a path may hold spaces, ".output" and ". " inside
+NOTICE_FILE = r"<output-file>([^<]+)</output-file>"
+RESULT_FILE = r"written to: (/.+?\.output)(?=\.\s+You\b|\.?\s*$)"
+OUTPUT_FILE = NOTICE_FILE + "|" + RESULT_FILE
 
 
 def output_path(m) -> str:

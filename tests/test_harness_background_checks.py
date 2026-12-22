@@ -53,6 +53,13 @@ def bodies(*messages) -> list:
     return [d / "request_00.json", d / "request_01.json"]
 
 
+def counts(*messages) -> list:
+    """A token count request body with these messages."""
+    d = Path(tempfile.mkdtemp(prefix="ms-bg-counts-"))
+    (d / "count_tokens_00.json").write_text(json.dumps({"messages": [{"role": "user", "content": "go"}, *messages]}))
+    return [d / "count_tokens_00.json"]
+
+
 def started(i="t1"):
     """A Bash call in the background and its result, which names the output file."""
     return [call(i, "Bash", command="cat tok.txt"),
@@ -125,6 +132,80 @@ class OutputReadTests(unittest.TestCase):
     def test_with_notice_only_the_bash_result_does_not_declare_the_file(self):
         fails, _ = read_check([*started(), *read(OUT, T1)], notice_only=True)
         self.assertIn("no notification named an output file", fails[0])
+
+
+    def test_a_notification_before_its_call_names_no_file(self):
+        fails, _ = read_check([notice("t1", OUT), *moved(), *read(OUT, T1)], notice_only=True)
+        self.assertIn("no notification named an output file", fails[0])
+
+    def test_a_bash_result_that_quotes_a_notification_declares_no_file(self):
+        quoted = notice("t1", "/tmp/other.output")["content"][0]["text"]
+        fails, _ = read_check([call("t1", "Bash", command="cat notes.txt"), result("t1", quoted),
+                               *read("/tmp/other.output", T1)])
+        self.assertIn("named an output file", fails[0])
+
+    def test_a_failed_bash_result_declares_no_file(self):
+        fails, _ = read_check([call("t1", "Bash", command="cat tok.txt"),
+                               result("t1", f"Output is being written to: {OUT}. You will be notified.", error=True),
+                               *read(OUT, T1)])
+        self.assertIn("named an output file", fails[0])
+
+    def test_a_read_result_before_its_call_does_not_count(self):
+        msgs = [*started(), result("t2", T1), call("t2", "Read", file_path=OUT)]
+        fails, _ = read_check(msgs)
+        self.assertIn("did not come after the call", fails[0])
+        self.assertTrue(any("no earlier open call" in f
+                            for f in R.background_failures(R.SCENARIOS["background_output_read_masked"],
+                                                           bodies(*msgs))))
+
+    def test_a_call_id_seen_twice_fails(self):
+        msgs = [*started(), *read(OUT, T1), *read(OUT, T1)]
+        fails = R.background_failures(R.SCENARIOS["background_output_read_masked"], bodies(*msgs))
+        self.assertTrue(any("the id of another call" in f for f in fails), fails)
+
+    def test_another_label_that_ends_with_the_label_does_not_count(self):
+        fails, _ = read_check([*started(), *read(OUT, "1\tOTHER_TOKEN=\u27e6SECRET_c1\u27e7\n")])
+        self.assertIn("lacks ['TOKEN']", fails[0])
+
+    def test_a_placeholder_with_text_attached_does_not_count(self):
+        fails, _ = read_check([*started(), *read(OUT, "1\tTOKEN=\u27e6SECRET_c1\u27e7tail\n")])
+        self.assertIn("lacks ['TOKEN']", fails[0])
+
+
+class ChannelTests(unittest.TestCase):
+    """What must not show is checked in every captured body: each model request and each token count request."""
+
+    def test_a_failed_bash_result_with_output_fails(self):
+        msgs = [call("t1", "Bash", command="cat tok.txt"), result("t1", f"{T1}\nfailed", error=True),
+                *started("t3"), *read(OUT, T1)]
+        fails = R.background_failures(R.SCENARIOS["background_output_read_masked"], bodies(*msgs))
+        self.assertTrue(any("a Bash result holds 'TOKEN='" in f for f in fails), fails)
+
+    def test_output_in_a_bash_result_only_in_a_token_count_fails(self):
+        clean = bodies(*started(), *read(OUT, T1))
+        sc = R.SCENARIOS["background_output_read_masked"]
+        self.assertEqual(R.background_failures(sc, clean), [])
+        leaked = counts(call("t1", "Bash", command="cat tok.txt"), result("t1", f"{T1}\nwritten"))
+        fails = R.background_failures(sc, clean, leaked)
+        self.assertTrue(any("a Bash result holds 'TOKEN='" in f and "count_tokens" in f for f in fails), fails)
+
+    def test_output_in_a_notice_only_in_a_token_count_fails(self):
+        sc = R.SCENARIOS["timeout_move_output_masked"]
+        clean = bodies(*moved(), notice("t1", OUT), *read(OUT, f"{T1}\n{L2}"))
+        self.assertEqual(R.background_failures(sc, clean), [])
+        fails = R.background_failures(sc, clean, counts(notice("t1", OUT, extra=f": {L2}")))
+        self.assertTrue(any("a notification holds 'LATE='" in f and "count_tokens" in f for f in fails), fails)
+
+    def test_a_channel_in_a_snapshot_other_than_the_longest_fails(self):
+        # two requests of the same length that differ: the positive checks read one, the channel checks both
+        sc = R.SCENARIOS["background_output_read_masked"]
+        good = bodies(*started(), *read(OUT, T1))[1]
+        other = good.parent / "request_02.json"
+        msgs = json.loads(good.read_text())["messages"]
+        msgs[2] = result("t1", f"{T1}\nOutput is being written to: {OUT}. You will be notified.")
+        other.write_text(json.dumps({"messages": msgs}))
+        fails = R.background_failures(sc, [good, other])
+        self.assertTrue(any("a Bash result holds 'TOKEN='" in f and "request_02" in f for f in fails), fails)
 
 
 class BashResultTests(unittest.TestCase):
@@ -251,6 +332,19 @@ class MissingNotificationTests(unittest.TestCase):
         fails = self.run_without_notification((2, 1, 284), sc, {"role": "user", "content": "clean"},
                                               count=f"<task-notification>NOTICE-CHECK of {R.CRON_VALUE}")
         self.assertTrue(any(R.CRON_VALUE[-6:] in f for f in fails), fails)
+
+    def test_a_marker_of_the_result_hook_in_a_token_count_request_fails(self):
+        sc = {"prompt": "go", "turns": [{"text": "done"}], "expect_requests": [1]}
+        fails = self.run_without_notification((2, 1, 354), sc, {"role": "user", "content": "clean"},
+                                              count="[maisecrets: result checked " + "0123456789abcdef" * 2 + "]")
+        self.assertIn("a marker of the result hook reached the model", fails)
+
+    def test_run_scenario_gives_the_token_counts_to_the_channel_checks(self):
+        sc = {"prompt": "go", "turns": [{"text": "done"}], "expect_requests": [1], "expect_notice_without": ["TOKEN="]}
+        fails = self.run_without_notification((2, 1, 354), sc, {"role": "user", "content": "clean"},
+                                              count="<task-notification>\n<summary>TOKEN="
+                                                    "masked-elsewhere</summary>\n</task-notification>")
+        self.assertTrue(any("a notification holds 'TOKEN='" in f for f in fails), fails)
 
     def test_a_leak_in_a_token_count_request_fails(self):
         # the model requests are clean; only the token count request carries the marker upstream

@@ -57,10 +57,12 @@ class InputFromTests(unittest.TestCase):
         self.assertEqual(path_of("Output is being written to: /tmp/x.output dir/tasks/a.output. You will be told."),
                          "/tmp/x.output dir/tasks/a.output")
         self.assertEqual(path_of("Output is being written to: /tmp/x.output.d/a.output"), "/tmp/x.output.d/a.output")
+        self.assertEqual(path_of("Output is being written to: /tmp/x.output. dir/tasks/a.output. You will be notified"),
+                         "/tmp/x.output. dir/tasks/a.output")
 
     def test_the_first_of_several_paths_is_taken(self):
-        self.assertEqual(path_of("Output is being written to: /tmp/one.output. Then <output-file>/tmp/two.output"
-                                 "</output-file>"), "/tmp/one.output")
+        self.assertEqual(path_of("Output is being written to: /tmp/one.output. You will be notified. "
+                                 "<output-file>/tmp/two.output</output-file>"), "/tmp/one.output")
 
     def test_a_text_block_and_a_list_of_blocks_in_a_tool_result_are_read(self):
         b = json.dumps({"messages": [{"role": "user", "content": [
