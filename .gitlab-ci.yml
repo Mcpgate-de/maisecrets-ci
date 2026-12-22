@@ -452,6 +452,9 @@ harness_claude:
     - python3 harness/hint_screen.py
     # the band of a name check that left a rest (#105, B11): above the prompt, gone after a result without a rest
     - python3 harness/band_screen.py
+    # a command moved to the background for a waiting message (#242, 2.1.352): its output reaches the model masked.
+    # On the pinned 2.1.330 it prints SKIP; it tests the move only once the pin passes 2.1.352 (CLAUDE.md watch list)
+    - python3 harness/background_move_screen.py
     - python3 scripts/ci_reuse.py record
 
 harness_codex:
