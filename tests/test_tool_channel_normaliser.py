@@ -407,8 +407,11 @@ class LateAuthScanScopeTests(unittest.TestCase):
         hits = outer.scan("authorization: bearer " + "U243" + "8e2b6d0f4a" * 4, channel="tool")
         self.assertIn("auth-scheme-any-case", [m.kind for m in hits], "premise: the late scan ran")
         self.assertTrue(seen, "premise: the late scan asked the callback")
-        self.assertIn("auth-scheme", seen[0], "a scan in the callback")
-        self.assertIn("auth-scheme", loop.run_until_complete(tasks[0]), "a task after the outer scan")
+        later_kinds = loop.run_until_complete(tasks[0])   # first, so that a failure leaves no task pending
+        with self.subTest("a scan in the callback"):
+            self.assertIn("auth-scheme", seen[0])
+        with self.subTest("a task after the outer scan"):
+            self.assertIn("auth-scheme", later_kinds)
 
 
 class GzipMembersTests(unittest.TestCase):
