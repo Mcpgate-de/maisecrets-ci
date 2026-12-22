@@ -231,7 +231,7 @@ def _run_labels(alts: list, flags: int):
     # only a short label that can start with a letter of the run can start inside the run: the search for the others
     # read every place of the run and found nothing (Thai prose: 3 times the cost of the vendored regex, codex)
     starts = _run_letters(run, flags)
-    short = [a for a, w in zip(alts, widths) if w < 1000 and (starts is None or _may_start_with(a, flags, starts))]
+    short = [a for a, w in zip(alts, widths) if w < 1000 and _may_start_with(a, flags, starts)]
     heads = "|".join(a[:-len(run) - 1] for a in long)
     return (re.compile("(?<!mai)(?:" + "|".join(long) + ")", flags), re.compile(run + "+", flags),
             re.compile("(?<!mai)(?:" + "|".join(short) + ")", flags) if short else None,
@@ -247,26 +247,13 @@ def _parser():
 
 
 def _run_letters(run: str, flags: int):
-    """The code points of a run class and their other cases, or None when it is not a short list of ranges."""
-    parser = _parser()
-    try:
-        (op, av), = parser.parse(run, flags)
-    except Exception:  # noqa: BLE001 - not known
-        return None
-    if op is not parser.IN or any(o not in (parser.LITERAL, parser.RANGE) for o, _ in av):
-        return None
-    letters = set()
-    for o, v in av:
-        lo, hi = (v, v) if o is parser.LITERAL else v
-        if hi - lo > 4096:
-            return None
-        for x in range(lo, hi + 1):
-            letters.update([x] + [ord(c) for c in (chr(x).lower(), chr(x).upper()) if len(c) == 1])
-    return letters
+    """A test of one character against the run class: the regex engine decides, with its own case folds (the
+    Kelvin sign is a k under re.IGNORECASE)."""
+    return re.compile(run, flags).fullmatch
 
 
-def _may_start_with(pattern: str, flags: int, letters: set) -> bool:
-    """Whether a match of `pattern` may start with one of `letters` (True where not known)."""
+def _may_start_with(pattern: str, flags: int, letters) -> bool:
+    """Whether a match of `pattern` may start with a character that `letters` accepts (True where not known)."""
     parser = _parser()
     try:
         return _first_meets(parser.parse(pattern, flags), letters, parser)
@@ -274,17 +261,18 @@ def _may_start_with(pattern: str, flags: int, letters: set) -> bool:
         return True
 
 
-def _first_meets(items, letters: set, parser) -> bool:
+def _first_meets(items, letters, parser) -> bool:
     for op, av in items:
         if op in (parser.AT, parser.ASSERT, parser.ASSERT_NOT):
             continue                       # reads no character
         if op is parser.LITERAL:
-            return av in letters
+            return letters(chr(av)) is not None
         if op is parser.IN:
             for o, v in av:
-                if o is parser.LITERAL and v in letters or o not in (parser.LITERAL, parser.RANGE):
+                if o is parser.LITERAL and letters(chr(v)) is not None or o not in (parser.LITERAL, parser.RANGE):
                     return True
-                if o is parser.RANGE and any(v[0] <= x <= v[1] for x in letters):
+                if o is parser.RANGE and (v[1] - v[0] > 4096 or
+                                          any(letters(chr(x)) is not None for x in range(v[0], v[1] + 1))):
                     return True
             return False
         if op is parser.SUBPATTERN:

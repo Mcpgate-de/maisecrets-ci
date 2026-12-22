@@ -322,6 +322,43 @@ class ThaiLabelTests(unittest.TestCase):
                              ("\u30d1\u30b9", False)):
             with self.subTest(pattern=pattern):
                 self.assertEqual(_may_start_with(pattern, re.IGNORECASE, letters), may)
+        # the engine's own case folds: under re.IGNORECASE the Kelvin sign is a k and the long s an s
+        latin = _run_letters("[a-z]", re.IGNORECASE)
+        for pattern, may in (("\u212a", True), ("\u017f", True), ("[\u2120-\u212f]", True), ("\u0e01", False)):
+            with self.subTest(pattern=pattern, run="latin"):
+                self.assertEqual(_may_start_with(pattern, re.IGNORECASE, latin), may)
+        self.assertFalse(_may_start_with("\u212a", re.IGNORECASE, letters))
+
+    def test_a_short_label_that_starts_inside_a_thai_run_matches_as_the_vendored_regex(self):
+        # a synthetic short label that starts with a Thai letter: after the long Thai label fails, the loop must find it
+        # inside the run, as the vendored regex does
+        from maisecrets.detection import regions
+        original = regions.load_labels
+
+        def with_label(language):
+            out = original(language)
+            return out + [regions.Label("foo", "\u0e01-foo", ())] if language == "en" else out
+        regions.load_labels = with_label
+        try:
+            rules = [r for r in core._load_detect_secrets(("en", "th")) if r.id.startswith("ds-keyword")]
+        finally:
+            regions.load_labels = original
+        label = self.labels()[0]
+        key = J("hunter", "2x9", "Zq8")
+        seen = 0
+        for rule in rules:
+            rx = rule.regex._build(rule.regex._labels) if isinstance(rule.regex, core._LabelSubset) else rule.regex
+            vendored = re.compile(rx.pattern, rx.flags)
+            for k in (1, 20, 70):
+                for tail in (": " + key, " = '" + key + "';", ': "' + key + '"'):
+                    text = label + self.KO * k + "-foo" + tail
+                    n = vendored.groups + 1
+                    want = [[(m.span(i), m.group(i)) for i in range(n)] for m in vendored.finditer(text)]
+                    got = [[(m.span(i), m.group(i)) for i in range(n)] for m in rx.finditer(text)]
+                    seen += bool(want)
+                    with self.subTest(rule=rule.id, k=k, tail=tail[:3]):
+                        self.assertEqual(got, want)
+        self.assertGreater(seen, 0)
 
     def test_the_keyword_rules_match_as_their_vendored_regexes_after_thai_labels(self):
         pw = J("pass", "word")
