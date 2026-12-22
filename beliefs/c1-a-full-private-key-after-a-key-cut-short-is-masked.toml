@@ -3,24 +3,85 @@ belief = "c1-a-full-private-key-after-a-key-cut-short-is-masked"
 kind = "invariant"
 control = "C1"
 serves = ["M1.3"]
-statement = "A full private key after a key cut short (a BEGIN line, no END line) is masked whole in the output of findings(): in a text, with fields=, and in each leaf of a record of findings_by_leaf in layouts lines and json, in the tool and the prompt channel (#252). Where the private-key regex ends a body at the BEGIN line of a next key that has key material after it, the matcher (pem_matches.py) gives that key a piece of its own: from its BEGIN line, or after the last quote before it (its own JSON string), to the end of the regex's match from that line. The private-key rule gets no token tail in core.py, so a key end glued to a next BEGIN line does not take that line and drop the next key. The union of the pieces holds every span of the regex alone."
-runner = ["tests/test_private_key_fields.py::LaterKeyTests::test_a_full_key_after_a_key_cut_short_is_masked_in_a_record", "tests/test_private_key_fields.py::LaterKeyTests::test_a_full_key_after_a_key_cut_short_is_masked_in_a_text", "tests/test_private_key_fields.py::FindingsTests::test_two_keys_glued_without_a_line_break", "tests/test_private_key_fields.py::FindingsTests::test_a_key_in_a_later_json_string_after_a_cut_key_glued_to_it", "tests/test_private_key_fields.py::FindingsTests::test_random_records_mask_every_full_key"]
+statement = "A full private key after a key cut short (a BEGIN line, no END line) is masked whole in the output of findings(): in a text, with fields=, and in each leaf of a record of findings_by_leaf in layouts lines and json, in the tool and the prompt channel, when key material follows its BEGIN line (#252). Key material is base64 lines of 8 characters or more with an upper and a lower case letter and a digit, + or /, also after armor header lines (Proc-Type:, Version:, Comment:) and after line breaks written escaped, as HTML (<br>, </p><p>, &#10;), URL-encoded or as ' | '; a name, a hex hash or prose after a header is none, so a document gets the regex's own finding. Where the private-key regex ends a body at the BEGIN line of a next key with key material after it, the matcher (pem_matches.py) gives that key a piece of its own: from its BEGIN line, or after the last quote before it (its own JSON string), to the end of the regex's match from that line, or over that key's lines when the regex matches nothing there. Words before the BEGIN line that make that piece a placeholder are a piece of their own, so the placeholder check drops them and not the key. The token tail of core.py stops before a -----: a token glued to the END line stays in the finding, as on next, and a next key's BEGIN line does not. The union of the pieces holds every span of the regex alone, except words that are a placeholder."
+runner = ["tests/test_private_key_fields.py::LaterKeyTests::test_a_full_key_after_a_key_cut_short_is_masked_in_a_record", "tests/test_private_key_fields.py::LaterKeyTests::test_a_full_key_after_a_key_cut_short_is_masked_in_a_text", "tests/test_private_key_fields.py::FindingsTests::test_two_keys_glued_without_a_line_break", "tests/test_private_key_fields.py::FindingsTests::test_a_key_in_a_later_json_string_after_a_cut_key_glued_to_it", "tests/test_private_key_fields.py::FindingsTests::test_random_records_mask_every_full_key", "tests/test_private_key_fields.py::JoinedFormsTests::test_a_token_glued_to_the_end_line_is_masked_as_on_next", "tests/test_private_key_fields.py::JoinedFormsTests::test_a_placeholder_word_before_the_key_in_its_string_drops_no_key", "tests/test_private_key_fields.py::JoinedFormsTests::test_text_before_the_key_in_its_string_stays_in_its_finding_as_on_next", "tests/test_private_key_fields.py::JoinedFormsTests::test_a_key_joined_with_html_or_encoded_line_breaks_is_masked", "tests/test_private_key_fields.py::JoinedFormsTests::test_pgp_armor_with_header_lines_after_a_cut_key_is_masked", "tests/test_private_key_fields.py::JoinedFormsTests::test_two_keys_cut_short_in_two_json_strings_keep_their_lines", "tests/test_private_key_fields.py::JoinedFormsTests::test_documents_with_names_or_hashes_after_a_header_get_no_more_than_the_regex"]
 
 [[proof]]
 path = "no piece of its own for the next key"
 file = "maisecrets/detection/pem_matches.py"
-find = '''            pieces.append([t, max(nxt.end(), last[1]) if at_end else last[1]])
-            last[1], quote = t, -1'''
-replace = '''            last[1] = max(nxt.end(), last[1]) if at_end else last[1]'''
+find = '''                pieces.append([h.start(), end])
+                last[1] = h.start()'''
+replace = '''                last[1] = end'''
 
 [[proof]]
 path = "the token tail takes the next BEGIN line"
 file = "maisecrets/detection/core.py"
-find = '''            if rule.type == "SECRET" and "der-key-end" not in filters and rule.id != "private-key":   # structure'''
-replace = '''            if rule.type == "SECRET" and "der-key-end" not in filters:'''
+find = '''                cap = _pem_tail_end(text, end) if rule.id == "private-key" else len(text)   # #252'''
+replace = '''                cap = len(text)'''
 
 [[proof]]
-path = "the piece starts in the JSON string before"
+path = "no token tail for a token glued to the END line"
+file = "maisecrets/detection/core.py"
+find = '''                cap = _pem_tail_end(text, end) if rule.id == "private-key" else len(text)   # #252'''
+replace = '''                cap = end if rule.id == "private-key" else len(text)'''
+
+[[proof]]
+path = "no piece past the regex's match at all"
 file = "maisecrets/detection/pem_matches.py"
-find = '''            t = quote + 1 if quote >= 0 else h.start()'''
-replace = '''            t = h.start()'''
+find = '''        while True:
+            last = pieces[-1]'''
+replace = '''        while False:
+            last = pieces[-1]'''
+
+[[proof]]
+path = "line breaks only as white space"
+file = "maisecrets/detection/pem_matches.py"
+find = '''_SEP = r"(?:\s|\\+(?:[nrt]|u000[aAdD])|</?[A-Za-z]{1,4}\s*/?>|&#(?:1[03]|x0?[aAdD]);|%0[aAdD]|\|)"'''
+replace = '''_SEP = r"(?:\s|\\+[nrt])"'''
+
+[[proof]]
+path = "no armor header lines before the body"
+file = "maisecrets/detection/pem_matches.py"
+find = '''(?:{_SEP}|[A-Za-z][A-Za-z0-9-]{{1,30}}: [^\n\r\\<|%&]{{0,200}})*'''
+replace = '''(?:{_SEP}|Proc-Type: [^\n\r\\<|%&]{{0,200}})*'''
+
+[[proof]]
+path = "any 16 base64 characters are key material"
+file = "maisecrets/detection/pem_matches.py"
+find = '''    return (len(got) >= 16 and any(x.isupper() for x in got) and any(x.islower() for x in got)
+            and any(x.isdigit() or x in "+/" for x in got))'''
+replace = '''    return len(got) >= 16'''
+
+[[proof]]
+path = "the placeholder words stay in the key's piece"
+file = "maisecrets/detection/pem_matches.py"
+find = '''    if text[a:at].strip() and looks_like_placeholder(text[a:end]) and not looks_like_placeholder(text[at:end]):'''
+replace = '''    if False:'''
+
+[[proof]]
+path = "the words before the key are always a piece of their own"
+file = "maisecrets/detection/pem_matches.py"
+find = '''    if text[a:at].strip() and looks_like_placeholder(text[a:end]) and not looks_like_placeholder(text[at:end]):'''
+replace = '''    if text[a:at].strip():'''
+
+[[proof]]
+path = "the second cut key's lines join the piece before"
+file = "maisecrets/detection/pem_matches.py"
+find = '''            if quote >= 0:
+                _split(text, pieces, quote, h.start(), end)'''
+replace = '''            if quote >= 0 and nxt is not None:
+                _split(text, pieces, quote, h.start(), end)'''
+
+[[proof]]
+path = "no new piece after a quote"
+file = "maisecrets/detection/pem_matches.py"
+find = '''            if quote >= 0:
+                _split(text, pieces, quote, h.start(), end)'''
+replace = '''            if False:
+                _split(text, pieces, quote, h.start(), end)'''
+
+[[proof]]
+path = "one backslash only before an escaped break"
+file = "maisecrets/detection/pem_matches.py"
+find = '''|\\+(?:[nrt]|u000[aAdD])|'''
+replace = '''|\\(?:[nrt]|u000[aAdD])|'''

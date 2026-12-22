@@ -4,15 +4,17 @@ The vendored private-key regex ends a key body at the first KEY----- after it. A
 no END line) that is the BEGIN line of the next key: the match took that header, and the next key's body was never
 matched. pem_matches() cuts the regex's matches into pieces and adds to them: past a match that ends on a next key's
 BEGIN line with key material after it, the regex's match from that line, or that key's lines when the regex matches
-nothing there. The union of the pieces holds the union of the regex's matches. In a record scan of findings_by_leaf
-each field is read alone, as a scan of that string alone reads it: a match never takes a later field, and so never
-hides a finding there. core.py gives this rule no token tail (#252). Moved out of core.py (its size limit)."""
+nothing there. The union of the pieces holds the union of the regex's matches. Key material is checked by _material:
+a name, a hash or prose after a header is none. In a record scan of findings_by_leaf each field is read alone, as a
+scan of that string alone reads it: a match never takes a later field, and so never hides a finding there. core.py
+stops this rule's token tail before a `-----` (tail_end). Moved out of core.py (its size limit)."""
 from __future__ import annotations
 
 import re
 
 from .lazy_regex import LazyRx as _LazyRx
 from .text_index import field_end, in_record
+from .value_checks import looks_like_placeholder
 
 
 class _Spanned:
@@ -70,19 +72,56 @@ _BEGIN_RE = _LazyRx(r"(?i)-----BEGIN")
 # the shortest header: the regex may end one at its first PRIVATE KEY-----
 _PRIVATE_RE = _LazyRx(r"(?i)-----BEGIN[ A-Z0-9_-]{0,100}?PRIVATE KEY(?: BLOCK)?-----")
 _HEADER_MAX = 132   # -----BEGIN, 100 characters, PRIVATE KEY BLOCK-----
-_LINES_RE = _LazyRx(r"(?:(?:\s|\\+[nrt])*[A-Za-z0-9+/=]{16,})*")   # key lines after a BEGIN line
+# a line break between key lines: also escaped, as HTML (<br>, </p><p>, &#10;), URL-encoded, or " | "
+_SEP = r"(?:\s|\\+(?:[nrt]|u000[aAdD])|</?[A-Za-z]{1,4}\s*/?>|&#(?:1[03]|x0?[aAdD]);|%0[aAdD]|\|)"
+_LINES_RE = _LazyRx(rf"(?:{_SEP}*[A-Za-z0-9+/=]{{16,}})*")   # key lines after a BEGIN line
+# separators and armor header lines (Proc-Type:, DEK-Info:, Version:, Comment:) before a key body
+_LEAD_RE = _LazyRx(rf"(?:{_SEP}|[A-Za-z][A-Za-z0-9-]{{1,30}}: [^\n\r\\<|%&]{{0,200}})*")
+_CHUNK_RE = _LazyRx(rf"{_SEP}*([A-Za-z0-9+/=]{{1,64}})")
 _TAIL_RE = _LazyRx(r"(?i)KEY(?: BLOCK)?-----")
-_BODY_RE = _LazyRx(r"(?:\s|\\+[nrt])*(?:Proc-Type:|[A-Za-z0-9+/=]{16})")   # key material after a BEGIN line
+
+
+def tail_end(text: str, end: int) -> int:
+    """Where the token tail of core.py stops after a private key: before a `-----` (#252). It takes a token glued
+    to the END line, as on next, but never the BEGIN line of a next key, which the overlap step would then drop."""
+    i = text.find("-----", end, end + 133)
+    return len(text) if i < 0 else i
+
+
+def _material(text: str, pos: int) -> bool:
+    """Key material after a BEGIN line: after separators and armor header lines, base64 lines of 8 characters or
+    more, up to 64 characters, at least 16, with an upper and a lower case letter and a digit, `+` or `/`. So a
+    hex hash, a CamelCase name or prose after a header in a document is no key body (codex and Gate B, #252)."""
+    p, got = _LEAD_RE.match(text, pos).end(), ""
+    while len(got) < 64:
+        c = _CHUNK_RE.match(text, p)
+        if c is None:
+            break
+        got, p = got + c.group(1), c.end()
+        if len(c.group(1)) < 8:
+            break
+    return (len(got) >= 16 and any(x.isupper() for x in got) and any(x.islower() for x in got)
+            and any(x.isdigit() or x in "+/" for x in got))
+
+
+def _split(text: str, pieces: list, quote: int, at: int, end: int) -> None:
+    """Ends the last piece after its last `"` and starts a piece there, up to `end`: the next JSON string, whose leaf
+    then gets the key at `at`. If the text before the BEGIN line makes that piece a placeholder (example, your_key),
+    it is a piece of its own, so the check drops it and not the key (Gate B round 3, #252)."""
+    a = pieces[-1][1] = quote + 1
+    if text[a:at].strip() and looks_like_placeholder(text[a:end]) and not looks_like_placeholder(text[at:end]):
+        pieces.append([a, at])
+        a = at
+    pieces.append([a, end])
 
 
 def _joined(rx, text: str, lo: int, hi: int):
     """The regex's matches in text[lo:hi], cut into pieces at the BEGIN line of a next private key that has key
-    material after it and where the regex matches too. The regex ends a body cut short at the next key's BEGIN line:
-    from that line a piece goes on to the end of that key, so another finding before it (a password between the keys)
-    keeps the next key masked. A BEGIN line inside a match starts a piece only after a `"`. After a `"` the piece
-    starts right after it: the next JSON string, whose leaf then gets the key. So a list of BEGIN lines stays one
-    finding. The union of the pieces is the union of the regex's matches and, past the BEGIN line a match ends on,
-    the match of the regex from that line. Each BEGIN line is tried once: linear."""
+    material after it. The regex ends a body cut short at the next key's BEGIN line: from that line a piece goes on
+    to the end of the regex's match from there, or over that key's lines when the regex matches nothing there, so
+    another finding before it (a password between the keys) keeps the next key masked. A BEGIN line inside a match
+    starts a piece only after a `"` (its own JSON string, see _split). So a list of BEGIN lines stays one finding.
+    The union of the pieces holds the union of the regex's matches. Each BEGIN line is tried once: linear."""
     pieces: list = []
     pos = lo
     quote, scanned = -1, lo     # the last `"` in the last piece, read up to `scanned`; -1: none
@@ -96,13 +135,14 @@ def _joined(rx, text: str, lo: int, hi: int):
             q = text.rfind('"', max(scanned, last[0]), m.start())
             quote, scanned = (q if q >= 0 else quote), max(scanned, m.start())
             if quote >= 0:
-                pieces.append([quote + 1, m.end()])
-                last[1], quote = quote + 1, -1
+                _split(text, pieces, quote, m.start(), m.end())
+                quote = -1
             else:
                 last[1] = m.end()
         else:
             for a, e in pieces:
-                yield _Span(text, a, e)
+                if e > a:
+                    yield _Span(text, a, e)
             pieces = [[m.start(), m.end()]]
             quote = -1
         while True:
@@ -114,18 +154,28 @@ def _joined(rx, text: str, lo: int, hi: int):
             quote, scanned = (q if q >= 0 else quote), max(scanned, h.start())
             pos = h.end()
             at_end = h.end() == last[1]
-            if not ((at_end or quote >= 0) and _BODY_RE.match(text, h.end())):
+            if not ((at_end or quote >= 0) and _material(text, h.end())):
                 continue
             nxt = rx.match(text, h.start(), hi)
+            if nxt is not None:
+                end = max(nxt.end(), last[1]) if at_end else last[1]
+            elif at_end:    # a key cut short after the match: its key lines, which the body rules no longer take
+                end = _LINES_RE.match(text, h.end(), hi).end()
+            else:
+                end = last[1]
+            if quote >= 0:
+                _split(text, pieces, quote, h.start(), end)
+            elif nxt is not None:
+                pieces.append([h.start(), end])
+                last[1] = h.start()
+            else:
+                last[1] = end
+            quote = -1
             if nxt is None:     # then none from a later BEGIN line either: [\s\S-] takes any text
-                if at_end:      # a key cut short after the match: its key lines, which the body rules no longer take
-                    last[1] = _LINES_RE.match(text, h.end(), hi).end()
                 break
-            t = quote + 1 if quote >= 0 else h.start()
-            pieces.append([t, max(nxt.end(), last[1]) if at_end else last[1]])
-            last[1], quote = t, -1
     for a, e in pieces:
-        yield _Span(text, a, e)
+        if e > a:
+            yield _Span(text, a, e)
 
 
 def pem_matches(regex, text: str):

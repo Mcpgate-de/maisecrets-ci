@@ -17,8 +17,8 @@ replace = ""
 [[proof]]
 path = "the token characters after the key end are taken"
 file = "maisecrets/detection/core.py"
-find = '''            if rule.type == "SECRET" and "der-key-end" not in filters and rule.id != "private-key":   # structure'''
-replace = '''            if rule.type == "SECRET" and rule.id != "private-key":'''
+find = '''            if rule.type == "SECRET" and "der-key-end" not in filters:'''
+replace = '''            if rule.type == "SECRET":'''
 
 [[proof]]
 path = "the line after the last full line takes no padding"

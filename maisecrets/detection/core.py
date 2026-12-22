@@ -86,7 +86,7 @@ from .own_rules import (  # noqa: F401
     _CJK, _CJK_RANGES, _NOT_CJK_WORD, _CJK_CHAR_RE, _has_cjk, _without_cjk, _is_cjk, _PW_COMPOUND, _SENTENCE_VALUE,
     OWN_RULES, FALLBACK_RULES,
 )
-from .pem_matches import _Spanned, _Shifted, pem_matches as _pem_matches  # noqa: F401
+from .pem_matches import _Spanned, _Shifted, pem_matches as _pem_matches, tail_end as _pem_tail_end  # noqa: F401
 from .company_numbers import COMPANY_NUMBER_TYPES, _free_company_numbers  # noqa: F401
 from .value_checks import _NESTED_TYPE_RE
 from .value_checks import (  # noqa: F401
@@ -2886,13 +2886,14 @@ def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: 
             # around one (the README example was flagged, 2026-09-26)
             if _references().hit_is_a_reference(text, start, secret):
                 continue
-            if rule.type == "SECRET" and "der-key-end" not in filters and rule.id != "private-key":   # structure
+            if rule.type == "SECRET" and "der-key-end" not in filters:   # a key body ends by its structure
                 # a fixed-length shape (betterleaks: glpat-[\w-]{20}) stops inside a longer token and
                 # the tail would stay in the clear (4 chars of a 24-char token, 2026-09-26): the
                 # value runs to the end of the token characters
                 end2 = end
                 gitlab = _GITLAB_PREFIX_RE.match(secret)
-                while end2 < len(text) and end2 - end < (400 if gitlab else 128) and _TOKEN_CHAR_RE.match(text[end2]):
+                cap = _pem_tail_end(text, end) if rule.id == "private-key" else len(text)   # #252
+                while end2 < cap and end2 - end < (400 if gitlab else 128) and _TOKEN_CHAR_RE.match(text[end2]):
                     end2 += 1
                 if gitlab and end2 - end > 128 and not _ROUTABLE_TAIL_RE.match(text, end2):
                     # the payload of a routable GitLab token runs up to 235 characters before its ".01.<id>" tail

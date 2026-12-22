@@ -367,7 +367,10 @@ for leaf, m in findings_by_leaf(detector, response):     # layout "lines", the d
   of the cleaned copy, #199); 6 since the next release (an unclosed vCard in one field ends with that field, #204);
   7 since the next release (a private key's match ends with the field it starts in, so it hides no phone number or
   IBAN of a later field; a full key after a key cut short, or glued to the END line of a key, is masked whole in
-  each field it is in, #252).
+  each field it is in when key material follows its BEGIN line: base64 lines with mixed case and a digit, `+` or
+  `/`, also after armor header lines such as `Proc-Type:` or `Version:` and after line breaks written escaped, as
+  HTML or URL-encoded. A token glued to the END line stays in the key's finding up to the next `-----`. A key cut
+  short alone in its field stays as before, #252).
   Some exclusions read past their field on purpose: record context that marks a value as no person's or as no
   secret. A scan of the field alone does not see that context and reports the value (#195, #198):
   - a Figma file, component or style key (22 to 24 letters and digits, or 40 hex) after `key` or `file_key` when a
