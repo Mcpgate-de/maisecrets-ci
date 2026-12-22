@@ -12,6 +12,9 @@ import unittest
 import urllib.request
 from pathlib import Path
 
+# a direct opener: the system proxy (macOS reads it from the system settings) never sees the local fake upstream
+_DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _isolate  # noqa: E402,F401  first: no client environment, a temp home and temp dir
@@ -120,7 +123,7 @@ class TokenCountRecordTests(unittest.TestCase):
         deadline = time.monotonic() + 30   # a slow CI runner (macOS) needs more than 5 s for the start
         while time.monotonic() < deadline and self.proc.poll() is None:
             try:
-                urllib.request.urlopen(f"http://127.0.0.1:{self.port}/", timeout=0.5)
+                _DIRECT.open(f"http://127.0.0.1:{self.port}/", timeout=0.5)
                 return
             except OSError:
                 time.sleep(0.1)
@@ -130,7 +133,7 @@ class TokenCountRecordTests(unittest.TestCase):
     def post(self, path, body):
         req = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", data=json.dumps(body).encode(),
                                      headers={"content-type": "application/json"})
-        with urllib.request.urlopen(req, timeout=5) as r:
+        with _DIRECT.open(req, timeout=5) as r:
             return r.read().decode()
 
     def test_a_token_count_is_kept_apart_and_takes_no_turn(self):
