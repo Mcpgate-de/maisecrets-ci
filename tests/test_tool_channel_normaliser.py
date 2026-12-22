@@ -373,6 +373,44 @@ class RecordGzipPoolTests(unittest.TestCase):
         self.assertIn(plain, masked, "the base64 key after a spent pool")
 
 
+class LateAuthScanScopeTests(unittest.TestCase):
+    """#243: the late scan of auth-scheme-any-case runs its own copies without the decode stage. A scan that a caller's
+    code starts during it (a References callback), and a task that this code creates, decode as before."""
+
+    TOKEN = "T243" + "9f3a7c1e5b" * 4
+    ENCODED = base64.b64encode(("Authorization: Bearer " + TOKEN).encode()).decode()
+
+    def test_a_scan_that_a_callback_starts_in_the_late_scan_decodes_its_copy(self):
+        import asyncio
+        from maisecrets.detection import Active, Detector, NO_REFERENCES, NO_SOURCES, References
+        from maisecrets.detection.late_rules import LATE_PASS
+        active = Active(regions=("generic", "de"), languages=("en", "de"), source="scope test")
+        inner = Detector(regions=active, sources=NO_SOURCES, references=NO_REFERENCES)
+
+        def kinds():
+            return sorted(m.kind for m in inner.scan(self.ENCODED, channel="tool"))
+        self.assertIn("auth-scheme", kinds(), "premise: the copy of the base64 run shows the exact scheme word")
+        loop = asyncio.new_event_loop()
+        self.addCleanup(loop.close)
+        seen, tasks = [], []
+
+        async def later():
+            return kinds()
+
+        class Calls(References):
+            def hit_is_a_reference(self, text, start, secret):
+                if LATE_PASS.get() and not seen:
+                    seen.append(kinds())
+                    tasks.append(loop.create_task(later()))   # the task copies the context of the late scan
+                return False
+        outer = Detector(regions=active, sources=NO_SOURCES, references=Calls())
+        hits = outer.scan("authorization: bearer " + "U243" + "8e2b6d0f4a" * 4, channel="tool")
+        self.assertIn("auth-scheme-any-case", [m.kind for m in hits], "premise: the late scan ran")
+        self.assertTrue(seen, "premise: the late scan asked the callback")
+        self.assertIn("auth-scheme", seen[0], "a scan in the callback")
+        self.assertIn("auth-scheme", loop.run_until_complete(tasks[0]), "a task after the outer scan")
+
+
 class GzipMembersTests(unittest.TestCase):
     """#214: a base64 run of several gzip members (cat a.gz b.gz, BGZF blocks). Only the first member is inflated, as
     before; anything after it that starts like a gzip member counts as a cut, so the result hook withholds the text

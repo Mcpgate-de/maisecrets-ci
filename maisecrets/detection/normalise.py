@@ -74,9 +74,6 @@ MAX_DEPTH = 2
 # JSON: 1.06), but text that compresses more than 4:1 is read only to that point. Plain base64 shares nothing
 GZIP_OWN = 4
 _POOL: contextvars.ContextVar = contextvars.ContextVar("maisecrets_gzip_pool", default=None)
-# the late scan of auth-scheme-any-case (late_rules.py) runs no decode stage: a label in base64 is not read there, and
-# the ordinary scan inflates each gzip run once per text (#243)
-NO_DECODE: contextvars.ContextVar = contextvars.ContextVar("maisecrets_no_decode", default=False)
 PRINTABLE = 0.9
 
 # a run of the base64 alphabets (standard and URL-safe) with its padding; hex is a subset and is told apart in _bytes.
@@ -443,8 +440,6 @@ def normalise(text: str, stages=STAGES) -> Normalised:
     unknown = set(stages) - set(STAGES)
     if unknown:
         raise ValueError(f"unknown normaliser stage {sorted(unknown)[0]!r}")
-    if "decode" in stages and NO_DECODE.get():
-        stages = tuple(s for s in stages if s != "decode")
     if len(text) > MAX_TEXT:
         return Normalised(text)   # a larger text is scanned as it is: its offset map and a second scan cost too much
     cur = text

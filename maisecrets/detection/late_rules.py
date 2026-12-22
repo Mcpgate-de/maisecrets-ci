@@ -75,31 +75,25 @@ def auth_spans(fields) -> list:
     return [(f[0], f[1]) for f in fields or () if auth_field(f[2])]
 
 
+def _plain_stages():
+    """The normaliser stages without decode, or None: a copy of detect.py without its sibling modules."""
+    try:
+        from .normalise import STAGES
+    except ImportError:
+        return None
+    return tuple(s for s in STAGES if s != "decode")
+
+
 def _plain(text: str):
     """The tool channel's copy of the text without disguises, but without the decode stage: a label or a scheme word in
     another case inside a base64, hex or gzip run is not read, also in the value of an Authorization field
-    (docs/KNOWN-GAPS.md), and a gzip run is inflated once per text, by the ordinary scan (#116).
+    (docs/KNOWN-GAPS.md), and the late auth scan adds no inflate of a gzip run (#116).
     None: a copy of detect.py without its sibling modules."""
-    try:
-        from .normalise import STAGES, normalise
-    except ImportError:
+    stages = _plain_stages()
+    if stages is None:
         return None
-    return normalise(text, tuple(s for s in STAGES if s != "decode"))
-
-
-@contextlib.contextmanager
-def _no_decode():
-    """The late scans of auth-scheme-any-case run no decode stage in their copies (normalise.NO_DECODE), as _plain."""
-    try:
-        from .normalise import NO_DECODE
-    except ImportError:   # a copy of detect.py without its sibling modules: no copy
-        yield
-        return
-    token = NO_DECODE.set(True)
-    try:
-        yield
-    finally:
-        NO_DECODE.reset(token)
+    from .normalise import normalise
+    return normalise(text, stages)
 
 
 def _auth_hinted(text: str, channel: str) -> bool:
@@ -222,22 +216,22 @@ def added(text: str, hits: list, enabled, rule_list, channel: str, path: str, au
         other_on, mine_on = on - {AUTH_ID}, on & {AUTH_ID}
         other = mine = None
 
-    def run(t: str, on, rl) -> list:
-        return core._scan(t, on, rule_list=rl or None, channel=ch, path=path or "")
+    def run(t: str, on, rl, stages=None) -> list:
+        return core._scan(t, on, rule_list=rl or None, channel=ch, path=path or "", stages=stages)
     token = LATE_PASS.set(True)
     try:
         firsts = run(text, other_on, other) if der and (other or other_on) else []
         found = []
         if mine or mine_on:
-            with _no_decode():
-                if label:
-                    found = run(text, mine_on, mine)
-                for a, b in values:   # the ordinary scan of the field after the label, with its copy and offsets
-                    for x, y in [(a, b)] + _scheme_parts(text, a, b, ch):
-                        shift = x - len(_AUTH_LABEL)
-                        found += [core.Match(m.kind, m.type, m.value, m.start + shift, m.end + shift)
-                                  for m in run(_AUTH_LABEL + text[x:y], mine_on, mine)
-                                  if m.start >= len(_AUTH_LABEL)]
+            plain = _plain_stages()   # the late auth scans' own copies only, not a scan that a callback starts
+            if label:
+                found = run(text, mine_on, mine, plain)
+            for a, b in values:   # the ordinary scan of the field after the label, with its copy and offsets
+                for x, y in [(a, b)] + _scheme_parts(text, a, b, ch):
+                    shift = x - len(_AUTH_LABEL)
+                    found += [core.Match(m.kind, m.type, m.value, m.start + shift, m.end + shift)
+                              for m in run(_AUTH_LABEL + text[x:y], mine_on, mine, plain)
+                              if m.start >= len(_AUTH_LABEL)]
     except core.ScanIncomplete:
         raise core.ScanIncomplete(list(hits)) from None
     finally:

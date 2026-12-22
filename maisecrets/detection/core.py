@@ -2592,18 +2592,19 @@ def _export_hits(text: str, low: str, path: str, extra: list) -> list:
 
 
 def _scan(text: str, enabled: set[str] | None = None, _copy: bool = False,
-          rule_list: list[Rule] | None = None, channel: str = "prompt", path: str = "") -> list[Match]:
-    """_copy: the text is the normaliser's cleaned copy of a tool result, which is not cleaned again."""
+          rule_list: list[Rule] | None = None, channel: str = "prompt", path: str = "", stages=None) -> list[Match]:
+    """_copy: the text is the normaliser's cleaned copy of a tool result, which is not cleaned again. stages: those of
+    the copy (late_rules: no decode)."""
     lap = _timing.lap(_STEP_NAMES)   # the slowest step (#118); None without a record: no clock read
     try:
-        return _scan_steps(text, enabled, _copy, rule_list, channel, path, lap)
+        return _scan_steps(text, enabled, _copy, rule_list, channel, path, lap, stages)
     finally:
         if lap is not None:
             lap.close(time.monotonic())   # also when a deadline or an error ends the step
         _label_starts.release()   # a long text and its copy are not kept past the scan (#129)
 
 
-def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: str, lap) -> list[Match]:
+def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: str, lap, stages=None) -> list[Match]:
     if not text:
         return []
     low = _lower(text)
@@ -2675,7 +2676,7 @@ def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: 
                 raise ScanIncomplete(list(found))   # before the copy is built (#203)
             if channel == "tool" and not _copy:
                 try:
-                    _scan_cleaned_copy(text, enabled, found, taken_starts, taken_ends, channel, path)
+                    _scan_cleaned_copy(text, enabled, found, taken_starts, taken_ends, channel, path, stages)
                 except ScanIncomplete:
                     raise ScanIncomplete(list(found)) from None   # the copy's offsets are not this text's
             continue
@@ -3197,7 +3198,7 @@ def _window_fields(w: str, fields, wa: int, wb: int):
 
 
 def _scan_cleaned_copy(text: str, enabled, found: list, taken_starts: list, taken_ends: list,
-                       channel: str = "prompt", path: str = "") -> None:
+                       channel: str = "prompt", path: str = "", stages=None) -> None:
     """The tool channel also scans a copy of the text without terminal and encoding disguises (ANSI codes, zero-width
     characters, HTML entities, fullwidth letters, base64 and hex runs: maisecrets/detection/normalise.py). A hit of the
     copy
@@ -3207,7 +3208,7 @@ def _scan_cleaned_copy(text: str, enabled, found: list, taken_starts: list, take
         from .normalise import decodes, normalise, without_decode
     except ImportError:   # a copy of detect.py without its sibling modules: the raw scan alone
         return
-    norm = normalise(text)
+    norm = normalise(text) if stages is None else normalise(text, stages)
     if norm.text is text:
         return
     by_start = {f.start: f for f in found}   # the taken spans never overlap, so a start names one
