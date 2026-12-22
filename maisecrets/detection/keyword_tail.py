@@ -220,8 +220,9 @@ def _run_labels(alts: list, flags: int):
     r"""(the labels that end in a run of any length, the run, the other labels, such a label with a long run), or None:
     a Thai label ends in [\u0E00-\u0E7F]*, and the vendored regex gave its run back to \w* one letter at a time
     (quadratic). A long run is _RUN_GATE characters of the run, or _WORDS_GATE word characters in a row that start in
-    it: below both, the split costs about as much as a key word before a word run of 200. None when there is no such
-    label, or the runs differ, or another label is longer than 200 characters."""
+    it: below both, the vendored regex is at most about 3 times slower than this loop, and below 16 word characters it
+    is faster. A lower run gate makes Thai prose slower: a Thai mark ends a word run, so prose stays below 16. None
+    when there is no such label, or the runs differ, or another label is longer than 200 characters."""
     widths = [_max_width(a, flags) for a in alts]
     long = [a for a, w in zip(alts, widths) if w >= 1000]
     ends = {_RUN_END_CLASS_RE.search(a) for a in long}
@@ -274,7 +275,7 @@ class _HeadTail:
 
 _WORD_RUN_ANY_RE = _LazyRx(r"\w+")
 _LONG_WORD_RUN_RE = _LazyRx(r"\w{200}")
-_RUN_GATE, _WORDS_GATE = 64, 32   # a label with a run this long, or this many word characters, takes the loop
+_RUN_GATE, _WORDS_GATE = 64, 16   # a label with a run this long, or this many word characters, takes the loop
 _RUN_END_CLASS_RE = _LazyRx(r"(\[[^\]]*\])\*\Z")
 _LOOKAROUND_RE = _LazyRx(r"\(\?<?[=!][^()]*\)")
 _CROSS_CHARS_RE = _LazyRx(r"[ .\[-]|\\[sWdbBSD]")   # a space, a dot, a class, a hyphen or a non-word escape

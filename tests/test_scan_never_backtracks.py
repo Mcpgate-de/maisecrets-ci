@@ -249,6 +249,22 @@ class ThaiLabelTests(unittest.TestCase):
             with self.subTest(below=below):
                 self.assertLess(best[below], 4 * best[above] + 0.05)
 
+    def test_a_run_with_a_mark_or_a_quote_costs_no_more_below_the_word_threshold_than_above_it(self):
+        # a Thai mark ends a word run, and a quote ends the value: 31 letters, a mark and 31 letters after the label
+        # took 0.88 s, 32 letters 0.12 s. Both labels, at 16 word characters and one less and one more
+        labels = self.labels()
+        for label in labels[:2]:
+            for below, above in ((15, 16), (16, 17), (31, 32)):
+                for shape in ("{k}" + self.MARK + "{k}'", "{k}'"):
+                    best = {}
+                    for k in (below, above) * 2:
+                        text = (label + shape.format(k=self.KO * k)) * 200
+                        started = time.process_time()
+                        self.TH.findings(text, channel="tool")
+                        best[k] = min(best.get(k, 9e9), time.process_time() - started)
+                    with self.subTest(label=labels.index(label), below=below, shape=shape.count(self.MARK)):
+                        self.assertLess(best[below], 4 * best[above] + 0.05)
+
     def test_the_keyword_rules_match_as_their_vendored_regexes_after_thai_labels(self):
         pw = J("pass", "word")
         lines = []
