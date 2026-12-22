@@ -1996,6 +1996,8 @@ class AuthSchemeAnyCaseTests(unittest.TestCase):
         got = late_rules._scheme_parts(text, 0, len(text), "tool")
         self.assertEqual(got, sorted(set(got)))
         self.assertEqual([x for x, _y in got], [2, text.index("\nbearer") + 1])
+        # Codex round 12: for one start the longer run stays (the raw run holds the trailing zero-width character)
+        self.assertEqual(got, [(2, 2 + len("bearer ") + len(zw)), (text.index("\nbearer") + 1, len(text))])
 
     def test_a_name_service_hit_leaves_no_short_part_of_the_value(self):
         # Gate A round 6: the name service took the value from its second character; the late part before it was
