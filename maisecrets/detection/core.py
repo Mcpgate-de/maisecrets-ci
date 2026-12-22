@@ -96,7 +96,7 @@ from .value_checks import (  # noqa: F401
     _IBAN_GROUP_SEP_UPSTREAM, PRESIDIO_GROUP_SEP, token_count, digit_label, more_careful,
     _de_tax_id_ok, _de_social_security_ok, _de_health_insurance_ok, _de_lanr_ok, _de_vat_id_ok, _B64_PEM_PRIVATE_RE,
     _OPENSSH_MAGIC, _pem_body_ok, _B64_LINE_RE, _B64_PEM_STARTS, _b64_needles, _PRIVATE_KEY_NEEDLES, _PEM_END_RE,
-    _pem_ended, _base64_wrapped_end, _base64_pem_ok, _der_key_end, _pem_banner,
+    _pem_ended, _base64_wrapped_end, _base64_pem_ok, _der_key_end, _pem_banner, _pem_field_end,
     _us_ssn_ok, _DS_TEMPLATED, _DS_INDIRECT,
     _DS_REFERENCE, _FORMAT_ONLY_RE, _SHORT_WORDS, _CAMEL_RE, _LABEL_SHAPE, _NAME_LABEL_RE, _GENERIC_TYPE, _VERSION_RE,
     _PART_TEMPLATE_RE, _SHELL_EXPANSION_RE, _ANCHOR_OR_TAG_RE, _PATH_IN_VALUE_RE, _ESCAPED_TAIL_RE, _SUBSCRIPT_RE,
@@ -2712,6 +2712,9 @@ def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: 
             userinfo = _url_userinfo(text, start + secret.find("@")) if "url-userinfo" in filters else None
             if "base64-wrapped-end" in filters:
                 end = _base64_wrapped_end(text, start, end)   # the further lines of a wrapped value
+                secret = text[start:end]
+            if "field-end" in filters:
+                end = _pem_field_end(text, start, end)
                 secret = text[start:end]
             if "der-key-end" in filters:   # a key body (#236) ends by its structure; a body walked is not walked again
                 if start < walked_to:

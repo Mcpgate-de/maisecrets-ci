@@ -16,6 +16,17 @@ from __future__ import annotations
 #   [[:alnum:]], which Python read as a set of six characters; _re2_to_python now translates the POSIX classes
 # - WakaTime's waka_ key is waka_ and a UUID (Kingfisher's rule and examples); the regex took no hyphen
 BETTERLEAKS_PATCHES = {
+    # the body of a key never crosses the BEGIN line of a next key (B): it ends at its END line or before B, also
+    # with fewer than 64 characters before B
+    "private-key": {
+        "expect": r"(?i)-----BEGIN[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----[\s\S-]{64,}?KEY(?: BLOCK)?-----",
+        "regex": r"(?i)-----BEGIN[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----"
+                 r"(?:(?:(?!-----BEGIN[ A-Z0-9_-]{0,100}KEY(?: BLOCK)?-----)[\s\S-]){64,}?"
+                 r"(?:(?=-----BEGIN[ A-Z0-9_-]{0,100}KEY(?: BLOCK)?-----)|KEY(?: BLOCK)?-----)"
+                 r"|(?:(?!-----BEGIN[ A-Z0-9_-]{0,100}KEY(?: BLOCK)?-----)[\s\S-]){1,63}"
+                 r"(?=-----BEGIN[ A-Z0-9_-]{0,100}KEY(?: BLOCK)?-----))",
+        "reason": "a key cut short (no END line) ran to the first KEY----- after it, the BEGIN line of the next key, "
+                  "and left that key's body in the clear (#252)"},
     "resend-api-key.1": {"add_keywords": ("re_",)},
     "ionic-personal-access-token": {"add_keywords": ("ion_",)},
     "airtable-personnal-access-token": {"add_keywords": ("pat",)},

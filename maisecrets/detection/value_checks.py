@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 
 from .lazy_regex import LazyRx as _LazyRx
 from .text_index import _line_start, _newlines, _text_index
+from .text_index import field_end as _field_end
 from .wordlists import words as _words, word_tuple as _word_tuple
 
 if TYPE_CHECKING:
@@ -654,6 +655,13 @@ def _b64_width_end(text: str, end: int, width: int) -> int:
         if n <= width and (have + n) % 4 == 0 and (padded or (n >= 16 and _b64_like(m.group(2)))):
             out = m.end(2)
         return out
+
+
+def _pem_field_end(text: str, start: int, end: int) -> int:
+    """The end of a private key's match in a record scan: the end of the field it starts in (#252). A key cut short in
+    one field ran to the END line of a later field and took the fields between: the record found a phone number or an
+    IBAN there no more. Outside a record scan (a text, `fields=`) the end stays."""
+    return min(end, _field_end(text, start))
 
 
 _PROSE_RE = _LazyRx(r"[a-z]{2,} [a-z]{2,} [a-z]{2,}")

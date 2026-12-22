@@ -105,6 +105,7 @@ def is_label(kind: str) -> bool:
 FILTERS = {
     "private-key-base64": ("base64-wrapped-end",),             # the further lines of a wrapped value
     "private-key-der-base64": ("der-key-end",),                # a key body with no header: its structure (#236)
+    "private-key": ("field-end",),                             # a key ends with its field in a record (#252)
     # JSON inside a string: the value must be escaped too. A constant's name (PROD-DB-PASS_7) and a time or a ratio
     # (0:default) after the label are no value (from a fork, danszymkowiak/maisecrets f2c9ee2, Apache-2.0)
     "ds-keyword-colon": ("escaped-label-quote", "constant-name", "time-or-ratio", "test-result", "word-after-secret",
