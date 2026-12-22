@@ -32,7 +32,7 @@ from . import late_rules as _late
 from .deadline import ScanIncomplete
 from .prefilter import rules_for, with_response_rules
 from .lazy_regex import LazyRx
-from .normalise import one_gzip_pool
+from .normalise import one_gzip_pool, read_again
 from .text_index import record_fields
 from .wordlists import words as _words
 
@@ -519,13 +519,14 @@ def _spread(out: list, every: list, source=None, deadline=None) -> list:
             count[run] = count.get(run, 0) + 1
     by_run: dict = {}
     loose = []
-    key_of: dict = {}   # value -> (its rarest run, where that run first stands in it as a whole run)
+    key_of: dict = {}   # value -> (its finding, its rarest run, where that run first stands in it as a whole run)
     for value, runs in runs_of.items():
         if runs:
             key = min(runs, key=lambda r: (count[r], -len(r)))   # a tie: cost only
             by_run.setdefault(key, []).append(value)
-            key_of[value] = key, next(r.start() for r in _RUN.finditer(value) if r.group() == key)
+            key_of[value] = values[value], key, next(r.start() for r in _RUN.finditer(value) if r.group() == key)
         else:
+            key_of[value] = values[value], "", 0
             loose.append(value)
     added, done, steps, due = [], set(), 0, 512
 
@@ -552,13 +553,15 @@ def _spread(out: list, every: list, source=None, deadline=None) -> list:
         if not hits and not loose:
             done.add(id(leaf))
             continue
-        index, size, at_run = _Taken(taken.get(id(leaf), ()), len(text)), len(text), None
+        index, size, at_run, path = _Taken(taken.get(id(leaf), ()), len(text)), len(text), None, {"": False}
         for value in sorted(hits.union(loose), key=order.__getitem__):
-            m = values[value]
-            key, k = key_of.get(value, ("", 0))
+            m, key, k = key_of[value]
             # the places of its key run, not a search of the whole string per value; a run that stands in many places
-            # (values that share it: Shared7Run#1 …) is searched as before, so no value costs more than one search
-            by_key = key and (count[key] <= _FEW or count[key] * _SPARSE <= size)
+            # (values that share it: Shared7Run#1 …) is searched as before, so no value costs more than one search.
+            # Decided once per run and string: values that share a run cost no more per value than a search (#245)
+            by_key = path.get(key)
+            if by_key is None:
+                by_key = path[key] = count[key] <= _FEW or count[key] * _SPARSE <= size
             steps += 1 if by_key else weight   # a search that finds nothing counts too, by the length it reads
             if steps >= due:
                 due = steps + 512
@@ -726,7 +729,9 @@ def findings_by_leaf(detector, obj, channel: str = "tool", layout: str = "lines"
     if label is not None and not callable(label):
         raise TypeError("label must be a function of the path")
     # one record of where the time went for all segments (#114); a ScanIncomplete raised in it carries it
-    with _timing.entry(kwargs.get("deadline") is not None) as (rec, outer):
+    with _timing.entry(kwargs.get("deadline") is not None) as (rec, outer), contextlib.ExitStack() as pool:
+        if layout == "lines":   # each record decodes on its own Budget; the gzip output of the object shares one (#116)
+            pool.enter_context(one_gzip_pool())   # the last step reads it again from there (#245)
         # the work before the first scan checks the deadline too (#152), and its time is prepare_ms
         prep = _timing.Preparation(rec, kwargs.get("deadline"))
         prep.check()
@@ -755,7 +760,8 @@ def findings_by_leaf(detector, obj, channel: str = "tool", layout: str = "lines"
         # last: a string with a line break after its label read alone, as at a line start; its new values spread (#245)
         read = None
         try:
-            new = run(record_added, found, every, lab, channel, kwargs)
+            with read_again():
+                new = run(record_added, found, every, lab, channel, kwargs)
         except ScanIncomplete as e:
             if len(e.findings) == len(found):
                 raise _timing.attach(e) from None
@@ -794,10 +800,8 @@ def _layout_place(jtext, lab):
 
 def _scan_layout(detector, obj, channel: str, layout: str, lab, prep, rec, outer: bool, kwargs: dict) -> tuple:
     """(findings, the strings of the object, the JSON text or None) of findings_by_leaf, without the late rules."""
-    if layout == "lines":
-        # each record decodes on its own Budget; the gzip output of the object shares one (#116)
-        with one_gzip_pool():
-            return (*_lines(detector, obj, channel, prep, lab, **kwargs), None)
+    if layout == "lines":   # inside the gzip pool of findings_by_leaf
+        return (*_lines(detector, obj, channel, prep, lab, **kwargs), None)
     text, leaves = json_text(obj)
     prep.check()
     prep.done()

@@ -5,6 +5,8 @@ serves = ["M1.3"]
 statement = "In a record scan (findings_by_leaf, layout lines) and in findings() with fields= (a span with or without a label), a string or a span that stands behind its label and holds a line break is read once more alone, after a line break and before what follows it in the text, as the gateway's second scan reads it: by every rule that anchors at a line start (^ in multi-line mode or a lookbehind on a line break, a rule of the caller's own too), the label and literal rules, the key/value and bank-block readers and the Markdown key/value rows. A Redis AUTH line, Strapi's APP_KEYS, a Kubernetes env entry, a Markdown key/value row, a key/value block with a person key and the name above a bank block are found there as after their label on a line of their own. The scan of before runs first and stays whole; a hit of the string alone is added only where it overlaps no finding, it reads nothing of another field, a new value spreads to the other strings of the record, a string of one line keeps its reading, a span apart from others is always read, a detector that wraps one reads with its own rules, the deadline stops the step with ScanIncomplete, and a rule that its time budget took out is not read again (#245)."
 kind = "invariant"
 runner = ["tests/test_field_start_is_a_line_start.py::GatewayShapes::test_a_record_scan_finds_each_shape_at_a_field_start_as_the_second_scan_does",
+          "tests/test_field_start_is_a_line_start.py::GzipPool::test_records_with_a_different_gzip_run_each_inflate_each_run_once_from_one_pool",
+          "tests/test_field_start_is_a_line_start.py::GzipPool::test_a_shape_in_a_gzip_run_at_a_field_start_is_found_with_one_inflate",
           "tests/test_field_start_is_a_line_start.py::GatewayShapes::test_a_scan_with_fields_finds_each_shape_at_its_span_as_with_a_line_break_after_the_label",
           "tests/test_field_start_is_a_line_start.py::GatewayShapes::test_a_name_above_a_bank_block_at_the_start_of_a_span_is_found",
           "tests/test_field_start_is_a_line_start.py::GatewayShapes::test_a_string_of_one_line_keeps_its_reading",
@@ -89,14 +91,14 @@ replace = '''    return lambda leaf: bool(lab(leaf.path)) \
 [[proof]]
 path = "a key on the first line runs the personal readers"
 file = "maisecrets/detection/field_lines.py"
-find = '''    return on[1] if _KEY_ON_FIRST_LINE.match(part) or _BANK_WORD.search(part) else on[0]'''
-replace = '''    return on[1] if _BANK_WORD.search(part) else on[0]'''
+find = '''    return on[1] if _KEY_ON_FIRST_LINE.match(part) or _BANK_WORD.search(part) or RUN_RE.match(part) else on[0]'''
+replace = '''    return on[1] if _BANK_WORD.search(part) or RUN_RE.match(part) else on[0]'''
 
 [[proof]]
 path = "a bank word runs the personal readers"
 file = "maisecrets/detection/field_lines.py"
-find = '''    return on[1] if _KEY_ON_FIRST_LINE.match(part) or _BANK_WORD.search(part) else on[0]'''
-replace = '''    return on[1] if _KEY_ON_FIRST_LINE.match(part) else on[0]'''
+find = '''    return on[1] if _KEY_ON_FIRST_LINE.match(part) or _BANK_WORD.search(part) or RUN_RE.match(part) else on[0]'''
+replace = '''    return on[1] if _KEY_ON_FIRST_LINE.match(part) or RUN_RE.match(part) else on[0]'''
 
 [[proof]]
 path = "a span that starts a line is read again"
@@ -320,8 +322,8 @@ replace = '''                    added.append((leaf, dataclasses.replace(m, star
 [[proof]]
 path = "a spread value is tried only at its key run"
 file = "maisecrets/detection/leaves.py"
-find = '''            by_key = key and (count[key] <= _FEW or count[key] * _SPARSE <= size)'''
-replace = '''            by_key = False'''
+find = '''                by_key = path[key] = count[key] <= _FEW or count[key] * _SPARSE <= size'''
+replace = '''                by_key = path[key] = False'''
 
 [[proof]]
 path = "the first read of a span ends with the span"
@@ -332,8 +334,8 @@ replace = '''                got = _alone(part, _on(part, on), channel, path, ta
 [[proof]]
 path = "a crowded key run is searched as before"
 file = "maisecrets/detection/leaves.py"
-find = '''            by_key = key and (count[key] <= _FEW or count[key] * _SPARSE <= size)'''
-replace = '''            by_key = key'''
+find = '''                by_key = path[key] = count[key] <= _FEW or count[key] * _SPARSE <= size'''
+replace = '''                by_key = path[key] = True'''
 
 [[proof]]
 path = "a place tried that does not hold the value counts towards the deadline"
@@ -368,3 +370,27 @@ path = "a search counts by the length it reads"
 file = "maisecrets/detection/leaves.py"
 find = '''            steps += 1 if by_key else weight   # a search that finds nothing counts too, by the length it reads'''
 replace = '''            steps += 1'''
+
+[[proof]]
+path = "the last step of a record scan reads a gzip run from the pool of the scan"
+file = "maisecrets/detection/leaves.py"
+find = '''            with read_again():'''
+replace = '''            with contextlib.nullcontext():'''
+
+[[proof]]
+path = "a gzip run read again gives the output the pool inflated"
+file = "maisecrets/detection/normalise.py"
+find = '''    if pool is not None and pool[3] and raw in pool[2]:'''
+replace = '''    if False:'''
+
+[[proof]]
+path = "the pool keeps the output of each gzip run it inflated"
+file = "maisecrets/detection/normalise.py"
+find = '''            pool[2][raw] = out'''
+replace = '''            pass'''
+
+[[proof]]
+path = "a string that starts with a base64 or hex run is read by the personal readers"
+file = "maisecrets/detection/field_lines.py"
+find = '''_BANK_WORD.search(part) or RUN_RE.match(part) else on[0]'''
+replace = '''_BANK_WORD.search(part) else on[0]'''

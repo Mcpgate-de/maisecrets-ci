@@ -176,8 +176,9 @@ d.findings("0171 4829173", channel="tool")                                      
   give it: no match runs past the span, and a cut tail is no end of the text. It is read by each rule that reads a line
   start (`^` in multi-line mode, or a lookbehind that tells a line break from a space: `(?<![^\n])`, `(?<=\n)`; a
   rule of your own too, while its time budget holds), the label and literal rules (a Kubernetes env entry), the
-  key/value and bank-block readers (when the first line holds `:` or `=`, or the string names an IBAN, a Konto or an
-  account) and the Markdown key/value rows. A hit inside the string is added only where it overlaps no finding (in
+  key/value and bank-block readers (when the first line holds `:` or `=`, the string starts with a base64 or hex run,
+  or the string names an IBAN, a Konto or an account) and the Markdown key/value rows. In a record a gzip run in the
+  string gives the output that the record scan inflated from its pool: the step inflates no run again. A hit inside the string is added only where it overlaps no finding (in
   findings_with, no key part either): the scan of before stays as it was. A label-rule hit is a fixture as in the scan
   of the text (with `fields=` a test marker before the span counts). In a record a new value spreads to the other
   strings as any value does. A detector of your own that wraps one (no `_run`) does not take the step in a record.

@@ -144,13 +144,15 @@ def _enabled() -> tuple:
 
 
 # what the personal readers need in a string to find anything at its start: a key and its value on the first line
-# (`SSN: …`, `SSN=…`, `[ssn] => …`), or a bank block under a name. Without it the step skips them: they cost the most
+# (`SSN: …`, `SSN=…`, `[ssn] => …`), a bank block under a name, or a base64 or hex run first (its decoded text can
+# start with a key). Without it the step skips them: they cost the most
 _KEY_ON_FIRST_LINE = re.compile(r"[^\r\n]*?[:=]")
 _BANK_WORD = re.compile(r"(?i)iban|konto|account")
 
 
 def _on(part: str, on: tuple) -> frozenset:
-    return on[1] if _KEY_ON_FIRST_LINE.match(part) or _BANK_WORD.search(part) else on[0]
+    from .normalise import RUN_RE
+    return on[1] if _KEY_ON_FIRST_LINE.match(part) or _BANK_WORD.search(part) or RUN_RE.match(part) else on[0]
 
 
 def _alone(part: str, on: frozenset, channel: str, path: str, tail: str, fixtures=True) -> list:
