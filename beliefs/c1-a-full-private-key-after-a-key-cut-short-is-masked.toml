@@ -2,10 +2,11 @@
 belief = "c1-a-full-private-key-after-a-key-cut-short-is-masked"
 control = "C1"
 serves = ["M1.3"]
-statement = "A private key cut short (a BEGIN line, no END line) before a full key leaves the full key masked whole: the private-key match never crosses the BEGIN line of a next key and ends before it, also with fewer than 64 characters before it. This holds in a text, with fields= and in a record of findings_by_leaf, in the tool and the prompt channel (#252)."
-runner = ["tests/test_private_key_fields.py::LaterKeyTests::test_a_full_key_after_a_key_cut_short_is_masked_in_a_record", "tests/test_private_key_fields.py::LaterKeyTests::test_a_full_key_after_a_key_cut_short_is_masked_with_fields", "tests/test_private_key_fields.py::LaterKeyTests::test_a_full_key_after_a_key_cut_short_is_masked_in_a_text"]
+statement = "A private key cut short (a BEGIN line, no END line) before a full key leaves the full key masked whole: where the private-key regex ends a body at the BEGIN line of a next key, or runs over it, the matcher (pem_matches.py) gives that key a piece of its own from its BEGIN line to its END line. Each span of the regex alone stays covered, so a short key after a BEGIN line and an encrypted key after an escaped line break keep the coverage of next. This holds in a text, with fields=, in a record of findings_by_leaf and in its layout json, in the tool and the prompt channel (#252)."
+runner = ["tests/test_private_key_fields.py::LaterKeyTests::test_a_full_key_after_a_key_cut_short_is_masked_in_a_record", "tests/test_private_key_fields.py::LaterKeyTests::test_a_full_key_after_a_key_cut_short_is_masked_in_a_text", "tests/test_private_key_fields.py::LaterKeyTests::test_escaped_line_breaks_keep_both_keys_masked"]
 
 [proof]
-file = "maisecrets/detection/vendored_patches.py"
-find = '''    "private-key": {'''
-replace = '''    "private-key-not-patched": {'''
+file = "maisecrets/detection/pem_matches.py"
+find = '''                last[1] = t
+                pieces.append([t, end])'''
+replace = '''                last[1] = end'''

@@ -71,6 +71,6 @@ replace = '''        limit = len(text)'''
 
 [[proof]]
 path = "a private key's match runs over the later fields"
-file = "maisecrets/detection/registry.py"
-find = '''    "private-key": ("field-end",),'''
-replace = '''    "private-key": (),'''
+file = "maisecrets/detection/pem_matches.py"
+find = '''    if not in_record(text):'''
+replace = '''    if True:'''

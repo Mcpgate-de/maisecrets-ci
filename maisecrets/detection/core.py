@@ -86,6 +86,7 @@ from .own_rules import (  # noqa: F401
     _CJK, _CJK_RANGES, _NOT_CJK_WORD, _CJK_CHAR_RE, _has_cjk, _without_cjk, _is_cjk, _PW_COMPOUND, _SENTENCE_VALUE,
     OWN_RULES, FALLBACK_RULES,
 )
+from .pem_matches import _Spanned, _Shifted, pem_matches as _pem_matches  # noqa: F401
 from .company_numbers import COMPANY_NUMBER_TYPES, _free_company_numbers  # noqa: F401
 from .value_checks import _NESTED_TYPE_RE
 from .value_checks import (  # noqa: F401
@@ -96,7 +97,7 @@ from .value_checks import (  # noqa: F401
     _IBAN_GROUP_SEP_UPSTREAM, PRESIDIO_GROUP_SEP, token_count, digit_label, more_careful,
     _de_tax_id_ok, _de_social_security_ok, _de_health_insurance_ok, _de_lanr_ok, _de_vat_id_ok, _B64_PEM_PRIVATE_RE,
     _OPENSSH_MAGIC, _pem_body_ok, _B64_LINE_RE, _B64_PEM_STARTS, _b64_needles, _PRIVATE_KEY_NEEDLES, _PEM_END_RE,
-    _pem_ended, _base64_wrapped_end, _base64_pem_ok, _der_key_end, _pem_banner, _pem_field_end,
+    _pem_ended, _base64_wrapped_end, _base64_pem_ok, _der_key_end, _pem_banner,
     _us_ssn_ok, _DS_TEMPLATED, _DS_INDIRECT,
     _DS_REFERENCE, _FORMAT_ONLY_RE, _SHORT_WORDS, _CAMEL_RE, _LABEL_SHAPE, _NAME_LABEL_RE, _GENERIC_TYPE, _VERSION_RE,
     _PART_TEMPLATE_RE, _SHELL_EXPANSION_RE, _ANCHOR_OR_TAG_RE, _PATH_IN_VALUE_RE, _ESCAPED_TAIL_RE, _SUBSCRIPT_RE,
@@ -2077,6 +2078,9 @@ def _matches(rule: Rule, text: str, channel: str = "prompt"):
     if matcher == "literal":
         yield from _literal_matches(rule.id, text, channel)
         return
+    if matcher == "pem":
+        yield from _pem_matches(rule.regex, text)   # #252
+        return
     if matcher == "seed":
         for a, b, words in checksums.bip39_spans(text):
             # the context word stands outside the phrase: seed, phrase and wallet are words of the list
@@ -2181,40 +2185,6 @@ def _list_matches(rule: Rule, text: str):
                 break
             pos = it.end()
         done = pos
-
-
-class _Spanned:
-    """A tail match whose group 0 starts earlier, at its `curl`."""
-    __slots__ = ("_m", "_start", "_text")
-
-    def __init__(self, m: re.Match, start: int, text: str) -> None:
-        self._m, self._start, self._text = m, start, text
-
-    def group(self, i: int = 0):
-        return self._text[self._start:self._m.end()] if i == 0 else self._m.group(i)
-
-    def start(self, i: int = 0) -> int:
-        return self._start if i == 0 else self._m.start(i)
-
-    def end(self, i: int = 0) -> int:
-        return self._m.end(i)
-
-
-class _Shifted:
-    """A match object whose offsets are shifted into the enclosing text."""
-    __slots__ = ("_m", "_off")
-
-    def __init__(self, m: re.Match, off: int) -> None:
-        self._m, self._off = m, off
-
-    def group(self, i: int = 0):
-        return self._m.group(i)
-
-    def start(self, i: int = 0) -> int:
-        return self._m.start(i) + self._off
-
-    def end(self, i: int = 0) -> int:
-        return self._m.end(i) + self._off
 
 
 def _names_its_label(text: str, start: int, secret: str) -> bool:
@@ -2712,9 +2682,6 @@ def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: 
             userinfo = _url_userinfo(text, start + secret.find("@")) if "url-userinfo" in filters else None
             if "base64-wrapped-end" in filters:
                 end = _base64_wrapped_end(text, start, end)   # the further lines of a wrapped value
-                secret = text[start:end]
-            if "field-end" in filters:
-                end = _pem_field_end(text, start, end)
                 secret = text[start:end]
             if "der-key-end" in filters:   # a key body (#236) ends by its structure; a body walked is not walked again
                 if start < walked_to:

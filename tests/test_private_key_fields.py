@@ -1,19 +1,22 @@
 """A private key cut short before a full key, and a key match across the fields of a record (#252).
 
 Field case (Gate B of #245): a GitLab issue answer whose description held the first 120 characters of a private key
-(the BEGIN line, no END line) and whose later field held a full key. The private-key match ran from the first BEGIN
-line to the first KEY----- after it, the BEGIN line of the later key, so that key's body was never matched: not in a
-record (findings_by_leaf), not with `fields=`, not in a plain text. A match that ran to an END line of a later field
-also took the fields between, and the record lost a phone number or an IBAN there.
+(the BEGIN line, no END line) and whose later field held a full key. The private-key regex ends a body at the first
+KEY----- after it, the BEGIN line of the later key, so that key's body was never matched: not in a record
+(findings_by_leaf), not with `fields=`, not in a plain text. A match that ran to an END line of a later field also
+took the fields between, and the record lost a phone number or an IBAN there.
 
 Run: python3 -m unittest tests.test_private_key_fields -v
-Every key is made at run time from parts (seeded random bytes in base64); no literal key sits in the tree.
+Every key is made at run time from parts (seeded random bytes in base64); no literal key sits in the tree. The
+encrypted keys have random ciphertext, so no rule that reads the structure of a key body finds them.
 """
 from __future__ import annotations
 
 import base64
+import json
 import os
 import random
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -30,6 +33,7 @@ from maisecrets.detection import leaves as L  # noqa: E402
 
 D = Detector()
 DASHES = "-" * 5
+CHANNELS = ("tool", "prompt")
 
 
 def key(seed: int, kind: str = "OPENSSH PRIVATE KEY", size: int = 400) -> str:
@@ -40,31 +44,35 @@ def key(seed: int, kind: str = "OPENSSH PRIVATE KEY", size: int = 400) -> str:
     return f"{DASHES}BEGIN {kind}{DASHES}\n{lines}\n{DASHES}END {kind}{DASHES}\n"
 
 
+def encrypted(seed: int, size: int = 1200) -> str:
+    """A traditional encrypted RSA key: Proc-Type and DEK-Info headers, random ciphertext."""
+    r = random.Random(seed)
+    iv = "".join(r.choice("0123456789ABCDEF") for _ in range(32))
+    body = base64.b64encode(bytes(r.randrange(256) for _ in range(size))).decode()
+    lines = "\n".join(body[i:i + 64] for i in range(0, len(body), 64))
+    return (f"{DASHES}BEGIN RSA PRIVATE KEY{DASHES}\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,{iv}\n\n"
+            f"{lines}\n{DASHES}END RSA PRIVATE KEY{DASHES}\n")
+
+
 FULL = key(2, "RSA PRIVATE KEY")
 CUT = key(1)[:120]           # the BEGIN line and 84 characters of the body, no END line
 SHORT = key(1)[:60]          # the BEGIN line and 24 characters: fewer than the 64 the rule needs before an END
 END_ONLY = f"{DASHES}END OPENSSH PRIVATE KEY{DASHES}"
 PASSWORD = "Zq7Xw9" + "Hunter2x"   # built from parts: the repository scan reads literals
 REDIS = "127.0.0.1:6379> AUTH " + PASSWORD
+UPSTREAM = re.compile(r"(?i)-----BEGIN[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----[\s\S-]{64,}?KEY(?: BLOCK)?-----")
 
 
-def by_leaf(obj: dict, channel: str = "tool") -> dict:
+def by_leaf(obj: dict, channel: str = "tool", layout: str = "lines") -> dict:
     out: dict = {}
-    for leaf, m in L.findings_by_leaf(D, obj, channel=channel):
+    for leaf, m in L.findings_by_leaf(D, obj, channel=channel, layout=layout):
         out.setdefault(leaf.path if leaf else None, []).append(m)
     return out
 
 
-def clear(value: str, found: list) -> list:
-    """The positions of the characters of `value` that no SECRET finding covers, white space left out."""
-    covered = set()
-    for m in found:
-        if m.type == "SECRET":
-            covered.update(range(m.start, m.end))
-    return [i for i, c in enumerate(value) if not c.isspace() and i not in covered]
-
-
-def text_clear(text: str, start: int, end: int, found: list) -> list:
+def clear(text: str, found: list, start: int = 0, end: int = -1) -> list:
+    """The positions in text[start:end] that no SECRET finding covers, white space left out."""
+    end = len(text) if end < 0 else end
     covered = set()
     for m in found:
         if m.type == "SECRET":
@@ -72,32 +80,40 @@ def text_clear(text: str, start: int, end: int, found: list) -> list:
     return [i for i in range(start, end) if not text[i].isspace() and i not in covered]
 
 
+def upstream_covered(text: str) -> set:
+    out = set()
+    for m in UPSTREAM.finditer(text):
+        out.update(range(m.start(), m.end()))
+    return out
+
+
 class LaterKeyTests(unittest.TestCase):
     """Each field that holds key material is masked; the field between keeps its own findings only."""
 
     def test_a_full_key_after_a_key_cut_short_is_masked_in_a_record(self):
         shapes = {
-            "note": {"description": CUT, "note": "hello", "k2": FULL},
-            "redis prompt": {"description": CUT, "cmd": REDIS, "k2": FULL},
-            "two keys": {"a": CUT, "b": FULL, "c": key(3)},
-            "short cut": {"description": SHORT, "k2": FULL},
+            "note": ({"description": CUT, "note": "hello", "k2": FULL}, ("description", "k2")),
+            "redis prompt": ({"description": CUT, "cmd": REDIS, "k2": FULL}, ("description", "k2")),
+            "two keys": ({"a": CUT, "b": FULL, "c": key(3)}, ("a", "b", "c")),
+            "short cut": ({"description": SHORT, "k2": FULL}, ("description", "k2")),
+            "encrypted": ({"description": encrypted(4)[:120], "note": "hello", "k2": encrypted(5)},
+                          ("description", "k2")),
         }
-        for name, obj in shapes.items():
-            for channel in ("tool", "prompt"):
-                with self.subTest(shape=name, channel=channel):
-                    found = by_leaf(obj, channel)
-                    for k, v in obj.items():
-                        if DASHES + "BEGIN" in v and len(v) > 100:
-                            self.assertEqual(clear(v, found.get((k,), [])), [], k)
-                    if "note" in obj:
-                        self.assertEqual(found.get(("note",), []), [])
+        for name, (obj, keys) in shapes.items():
+            for channel in CHANNELS:
+                for layout in ("lines", "json"):
+                    with self.subTest(shape=name, channel=channel, layout=layout):
+                        found = by_leaf(obj, channel, layout)
+                        for k in keys:
+                            self.assertEqual(clear(obj[k], found.get((k,), [])), [], k)
+                        if "note" in obj and layout == "lines":
+                            self.assertEqual(found.get(("note",), []), [])
 
     def test_a_value_between_the_keys_keeps_its_finding(self):
         """The redis password between a key cut short and a full key is found as in its field alone."""
-        cmd = REDIS
-        alone = [(m.start, m.end, m.kind) for m in by_leaf({"cmd": cmd}).get(("cmd",), [])]
+        alone = [(m.start, m.end, m.kind) for m in by_leaf({"cmd": REDIS}).get(("cmd",), [])]
         self.assertTrue(alone)
-        found = by_leaf({"description": CUT, "cmd": cmd, "k2": FULL})
+        found = by_leaf({"description": CUT, "cmd": REDIS, "k2": FULL})
         self.assertEqual([(m.start, m.end, m.kind) for m in found.get(("cmd",), [])], alone)
 
     def test_a_full_key_after_a_key_cut_short_is_masked_with_fields(self):
@@ -106,21 +122,45 @@ class LaterKeyTests(unittest.TestCase):
         at_c = len(a) + len(b) + 2
         fields = [(0, len(a), ("description",)), (len(a) + 1, len(a) + 1 + len(b), ("note",)),
                   (at_c, len(text), ("k2",))]
-        found = D.findings(text, channel="tool", fields=fields)
-        self.assertEqual(text_clear(text, at_c + 4, len(text), found), [])
+        for channel in CHANNELS:
+            with self.subTest(channel=channel):
+                found = D.findings(text, channel=channel, fields=fields)
+                self.assertEqual(clear(text, found, at_c + 4), [])
+                self.assertEqual(clear(text, found, 13, len(a)), [])
 
     def test_a_full_key_after_a_key_cut_short_is_masked_in_a_text(self):
-        for first in (CUT, SHORT):
-            for gap in ("\n", "\nhello\n", "\n" + REDIS + "\n"):
-                text = first + gap + FULL
-                for channel in ("tool", "prompt"):
-                    with self.subTest(first=len(first), gap=gap, channel=channel):
+        for first in (CUT, SHORT, encrypted(6)[:120]):
+            for second in (FULL, encrypted(7)):
+                for gap in ("\n", "\nhello\n", "\n" + REDIS + "\n"):
+                    text = first + gap + second
+                    for channel in CHANNELS:
+                        with self.subTest(first=first[:40], second=second[:20], gap=gap, channel=channel):
+                            found = D.findings(text, channel=channel)
+                            self.assertEqual(clear(text, found, len(first) + len(gap)), [])
+                            if "AUTH" in gap:
+                                # the password's hit comes first and keeps the key cut short out, as on next
+                                self.assertTrue(any(m.kind == "label-redis-auth" for m in found))
+                            else:
+                                self.assertEqual(clear(text, found, 0, len(first)), [])
+
+    def test_escaped_line_breaks_keep_both_keys_masked(self):
+        """Gate A of #252: in a JSON string the escaped break before the second BEGIN line ends in a word character,
+        and a key whose match stopped before that line lost the second key to the token tail of the first."""
+        for sep in ("\n", "\r\n"):
+            for cut in (40, 120):
+                first, second = encrypted(8), encrypted(9)
+                raw = first[:cut] + sep + second
+                text = json.dumps(raw)
+                at = text.index(DASHES + "BEGIN", 2)
+                for channel in CHANNELS:
+                    with self.subTest(sep=repr(sep), cut=cut, channel=channel):
                         found = D.findings(text, channel=channel)
-                        self.assertEqual(text_clear(text, len(first) + len(gap), len(text), found), [])
-                        if "AUTH" not in gap:
-                            self.assertEqual(text_clear(text, 0, len(first), found), [])
-                        else:   # the password between keeps its own hit, and the key cut short is left as alone
-                            self.assertTrue(any(m.kind == "label-redis-auth" for m in found))
+                        self.assertEqual(clear(text, found, at, text.rindex(DASHES) + 5), [])
+                        starts = {text[m.start:m.start + 2] for m in found if m.kind == "private-key"}
+                        self.assertLessEqual(starts, {DASHES[:2], "\\n"})
+                    with self.subTest(sep=repr(sep), cut=cut, channel=channel, form="leaf json"):
+                        leaf = by_leaf({"k": raw}, channel, "json").get(("k",), [])
+                        self.assertEqual(clear(raw, leaf, raw.index(DASHES + "BEGIN", 2)), [])
 
     def test_a_key_cut_short_alone_stays_masked(self):
         """As before #252: no END line, so the private-key rule takes nothing, and the first body line is masked
@@ -129,12 +169,139 @@ class LaterKeyTests(unittest.TestCase):
         first_line = CUT.split("\n")[1]
         at = CUT.index(first_line)
         self.assertTrue(any(m.start <= at and at + len(first_line) <= m.end for m in found))
+        for obj in ({"description": CUT}, {"description": CUT, "note": "hello"}):
+            self.assertEqual([m for m in by_leaf(obj).get(("description",), []) if m.kind == "private-key"], [])
+
+    def test_an_escaped_text_with_a_password_between_keeps_the_full_key(self):
+        """In a JSON string the piece of the next key starts at its BEGIN line, after the escaped break: the
+        password's hit before it keeps the piece of the key cut short out, not the next key."""
+        for first in (CUT, encrypted(13)[:120]):
+            raw = first + "\npassword: " + PASSWORD + " \n" + FULL   # the blank ends the value before the break
+            text = json.dumps(raw)
+            at = text.index(DASHES + "BEGIN", 2)
+            for channel in CHANNELS:
+                with self.subTest(first=first[:40], channel=channel):
+                    found = D.findings(text, channel=channel)
+                    self.assertEqual(clear(text, found, at, text.rindex(DASHES) + 5), [])
 
     def test_two_full_keys_in_one_text_stay_two_whole_findings(self):
         k1, k2 = key(5), FULL
         text = k1 + "\n" + k2
         hits = [(m.start, m.end) for m in D.findings(text, channel="tool") if m.kind == "private-key"]
         self.assertEqual(hits, [(0, len(k1) - 1), (len(k1) + 1, len(text) - 1)])
+
+
+class NeverLessThanTheRegexTests(unittest.TestCase):
+    """In a text each private-key span holds the spans of the upstream regex alone (Gate A of #252)."""
+
+    def test_a_short_second_key_keeps_its_body_masked(self):
+        r = random.Random(10)
+        b8 = "".join(r.choice("ABCDEFGHabcdefgh0123456789+/") for _ in range(8))
+        b24 = "".join(r.choice("ABCDEFGHabcdefgh0123456789+/") for _ in range(24))
+        head = f"{DASHES}BEGIN RSA PRIVATE KEY{DASHES}\n"
+        text = f"{head}{b8}\n{head}{b24}\n{DASHES}END RSA PRIVATE KEY{DASHES}\n"
+        for channel in CHANNELS:
+            with self.subTest(channel=channel):
+                hits = [(m.start, m.end) for m in D.findings(text, channel=channel) if m.kind == "private-key"]
+                self.assertEqual(hits, [(0, len(text) - 1)])
+
+    def test_a_match_that_starts_inside_a_piece_and_ends_after_it_extends_it(self):
+        """A cut key, a key with a short body, a key with a body under 64 characters and its END line, then a full
+        key: the regex's match from the third BEGIN line runs past the piece of the second to the full key's END."""
+        r = random.Random(11)
+        b64 = "ABCDEFGHabcdefgh0123456789+/"
+        head = f"{DASHES}BEGIN RSA PRIVATE KEY{DASHES}\n"
+        end = f"{DASHES}END RSA PRIVATE KEY{DASHES}\n"
+        for n_b, n_c in ((10, 30), (4, 40), (20, 8)):
+            body = ["".join(r.choice(b64) for _ in range(n)) for n in (n_b, n_c)]
+            text = CUT + "\n" + head + body[0] + "\n" + head + body[1] + "\n" + end + FULL
+            want = upstream_covered(text)
+            got = set()
+            for m in detect.scan(text, enabled={"private-key"}, channel="tool"):
+                got.update(range(m.start, m.end))
+            with self.subTest(n_b=n_b, n_c=n_c):
+                self.assertEqual(want - got, set())
+                self.assertEqual(clear(text, D.findings(text, channel="tool"), len(text) - len(FULL)), [])
+
+    def test_header_lists_and_code_get_no_more_than_the_regex(self):
+        """Gate B of #252: BEGIN lines in docs, code, tables and commands. Each finding is a span of the regex."""
+        d = DASHES
+        docs = {
+            "or": f"The key starts with {d}BEGIN RSA PRIVATE KEY{d} or {d}BEGIN OPENSSH PRIVATE KEY{d}.",
+            "list": f"Supported headers:\n{d}BEGIN RSA PRIVATE KEY{d}\n{d}BEGIN EC PRIVATE KEY{d}\n"
+                    f"{d}BEGIN PRIVATE KEY{d}\n{d}BEGIN ENCRYPTED PRIVATE KEY{d}\n{d}BEGIN PUBLIC KEY{d}\n",
+            "code": f'if line.startswith("{d}BEGIN RSA PRIVATE KEY{d}") or line.startswith("{d}BEGIN PRIVATE KEY{d}"):'
+                    f'\n    kind = "rsa"',
+            "quoted list": "".join(f'"{d}BEGIN {k} PRIVATE KEY{d}",\n' for k in ("RSA", "EC", "DSA", "OPENSSH")),
+            "placeholder": f"{d}BEGIN PRIVATE KEY{d}\n<your key here>\n{d}BEGIN PUBLIC KEY{d}\n<pub>\n"
+                           f"{d}END PUBLIC KEY{d}",
+            "yaml": f'tls_key: "{d}BEGIN EC PRIVATE KEY{d}\\n"\ntls_pub: "{d}BEGIN PUBLIC KEY{d}\\nMFkw"\n',
+            "table": f"| header | meaning |\n|---|---|\n| `{d}BEGIN RSA PRIVATE KEY{d}` | PKCS#1 |\n"
+                     f"| `{d}BEGIN PRIVATE KEY{d}` | PKCS#8 |\n| `{d}BEGIN OPENSSH PRIVATE KEY{d}` | OpenSSH |",
+            "grep": f"$ grep -rl '{d}BEGIN RSA PRIVATE KEY{d}' . ; grep -rl '{d}BEGIN DSA PRIVATE KEY{d}' .",
+            "short key, then a key": f"{d}BEGIN RSA PRIVATE KEY{d}\n" + "QUJDREVGR0hJSktMTU5PUFFS" + "\n" + FULL,
+        }
+        for name, text in docs.items():
+            for channel in CHANNELS:
+                with self.subTest(doc=name, channel=channel):
+                    got = [(m.start, m.end) for m in D.findings(text, channel=channel) if m.kind == "private-key"]
+                    self.assertEqual(got, [m.span() for m in UPSTREAM.finditer(text)])
+
+    def test_a_public_key_after_a_key_cut_short_is_not_taken(self):
+        """A cut key, then a public key, then a full key: the full key is masked, the public key's body is not."""
+        r = random.Random(14)
+        body = base64.b64encode(bytes(r.randrange(256) for _ in range(270))).decode()
+        lines = "\n".join(body[i:i + 64] for i in range(0, len(body), 64))
+        for kind in ("PUBLIC KEY", "CERTIFICATE"):
+            pub = f"{DASHES}BEGIN {kind}{DASHES}\n{lines}\n{DASHES}END {kind}{DASHES}"
+            text = CUT + "\n" + pub + "\n" + FULL
+            at_full = len(CUT) + len(pub) + 2
+            for channel in CHANNELS:
+                with self.subTest(kind=kind, channel=channel):
+                    found = D.findings(text, channel=channel)
+                    self.assertEqual(clear(text, found, at_full), [])
+                    taken = set()
+                    for m in found:
+                        if m.kind == "private-key":
+                            taken.update(range(m.start, min(m.end, at_full)))
+                    self.assertLessEqual(taken, upstream_covered(text))   # a certificate: as next, a public key: no
+                with self.subTest(kind=kind, channel=channel, form="record"):
+                    found = by_leaf({"a": CUT, "b": pub, "c": FULL}, channel)
+                    self.assertEqual(clear(FULL, found.get(("c",), [])), [])
+                    self.assertEqual([m for m in found.get(("b",), []) if m.kind == "private-key"], [])
+
+    def test_two_begin_lines_without_a_body_are_no_key(self):
+        head = f"{DASHES}BEGIN RSA PRIVATE KEY{DASHES}"
+        for text in (head + "\n" + head, head + "\n" + head + "\n" + head + "\n"):
+            with self.subTest(text=len(text)):
+                self.assertEqual([m for m in D.findings(text, channel="tool") if m.kind == "private-key"], [])
+
+    def test_seeded_texts_cover_every_character_the_regex_covers(self):
+        r = random.Random(252)
+        heads = [f"{DASHES}BEGIN {k}{DASHES}" for k in ("RSA PRIVATE KEY", "PRIVATE KEY", "OPENSSH PRIVATE KEY",
+                                                         "PUBLIC KEY", "CERTIFICATE", "PGP PRIVATE KEY BLOCK")]
+        ends = [f"{DASHES}END {k}{DASHES}" for k in ("RSA PRIVATE KEY", "PUBLIC KEY", "PGP PRIVATE KEY BLOCK")]
+        parts = heads + ends + ["\n", "\\n", "hello", "Proc-Type: 4,ENCRYPTED", "KEY-----"]
+        b64 = "ABCDEFGHIJKLMNOPabcdefghijklmnop0123456789+/"
+        compared = 0
+        for _ in range(600):
+            pieces = []
+            for _ in range(r.randint(2, 9)):
+                if r.random() < 0.5:
+                    pieces.append(r.choice(parts))
+                else:
+                    pieces.append("".join(r.choice(b64) for _ in range(r.choice((4, 8, 24, 40, 64, 90)))))
+            text = r.choice(("\n", "\\n", "\\r\\n", '", "', " ")).join(pieces)
+            want = upstream_covered(text)
+            if not want:
+                continue
+            compared += 1
+            got = set()
+            for m in detect.scan(text, enabled={"private-key"}, channel="tool"):
+                got.update(range(m.start, m.end))
+            with self.subTest(text=text[:200]):
+                self.assertEqual(want - got, set())
+        self.assertGreater(compared, 100)
 
 
 class FieldBoundTests(unittest.TestCase):
@@ -147,22 +314,32 @@ class FieldBoundTests(unittest.TestCase):
     TAILS = {"END line": END_ONLY, "KEY----- in text": "see the PUBLIC KEY----- line"}
 
     def test_a_finding_in_a_field_after_a_key_cut_short_is_kept(self):
-        for name, value in self.MIDDLE.items():
-            alone = [(m.start, m.end, m.type) for m in by_leaf({"cmd": value}).get(("cmd",), [])]
-            for tail_name, tail in self.TAILS.items():
-                with self.subTest(middle=name, tail=tail_name):
-                    self.assertTrue(alone)
-                    found = by_leaf({"description": CUT, "cmd": value, "tail": tail})
-                    self.assertEqual([(m.start, m.end, m.type) for m in found.get(("cmd",), [])], alone)
-                    self.assertEqual(clear(CUT, found.get(("description",), [])), [])
-                    self.assertEqual(found.get(("tail",), []), [])
+        for first in (CUT, SHORT, encrypted(11)[:120]):
+            for name, value in self.MIDDLE.items():
+                alone = [(m.start, m.end, m.type) for m in by_leaf({"cmd": value}).get(("cmd",), [])]
+                for tail_name, tail in self.TAILS.items():
+                    for channel in CHANNELS:
+                        with self.subTest(first=first[:40], middle=name, tail=tail_name, channel=channel):
+                            self.assertTrue(alone)
+                            found = by_leaf({"description": first, "cmd": value, "tail": tail}, channel)
+                            got = [(m.start, m.end, m.type) for m in found.get(("cmd",), [])]
+                            if channel == "tool":
+                                self.assertEqual(got, alone)
+                            else:
+                                self.assertEqual(got, [(m.start, m.end, m.type) for m in
+                                                       by_leaf({"cmd": value}, channel).get(("cmd",), [])])
+                            self.assertEqual(clear(first, found.get(("description",), [])), [])
+                            self.assertEqual(found.get(("tail",), []), [])
 
-    def test_a_key_split_over_three_fields_is_masked_as_before(self):
-        lines = key(7).split("\n")
-        head, body, tail = lines[0], "\n".join(lines[1:-2]), lines[-2]
-        found = by_leaf({"head": head, "body": body, "tail": tail})
-        self.assertEqual(clear(head, found.get(("head",), [])), [])
-        self.assertEqual(clear(body, found.get(("body",), [])), [])
+    def test_a_key_split_over_three_fields_keeps_its_head_masked(self):
+        """An encrypted body has no structure another rule reads: the head is masked as on next, and the body
+        and the END line are what next left too."""
+        lines = encrypted(12).split("\n")
+        head, body, tail = "\n".join(lines[:4]), "\n".join(lines[4:-2]), lines[-2]
+        for channel in CHANNELS:
+            with self.subTest(channel=channel):
+                found = by_leaf({"head": head, "body": body, "tail": tail}, channel)
+                self.assertEqual(clear(head, found.get(("head",), [])), [])
 
     def test_a_text_keeps_the_whole_block(self):
         """Outside a record nothing is cut: a BEGIN line, text and an END line are one finding, as before."""
@@ -176,7 +353,8 @@ class CostTests(unittest.TestCase):
         rule = {"private-key"}
         long_body = f"{DASHES}BEGIN RSA PRIVATE KEY{DASHES}\n" + "QUJD" * 20 + "\n"
         short_body = f"{DASHES}BEGIN RSA PRIVATE KEY{DASHES}\nQUJDREVG\n"
-        for name, unit in (("long bodies", long_body), ("short bodies", short_body)):
+        quoted = f'"{DASHES}BEGIN RSA PRIVATE KEY{DASHES}", "' + "QUJD" * 4 + '",\n'
+        for name, unit in (("long bodies", long_body), ("short bodies", short_body), ("quoted", quoted)):
             with self.subTest(shape=name):
                 assert_linear(self, lambda t: detect.scan(t, enabled=rule, channel="tool"),
                               lambda n, u=unit: (u * (n // len(u) + 1))[:n], 400_000)
@@ -188,6 +366,14 @@ class CostTests(unittest.TestCase):
         def make(n):
             return {f"k{i}": CUT if i % 2 == 0 else "hello" for i in range(max(2, n // 64))}
         assert_linear(self, lambda obj: L.findings_by_leaf(D, obj), make, 64 * 800)
+
+    def test_many_fields_after_one_key_cut_short_cost_linear_time(self):
+        def make(n):
+            obj = {"a": CUT}
+            obj.update({f"k{i}": "hello" for i in range(max(2, n // 16))})
+            obj["z"] = END_ONLY
+            return obj
+        assert_linear(self, lambda obj: L.findings_by_leaf(D, obj), make, 16 * 4000)
 
 
 if __name__ == "__main__":

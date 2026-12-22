@@ -105,7 +105,6 @@ def is_label(kind: str) -> bool:
 FILTERS = {
     "private-key-base64": ("base64-wrapped-end",),             # the further lines of a wrapped value
     "private-key-der-base64": ("der-key-end",),                # a key body with no header: its structure (#236)
-    "private-key": ("field-end",),                             # a key ends with its field in a record (#252)
     # JSON inside a string: the value must be escaped too. A constant's name (PROD-DB-PASS_7) and a time or a ratio
     # (0:default) after the label are no value (from a fork, danszymkowiak/maisecrets f2c9ee2, Apache-2.0)
     "ds-keyword-colon": ("escaped-label-quote", "constant-name", "time-or-ratio", "test-result", "word-after-secret",
@@ -155,7 +154,8 @@ def matcher_of(rule_id: str, source: str = "") -> str:
     """How scan() runs a rule: `regex` (finditer), `lines` (the detect-secrets keyword rules, per line, a label at the
     end of a line with the next line), `windowed` (generic-api-key on a long text: windows around its keywords),
     `curl` (a curl command, split at its head), `list` (the values of a labelled list), `literal` (a password after a
-    password label, judged by detect._judge_literal), `seed` (a BIP39 seed phrase by its checksum)."""
+    password label, judged by detect._judge_literal), `seed` (a BIP39 seed phrase by its checksum), `pem` (the
+    private-key rule, pem_matches.py)."""
     if source == "terms":
         return "term"      # one index of every list (maisecrets/terms.py), not a regex per term
     if source == "imports":
@@ -166,6 +166,8 @@ def matcher_of(rule_id: str, source: str = "") -> str:
         return "list"
     if source == "literal":
         return "literal"
+    if rule_id == "private-key":
+        return "pem"       # pem_matches.py: over a next key, field by field in a record (#252)
     if rule_id == "crypto-seed-phrase":
         return "seed"
     if rule_id == "generic-api-key":
