@@ -10,6 +10,7 @@ from __future__ import annotations
 import bisect
 import contextlib
 import contextvars
+import heapq
 
 from .lazy_regex import LazyRx as _LazyRx
 from .own_rules import OWN_RULES
@@ -99,10 +100,15 @@ def _scheme_parts(text: str, a: int, b: int, channel: str = "prompt") -> list:
         field = text[a:b]
         n = normalise(field)
         if n.text is not field:
+            copy = []
             for m in _FIELD_SCHEME_RE.finditer(n.text):
                 x, y = n.span(m.start(), m.end())
-                parts.append((a + x, _FIELD_TAIL_RE.match(text, a + y, b).end()))
-            parts = sorted(set(parts))
+                copy.append((a + x, _FIELD_TAIL_RE.match(text, a + y, b).end()))
+            merged: list = []
+            for p in heapq.merge(parts, copy):   # both lists are in order: one pass, a part found twice is one
+                if not merged or merged[-1] != p:
+                    merged.append(p)
+            parts = merged
     return parts
 
 

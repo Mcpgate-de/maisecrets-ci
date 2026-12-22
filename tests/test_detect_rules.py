@@ -1985,6 +1985,16 @@ class AuthSchemeAnyCaseTests(unittest.TestCase):
                 self.assertEqual([(m.start, m.end) for m in got],
                                  [(i * len(unit) + len(unit) - 45, i * len(unit) + len(unit) - 1) for i in range(80)])
 
+    def test_the_parts_of_a_field_are_in_order_and_each_once(self):
+        # Codex round 11: the raw parts and the parts of the copy without disguises merge in one pass; a part that
+        # both find is one part, and a part that only the copy finds keeps its place before a later raw part
+        from maisecrets.detection import late_rules
+        zw = self.TOK[:8] + "\u200b" + self.TOK[8:]
+        text = "x bearer " + zw + "\nbearer " + self.TOK + "\u200b"
+        got = late_rules._scheme_parts(text, 0, len(text), "tool")
+        self.assertEqual(got, sorted(set(got)))
+        self.assertEqual([x for x, _y in got], [2, text.index("\nbearer") + 1])
+
     def test_a_name_service_hit_leaves_no_short_part_of_the_value(self):
         # Gate A round 6: the name service took the value from its second character; the late part before it was
         # one character long. A part needs the rule's minimum length (16) after the name service too
