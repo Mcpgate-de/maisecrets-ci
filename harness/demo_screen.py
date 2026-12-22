@@ -209,6 +209,9 @@ def _drive(args, env, cwd, out, cfg, run_dir, resumed: bool = False) -> list[str
     transcripts = list((cfg / "projects").rglob("*.jsonl"))
     if not transcripts:
         failures.append("no transcript was written: the check of the transcript would read nothing")
+    # a token count request carries the conversation upstream too (#242)
+    if any(TOKEN in f.read_text(errors="replace") for f in out.glob("count_tokens_*.json")):
+        failures.append("the token is in a token count request to the upstream")
     if any(TOKEN in t.read_text(errors="replace") for t in transcripts):
         failures.append("the token is in the transcript")
     return failures

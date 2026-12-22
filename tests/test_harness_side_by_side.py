@@ -23,6 +23,7 @@ def _load():
 
 
 R = _load()
+import _client  # noqa: E402  (harness/, on the path through _load)
 
 
 class SideBySideTests(unittest.TestCase):
@@ -119,7 +120,8 @@ class SideBySideTests(unittest.TestCase):
         seen = []
         with mock.patch.object(R, "run_side_by_side", lambda names, jobs: seen.append(jobs) or 0), \
                 mock.patch.object(R, "run_scenario", lambda n, sc, u: []), \
-                mock.patch.object(R.shutil, "which", lambda n: "/bin/" + n), redirect_stdout(io.StringIO()):
+                mock.patch.object(R.shutil, "which", lambda n: "/bin/" + n), \
+                mock.patch.object(_client, "version", lambda: (2, 1, 354)), redirect_stdout(io.StringIO()):
             names = [n for n, sc in R.SCENARIOS.items() if not sc.get("shell_tool") and not sc.get("needs")
                      and not sc.get("guard") and not sc.get("code_mode")][:4]
             self.assertEqual(len(names), 4, "premise: four plain scenarios")

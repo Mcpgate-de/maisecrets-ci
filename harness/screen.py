@@ -32,7 +32,7 @@ from pathlib import Path
 
 import pyte
 
-from _settle import QUIET, requests_in, settle  # noqa: F401  (hint_screen.py and band_screen.py use them as S.*)
+from _settle import QUIET, requests_in, settle, token_counts  # noqa: F401  (hint_screen.py, band_screen.py: S.*)
 
 ROOT = Path(__file__).resolve().parent.parent
 TOKEN = "glpat-" + "Sv7kQm2xRt9LpW4nZb8c"   # synthetic: a GitLab token shape, no real token
@@ -206,7 +206,8 @@ def _drive(args, env, cwd, out, cfg, run_dir, layout) -> list[str]:
         failures.append(f"{layout}: no transcript was written: the check of the transcript would read nothing")
     if not list(cwd.glob("export*.txt")):
         failures.append(f"{layout}: /export wrote no file: the check of /export would read nothing")
-    places = {"a model request": requests, "the transcript": transcripts,
+    # a token count request carries the conversation upstream too (#242)
+    places = {"a model request": requests + sorted(out.glob("count_tokens_*.json")), "the transcript": transcripts,
               "the debug log": [run_dir / "debug.log"], "the /export file": list(cwd.glob("export*.txt"))}
     for where, files in places.items():
         hits = sum(f.read_text(errors="replace").count(TOKEN) for f in files if f.exists())

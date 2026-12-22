@@ -91,7 +91,7 @@ def run() -> list[str]:
         failures.append(f"{len(bodies)} model requests, not the 4 of the scenario: a read did not run")
     if not any("tool_result" in b for b in bodies):
         failures.append("no request carries a tool result: the image was not read")
-    if any(PHRASE in b for b in bodies):
+    if any(PHRASE in b for b in bodies + S.token_counts(out)):
         failures.append("the hint reached the model")
     try:
         given = json.loads((home / "hints.json").read_text())["read_image"]["revision"]

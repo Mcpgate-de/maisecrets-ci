@@ -315,7 +315,16 @@ Notes:
   in a notification or a scheduled prompt is not checked (the prompt hook checks none either). Measured with the mod
   on 2.1.332: a subagent's report, a background command's notice and an MCP task's result reach the model as the mod
   passes them on (harness `subagent_report_blocked_when_off`, `background_notice_masked`, `mcp_task_result`); another
-  kind of notification takes the same path but is not measured. A notification that the mod's Python answers before
+  kind of notification takes the same path but is not measured. The output of a command in the background is no
+  notification text: measured on 2.1.354 (#242), the notice names only the output file, and the model's Read of that
+  file is masked by PostToolUse. That is measured for `run_in_background` (its result names only the file); for a
+  call moved at its own timeout (its result holds the output before the move, masked; the output after the move is
+  only in the file); and, in the interactive client, for the move of 2.1.352 for a waiting message (PostToolUse gets
+  an empty success, and the result names only the file) (harness `background_output_read_masked`,
+  `timeout_move_output_masked`, `harness/background_move_screen.py`; they fail when output shows up in the moved result or
+  the notice, masked or not, so that a new channel gets looked at). 2.1.354 offers no BashOutput tool; a read of the
+  file through Monitor is not measured, and neither is a move for an agent's report alone (`backgroundedForAgentReport`)
+  or after a background job (`backgroundedAfterJob`). A notification that the mod's Python answers before
   its rewrite (an incident report, a self-test, a check `ms:(…)`, the demo) gets no #120 ticket and stays strict on a
   timeout. A scheduled text that starts with `<task-notification>` is masked with the rules of both channels, as the
   prompt hook judges it when it fires, and the scheduling call is refused when such a text holds invisible characters,
