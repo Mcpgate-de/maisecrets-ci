@@ -27,7 +27,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _isolate  # noqa: E402,F401  first: a temp vault home, never the real one
 
 from maisecrets import detect, normalise  # noqa: E402
-from maisecrets.detection import leaves  # noqa: E402
+from maisecrets.detection import late_rules, leaves  # noqa: E402
 
 RNG = random.Random(4)
 TOKEN = "gh" + "p_" + "".join(RNG.choice(string.ascii_letters + string.digits) for _ in range(36))
@@ -38,6 +38,29 @@ ESC = "\x1b"
 
 def b64(s: str) -> str:
     return base64.b64encode(s.encode()).decode()
+
+
+def gz(data: bytes, mtime: int = 0) -> bytes:
+    """gzip with a fixed header time and level (#249): gzip.compress before Python 3.14 writes the clock into the
+    header, and in about 1 % of the seconds the base64 of that header holds the start of a DER key
+    (late_rules.hinted). The late rules then scan the string a second time, and the result's gzip pool pays each run
+    twice (#250). Python 3.15 changed the default level from 9 to 6."""
+    return gzip.compress(data, 9, mtime=mtime)
+
+
+# the gzip runs of the masked-key test, frozen (#249): another zlib (zlib-ng, another level) gives other bytes, whose
+# base64 can hold the hint of the late rules. The test decodes them back to their text
+FROZEN_BLOB = (
+    "H4sIAAAAAAAC/+3BMQEAAADCoErrn84aHkABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAAAAAAAAAwJ8BXaGPP+AoAQA="
+)
+FROZEN_KEY = (
+    "H4sIAAAAAAAC/+3Wu04CURSF4Z6nOC9AMnvvcwYwsTHxQkygwZqoDBcVhBnAy9MbS8u/sFvJalf1Nb9XXvfN+j5KVl1Uv0vjyc00tc3h1HTH1D"
+    "XtuVmkzS6Zp23X878Howenh6CHTA+FHmp6GNDDkB5G8GBU2qi0UWmj0kaljUoblTYqbVTaqLRTaafSTqWdSjuVdirtVNqptFNpp9JBpYNKB5UO"
+    "Kh1UOqh0UOmg0kGlg0pnKp2pdKbSmUpnKp2pdKbSmUpnKp2pdKHShUoXKl2odKHShUoXKl2odKHShUqrvdXeam+1t9pb7a32VnurvdXeam+1t9"
+    "pb7a32VnurvdXeam+1t9pb7a32VnurvdXeam+1t9pb7f0/7X07nt09XM1n0/vryeVqvZ8/7qrFIVbH+uVjtP1+3vuyK5vz8O3r6d2aNq9Pg9fP"
+    "3g9WoAmiUioAAA=="
+)
 
 
 def spans(text: str, channel: str = "tool") -> list[tuple[str, str]]:
@@ -78,7 +101,7 @@ class DisguiseTests(unittest.TestCase):
                 self.assertEqual(spans(text), [("SECRET", run)])
 
     def test_gzip_inside_base64_is_opened(self):
-        run = base64.b64encode(gzip.compress(f"password={PASSWORD}\n".encode())).decode()
+        run = base64.b64encode(gz(f"password={PASSWORD}\n".encode())).decode()
         self.assertEqual(spans(f"blob: {run}"), [("SECRET", run)])
 
     def test_a_disguised_value_far_down_a_long_output_is_found(self):
@@ -216,7 +239,7 @@ class RecordGzipPoolTests(unittest.TestCase):
     expanded to MAX_DECODED in each record (100 records of 140 characters: 5.5 s of CPU, KEY=<run>: 10.4 s). The gzip
     output above GZIP_OWN per encoded character now comes from one pool per call; plain base64 shares nothing."""
 
-    BOMB = base64.b64encode(gzip.compress(b"a" * 70000)).decode()
+    BOMB = base64.b64encode(gz(b"a" * 70000)).decode()
 
     def setUp(self):
         from maisecrets.detection import Active, Detector
@@ -288,8 +311,8 @@ class RecordGzipPoolTests(unittest.TestCase):
         from maisecrets import hooks
         token = "gh" + "p_" + "".join("abcdefghijklmnopqrstuvwxyz0123456789"[(i * 7) % 36] for i in range(36))
         log = "".join(f"2026-11-29 10:{i % 60:02d}:00 INFO request served in 12 ms\n" for i in range(220))
-        key = base64.b64encode(gzip.compress((log + f"GITHUB_TOKEN={token}\n").encode())).decode()
-        blob = base64.b64encode(gzip.compress(b"0" * 76000)).decode()
+        key = base64.b64encode(gz((log + f"GITHUB_TOKEN={token}\n").encode())).decode()
+        blob = base64.b64encode(gz(b"0" * 76000)).decode()
         self.assertGreater(len(log) // len(key), normalise.GZIP_OWN, "premise: the log compresses more than 4:1")
         payload = {"session_id": "s-gzip-hook", "hook_event_name": "PostToolUse", "tool_name": "mcp__x__list",
                    "tool_use_id": "t-gzip-hook", "tool_input": {}, "tool_response": {"items": [blob, key]}}
@@ -300,7 +323,7 @@ class RecordGzipPoolTests(unittest.TestCase):
     def test_a_gzip_run_with_a_broken_trailer_pays_the_pool(self):
         """zlib checks the trailer after the inflate: a run whose check fails did the work and must pay for it, or each
         record inflates up to MAX_DECODED again (#116, Gate A)."""
-        raw = bytearray(gzip.compress(b"a" * 60000))
+        raw = bytearray(gz(b"a" * 60000))
         raw[-8] ^= 0xFF   # the CRC-32 of the trailer
         run = base64.b64encode(bytes(raw)).decode()
         self.assertIsNone(normalise.decode_run(run), "premise: the broken run decodes to nothing")
@@ -308,7 +331,7 @@ class RecordGzipPoolTests(unittest.TestCase):
             normalise.normalise(run, ("decode",))
             left = normalise._POOL.get()[0]
         self.assertLessEqual(left, normalise.MAX_DECODED - (60000 - normalise.GZIP_OWN * len(run)))
-        broken = base64.b64encode(bytes(gzip.compress(b"x")[:10]) + b"\xff" * 22).decode()   # breaks in its first block
+        broken = base64.b64encode(bytes(gz(b"x")[:10]) + b"\xff" * 22).decode()   # breaks in its first block
         with normalise.one_gzip_pool():
             normalise.normalise(broken, ("decode",))
             self.assertGreaterEqual(normalise._POOL.get()[0], normalise.MAX_DECODED - (normalise._PIECE + 1) * 1032,
@@ -320,7 +343,7 @@ class RecordGzipPoolTests(unittest.TestCase):
         character."""
         sa = service_account_json(random.Random(101))
         plain = b64(sa)
-        zipped = base64.b64encode(gzip.compress(sa.encode())).decode()
+        zipped = base64.b64encode(gz(sa.encode())).decode()
         bombs = [{"f": "KEY=" + self.BOMB} for _ in range(20)]
         with normalise.one_gzip_pool():   # the outer pool holds, so the test can read it after the bombs
             leaves.findings_by_leaf(self.detector, bombs, channel="tool")
@@ -351,16 +374,16 @@ class GzipMembersTests(unittest.TestCase):
             return normalise.pool_cuts()
 
     def test_a_further_member_is_a_cut_also_far_below_the_cap(self):
-        raw = gzip.compress(b"first member\n") + gzip.compress(f"GITHUB_TOKEN={self.TOKEN}\n".encode())
+        raw = gz(b"first member\n") + gz(f"GITHUB_TOKEN={self.TOKEN}\n".encode())
         self.assertEqual(self._cuts(raw), 1)
-        self.assertEqual(self._cuts(gzip.compress(b"one member\n")), 0, "premise: one member is no cut")
-        self.assertEqual(self._cuts(gzip.compress(b"one member\n") + b"trailing junk"), 1,
+        self.assertEqual(self._cuts(gz(b"one member\n")), 0, "premise: one member is no cut")
+        self.assertEqual(self._cuts(gz(b"one member\n") + b"trailing junk"), 1,
                          "bytes after the member that no inflate reads (Gate B)")
-        self.assertEqual(self._cuts(gzip.compress(b"one\n") + b"\x1f\x8b" + b"\x00" * 30), 1, "a broken member too")
+        self.assertEqual(self._cuts(gz(b"one\n") + b"\x1f\x8b" + b"\x00" * 30), 1, "a broken member too")
 
     def test_the_result_hook_withholds_a_text_whose_value_is_in_a_later_member(self):
         from maisecrets import hooks
-        raw = gzip.compress(b"first member\n") + gzip.compress(f"GITHUB_TOKEN={self.TOKEN}\n".encode())
+        raw = gz(b"first member\n") + gz(f"GITHUB_TOKEN={self.TOKEN}\n".encode())
         run = base64.b64encode(raw).decode()
         out = hooks.post_tool({"session_id": "s-members", "hook_event_name": "PostToolUse", "tool_name": "mcp__x__list",
                                "tool_use_id": "t-members", "tool_input": {}, "tool_response": {"items": ["K=" + run]}})
@@ -368,22 +391,22 @@ class GzipMembersTests(unittest.TestCase):
 
     def test_zero_padding_between_members_hides_no_member(self):
         # Gate A (codex) round 2: gzip readers skip zero bytes between members
-        second = gzip.compress(f"GITHUB_TOKEN={self.TOKEN}\n".encode())
+        second = gz(f"GITHUB_TOKEN={self.TOKEN}\n".encode())
         for pad in (b"\x00", b"\x00" * 10):
             with self.subTest(len(pad)):
-                self.assertEqual(self._cuts(gzip.compress(b"first\n") + pad + second), 1)
-        self.assertEqual(self._cuts(gzip.compress(b"first\n") + b"\x00" * 10), 0, "padding alone")
-        self.assertEqual(self._cuts(gzip.compress(b"first\n") + b"\x00\x00junk"), 1, "padding and junk")
+                self.assertEqual(self._cuts(gz(b"first\n") + pad + second), 1)
+        self.assertEqual(self._cuts(gz(b"first\n") + b"\x00" * 10), 0, "padding alone")
+        self.assertEqual(self._cuts(gz(b"first\n") + b"\x00\x00junk"), 1, "padding and junk")
 
     def test_a_plain_value_after_the_member_is_a_cut(self):
         # Gate B (Opus): a gzip prefix of about 20 bytes hid a value that `base64 -d` shows in clear
-        raw = gzip.compress(b"hello") + f"\nGITHUB_TOKEN={self.TOKEN}\n".encode()
+        raw = gz(b"hello") + f"\nGITHUB_TOKEN={self.TOKEN}\n".encode()
         self.assertEqual(self._cuts(raw), 1)
 
     def test_a_gzip_run_past_the_texts_candidates_is_a_cut(self):
         # Gate B (Opus): after 63 other runs no candidate is left and the gzip run was skipped with no cut
         runs = " ".join(base64.b64encode(f"plain text number {i:02d} of the list".encode()).decode() for i in range(63))
-        zipped = base64.b64encode(gzip.compress(f"GITHUB_TOKEN={self.TOKEN}\n".encode())).decode()
+        zipped = base64.b64encode(gz(f"GITHUB_TOKEN={self.TOKEN}\n".encode())).decode()
         with normalise.one_gzip_pool(1_048_576):
             normalise.normalise(runs + " K=" + zipped, ("decode",))
             self.assertEqual(normalise.pool_cuts(), 1)
@@ -391,14 +414,14 @@ class GzipMembersTests(unittest.TestCase):
     def test_a_first_member_past_the_texts_own_limit_is_a_cut(self):
         # Gate A (codex) round 2: the text's own limit ended the inflate with a fresh pool; the second member was
         # never seen. Any inflate a limit ends is a cut now
-        raw = gzip.compress(b"a" * 70000) + gzip.compress(f"GITHUB_TOKEN={self.TOKEN}\n".encode())
+        raw = gz(b"a" * 70000) + gz(f"GITHUB_TOKEN={self.TOKEN}\n".encode())
         self.assertEqual(self._cuts(raw), 1)
-        self.assertEqual(self._cuts(gzip.compress(b"a" * 70000)), 1, "one member past the limit too")
-        self.assertEqual(self._cuts(gzip.compress(b"a" * 60000)), 0, "premise: under the limit no cut")
+        self.assertEqual(self._cuts(gz(b"a" * 70000)), 1, "one member past the limit too")
+        self.assertEqual(self._cuts(gz(b"a" * 60000)), 0, "premise: under the limit no cut")
 
     def test_a_value_in_the_first_member_is_found_whatever_follows(self):
         # Gate A (codex) H1: a binary second member hid the value when the members were joined
-        raw = gzip.compress(f"GITHUB_TOKEN={self.TOKEN}\n".encode()) + gzip.compress(b"\xff\xfe")
+        raw = gz(f"GITHUB_TOKEN={self.TOKEN}\n".encode()) + gz(b"\xff\xfe")
         run = base64.b64encode(raw).decode()
         self.assertIn(self.TOKEN, normalise.normalise("K=" + run, ("decode",)).text)
         self.assertTrue(any(m.type == "SECRET" for m in detect.scan("K=" + run, channel="tool")))
@@ -410,7 +433,7 @@ class ResultGzipPoolTests(unittest.TestCase):
     part (the fail-open case of #116 Gate B round 2). A string whose gzip is more than its own limit (MAX_DECODED) is
     withheld too (Gate A of #214), so the bombs here stay under it."""
 
-    BOMB = base64.b64encode(gzip.compress(b"a" * 60000)).decode()
+    BOMB = base64.b64encode(gz(b"a" * 60000)).decode()
 
     @staticmethod
     def _payload(items: list) -> dict:
@@ -443,8 +466,8 @@ class ResultGzipPoolTests(unittest.TestCase):
         from maisecrets import hooks
         token = "gh" + "p_" + "".join("abcdefghijklmnopqrstuvwxyz0123456789"[(i * 11) % 36] for i in range(36))
         log = "".join(f"2026-11-29 10:{i % 60:02d}:00 INFO request served in 12 ms\n" for i in range(220))
-        key = base64.b64encode(gzip.compress((log + f"GITHUB_TOKEN={token}\n").encode())).decode()
-        blob = base64.b64encode(gzip.compress(b"0" * 76000)).decode()
+        key = base64.b64encode(gz((log + f"GITHUB_TOKEN={token}\n").encode())).decode()
+        blob = base64.b64encode(gz(b"0" * 76000)).decode()
         self.assertGreater(len(log) // len(key), normalise.GZIP_OWN, "premise: the log compresses more than 4:1")
         out = hooks.post_tool(self._payload([blob] * 18 + [key]))   # 18 x 64 KB: more than 1 MB, less than 2 MB
         self.assertEqual(self._items(out)[-1], hooks.GZIP_HELD)
@@ -456,13 +479,60 @@ class ResultGzipPoolTests(unittest.TestCase):
         from maisecrets import hooks
         token = "gh" + "p_" + "".join("abcdefghijklmnopqrstuvwxyz0123456789"[(i * 13) % 36] for i in range(36))
         log = "".join(f"2026-11-29 10:{i % 60:02d}:00 INFO request served in 12 ms\n" for i in range(220))
-        key = base64.b64encode(gzip.compress((log + f"GITHUB_TOKEN={token}\n").encode())).decode()
-        blob = base64.b64encode(gzip.compress(b"0" * 76000)).decode()
-        out = hooks.post_tool(self._payload([blob] * 8 + [key]))
+        key, blob = FROZEN_KEY, FROZEN_BLOB
+        self.assertEqual(gzip.decompress(base64.b64decode(key)), (log + f"GITHUB_TOKEN={token}\n").encode())
+        self.assertEqual(gzip.decompress(base64.b64decode(blob)), b"0" * 76000)
+        self.assertFalse(late_rules.hinted(blob) or late_rules.hinted(key), "premise: each run inflates once (#249)")
+        inflated = []
+        real = normalise._inflate
+
+        def spy(*a):
+            got = real(*a)
+            inflated.append(got[1])
+            return got
+        with mock.patch.object(normalise, "_inflate", spy):
+            out = hooks.post_tool(self._payload([blob] * 8 + [key]))
+        self.assertEqual(len(inflated), 9, "each run is inflated once")
+        self.assertLess(8 * normalise.MAX_DECODED + inflated[-1], hooks.GZIP_POOL, "premise: inside the pool")
         last = self._items(out)[-1]
         self.assertNotEqual(last, hooks.GZIP_HELD)
         self.assertNotEqual(last, key, "the key string is masked")
         self.assertNotIn(key[:40], json.dumps(out))
+
+    def test_a_run_costs_the_pool_its_output_above_its_own_part_once(self):
+        """#249: the pool pays what a run inflates above its own part, once, and nothing for plain base64."""
+        blob = FROZEN_BLOB
+        plain = b64("plain log line without a value\n" * 40)
+        with normalise.one_gzip_pool(1_048_576):
+            normalise.normalise("K=" + plain, ("decode",))
+            self.assertEqual(normalise._POOL.get()[0], 1_048_576, "plain base64 shares nothing")
+            normalise.normalise("K=" + blob, ("decode",))
+            out = normalise.MAX_DECODED - len(base64.b64decode(blob))   # the text's budget, after the run's own bytes
+            self.assertEqual(normalise._POOL.get()[0], 1_048_576 - (out - normalise.GZIP_OWN * len(blob)))
+            self.assertEqual(normalise.pool_cuts(), 1, "premise: 76000 bytes are more than the text's budget")
+
+    def test_a_hinted_key_after_gzip_is_never_shown(self):
+        """#249: a gzip header time can make the base64 of a run hold the hint of the late rules, which then scan the
+        string again; that inflates each run a second time from the pool (#250). Past a spent pool the key is withheld;
+        inside it the key is withheld (#250) or masked, never shown. The hint sits in the header's time bytes, so it
+        does not depend on zlib."""
+        from maisecrets import hooks
+        token = "gh" + "p_" + "".join("abcdefghijklmnopqrstuvwxyz0123456789"[(i * 23) % 36] for i in range(36))
+        log = "".join(f"2026-11-29 10:{i % 60:02d}:00 INFO request served in 12 ms\n" for i in range(220))
+        key = base64.b64encode(gz((log + f"GITHUB_TOKEN={token}\n").encode(), 1797818816)).decode()
+        blob = base64.b64encode(gz(b"0" * 76000, 1797818816)).decode()
+        self.assertTrue(late_rules.hinted(blob) and late_rules.hinted(key), "premise: the hinted path")
+        for n, held in ((18, True), (8, False)):
+            with self.subTest(blobs=n):
+                items = [blob] * n + [key]
+                out = hooks.post_tool(self._payload(items))
+                # no updated output: the client shows the result as the tool gave it
+                last = out.get("hookSpecificOutput", {}).get("updatedToolOutput", {"items": items})["items"][-1]
+                if held:
+                    self.assertEqual(last, hooks.GZIP_HELD)
+                self.assertNotEqual(last, key)
+                self.assertNotIn(token, json.dumps(out))
+                self.assertNotIn(key[:40], json.dumps(out))
 
     def test_the_pool_closes_on_an_error_inside_it(self):
         """Gate A M1: the pool of a result ends with the hook call, also when a step inside it raises."""
@@ -476,7 +546,7 @@ class ResultGzipPoolTests(unittest.TestCase):
         """Gate A M2: a stream whose whole output fits its cap exactly is read whole and counts no cut; one byte more
         is a cut."""
         def run_of(n: int) -> str:
-            return base64.b64encode(gzip.compress(b"a" * n, mtime=0)).decode()
+            return base64.b64encode(gz(b"a" * n)).decode()
         n = next(n for n in range(64, 4096) if normalise.GZIP_OWN * len(run_of(n)) == n)
         for size, cuts in ((n, 0), (n + 1, 1)):
             with self.subTest(size=size), normalise.one_gzip_pool(0):
@@ -491,8 +561,8 @@ class ResultGzipPoolTests(unittest.TestCase):
         from maisecrets import hooks
         token = "gh" + "p_" + "".join("abcdefghijklmnopqrstuvwxyz0123456789"[(i * 17) % 36] for i in range(36))
         log = "".join(f"2026-11-29 10:{i % 60:02d}:00 INFO request served in 12 ms\n" for i in range(220))
-        key = base64.b64encode(gzip.compress((log + f"GITHUB_TOKEN={token}\n").encode())).decode()
-        blob = base64.b64encode(gzip.compress(b"0" * 76000)).decode()
+        key = base64.b64encode(gz((log + f"GITHUB_TOKEN={token}\n").encode())).decode()
+        blob = base64.b64encode(gz(b"0" * 76000)).decode()
         payload = {**self._payload([blob] * 18 + [key]), "turn_id": "t1", "model": "m", "cwd": "/tmp",
                    "transcript_path": "/tmp/none.jsonl"}
         payload.pop("hook_event_name")
@@ -509,9 +579,9 @@ class ResultGzipPoolTests(unittest.TestCase):
         from maisecrets import hooks
         token = "gh" + "p_" + "".join("abcdefghijklmnopqrstuvwxyz0123456789"[(i * 19) % 36] for i in range(36))
         log = "".join(f"2026-11-29 10:{i % 60:02d}:00 INFO request served in 12 ms\n" for i in range(220))
-        key = base64.b64encode(gzip.compress(log.encode())).decode()
+        key = base64.b64encode(gz(log.encode())).decode()
         text = f"GITHUB_TOKEN={token}\n{key}\nok"
-        blob = base64.b64encode(gzip.compress(b"0" * 76000)).decode()
+        blob = base64.b64encode(gz(b"0" * 76000)).decode()
         payload = {**self._payload([blob] * 18 + [text]), "turn_id": "t1", "model": "m", "cwd": "/tmp",
                    "transcript_path": "/tmp/none.jsonl"}
         payload.pop("hook_event_name")
@@ -524,9 +594,9 @@ class ResultGzipPoolTests(unittest.TestCase):
 
     def test_the_person_sees_that_a_text_was_withheld(self):
         from maisecrets import hooks
-        blob = base64.b64encode(gzip.compress(b"0" * 76000)).decode()
+        blob = base64.b64encode(gz(b"0" * 76000)).decode()
         log = "".join(f"2026-11-29 10:{i % 60:02d}:00 INFO request served in 12 ms\n" for i in range(220))
-        key = base64.b64encode(gzip.compress(log.encode())).decode()
+        key = base64.b64encode(gz(log.encode())).decode()
         out = hooks.post_tool(self._payload([blob] * 18 + [key]))
         self.assertEqual(self._items(out)[-1], hooks.GZIP_HELD, "premise")
         self.assertIn("withheld", out.get("systemMessage", ""))
@@ -543,12 +613,12 @@ class ResultGzipPoolTests(unittest.TestCase):
         """A stream that ends early is the first line of base64 wrapped at 76 or 64 columns: the other lines hold the
         rest, which no inflate reads, so it is a cut (Gate B round 2 of #214; #119 took it for none)."""
         text = "".join(f"line {i} of the log\n" for i in range(200)) + "GITHUB_TOKEN=" + GzipMembersTests.TOKEN + "\n"
-        wrapped = base64.encodebytes(gzip.compress(text.encode())).decode()          # 76 columns
+        wrapped = base64.encodebytes(gz(text.encode())).decode()          # 76 columns
         self.assertGreater(wrapped.count("\n"), 2, "premise: wrapped into several lines")
         with normalise.one_gzip_pool(1_048_576):
             normalise.normalise("K=" + wrapped, ("decode",))
             self.assertGreaterEqual(normalise.pool_cuts(), 1)
-        run = base64.b64encode(gzip.compress(os.urandom(3000), mtime=0)).decode()[:76]
+        run = base64.b64encode(gz(os.urandom(3000))).decode()[:76]
         with normalise.one_gzip_pool(1_048_576):
             normalise.normalise("K=" + run, ("decode",))
             self.assertEqual(normalise.pool_cuts(), 1)
@@ -557,7 +627,7 @@ class ResultGzipPoolTests(unittest.TestCase):
         """Gate B round 2 of #214: a gzip run after 64 other runs (the budget stops looking), one after a spent
         decoded budget and one over the length bound are cuts, not passed unread, in base64 and in hex. Gzip inside a
         decoded run is no cut (round 3: a Helm release secret, base64 of base64 gzip, would be withheld whole)."""
-        zipped = base64.b64encode(gzip.compress(f"GITHUB_TOKEN={GzipMembersTests.TOKEN}\n".encode())).decode()
+        zipped = base64.b64encode(gz(f"GITHUB_TOKEN={GzipMembersTests.TOKEN}\n".encode())).decode()
 
         def cuts(text: str) -> int:
             with normalise.one_gzip_pool(1_048_576):
@@ -570,19 +640,19 @@ class ResultGzipPoolTests(unittest.TestCase):
                 self.assertEqual(cuts(runs + " K=" + zipped), 1)
         # the decoded budget is left with less than the gzip run's own bytes: the run is refused before it inflates
         texts = " ".join(base64.b64encode(("x" * 11990 + f"{i:010d}").encode()).decode() for i in range(5))
-        raw = base64.b64encode(gzip.compress(os.urandom(7000), mtime=0)).decode()
+        raw = base64.b64encode(gz(os.urandom(7000))).decode()
         self.assertEqual(cuts(texts + " K=" + raw), 1)
-        big = base64.b64encode(gzip.compress(os.urandom(13000), mtime=0)).decode()
+        big = base64.b64encode(gz(os.urandom(13000))).decode()
         self.assertGreater(len(big), normalise.MAX_RUN, "premise: over the length bound")
         self.assertEqual(cuts("K=" + big), 1)
         # hex, lower and upper case (Gate B round 3, M4)
-        hexed = gzip.compress(f"GITHUB_TOKEN={GzipMembersTests.TOKEN}\n".encode()).hex()
+        hexed = gz(f"GITHUB_TOKEN={GzipMembersTests.TOKEN}\n".encode()).hex()
         for h in (hexed, hexed.upper()):
             with self.subTest(hex=h[:4]):
                 runs = " ".join(base64.b64encode(f"plain text number {i:03d} of a list".encode()).decode()
                                 for i in range(70))
                 self.assertEqual(cuts(runs + " K=" + h), 1)
-        bighex = gzip.compress(os.urandom(9000), mtime=0).hex()
+        bighex = gz(os.urandom(9000)).hex()
         self.assertGreater(len(bighex), normalise.MAX_RUN, "premise: over the length bound")
         self.assertEqual(cuts("K=" + bighex), 1)
         self.assertEqual(cuts("K=" + bighex.upper()), 1)
@@ -592,7 +662,7 @@ class ResultGzipPoolTests(unittest.TestCase):
 
     def test_a_result_inside_the_pool_is_unchanged(self):
         from maisecrets import hooks
-        small = base64.b64encode(gzip.compress(b"plain log line without a value\n" * 40)).decode()
+        small = base64.b64encode(gz(b"plain log line without a value\n" * 40)).decode()
         self.assertEqual(hooks.post_tool(self._payload([small, "x"])), {})
 
 
@@ -629,7 +699,7 @@ class NormaliseTests(unittest.TestCase):
         runs = [base64.b64encode(bytes(r.randrange(256) for _ in range(4000))).decode() for _ in range(20)]
         out = normalise.normalise(" ".join(runs + [b64(f"password={PASSWORD}")]), ("decode",)).text
         self.assertIn(f"password={PASSWORD}", out)
-        bomb = base64.b64encode(gzip.compress(bytes(r.randrange(256) for _ in range(2000)))).decode()
+        bomb = base64.b64encode(gz(bytes(r.randrange(256) for _ in range(2000)))).decode()
         budget = normalise.Budget()
         self.assertIsNone(normalise.decode_run(bomb, budget=budget))
         self.assertLess(budget.candidates, normalise.MAX_CANDIDATES, "a gzip run keeps its charge")
@@ -686,7 +756,7 @@ class NormaliseTests(unittest.TestCase):
         texts = {
             "base64 key in quoted lines": quoted,
             "base64 config": f"data:\n  config: {b64(f'password={PASSWORD}')}\n",
-            "gzip in base64": "blob: " + base64.b64encode(gzip.compress(f"password={PASSWORD}\n".encode())).decode(),
+            "gzip in base64": "blob: " + base64.b64encode(gz(f"password={PASSWORD}\n".encode())).decode(),
             "hex token": f"token {TOKEN.encode().hex()} end",
         }
         calm = {name: spans(text) for name, text in texts.items()}
