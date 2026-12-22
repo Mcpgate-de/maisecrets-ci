@@ -44,7 +44,9 @@ runner = ["tests/test_field_start_is_a_line_start.py::GatewayShapes::test_a_reco
           "tests/test_field_start_is_a_line_start.py::FifthReview::test_a_cut_in_a_later_field_keeps_the_hits_of_the_fields_read_before",
           "tests/test_field_start_is_a_line_start.py::FifthReview::test_a_spread_cut_fires_while_it_tries_the_places_of_a_crowded_run",
           "tests/test_field_start_is_a_line_start.py::FifthReview::test_the_spread_reads_the_clock_for_the_places_and_the_values_it_tries",
-          "tests/test_field_start_is_a_line_start.py::Cost::test_values_that_share_a_crowded_run_cost_no_more_than_one_search_each"]
+          "tests/test_field_start_is_a_line_start.py::Cost::test_values_that_share_a_crowded_run_cost_no_more_than_one_search_each",
+          "tests/test_field_start_is_a_line_start.py::FifthReview::test_a_cut_in_test_code_keeps_every_finding_before_the_last_one",
+          "tests/test_field_start_is_a_line_start.py::Cost::test_short_strings_with_a_crowded_run_cost_no_more_than_one_search_each"]
 
 [[proof]]
 path = "a rule of your own that anchors at a line start"
@@ -301,12 +303,11 @@ replace = '''        raise core.ScanIncomplete('''
 [[proof]]
 path = "a spread checks the deadline inside a string"
 file = "maisecrets/detection/leaves.py"
-find = '''        steps += 1
-        if not steps % 512:
+find = '''        if steps >= due:
+            due = steps + 512
             late()'''
-replace = '''        steps += 1
-        if False:
-            late()'''
+replace = '''        if steps >= due:
+            due = steps + 512'''
 
 [[proof]]
 path = "a spread cut inside a string leaves it out of read"
@@ -319,7 +320,7 @@ replace = '''                    added.append((leaf, dataclasses.replace(m, star
 [[proof]]
 path = "a spread value is tried only at its key run"
 file = "maisecrets/detection/leaves.py"
-find = '''            if key and (len(here[key]) <= _FEW or len(here[key]) * _SPARSE <= len(text)):'''
+find = '''            if key and (count[key] <= _FEW or count[key] * _SPARSE <= size):'''
 replace = '''            if False:'''
 
 [[proof]]
@@ -331,7 +332,7 @@ replace = '''                got = _alone(part, _on(part, on), channel, path, ta
 [[proof]]
 path = "a crowded key run is searched as before"
 file = "maisecrets/detection/leaves.py"
-find = '''            if key and (len(here[key]) <= _FEW or len(here[key]) * _SPARSE <= len(text)):'''
+find = '''            if key and (count[key] <= _FEW or count[key] * _SPARSE <= size):'''
 replace = '''            if key:'''
 
 [[proof]]
@@ -347,17 +348,18 @@ replace = '''        if p >= k and text.startswith(value, p - k):
 [[proof]]
 path = "a search that finds nothing counts towards the deadline"
 file = "maisecrets/detection/leaves.py"
-find = '''            tick()   # a search that finds nothing counts too
+find = '''            steps += weight   # a search that finds nothing counts too, by the length it reads
 '''
-replace = '''
-'''
+replace = ''''''
 
 [[proof]]
-path = "the fixture check of the step runs to its end past the deadline"
+path = "the fixture check of the step runs with no deadline"
 file = "maisecrets/detection/field_lines.py"
-find = '''    for m, a in ((m, a) for a, found in todo for m in found):
-        m = core.Match('''
-replace = '''    for m, a in ((m, a) for a, found in todo for m in found):
-        if core._deadline.passed():
-            break
-        m = core.Match('''
+find = '''    out, held = [], _DEADLINE.set(None)'''
+replace = '''    out, held = [], _DEADLINE.set(_DEADLINE.get())'''
+
+[[proof]]
+path = "a few places of a key run, not 64, take the path of the places"
+file = "maisecrets/detection/leaves.py"
+find = '''_FEW, _SPARSE = 8, 2048'''
+replace = '''_FEW, _SPARSE = 64, 2048'''

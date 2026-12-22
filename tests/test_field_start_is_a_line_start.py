@@ -1002,18 +1002,28 @@ class FifthReview(unittest.TestCase):
         self.assertGreater(step_cuts, 10, "premise: the clock cuts the step at many places")
 
     def test_a_deadline_that_passes_while_the_step_checks_its_hits_loses_none(self):
-        # Codex round 6, LOW: a cut of the fixture check dropped the hits not yet checked, while a key part after them
-        # stayed. The check runs to its end: one index of the text and one test per hit read
+        # Codex round 6, LOW, and Gate B round 7: a cut of the fixture check dropped the hits not yet checked, and in
+        # test code the check of each hit scans it, which raised past the deadline. The check runs to its end with no
+        # deadline: one index of the text and one test per hit read
         import time
         from maisecrets.detection import core, field_lines
-        text = "x" * 4000
-        todo = [(i, [Match("label-redis-auth", "SECRET", "x" * 3, 0, 3)]) for i in range(0, 3000, 3)]
-        token = core._deadline.set_for(time.monotonic() - 1)
-        try:
-            got = field_lines._kept(text, "", field_lines._Taken([], len(text)), todo)
-        finally:
-            core._deadline.reset(token)
-        self.assertEqual(len(got), len(todo))
+        lines = [f"AUTH Synth{i:03d}Token9Value2Xy\nOK\n" for i in range(300)]
+        text, todo, at = "".join(lines), [], 0
+        for line in lines:
+            value = line[5:line.index("\n")]
+            todo.append((at, [Match("label-redis-auth", "SECRET", value, 5, 5 + len(value))]))
+            at += len(line)
+        for path in ("", "tests/test_a.py"):   # in test code the check of each hit scans it
+            whole = field_lines._kept(text, path, field_lines._Taken([], len(text)), todo)
+            token = core._deadline.set_for(time.monotonic() - 1)
+            try:
+                got = field_lines._kept(text, path, field_lines._Taken([], len(text)), todo)
+            finally:
+                core._deadline.reset(token)
+            with self.subTest(path=path):
+                self.assertEqual(got, whole)
+                if not path:   # outside test code no hit is a fixture
+                    self.assertEqual(len(got), len(todo))
 
     def test_a_cut_in_a_later_field_keeps_the_hits_of_the_fields_read_before(self):
         # Codex round 6, HIGH 1: a cut while the step read the second field dropped the hits of the first one, while
@@ -1067,6 +1077,47 @@ class FifthReview(unittest.TestCase):
                 self.assertEqual([x for x in key if x not in got], [], "a cut in the step keeps the key part")
             first_only += 0 < len(kept) < len(steps)
         self.assertGreater(first_only, 0, "premise: a cut in the second field after the first one was read")
+
+    def test_a_cut_in_test_code_keeps_every_finding_before_the_last_one(self):
+        # Gate B round 7, HIGH: the fixture check of a hit in test code scans the hit; it ran past the deadline with the
+        # deadline still set, raised an empty ScanIncomplete, and dropped every hit and the token before the key part.
+        # At each tick of a fake clock, with a test path: no finding of the whole call before the last one is lost
+        import base64
+        import time
+        from unittest import mock
+        der = base64.b64encode(bytes.fromhex("302e020100300506032b657004220420") + bytes(range(32))).decode()
+        v1, v2 = "Synth" + "4Token9Value2Xy", "Synth" + "7Value8Abc3Qz"
+        token = "ghp_" + "Synth4Abc9Def2Ghi7Jkl3Mno8Pqr1Stu6Vw"
+        text = f"tok {token}\nkey {der}\nnotes: AUTH {v1}\nOK\nmore: AUTH {v2}\nOK\nbody: y"
+        a1, b1 = text.index("AUTH"), text.index("\nmore")
+        a2, b2 = text.index("AUTH", b1), text.index("\nbody")
+        fields, path = [(a1, b1, ("notes",)), (a2, b2, ("more",))], "tests/test_a.py"
+        whole = [(m.kind, m.start, m.end) for m in self.d.findings_with(
+            text, "tool", path, fields=fields, deadline=time.monotonic() + 600).findings]
+        self.assertTrue(any(k.startswith("github") for k, _a, _b in whole), "premise: the token")
+        self.assertTrue(any(k == "private-key-der-base64" for k, _a, _b in whole), "premise: the key part")
+        clock = [0.0]
+
+        def tick():
+            clock[0] += 1.0
+            return clock[0]
+        with mock.patch.object(time, "monotonic", tick):
+            self.d.findings_with(text, "tool", path, fields=fields, deadline=1e18)
+        cuts, total = 0, int(clock[0])
+        for cut in range(1, total + 2):   # each tick of a whole call
+            clock[0] = 0.0
+            with mock.patch.object(time, "monotonic", tick):
+                try:
+                    self.d.findings_with(text, "tool", path, fields=fields, deadline=float(cut))
+                    continue
+                except ScanIncomplete as e:
+                    got = [(m.kind, m.start, m.end) for m in e.findings]
+            cuts += 1
+            last = max((b for _k, _a, b in got), default=0)
+            with self.subTest(cut=cut):
+                self.assertEqual([x for x in whole if x not in got and x[2] <= last], [])
+                self.assertEqual([x for x in got if x not in whole], [])
+        self.assertGreater(cuts, 100, "premise: the clock cuts the call at many places")
 
     def test_a_spread_cut_inside_a_string_leaves_that_string_out_of_read(self):
         # Codex MEDIUM: one string's places of a value ran without a check of the deadline. At each tick of a fake
@@ -1130,12 +1181,13 @@ class FifthReview(unittest.TestCase):
 
     def test_the_spread_reads_the_clock_for_the_places_and_the_values_it_tries(self):
         # Codex round 6, MEDIUM: a place that did not hold the value, and a search that found nothing, did not count
-        # towards the check of the deadline. Values that share their only run: at its 64 places (each place tried),
-        # and in a string where it stands 100 times in 1,300 characters (one search per value)
+        # towards the check of the deadline. Values that share their only run: at its 8 places (each place tried),
+        # and in a string where it stands 100 times in 1,300 characters (one search per value); a search of 520,000
+        # characters counts once per 4,096 of them (Gate B round 7, LOW 1)
         import time
         from unittest import mock
         from maisecrets.detection import leaves
-        for places, n, tries in ((64, 4096, 4096 * 64), (100, 8192, 8192)):
+        for places, n, tries in ((8, 4096, 4096 * 8), (100, 8192, 8192), (40000, 600, 600 * 100)):
             values = _shared_values(n)
             source = leaves.Leaf(("a",), " ".join(values), 0, 0, ())   # not searched: its index reads the clock too
             every = [leaves.Leaf(("b",), "Shared7Run;; " * places, 0, 0, ())]
@@ -1266,6 +1318,30 @@ class Cost(unittest.TestCase):
             a = time.process_time()
             for v in values:
                 text.find(v)
+            b = time.process_time()
+            self.assertEqual(len(leaves._spread(out, every, out)), len(out))
+            c = time.process_time()
+            ratios.append((c - b) / max(b - a, 0.005))
+        self.assertLess(min(ratios), 2.5, ratios)
+
+    def test_short_strings_with_a_crowded_run_cost_no_more_than_one_search_each(self):
+        # Gate B round 7, LOW 2: 64 places of a shared run in a string of 448 characters took the path of the places:
+        # 12 times one str.find per value and string. Best of three, against the same searches in the same process
+        import time
+        from maisecrets.detection import leaves
+        values = _shared_values(200)
+        source = leaves.Leaf(("a",), " ".join(values), 0, 0, ())
+        every = [leaves.Leaf(("b", i), "Shared7Run; " * 64, 0, 0, ()) for i in range(500)]
+        out, at = [], 0
+        for v in values:
+            out.append((source, Match("label-redis-auth", "SECRET", v, at, at + len(v))))
+            at += len(v) + 1
+        ratios = []
+        for _ in range(3):
+            a = time.process_time()
+            for leaf in every:
+                for v in values:
+                    leaf.value.find(v)
             b = time.process_time()
             self.assertEqual(len(leaves._spread(out, every, out)), len(out))
             c = time.process_time()

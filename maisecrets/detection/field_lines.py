@@ -210,13 +210,18 @@ def _kept(text: str, path: str, taken: _Taken, todo: list) -> list:
     taken, in span order. The fixture check reads the whole text, as its scan does (a test marker before the span
     counts), after every read: a read alone replaces the text's index, which each check would build again. It runs to
     its end past the deadline too: a hit read and dropped there would leave a gap before a later finding (a key part),
-    and its cost is one index of the text and one test per hit read."""
+    and its cost is one index of the text and one test per hit read. The fixture check of a hit in test code scans the
+    hit: with no deadline (as core.findings), else past it that scan raises and drops every hit (Gate B round 7)."""
     from . import core
-    out = []
-    for m, a in ((m, a) for a, found in todo for m in found):
-        m = core.Match(m.kind, m.type, m.value, m.start + a, m.end + a, m.score, m.label)
-        if not core.is_fixture(m, text, path) and taken.take(m.start, m.end):
-            out.append(m)
+    from .deadline import _DEADLINE
+    out, held = [], _DEADLINE.set(None)
+    try:
+        for m, a in ((m, a) for a, found in todo for m in found):
+            m = core.Match(m.kind, m.type, m.value, m.start + a, m.end + a, m.score, m.label)
+            if not core.is_fixture(m, text, path) and taken.take(m.start, m.end):
+                out.append(m)
+    finally:
+        _DEADLINE.reset(held)
     return out
 
 
