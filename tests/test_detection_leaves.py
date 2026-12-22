@@ -12,7 +12,6 @@ import json
 import os
 import random
 import sys
-import time
 import unittest
 from pathlib import Path
 
@@ -499,27 +498,33 @@ class SpreadIndexTests(unittest.TestCase):
 
     def test_the_cost_grows_in_line_with_values_that_share_their_longest_run(self):
         # the distinct run stands first, second or last: an index by a fixed place passes one of them only (Gate A)
-        n = 12_000
+        from _timing import assert_linear
+        n = 4_000
         shapes = (lambda i: "Shared7Run#" + str(i) + "!q", lambda i: str(i) + "x#Shared7Run!q",
                   lambda i: "Shared7Run#Other8Run#" + str(i) + "!q")
+
+        def run(values):
+            return self._found(values, ["x " + v for v in values[:len(values) // 2]])
         for shape in shapes:
-            values = [shape(i) for i in range(n)]
-            with self.subTest(values[1]):
-                t = time.perf_counter()
-                added, _other = self._found(values, ["x " + v for v in values[:n // 2]])
-                self.assertLess(time.perf_counter() - t, 5.0)     # measured: 0.07 s; with the longest run: 28 s
+            with self.subTest(shape(1)):
+                added, _other = run([shape(i) for i in range(n)])
                 self.assertEqual(len(added), n // 2)
+                # CPU time of 8 times the values (#251): a wall-time bound failed on a loaded runner
+                assert_linear(self, run, lambda k, shape=shape: [shape(i) for i in range(k)], n)
 
     def test_a_rare_short_run_that_many_strings_hold_costs_no_search_of_each(self):
         # Gate B of #227: a digit run unique among the values stands in almost every string of numbers; a value is
         # searched only where all of its runs stand
-        n = 12_000
-        values = ["P" + str(i // 2) + "LongToken#" + str(i) + "!q" for i in range(n)]
-        row = " ".join(str(k) for k in range(n))
-        t = time.perf_counter()
-        added, _other = self._found(values, [row] * 20)
-        self.assertLess(time.perf_counter() - t, 1.5)     # measured: 0.1 s; with the rarest run alone: 3.5 s
+        from _timing import assert_linear
+        n = 6_000     # the rarest run alone: 1.7 s of CPU here, so the growth check fails, not the 7 s watchdog
+
+        def make(k):
+            return (["P" + str(i // 2) + "LongToken#" + str(i) + "!q" for i in range(k)],
+                    [" ".join(str(j) for j in range(k))] * 20)
+        added, _other = self._found(*make(n))
         self.assertEqual(added, [])
+        # CPU time of 8 times the input (#251): 1.5 s of wall time failed on a loaded runner
+        assert_linear(self, lambda case: self._found(*case), make, n)
 
 if __name__ == "__main__":
     unittest.main()
@@ -751,7 +756,7 @@ class LargeNeighbourTests(unittest.TestCase):
     def test_the_merge_of_many_findings_on_one_string_is_not_quadratic(self):
         # Gate B: 24,659 addresses in one log field took 79 s in a merge that compared each finding with each
         import dataclasses
-        import time
+        from _timing import assert_linear
 
         @dataclasses.dataclass(frozen=True)
         class M:
@@ -760,15 +765,16 @@ class LargeNeighbourTests(unittest.TestCase):
             type: str
             value: str
 
-        n = 20_000
-        leaf = L.Leaf(path=("log",), value="x" * (n * 10), start=0, end=0, places=())
-        whole = [(leaf, M(i * 10, i * 10 + 5, "EMAIL", "x" * 5)) for i in range(n)]
-        cut = [(leaf, M(i * 10 + 2, i * 10 + 7, "EMAIL", "x" * 5)) for i in range(n)]
-        t = time.perf_counter()
-        got = L._merge(whole, cut)
-        self.assertLess(time.perf_counter() - t, 5.0)       # quadratic: minutes; linear: well under a second
+        def make(k):
+            leaf = L.Leaf(path=("log",), value="x" * (k * 10), start=0, end=0, places=())
+            return ([(leaf, M(i * 10, i * 10 + 5, "EMAIL", "x" * 5)) for i in range(k)],
+                    [(leaf, M(i * 10 + 2, i * 10 + 7, "EMAIL", "x" * 5)) for i in range(k)])
+        n = 4_000     # a quadratic merge: 1.8 s of CPU here, so the growth check fails, not the 7 s watchdog
+        got = L._merge(*make(n))
         self.assertEqual(len(got), n)
         self.assertEqual({(m.start % 10, m.end % 10) for _l, m in got}, {(0, 7)})
+        # CPU time of 8 times the findings (#251), not a wall-time bound
+        assert_linear(self, lambda case: L._merge(*case), make, n)
 
     def test_a_field_over_the_limit_is_scanned_once(self):
         # Gate B: a part over the limit alone is not normalised in a cut scan either; the whole scan covers it
