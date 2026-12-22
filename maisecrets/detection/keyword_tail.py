@@ -91,7 +91,7 @@ class _KeywordTail:
                 return
             p = m.start()
             w = word.match(text, m.end())
-            u = runs[0].match(text, p) if runs else None   # a label that ends in a run of any length (Thai)
+            u = runs[0].match(text, p) if runs and runs[3].match(text, p) else None   # a Thai label with a long run
             if u is None and (w is None or w.end() - m.end() < 200):
                 # a short word run after the keyword: the vendored regex at p backtracks at most that far, and it is
                 # the same regex. Only a keyword before a long run takes the loop below (codex verification of 0.6.16:
@@ -217,9 +217,11 @@ def _places(text: str, rx, most: int) -> array.array:
 
 
 def _run_labels(alts: list, flags: int):
-    r"""(the labels that end in a run of any length, the run, the other labels, a run of 64), or None: a Thai label ends in
-    [\u0E00-\u0E7F]*, and the vendored regex gave its run back to \w* one letter at a time (quadratic). None when there
-    is no such label, or the runs differ, or another label is longer than 200 characters."""
+    r"""(the labels that end in a run of any length, the run, the other labels, such a label with a long run), or None:
+    a Thai label ends in [\u0E00-\u0E7F]*, and the vendored regex gave its run back to \w* one letter at a time
+    (quadratic). A long run is _RUN_GATE characters of the run, or _WORDS_GATE word characters in a row that start in
+    it: below both, the split costs about as much as a key word before a word run of 200. None when there is no such
+    label, or the runs differ, or another label is longer than 200 characters."""
     widths = [_max_width(a, flags) for a in alts]
     long = [a for a, w in zip(alts, widths) if w >= 1000]
     ends = {_RUN_END_CLASS_RE.search(a) for a in long}
@@ -227,8 +229,10 @@ def _run_labels(alts: list, flags: int):
         return None
     short = [a for a, w in zip(alts, widths) if w < 1000]
     run = ends.pop().group(1)
+    heads = "|".join(a[:-len(run) - 1] for a in long)
     return (re.compile("(?<!mai)(?:" + "|".join(long) + ")", flags), re.compile(run + "+", flags),
-            re.compile("(?<!mai)(?:" + "|".join(short) + ")", flags) if short else None, re.compile(run + "{64}", flags))
+            re.compile("(?<!mai)(?:" + "|".join(short) + ")", flags) if short else None,
+            re.compile("(?<!mai)(?:%s)(?:%s{%d}|%s*?\\w{%d})" % (heads, run, _RUN_GATE, run, _WORDS_GATE), flags))
 
 
 def _max_width(pattern: str, flags: int) -> int:
@@ -270,6 +274,7 @@ class _HeadTail:
 
 _WORD_RUN_ANY_RE = _LazyRx(r"\w+")
 _LONG_WORD_RUN_RE = _LazyRx(r"\w{200}")
+_RUN_GATE, _WORDS_GATE = 64, 32   # a label with a run this long, or this many word characters, takes the loop
 _RUN_END_CLASS_RE = _LazyRx(r"(\[[^\]]*\])\*\Z")
 _LOOKAROUND_RE = _LazyRx(r"\(\?<?[=!][^()]*\)")
 _CROSS_CHARS_RE = _LazyRx(r"[ .\[-]|\\[sWdbBSD]")   # a space, a dot, a class, a hyphen or a non-word escape

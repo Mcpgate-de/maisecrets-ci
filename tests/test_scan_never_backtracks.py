@@ -234,6 +234,21 @@ class ThaiLabelTests(unittest.TestCase):
                 with self.subTest(label=label, shape=make(20)[:12]):
                     assert_linear(self, lambda text: self.TH.findings(text, channel="tool"), make, 2000)
 
+    def test_a_run_just_below_the_threshold_costs_no_more_than_one_above_it(self):
+        # Thai letters and 130 Latin letters after the label, 80 times: below a threshold the vendored regex split them
+        # in every way (0.8 to 2 s), above it the loop of long runs took them (44 ms). 55/56 counts the 8 letters of
+        # the label too, 63/64 does not
+        label = self.labels()[0]
+        for below, above in ((55, 56), (63, 64)):
+            best = {}
+            for k in (below, above) * 2:
+                text = (label + self.KO * k + "x" * 130) * 80 + "`"
+                started = time.process_time()
+                self.TH.findings(text, channel="tool")
+                best[k] = min(best.get(k, 9e9), time.process_time() - started)
+            with self.subTest(below=below):
+                self.assertLess(best[below], 4 * best[above] + 0.05)
+
     def test_the_keyword_rules_match_as_their_vendored_regexes_after_thai_labels(self):
         pw = J("pass", "word")
         lines = []
@@ -242,14 +257,21 @@ class ThaiLabelTests(unittest.TestCase):
                       (label + self.KO * 70) * 3 + "=" + KEY, label + self.MARK * 90 + ":" + KEY,
                       label + self.KO * 120 + "x9_" + "`" + KEY + "`;", pw + " " + label + self.KO * 100 + ": " + KEY,
                       self.KO * 100 + label + "\u0e50" * 80 + ' = "' + KEY + '"']
+            for k in (15, 16, 17, 31, 32, 33, 55, 56, 63, 64, 65):   # around the run of 64 and the 32 word characters
+                for after in ("", "x" * 30, "x" * 31, "x" * 32, "x9_" * 70, self.MARK + "x" * 40):
+                    lines.append(label + self.KO * k + after + ": " + KEY)
+                    lines.append(label + self.KO * k + after + " = `" + KEY + "`;")
+            for gap in (49, 50, 51):   # the tail reads at most 50 characters that are not blanks before the quote
+                lines.append(label + self.KO * 70 + "-" * gap + "'" + KEY + "';")
+                lines.append(label + self.KO * 20 + "-" * gap + ' "' + KEY + '"')
         for rule in core._load_detect_secrets(("en", "th")):
             rx = rule.regex._build(rule.regex._labels) if isinstance(rule.regex, core._LabelSubset) else rule.regex
             vendored = re.compile(rx.pattern, rx.flags)
             n = vendored.groups
             for line in lines:
                 with self.subTest(rule=rule.id, line=line[:30]):
-                    self.assertEqual([[m.span(i) for i in range(n + 1)] for m in rx.finditer(line)],
-                                     [[m.span(i) for i in range(n + 1)] for m in vendored.finditer(line)])
+                    self.assertEqual([[(m.span(i), m.group(i)) for i in range(n + 1)] for m in rx.finditer(line)],
+                                     [[(m.span(i), m.group(i)) for i in range(n + 1)] for m in vendored.finditer(line)])
 
 
 class JsonInJsonTests(unittest.TestCase):
