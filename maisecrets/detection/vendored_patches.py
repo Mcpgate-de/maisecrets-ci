@@ -91,9 +91,10 @@ BETTERLEAKS_PATCHES = {
 # no end, nor is punctuation next to a quote: `"<value>", "next"` and `<key>: "…"` are code, not a sentence (two
 # false alarms in the FP bank). The terminator is outside the secret group, so no value changes (0.7.11)
 _VENDORED_END = r"""(?:\\?['"\x60]|[\s;]|\\[nr]|$)"""
-# betterleaks main after v1.10.1 (891f99f, 2026-12-18) ends these rules with one of two new forms: 219 take ")" too,
-# 148 token rules also "&@#,|]}<". Each maps to _SENTENCE_END, so a sync keeps the sentence end and adds no general
-# "," (two FP bank alarms, see above) and no general ")" (#248)
+# betterleaks main after v1.10.1 (891f99f, 2026-12-18) ends 367 rules with one of two new forms: 219 take ")" too,
+# 148 token rules also "&@#,|]}<". Each maps to _SENTENCE_END: no general "," (two FP bank alarms, see above) and no
+# general ")". 32 of the 367 are skipReport rules that never load, and nuget-api-key is left out, so 334 reach the
+# detector with the sentence end (#248)
 _UPSTREAM_ENDS = (
     _VENDORED_END,
     r"""(?:\\?['"\x60]|[\s;)]|\\[nr]|$)""",
