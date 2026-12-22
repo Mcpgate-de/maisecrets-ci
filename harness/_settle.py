@@ -34,3 +34,9 @@ def settle(pump, limit: float, ready=lambda: True, quiet: float = QUIET) -> bool
 def requests_in(out: Path):
     """The count of model requests that the fake upstream wrote."""
     return lambda: len(list(out.glob("request_*.json")))
+
+
+def token_counts(out: Path) -> list:
+    """The bodies of the token count requests that the fake upstream kept (count_tokens_*.json): no model turn, but
+    they carry the conversation upstream, so every leak scan reads them (#242)."""
+    return [f.read_text(encoding="utf-8", errors="replace") for f in sorted(out.glob("count_tokens_*.json"))]
