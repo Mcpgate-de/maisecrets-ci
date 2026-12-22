@@ -8,7 +8,6 @@ the same sentence end (#248).
 """
 from __future__ import annotations
 
-import gzip
 import json
 import os
 import random
@@ -81,8 +80,8 @@ ENDS_TO_REVIEW = ("mapbox-api-token", "tailscale-api-key" + ".1")
 
 
 def _rules_891f99f() -> list[dict]:
-    with gzip.open(DATA / "betterleaks-891f99f-regexes.json.gz", "rt", encoding="utf-8") as f:
-        return json.load(f)["rules"]
+    lines = (DATA / "betterleaks-891f99f-regexes.jsonl").read_text(encoding="utf-8").splitlines()
+    return [json.loads(x) for x in lines if x and not x.startswith("#")]
 
 
 def _token(rule_id: str, r: random.Random) -> tuple[str, str]:
@@ -142,7 +141,7 @@ class UpstreamEndFormTests(unittest.TestCase):
 
     def test_every_rule_of_891f99f_with_a_new_end_form_gets_the_sentence_end(self):
         rules = _rules_891f99f()
-        self.assertEqual(len(rules), 508)
+        self.assertEqual(len(rules), 507)   # 508 with a regex, one left out (see the fixture's first line)
         paren = [x for x in rules if x["regex"].endswith(UPSTREAM_PAREN_END)]
         token = [x for x in rules if x["regex"].endswith(UPSTREAM_TOKEN_END)]
         self.assertEqual((len(paren), len(token)), (219, 148))
