@@ -104,8 +104,9 @@ def _scheme_parts(text: str, a: int, b: int, channel: str = "prompt") -> list:
     """(start, end) of each match of auth-scheme's regex (any ASCII case) in the field text[a:b], as next's finditer
     takes them for the exact word: after a line break, a no-break space or a word, and never inside an earlier match.
     In the tool channel also each match in the field's copy without disguises, at its original range, as the ordinary
-    scan reads that copy too (a zero-width character or an entity inside the value). A part overlaps the next one of
-    its list at most by the run after its match: no quadratic step. The whole field is scanned too: a scheme word with
+    scan reads that copy too (a zero-width character or an entity inside the value); the run after such a match ends
+    at white space in the copy (`&#32;` is a blank there). A part overlaps the next one of its list at most by the run
+    after its match: no quadratic step. The whole field is scanned too: a scheme word with
     a disguise in it is read there, at its start."""
     parts = [(m.start(), _FIELD_TAIL_RE.match(text, m.end(), b).end()) for m in _FIELD_SCHEME_RE.finditer(text, a, b)]
     if channel == "tool" and _DISGUISE_RE.search(text, a, b):
@@ -118,11 +119,13 @@ def _scheme_parts(text: str, a: int, b: int, channel: str = "prompt") -> list:
         if n.text is not field:
             copy = []
             for m in _FIELD_SCHEME_RE.finditer(n.text):
-                x, y = n.span(m.start(), m.end())
-                copy.append((a + x, _FIELD_TAIL_RE.match(text, a + y, b).end()))
+                x, y = n.span(m.start(), _FIELD_TAIL_RE.match(n.text, m.end()).end())   # its run ends in the copy
+                copy.append((a + x, a + y))
             merged: list = []
-            for p in heapq.merge(parts, copy):   # both lists are in order: one pass, a part found twice is one
-                if not merged or merged[-1] != p:
+            for p in heapq.merge(parts, copy):   # both in order: one pass; one part for each start, the longer run
+                if merged and merged[-1][0] == p[0]:
+                    merged[-1] = p
+                else:
                     merged.append(p)
             parts = merged
     return parts
