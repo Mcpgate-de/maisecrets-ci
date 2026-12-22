@@ -532,12 +532,19 @@ def _spread(out: list, every: list, source=None, deadline=None) -> list:
         if deadline is not None and time.monotonic() >= deadline:
             raise ScanIncomplete(out + added, "deadline", [x for x in every if id(x) in done or _keeps(x)])
         return False
+
+    def tick() -> None:   # each place tried, the failed ones too: a crowded run cannot outrun the deadline
+        nonlocal steps
+        steps += 1
+        if not steps % 512:
+            late()
     for leaf in every:
         if _keeps(leaf) or late():
             continue
         text = leaf.value
         here: dict = {}   # each run of the string -> where it stands: a value at a whole word starts at its key run
         for r in _RUN.finditer(text):
+            tick()
             here.setdefault(r.group(), []).append(r.start())
         hits = {v for run in here for v in by_run.get(run, ()) if all(r in here for r in runs_of[v])}
         if not hits and not loose:
@@ -545,16 +552,16 @@ def _spread(out: list, every: list, source=None, deadline=None) -> list:
             continue
         index = _Taken(taken.get(id(leaf), ()), len(text))
         for value in sorted(hits.union(loose), key=order.__getitem__):
+            tick()   # a search that finds nothing counts too
             m = values[value]
-            if value in key_of:   # the places of its key run, not a search of the whole string per value
-                key, k = key_of[value]
-                places = (p - k for p in here[key] if p >= k and text.startswith(value, p - k))
+            key, k = key_of.get(value, ("", 0))
+            # the places of its key run, not a search of the whole string per value; a run that stands in many places
+            # (values that share it: Shared7Run#1 …) is searched as before, so no value costs more than one search
+            if key and (len(here[key]) <= _FEW or len(here[key]) * _SPARSE <= len(text)):
+                places = _at_key(text, value, here[key], k, tick)
             else:
-                places = _places(text, value)
+                places = _places(text, value, tick)
             for at in places:
-                steps += 1
-                if not steps % 512:
-                    late()
                 end = at + len(value)
                 if not (at and text[at - 1].isalnum()) and not (end < len(text) and text[end].isalnum()) \
                         and index.take(at, end):
@@ -563,9 +570,22 @@ def _spread(out: list, every: list, source=None, deadline=None) -> list:
     return out + added
 
 
-def _places(text: str, value: str):
+# the key run's places are tried one by one in Python; str.find reads a string of 400,000 characters with no match in
+# 12 µs: so only a key run with at most _FEW places, or one place in _SPARSE characters, is tried at its places
+_FEW, _SPARSE = 64, 2048
+
+
+def _at_key(text: str, value: str, places: list, k: int, tick):
+    for p in places:
+        tick()
+        if p >= k and text.startswith(value, p - k):
+            yield p - k
+
+
+def _places(text: str, value: str, tick):
     at = text.find(value)
     while at >= 0:
+        tick()
         yield at
         at = text.find(value, at + 1)
 

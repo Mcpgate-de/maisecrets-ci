@@ -182,7 +182,9 @@ d.findings("0171 4829173", channel="tool")                                      
   of the text (with `fields=` a test marker before the span counts). In a record a new value spreads to the other
   strings as any value does. A detector of your own that wraps one (no `_run`) does not take the step in a record.
   Past the deadline the step and its spread raise ScanIncomplete; `read` leaves out each string that the step has not
-  read yet and each string that the spread of its values has not searched. A span apart from the spans before it is
+  read yet and each string that the spread of its values has not searched. A cut keeps the hits of the spans read
+  before it (their fixture check runs to its end) and the findings of the scan before the step, also where they stand
+  after a span that the step has not read. A span apart from the spans before it is
   always read; spans that nest are read up to twice the text's length and 4,096 characters more (their own characters),
   and past that a nested span is not read alone.
   A rule of your own that goes over its time budget in these reads leaves the detector as in any scan, also where the
