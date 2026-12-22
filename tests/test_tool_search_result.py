@@ -6,7 +6,8 @@ additionalContext, the client can put it as a text block into the same tool_resu
 a rewind. These tests run the result hook as the entry point does (hooks.main: the guarded handler, then the note of a
 withheld MCP result) while the name service cannot be asked, with and without `unavailable: withhold`. Only the known
 shape is spared ({"matches": [names], "query", "total_deferred_tools"}, harness/golden/PostToolUse_ToolSearch.json):
-a value in it, any other shape or any other tool is masked as before."""
+it gets nothing, also with a value in its query (the API never gets the query). Any other shape or any other tool
+is masked as before."""
 from __future__ import annotations
 
 import json
@@ -55,6 +56,11 @@ def _reset(**user) -> None:
     hooks._live_cache.clear()
 
 
+def _reset_keep_store(**user) -> None:
+    CONFIG.write_text(json.dumps({"backend": "jsonfile", "allow_plaintext_store": True, **user}))
+    hooks._live_cache.clear()
+
+
 def _payload(tool: str, response, tool_input: dict | None = None, call: str = "toolu_255") -> dict:
     return {"hook_event_name": "PostToolUse", "tool_name": tool, "session_id": SESSION, "tool_use_id": call,
             **CLAUDE, "tool_input": tool_input or {}, "tool_response": response}
@@ -87,7 +93,6 @@ def _probes() -> dict:
     return {"ToolSearch with a text result": _payload("ToolSearch", f"No matching deferred tools found for {VALUE}"),
             "ToolSearch with one more field": _payload("ToolSearch", {"matches": ONE, "query": "select:x",
                                                                       "total_deferred_tools": 3, "note": VALUE}),
-            "ToolSearch with the value in the query": _search(ONE, "select:" + ONE[0] + " " + VALUE),
             "MCP tool_reference and a text block": _payload("mcp__tools__search",
                                                             [REF, {"type": "text", "text": VALUE}]),
             "MCP tool_reference named by the value": _payload("mcp__tools__search",
@@ -151,6 +156,17 @@ class ToolSearchResultTests(unittest.TestCase):
         for name, payload in _cases().items():
             with self.subTest(name):
                 self.assertUntouched(_answer(payload))
+
+    def test_a_value_in_the_query_of_a_tool_search_result_adds_nothing(self):
+        # the API gets only the tool_reference blocks, never the query, and the model wrote the query itself: a masking
+        # note there would bring back the refused request (Gate B of #255), with the name service down too
+        Vault().put(VALUE, "SECRET", "manual", session=SESSION)
+        for conf in ({}, {"remote_detector": DEAD}, {"remote_detector": {**DEAD, "unavailable": "withhold"}}):
+            with self.subTest(conf=conf):
+                _reset_keep_store(**conf)
+                control = _answer(_text_result(f"the value {VALUE} here\n"))
+                self.assertNotIn(VALUE, json.dumps(control), "premise: the stored value is masked in a text result")
+                self.assertUntouched(_answer(_search(ONE, "select:" + ONE[0] + " " + VALUE)))
 
     def test_the_note_of_a_withheld_mcp_result_waits_for_the_first_result_that_may_carry_it(self):
         withheld_results.note(SESSION, [["task-255", "slow/lookup"]])

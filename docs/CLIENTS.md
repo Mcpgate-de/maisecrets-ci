@@ -226,10 +226,11 @@ block next to tool definitions (400, "Tool definitions/code execution functions
 cannot be mixed with other content"). The session then stays broken until a
 rewind (#255). So for a `ToolSearch` result in its known shape (`matches`, a
 list of tool names, and `query` and `total_deferred_tools`), the result hook
-answers nothing when the masking found nothing (`tool_withhold.definitions_only`):
-no note of unchecked names, no withheld output, no note of a withheld MCP
-result. It still marks the call as run. A value in the result, another shape and
-any other tool take the usual way. The mod's second net leaves a `ToolSearch`
+answers nothing (`tool_withhold.definitions_only`): no masking and no masking
+note, no note of unchecked names, no withheld output, no note of a withheld MCP
+result. A value in `query` stays: the API gets only the tool names, and the
+model wrote the query itself. The hook still marks the call as run. Another
+shape and any other tool take the usual way. The mod's second net leaves a `ToolSearch`
 row of `tool_reference` blocks only as it is, also when its handler throws.
 Codex has no `ToolSearch`; its answers do not change.
 

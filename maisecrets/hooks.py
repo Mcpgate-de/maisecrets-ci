@@ -2837,6 +2837,8 @@ def _with_notice(result: dict, notice: str) -> dict:
 
 def _post_tool_guarded_rest(payload: dict) -> dict:
     from . import tool_withhold as _tw
+    if _tw.definitions_only(payload):
+        return {}       # #255: the API gets only the tool names; any added block makes it refuse them
     try:
         result = post_tool(payload)
     except ConfigError as exc:
@@ -2849,8 +2851,6 @@ def _post_tool_guarded_rest(payload: dict) -> dict:
         out = _failure("post-tool", payload, exc)
         _record(functools.partial(_queue_failure, exc, "post-tool", _tool_class(payload), client_of(payload)))
         return out
-    if not result and _tw.definitions_only(payload):
-        return {}       # #255: nothing masked; an added block makes the API refuse the ToolSearch result
     try:
         result = _tw.with_unchecked_names(payload, result)
     except Exception as exc:  # noqa: BLE001 - a line that fails must not change the output
