@@ -1712,7 +1712,7 @@ class Detector(_LabelNumbers):
         with _timing.counted(text) as done:   # where the time went (#114)
             with _late.held():   # the answer is read against these, as before the key rule; the key parts come last
                 found = self.findings(text, channel, path, fields=fields, deadline=deadline)
-            keys = _late.keys(text, found, channel, path, deadline)   # filler in the request (#236)
+            keys = self._run(_late.keys, text, found, channel, path, deadline, _late.auth_spans(fields))
             if remote is None:
                 return Result(_late.last(text, found, keys), done(len(text)) or OFF)
             spans, status = _late.ask(remote, text, found, keys, deadline)
@@ -1773,9 +1773,7 @@ def _det() -> Detector:
     return _DEFAULT if d is None else d
 
 
-def switched_off(rule_id: str, ids: frozenset) -> bool:
-    """A rule id on the allow list, also with the `#n` of one of several patterns of a Presidio rule."""
-    return rule_id in ids or rule_id.split("#", 1)[0] in ids
+switched_off = _late.switched_off   # a rule id on the allow list
 
 
 def _pii_regions() -> tuple[str, ...]:
@@ -2544,7 +2542,7 @@ def scan(text: str, enabled: set[str] | None = None, channel: str = "prompt", pa
     finally:
         _LATE_PASS.reset(held[1])
         _IN_SCAN.reset(held[0])
-    return _late.added(text, hits, enabled, rule_list, channel, path) if outer else hits
+    return _late.added(text, hits, enabled, rule_list, channel, path, _late.auth_spans(fields)) if outer else hits
 
 
 
@@ -2594,18 +2592,19 @@ def _export_hits(text: str, low: str, path: str, extra: list) -> list:
 
 
 def _scan(text: str, enabled: set[str] | None = None, _copy: bool = False,
-          rule_list: list[Rule] | None = None, channel: str = "prompt", path: str = "") -> list[Match]:
-    """_copy: the text is the normaliser's cleaned copy of a tool result, which is not cleaned again."""
+          rule_list: list[Rule] | None = None, channel: str = "prompt", path: str = "", stages=None) -> list[Match]:
+    """_copy: the text is the normaliser's cleaned copy of a tool result, which is not cleaned again. stages: those of
+    the copy (late_rules: no decode)."""
     lap = _timing.lap(_STEP_NAMES)   # the slowest step (#118); None without a record: no clock read
     try:
-        return _scan_steps(text, enabled, _copy, rule_list, channel, path, lap)
+        return _scan_steps(text, enabled, _copy, rule_list, channel, path, lap, stages)
     finally:
         if lap is not None:
             lap.close(time.monotonic())   # also when a deadline or an error ends the step
         _label_starts.release()   # a long text and its copy are not kept past the scan (#129)
 
 
-def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: str, lap) -> list[Match]:
+def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: str, lap, stages=None) -> list[Match]:
     if not text:
         return []
     low = _lower(text)
@@ -2677,7 +2676,7 @@ def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: 
                 raise ScanIncomplete(list(found))   # before the copy is built (#203)
             if channel == "tool" and not _copy:
                 try:
-                    _scan_cleaned_copy(text, enabled, found, taken_starts, taken_ends, channel, path)
+                    _scan_cleaned_copy(text, enabled, found, taken_starts, taken_ends, channel, path, stages)
                 except ScanIncomplete:
                     raise ScanIncomplete(list(found)) from None   # the copy's offsets are not this text's
             continue
@@ -3199,7 +3198,7 @@ def _window_fields(w: str, fields, wa: int, wb: int):
 
 
 def _scan_cleaned_copy(text: str, enabled, found: list, taken_starts: list, taken_ends: list,
-                       channel: str = "prompt", path: str = "") -> None:
+                       channel: str = "prompt", path: str = "", stages=None) -> None:
     """The tool channel also scans a copy of the text without terminal and encoding disguises (ANSI codes, zero-width
     characters, HTML entities, fullwidth letters, base64 and hex runs: maisecrets/detection/normalise.py). A hit of the
     copy
@@ -3209,7 +3208,7 @@ def _scan_cleaned_copy(text: str, enabled, found: list, taken_starts: list, take
         from .normalise import decodes, normalise, without_decode
     except ImportError:   # a copy of detect.py without its sibling modules: the raw scan alone
         return
-    norm = normalise(text)
+    norm = normalise(text) if stages is None else normalise(text, stages)
     if norm.text is text:
         return
     by_start = {f.start: f for f in found}   # the taken spans never overlap, so a start names one
@@ -3372,7 +3371,7 @@ def findings(text: str, channel: str = "prompt", path: str = "", *, fields=None,
     kept = [m for m in hits if not is_fixture(m, text, path)]
     if cut is not None:
         raise ScanIncomplete(kept, cut.reason)
-    return _late.final(text, kept, channel, path, deadline) if outer else kept   # last of all (#236)
+    return _late.final(text, kept, channel, path, deadline, _late.auth_spans(fields)) if outer else kept   # #236
 
 
 def explain_allowed(value: str) -> str | None:
@@ -3388,7 +3387,7 @@ def explain_allowed(value: str) -> str | None:
         if m.value in values or m.value.strip() in values:
             return "your allow list allows this exact value"
         if switched_off(m.kind, ids):
-            return f"your allow list switches off the rule {m.kind}"
+            return f"your allow list switches off the rule {_late.listed(m.kind, ids)}"
     return None
 
 

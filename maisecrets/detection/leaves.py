@@ -670,22 +670,43 @@ def findings_by_leaf(detector, obj, channel: str = "tool", layout: str = "lines"
         prep.check()
         if numbers:
             obj = _numbers_as_text(obj)
+        lab = _label if label is None else _caller_label(label)
         try:
             with _late.held():   # the late rules run last, per string (_late_last), also for a detector that wraps one
-                found, every = _scan_layout(detector, obj, channel, layout, label, prep, rec, outer, kwargs)
+                found, every, jtext = _scan_layout(detector, obj, channel, layout, lab, prep, rec, outer, kwargs)
         except ScanIncomplete as e:
             if e.read:   # a string is read whole only after its late step: none ran (#236)
-                e.read = [x for x in e.read if not _late.hinted(x.value)]
+                e.read = [x for x in e.read if not _late.hinted(x.value, _late.auth_field(x.path), channel)]
             raise
-        return _late_last(detector, found, every, channel, kwargs)
+        return _late_last(detector, found, every, channel, kwargs, _layout_place(jtext, lab))
 
 
-def _scan_layout(detector, obj, channel: str, layout: str, label, prep, rec, outer: bool, kwargs: dict) -> tuple:
-    """(findings, the strings of the object) of findings_by_leaf, without the late rules."""
+def _layout_place(jtext, lab):
+    """A function of a string that gives a function of a part of it: (text, start, end) where the scan of the layout
+    read that part. In layout "json" the JSON text, in layout "lines" the string's field after its label (a record
+    scan reads a hit's context only inside its field, text_index.field_start). The late step checks the fixtures
+    there (#243). The field is built once per string, at its first part that the check reads."""
+    def for_leaf(leaf):
+        if jtext is not None:
+            return lambda m: (jtext, leaf.start + leaf.places[m.start], leaf.start + leaf.places[m.end])
+        label = lab(leaf.path)
+        lead = f"{label}: " if label else ""
+        field: list = []
+
+        def place(m):
+            if not field:
+                field.append(lead + leaf.value)
+            return field[0], len(lead) + m.start, len(lead) + m.end
+        return place
+    return for_leaf
+
+
+def _scan_layout(detector, obj, channel: str, layout: str, lab, prep, rec, outer: bool, kwargs: dict) -> tuple:
+    """(findings, the strings of the object, the JSON text or None) of findings_by_leaf, without the late rules."""
     if layout == "lines":
         # each record decodes on its own Budget; the gzip output of the object shares one (#116)
         with one_gzip_pool():
-            return _lines(detector, obj, channel, prep, None if label is None else _caller_label(label), **kwargs)
+            return (*_lines(detector, obj, channel, prep, lab, **kwargs), None)
     text, leaves = json_text(obj)
     prep.check()
     prep.done()
@@ -698,10 +719,10 @@ def _scan_layout(detector, obj, channel: str, layout: str, label, prep, rec, out
         raise _timing.attach(ScanIncomplete(_json_placed(e.findings, leaves), e.reason, [])) from None
     if outer:
         rec.add(chars_scanned=len(text))
-    return _json_placed(found, leaves), leaves
+    return _json_placed(found, leaves), leaves, text
 
 
-def _late_last(detector, found: list, every: list, channel: str, kwargs: dict) -> list:
+def _late_last(detector, found: list, every: list, channel: str, kwargs: dict, place=None) -> list:
     """The findings with the parts of the late rules' hits (late_rules.py) in each string that no finding of the
     string covers: the last step, after the copies, the sentences and the spread, so none of them meets a late hit
     (#236). A string the late scan did not reach by the deadline is not read (ScanIncomplete.read)."""
@@ -713,13 +734,18 @@ def _late_last(detector, found: list, every: list, channel: str, kwargs: dict) -
     # under the detector's rules; a detector of the caller that wraps one has no _run: the active detector's rules
     run = getattr(detector, "_run", None) or (lambda fn, *a: fn(*a))
     for i, leaf in enumerate(every):
-        if not _late.hinted(leaf.value):
+        # a string under an Authorization key reads as the value after that label (#243)
+        auth = [(0, len(leaf.value))] if _late.auth_field(leaf.path) else []
+        if not _late.hinted(leaf.value, bool(auth), channel):
             continue
         hits = mine.get(id(leaf), [])
         try:
-            got = run(_late.final, leaf.value, hits, channel, kwargs.get("path", ""), kwargs.get("deadline"))
+            where = None if place is None else place(leaf)
+            got = run(_late.final, leaf.value, hits, channel, kwargs.get("path", ""), kwargs.get("deadline"), auth,
+                      where)
         except ScanIncomplete as e:
-            read = every[:i] + [x for x in every[i + 1:] if not _late.hinted(x.value)]
+            read = every[:i] + [x for x in every[i + 1:]
+                                if not _late.hinted(x.value, _late.auth_field(x.path), channel)]
             raise _timing.attach(ScanIncomplete(out, e.reason, read)) from None
         old = {id(m) for m in hits}
         out += [(leaf, m) for m in got if id(m) not in old]

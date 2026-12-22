@@ -18,6 +18,27 @@ a to-do.
   clear beside an address where the row is not taken: a cell with a space in it after CR CR LF, a bar table in the
   next field, and a row behind spaces whose cell does not read as a password. A row whose name cell starts with `password:` can leave the part
   before the comma in the clear (as in 0.9.64).
+- **A scheme word in another case outside an Authorization header (#243).** `Bearer` and `Basic` mark the value
+  after them anywhere (rule auth-scheme). `bearer`, `BASIC` and the other cases mark it only after an
+  `Authorization:` or `Proxy-Authorization:` label (also quoted, in curl -H, as a JSON key or an assignment, or after
+  an escaped line break of JSON text) or anywhere in the value of a field of that name, and then read it as the exact
+  word does. The label and the word
+  match in ASCII case only. Not read as such a label:
+  `'Authorization' => 'bearer <value>'`, `Authorization: [bearer <value>]`, another header that ends in the word
+  (`X-Authorization:`), and a HAR header pair (`{"name": "authorization", "value": "bearer <value>"}`). There, and at
+  the start of a text or in a sentence, the value after a scheme word in another case stays in the clear unless another
+  rule finds it. Where another rule finds a part of the value first (a DER key body, a GitHub token), that hit keeps
+  its span and kind, and the rest of the value is added only with 16 characters and more: `bearer <DER body>abcd`
+  leaves `abcd` in the clear, where `Bearer` covers the whole value with one hit. A rest that the name service leaves
+  needs the same 16 characters. Also not read as a label: a key in backticks (`` `Authorization`: bearer <value> ``).
+  A label or a scheme word in another case inside a base64, hex or gzip run is not read, also in the value of an
+  Authorization field; the exact word is read there. A field (fields=) that ends inside the value gives a hit up to the field end only; the
+  strings of a JSON object do not end inside a value. Two forms give one more hit than the exact words would: in
+  `basic <value>/Bearer <value>` (one word in another case) the first word reads its value with `/Bearer`, and the
+  exact `Bearer` still marks the value after it, where `Basic <value>/Bearer <value>` gives one hit; and a field
+  (fields=) that starts inside such a value is read from its own start. A string of a JSON object in layout
+  json now gives the hit of layout lines where the JSON text writes a tab or a line break as an escape
+  (`Basic  Bearer\t<value>`), also for the exact word: a hit that the code before #243 did not give.
 - **Terminal escapes in a tool result (#213).** The text of a window title (OSC 0,
   1 or 2) is scanned on its own, up to 512 characters and the first 64 distinct
   titles of a text; a value found there is masked at its place in the title. The text of other terminal commands (a link target of OSC 8, OSC 7, 9, 777, 1337,

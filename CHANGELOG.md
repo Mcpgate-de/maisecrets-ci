@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `Detector.findings_with` now adds its key parts (the DER key body of #236, and the Authorization value of #243)
+  under the rules and the allow list of the detector you call it on. Before, it used the active detector. If your
+  detector's allow list switches a rule off, or holds the value itself, while the active detector has neither, that
+  rule no longer adds a key part there; in the opposite case it now adds one. With one detector, or the default
+  detector, nothing changes.
+
 ## [0.9.66] - 2026-12-20
 
 - Codex users: open `/hooks` once after this update and trust the maisecrets hooks again. The tool-call hook now runs once
