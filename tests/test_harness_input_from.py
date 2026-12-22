@@ -3,8 +3,13 @@ such as the output file of a command in the background, and `route` serves only 
 No server, no client."""
 import importlib.util
 import json
+import socket
+import subprocess
 import sys
+import tempfile
+import time
 import unittest
+import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -46,6 +51,13 @@ class InputFromTests(unittest.TestCase):
         self.assertEqual(path_of("<task-notification>\n<task-id>b3</task-id>\n<output-file>/tmp/a b/tasks/b3.output"
                                  "</output-file>\n<status>completed</status>"), "/tmp/a b/tasks/b3.output")
 
+    def test_a_path_with_an_inner_dot_output_is_taken_whole(self):
+        self.assertEqual(path_of("<output-file>/tmp/x.output dir/tasks/a.output</output-file>"),
+                         "/tmp/x.output dir/tasks/a.output")
+        self.assertEqual(path_of("Output is being written to: /tmp/x.output dir/tasks/a.output. You will be told."),
+                         "/tmp/x.output dir/tasks/a.output")
+        self.assertEqual(path_of("Output is being written to: /tmp/x.output.d/a.output"), "/tmp/x.output.d/a.output")
+
     def test_the_first_of_several_paths_is_taken(self):
         self.assertEqual(path_of("Output is being written to: /tmp/one.output. Then <output-file>/tmp/two.output"
                                  "</output-file>"), "/tmp/one.output")
@@ -83,6 +95,48 @@ class RouteTests(unittest.TestCase):
         for path in ("/health?next=/v1/messages", "/v1/messages/count_tokens_extra", "/v1/messagesx",
                      "/v1/messages/batches", "/", "/x/v1/messages/other"):
             self.assertIsNone(F.route(path), path)
+
+
+
+class TokenCountRecordTests(unittest.TestCase):
+    """The server itself: a token count request is kept (count_tokens_*.json) and takes no turn and no request
+    number (#242: before, its body was answered and lost, so no leak scan read it)."""
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp(prefix="ms-fake-up-"))
+        (self.dir / "scenario.json").write_text(json.dumps({"turns": [{"text": "first turn"}]}))
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            self.port = sock.getsockname()[1]
+        self.proc = subprocess.Popen([sys.executable, str(ROOT / "harness" / "fake_anthropic.py"),
+                                      str(self.dir / "scenario.json"), str(self.dir / "out"), str(self.port)],
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(self.proc.wait, 10)
+        self.addCleanup(self.proc.terminate)
+        for _ in range(100):
+            try:
+                urllib.request.urlopen(f"http://127.0.0.1:{self.port}/", timeout=0.2)
+                return
+            except OSError:
+                time.sleep(0.05)
+        self.fail("the fake upstream did not start")
+
+    def post(self, path, body):
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", data=json.dumps(body).encode(),
+                                     headers={"content-type": "application/json"})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            return r.read().decode()
+
+    def test_a_token_count_is_kept_apart_and_takes_no_turn(self):
+        answer = json.loads(self.post("/v1/messages/count_tokens?beta=true",
+                                      {"messages": [{"role": "user", "content": "count-me-marker"}]}))
+        self.assertEqual(answer, {"input_tokens": 100})
+        out = self.dir / "out"
+        self.assertIn("count-me-marker", (out / "count_tokens_00.json").read_text())
+        self.assertEqual(list(out.glob("request_*.json")), [])
+        streamed = self.post("/anthropic/v1/messages", {"model": "m", "messages": [{"role": "user", "content": "x"}]})
+        self.assertIn("first turn", streamed, "the token count took no turn of the scenario")
+        self.assertEqual(sorted(p.name for p in out.glob("request_*.json")), ["request_00.json"])
 
 
 if __name__ == "__main__":

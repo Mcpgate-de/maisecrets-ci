@@ -22,7 +22,7 @@ SCENARIO: dict = {"turns": [{"text": "ok"}]}
 OUT_DIR = "harness/out"
 PORT = 8791
 _lock = threading.Lock()
-_state = {"n": 0, "turns": 0, "used": set()}
+_state = {"n": 0, "turns": 0, "used": set(), "counts": 0}
 
 
 def _last_text(body: bytes) -> str:
@@ -80,13 +80,19 @@ def _with_input_from(turn: dict, body: bytes) -> dict:
     for field, pattern in turn["input_from"].items():
         m = re.search(pattern, text)
         if m:
-            found[field] = m.group(1)
+            found[field] = output_path(m)
     return {**turn, "input": {**turn.get("input", {}), **found}}
 
 
-# the output file of a command in the background, as the client names it in a call's result ("Output is being written
-# to: PATH. You will …") or in a notice (<output-file>PATH</output-file>); a path may hold spaces
-OUTPUT_FILE = r"(?:written to: |<output-file>)(/.+?\.output)(?=[.<\s]|$)"
+# the output file of a command in the background, as the client names it in a notice (<output-file>PATH</output-file>,
+# to the closing tag) or in a call's result ("Output is being written to: PATH. You will …", up to the sentence end:
+# ".output" then ". ", "." at the end, or the end); a path may hold spaces and ".output" inside
+OUTPUT_FILE = r"<output-file>([^<]+)</output-file>|written to: (/.+?\.output)(?=\.(?:\s|$)|$)"
+
+
+def output_path(m) -> str:
+    """The path of an OUTPUT_FILE match: the group of the form that matched."""
+    return m.group(1) if m.group(1) is not None else m.group(2)
 
 
 def route(path: str) -> str | None:
@@ -152,6 +158,13 @@ class H(BaseHTTPRequestHandler):
         n = int(self.headers.get("content-length", 0))
         body = self.rfile.read(n)
         if route(self.path) == "count_tokens":
+            # a token count carries the conversation upstream too: kept apart (no turn, no request count), and every
+            # leak scan reads it (#242; before, its body was answered and lost)
+            with _lock:
+                c = _state["counts"]
+                _state["counts"] += 1
+            with open(os.path.join(OUT_DIR, f"count_tokens_{c:02d}.json"), "wb") as f:
+                f.write(body)
             self._json(200, {"input_tokens": 100})
             return
         if route(self.path) != "messages":

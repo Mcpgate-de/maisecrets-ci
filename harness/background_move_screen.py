@@ -42,6 +42,7 @@ from pathlib import Path
 
 import pyte
 
+import _client
 import run as R
 import screen as S
 from _settle import settle
@@ -55,7 +56,6 @@ SLEEP = 75          # s: the command runs on after the move
 END = "BGMOVE-42"   # printed as BGMOVE-$((40+2)): the command text never holds it
 MOVED = "moved to the background (ID: "
 FOR_MESSAGE = "so that a message that arrived while it was running can reach you"
-MASKED = "TOKEN=\u27e6SECRET_c"
 
 
 def run(disable: bool) -> list[str]:
@@ -112,12 +112,17 @@ def run(disable: bool) -> list[str]:
     return failures
 
 
+# the checks of harness/run.py background_failures, per variant. With the move: a successful Read of the output file
+# after the notification named it, with the token masked and the line printed after the move; the moved call's
+# result and the notification hold no output. Without it: the Bash result itself, masked
+MOVED_EXPECT = {"expect_output_read": ["TOKEN"], "output_read_extra": [END], "output_read_after_notice": True,
+                "expect_bash_result_not": ["TOKEN=", END], "expect_notice_without": ["TOKEN=", END]}
+KEPT_EXPECT = {"expect_bash_result": ["TOKEN"], "bash_result_extra": [END]}
+
+
 def reached(paths: list, disable: bool) -> list[str]:
-    """What the model must have got at the end: with the move, a successful Read of the output file that the client
-    named for the Bash call, masked; without it, the Bash result itself, masked. The failures, or none."""
-    if disable:
-        return R.bash_result_failures(paths, [MASKED, END])
-    return R.output_read_failures(paths, [MASKED, END])
+    """What the model must have got at the end of the variant. The failures, or none."""
+    return R.background_failures(KEPT_EXPECT if disable else MOVED_EXPECT, paths)
 
 
 def check(run_dir: Path, disable: bool) -> list[str]:
@@ -131,6 +136,8 @@ def check(run_dir: Path, disable: bool) -> list[str]:
     for r in sorted(set(results)):
         print(f"     Bash result: {r[:220]!r}")
     failures += reached(paths, disable)
+    if not posts:
+        failures.append("no PostToolUse payload of the Bash call was recorded: the hook's view was not checked")
     if disable:
         if moved:
             failures.append("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 and the command still moved to the background")
@@ -138,14 +145,17 @@ def check(run_dir: Path, disable: bool) -> list[str]:
         if not moved or not any(FOR_MESSAGE in r for r in results):
             failures.append("the client did not move the command for the waiting message: the scenario tested "
                             "nothing (a client before 2.1.352, or the move has another condition now)")
-        if any("SECRET" in o for o in bash_out) or any("TOKEN=" in r for r in results if MOVED in r):
-            print("     ~ the moved call carries output again: the empty success of 2.1.352 is gone")
+        if any(o.strip() for o in bash_out):
+            failures.append("PostToolUse of the moved call got output, not the empty success of 2.1.352: find out "
+                            "what changed and update docs/THREAT-MODEL.md")
     transcripts = list((run_dir / "config" / "projects").rglob("*.jsonl"))
     if not transcripts:
         failures.append("no transcript was written: the check of the transcript would read nothing")
     if not (run_dir / "debug.log").is_file():
         failures.append("no debug log was written: the check of the debug log would read nothing")
-    places = {"a model request": paths, "the transcript": transcripts, "the debug log": [run_dir / "debug.log"]}
+    counts = sorted((run_dir / "upstream").glob("count_tokens_*.json"))
+    places = {"a request to the upstream": paths + counts, "the transcript": transcripts,
+              "the debug log": [run_dir / "debug.log"]}
     for where, files in places.items():
         hits = sum(f.read_text(errors="replace").count(TOKEN) for f in files if f.is_file())
         if hits:
@@ -211,19 +221,8 @@ def _drive(args, env, cwd, out, disable) -> list[str]:
     return []
 
 
-def client_version() -> tuple | None:
-    """The version of the claude on PATH, or None when `claude --version` fails or names none."""
-    try:
-        r = subprocess.run([shutil.which("claude") or "claude", "--version"], capture_output=True, text=True,
-                           timeout=30)
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    m = re.match(r"\s*(\d+)\.(\d+)\.(\d+)\b", r.stdout)
-    return tuple(int(x) for x in m.groups()) if r.returncode == 0 and m else None
-
-
 def main() -> int:
-    version = client_version()
+    version = _client.version()
     if version is None:
         print("FAIL `claude --version` failed or named no version: nothing was tested")
         return 1
