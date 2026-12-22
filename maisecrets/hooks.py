@@ -2837,6 +2837,8 @@ def _with_notice(result: dict, notice: str) -> dict:
 
 def _post_tool_guarded_rest(payload: dict) -> dict:
     from . import tool_withhold as _tw
+    if _tw.definitions_only(payload):
+        return {}       # #255: the API gets only the tool names; any added block makes it refuse them
     try:
         result = post_tool(payload)
     except ConfigError as exc:

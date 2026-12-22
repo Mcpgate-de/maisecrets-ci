@@ -1,0 +1,11 @@
+# c2-the-mods-catch-keeps-the-tool-definitions-of-tool-search: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c2-the-mods-catch-keeps-the-tool-definitions-of-tool-search"
+control = "C2"
+serves = ["M1.2", "M1.7"]
+statement = "When the mod's second net throws, its catch withholds every result of the row, but it keeps a ToolSearch result of tool_reference blocks only as it is: it holds no text, and the withheld text would drop the tools it loaded (#255)."
+runner = ["tests/mod.test.ts::when the second net throws, its catch withholds every row but keeps the tool definitions of ToolSearch (#255)"]
+
+[proof]
+file = "claude-mod/maisecrets-mod.mjs"
+find = "    const held = (b) => b?.type === 'tool_result' && !definitionsOnly(e, b) ? withheld(b) : b\n"
+replace = "    const held = (b) => b?.type === 'tool_result' ? withheld(b) : b\n"
