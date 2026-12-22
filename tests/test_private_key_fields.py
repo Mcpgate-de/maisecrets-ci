@@ -72,8 +72,11 @@ SHORT = key(1)[:60]          # the BEGIN line and 24 characters: fewer than the 
 END_ONLY = f"{DASHES}END OPENSSH PRIVATE KEY{DASHES}"
 PASSWORD = "Zq7Xw9" + "Hunter2x"   # built from parts: the repository scan reads literals
 REDIS = "127.0.0.1:6379> AUTH " + PASSWORD
-SEP = r"(?:\s|\\+(?:[nrt]|u000[aAdD])|</?[A-Za-z]{1,4}\s*/?>|&#(?:1[03]|x0?[aAdD]);|%0[aAdD]|\|)"
-KEY_LINES = re.compile(rf"(?:{SEP}*[A-Za-z0-9+/=]{{16,}})*")
+SEP = r"(?:\s|\\+(?:[nrt]|u000[aAdD])|</?(?i:br|p|div)\s*/?>|&#(?:1[03]|x0?[aAdD]);|%0[aAdD]|\|)"
+# a superset of the key lines the matcher may take: base64 chunks with the breaks between them
+KEY_LINES = re.compile(rf"(?:{SEP}*[A-Za-z0-9+/=]+)*")
+# the lead the seeded texts can hold: their separators and their one armor line, recorded here, not taken from the code
+SEEDED_LEAD = re.compile(r'(?:\s|\\[nr]|", "|Proc-Type: 4,ENCRYPTED)*')
 UPSTREAM = re.compile(r"(?i)-----BEGIN[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----[\s\S-]{64,}?KEY(?: BLOCK)?-----")
 
 
@@ -320,7 +323,7 @@ class NeverLessThanTheRegexTests(unittest.TestCase):
                 m = UPSTREAM.match(text, h.start())
                 if m:
                     allowed.update(range(m.start(), m.end()))
-                allowed.update(range(h.end(), KEY_LINES.match(text, PM._lead_end(text, h.end(), len(text))).end()))
+                allowed.update(range(h.end(), KEY_LINES.match(text, SEEDED_LEAD.match(text, h.end()).end()).end()))
             with self.subTest(text=text[:200]):
                 self.assertEqual(want - got, set())
                 self.assertEqual(got - allowed, set())
@@ -726,6 +729,71 @@ class Round4Tests(unittest.TestCase):
                     self.assertEqual(got, [m.span() for m in UPSTREAM.finditer(text)])
 
 
+class Round5Tests(unittest.TestCase):
+    """codex and Gate B round 5 of #252."""
+
+    CUT = key(44, "RSA PRIVATE KEY")[:90]
+
+    def test_a_key_glued_after_up_to_132_characters_keeps_its_finding(self):
+        """codex HIGH 2: the window for the next `-----BEGIN` was 133 characters, but the tail reads 128 and the
+        delimiter is 10. At 124 to 127 glued characters the next key was clear (also on next)."""
+        a, b = key(61, "RSA PRIVATE KEY").rstrip("\n"), key(62, "EC PRIVATE KEY", 200)
+        for n in range(118, 135):
+            text = a + "x" * n + b
+            with self.subTest(n=n):
+                self.assertEqual(key_clear(text, b.rstrip("\n"), D.findings(text, channel="tool")), 0)
+
+    def test_a_cut_key_wrapped_short_keeps_all_its_lines(self):
+        """codex HIGH 3: the key material check read lines of 8 characters, the key lines only lines of 16."""
+        body = base64.b64encode(bytes(random.Random(63).randrange(256) for _ in range(500))).decode()
+        for w in (8, 12, 16, 32):
+            b = f"{DASHES}BEGIN RSA PRIVATE KEY{DASHES}\n" + "\n".join(body[i:i + w] for i in range(0, len(body), w))
+            text = self.CUT + "\n" + b
+            with self.subTest(width=w):
+                self.assertEqual(clear(text, D.findings(text, channel="tool"), len(self.CUT) + 1), [])
+
+    def test_long_or_odd_armor_values_after_a_cut_key(self):
+        """codex HIGH 1 and MEDIUM 4, Gate B L1 and L3: many or long armor values, and values with ` | `, `<b>`,
+        `<team>`, `%0A` or a literal `\\n`, ended the lead. A value runs to the line break of its own kind."""
+        comments = {
+            "17 values of 60": "\nComment: ".join("note %02d " % i + "q" * 51 for i in range(17)),
+            "one of 150": "w" * 150, "one of 250": "v" * 250, "a pipe": "work key | expires 2027",
+            "a bold tag": "the <b>main</b> key", "a word in brackets": "A. Person <team> note",
+            "an encoded break": "see %0Aabc", "a literal backslash n": "path C:\\new\\key",
+        }
+        indented = pgp(64, comment="two words").replace("\nComment: ", "\n  Comment: ")
+        for name, comment in list(comments.items()) + [("indented armor lines", None)]:
+            p = indented if comment is None else pgp(64, comment=comment)
+            text = self.CUT + "\n" + p
+            with self.subTest(comment=name):
+                self.assertEqual(key_clear(text, p.rstrip("\n"), D.findings(text, channel="tool")), 0)
+
+    def test_documents_with_one_material_line_and_prose_get_no_more_than_the_regex(self):
+        """codex MEDIUM 5 and Gate B L3: a long versioned name after an armor line, or capital base64 lines, after a
+        second private header are no key body."""
+        d, prose = DASHES, " is the header of a PKCS#1 key, and the text after it is prose of more than 64 letters "
+        h1, h2 = f"{d}BEGIN RSA PRIVATE KEY{d}", f"{d}BEGIN EC PRIVATE KEY{d}"
+        up = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVowMTIzNDU2Nzg5QUJDREVGR0hJSktM".upper()   # not all hex
+        mixed = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVowMTIzNDU2Nzg5YWJjZGVmZ2hpamts"
+        docs = {
+            "versioned name after an armor line": f"{h1}\n{prose}\n{h2}\nComment: Report 100% complete\n"
+                                                  f"ConfigurationFileLocationOfTheProductionServer2{prose}"
+                                                  f"{d}BEGIN PUBLIC KEY{d}",
+            "capital lines": f"{h1}\n{prose}\n{h2}\n{up}\n{up}\n",
+            "a short token at the end": f"{h1}\n{prose}\n{h2}\nAbcdEfgh12345678Wxyz",
+            "a token of 34 and a short word": f"{h1}\n{prose}\n{h2}\nAbcdEfgh12345678Wxyz5678AbcdEfgh12 word12",
+            "a value over 1,024 characters": f"{h1}\n{prose}\n{h2}\nNote: {'w' * 1100}\n{mixed}\n{mixed}\n",
+            "prose after the second header": f"{h1}\n{prose}\n{h2}\n{prose}{prose}",
+            "a table of names": f"{h1}\n{prose}\n{h2}\n" + "".join(f"<td>{w}</td>" for w in (
+                "Alpha2024", "Bravo2025", "Charlie2026", "Delta2027x", "Echo20280")),
+        }
+        for name, text in docs.items():
+            for channel in CHANNELS:
+                with self.subTest(doc=name, channel=channel):
+                    got = [(m.start, m.end) for m in D.findings(text, channel=channel) if m.kind == "private-key"]
+                    self.assertEqual(got, [m.span() for m in UPSTREAM.finditer(text)])
+
+
 class FieldBoundTests(unittest.TestCase):
     """A private key's match ends with the field it starts in, in a record scan: it hides no finding of a later
     field."""
@@ -784,7 +852,7 @@ class CostTests(unittest.TestCase):
         line = base64.b64encode(bytes(r57.randrange(256) for _ in range(48))).decode()
         mixed = f"{DASHES}BEGIN RSA PRIVATE KEY{DASHES}\n{line}\n"   # key material: the matcher's extension path
         head = len(mixed.split("\n")[0])
-        self.assertTrue(PM._material(mixed, PM._lead_end(mixed, head, len(mixed)), len(mixed)))
+        self.assertTrue(PM._material(mixed, PM._lead_end(mixed, head, len(mixed), {}), len(mixed)))
         for name, unit in (("long bodies", long_body), ("short bodies", short_body), ("quoted", quoted),
                            ("armor lines and breaks", armor), ("armor values with BEGIN lines", chain),
                            ("mixed-case bodies", mixed), ("mixed-case bodies, quoted", '"' + mixed + '",\n')):

@@ -74,37 +74,79 @@ _BEGIN_RE = _LazyRx(r"(?i)-----BEGIN")
 # the shortest header: the regex may end one at its first PRIVATE KEY-----
 _PRIVATE_RE = _LazyRx(r"(?i)-----BEGIN[ A-Z0-9_-]{0,100}?PRIVATE KEY(?: BLOCK)?-----")
 _HEADER_MAX = 132   # -----BEGIN, 100 characters, PRIVATE KEY BLOCK-----
-# a line break between key lines: also escaped, as HTML (<br>, </p><p>, &#10;), URL-encoded, or " | "
-_SEP = r"(?:\s|\\+(?:[nrt]|u000[aAdD])|</?[A-Za-z]{1,4}\s*/?>|&#(?:1[03]|x0?[aAdD]);|%0[aAdD]|\|)"
-_LINES_RE = _LazyRx(rf"(?:{_SEP}*[A-Za-z0-9+/=]{{16,}})*")   # key lines after a BEGIN line
-# a line break inside an armor header value: escaped, HTML, URL-encoded or " | " (a `<`, `&` or `%` alone is text)
-_VALUE_END = r"\\+(?:[nrt]|u000[aAdD])|</?[A-Za-z]{1,4}\s*/?>|&#(?:1[03]|x0?[aAdD]);|%0[aAdD]| \| "
-# separators and armor header lines (Proc-Type:, DEK-Info:, Version:, Comment:) before a key body
-_LEAD_RE = _LazyRx(rf"(?:{_SEP}|[A-Za-z][A-Za-z0-9-]{{1,30}}: (?:(?!{_VALUE_END})[^\n\r]){{0,200}})*")
-_LEAD_MAX = 1024    # an armor value can hold a later BEGIN line: the lead of each header is bounded (Gate B, #252)
+# a line break between key lines: also escaped, as HTML (<br>, </p><p>), as &#10;, URL-encoded, or " | "
+_BREAK = r"\\+(?:[nrt]|u000[aAdD])|</?(?i:br|p|div)\s*/?>|&#(?:1[03]|x0?[aAdD]);|%0[aAdD]"
+_SEP = rf"(?:\s|{_BREAK}|\|)"
+_SEP_RE = _LazyRx(_SEP)
+# key lines after a BEGIN line: chunks of 8 or more, then a last short line that ends the key
+_LINES_RE = _LazyRx(rf"(?:{_SEP}*[A-Za-z0-9+/=]{{8,}})*"
+                    rf"(?:{_SEP}*[A-Za-z0-9+/]{{1,7}}(?:={{1,2}}|(?={_SEP}*(?:$|-----|[\"']))))?")
+_HEADER_RE = _LazyRx(r"[A-Za-z][A-Za-z0-9-]{1,30}: ")   # an armor header line: Proc-Type:, Version:, Comment:
+_VALUE_MAX = 1024
+# the end of an armor value, by the kind of line break before its header (a `<b>` or `|` in a value is text)
+_VALUE_ENDS = {"lf": _LazyRx(r"[\n\r]"), "esc": _LazyRx(r"\\+(?:[nrt]|u000[aAdD])|[\n\r]"),
+               "html": _LazyRx(r"</?(?i:br|p|div)\s*/?>|[\n\r]"), "ent": _LazyRx(r"&#(?:1[03]|x0?[aAdD]);|[\n\r]"),
+               "pct": _LazyRx(r"%0[aAdD]|[\n\r]"), "pipe": _LazyRx(r" \| |[\n\r]"),
+               "": _LazyRx(rf"{_BREAK}| \| |\s")}   # no line break yet (a key joined with spaces): one word
 _HEX = frozenset("0123456789abcdefABCDEF")
 _CHUNK_RE = _LazyRx(rf"{_SEP}*([A-Za-z0-9+/=]{{1,64}})")
+# what may follow key material of under 64 characters: the end, a `-----` line, a quote, or a last short line
+_AFTER_RE = _LazyRx(rf"{_SEP}*(?:[A-Za-z0-9+/]{{1,7}}={{0,2}}{_SEP}*)?(?:$|-----|[\"'])")
 _TAIL_RE = _LazyRx(r"(?i)KEY(?: BLOCK)?-----")
+_TAIL_MAX = 128     # the token tail of core.py (no GitLab prefix)
 
 
 def tail_end(text: str, end: int) -> int:
     """Where the token tail of core.py stops after a private key: before a `-----BEGIN` (#252). It takes a token
     glued to the END line, as on next, but never the BEGIN line of a next key, which the overlap step would then
-    drop."""
-    m = _BEGIN_RE.search(text, end, end + 133)
+    drop. The window holds a whole `-----BEGIN` that starts inside the tail."""
+    m = _BEGIN_RE.search(text, end, end + _TAIL_MAX + 10)
     return len(text) if m is None else m.start()
 
 
-def _lead_end(text: str, pos: int, hi: int) -> int:
-    """The end of the separators and armor header lines after a BEGIN line, at most _LEAD_MAX characters on and not
-    past hi (the end of the field in a record)."""
-    return _LEAD_RE.match(text, pos, min(hi, pos + _LEAD_MAX)).end()
+def _kind(sep: str) -> str:
+    c = sep[0]
+    return ("lf" if c in "\n\r" else "esc" if c == "\\" else "html" if c == "<" else "ent" if c == "&"
+            else "pct" if c == "%" else "pipe" if c == "|" else "")
+
+
+def _lead_end(text: str, pos: int, hi: int, memo: dict) -> int:
+    """The end of the separators and armor header lines after a BEGIN line, not past hi (the end of the field in a
+    record). An armor value runs to the next line break of the kind before its header, at most _VALUE_MAX characters.
+    memo holds the end for each (position, kind) that a scan passed: an armor value can hold a later BEGIN line, and
+    its scan stops where an earlier one went on. So all scans of one text read each line once: linear."""
+    p, kind, seen = pos, "", []
+    while p < hi:
+        if (p, kind) in memo:
+            p = memo[p, kind]
+            break
+        seen.append((p, kind))
+        m = _SEP_RE.match(text, p, hi)
+        if m is not None:
+            k = _kind(m.group())
+            kind = k or kind
+            p = m.end()
+            continue
+        m = _HEADER_RE.match(text, p, hi)
+        if m is None:
+            break
+        e = _VALUE_ENDS[kind].search(text, m.end(), min(hi, m.end() + _VALUE_MAX))
+        if e is None:
+            if m.end() + _VALUE_MAX < hi:
+                break   # a value over the limit: no armor line
+            p = hi
+            break
+        p = e.start()
+    for k in seen:
+        memo[k] = p
+    return p
 
 
 def _material(text: str, p: int, hi: int) -> bool:
     """Key material at p, after the lead of a BEGIN line: base64 lines of 8 characters or more, read up to 64
-    characters, at least 40, not all hex digits, with an upper and a lower case letter and a digit, `+` or `/`. So a
-    hash, a name (also with a version digit) or prose after a header in a document is no key body (#252)."""
+    characters, at least 40, not all hex digits, with an upper and a lower case letter and a digit, `+` or `/`. Under
+    64 characters, only the end, a `-----` line, a quote or a last short line may follow. So a hash, a name (also
+    with a version digit) or prose after a header in a document is no key body (#252)."""
     got = ""
     while len(got) < 64:
         c = _CHUNK_RE.match(text, p, hi)
@@ -112,7 +154,8 @@ def _material(text: str, p: int, hi: int) -> bool:
             break
         got, p = got + c.group(1), c.end()
     return (len(got) >= 40 and not _HEX.issuperset(got) and any(x.isupper() for x in got)
-            and any(x.islower() for x in got) and any(x.isdigit() or x in "+/" for x in got))
+            and any(x.islower() for x in got) and any(x.isdigit() or x in "+/" for x in got)
+            and (len(got) >= 64 or _AFTER_RE.match(text, p, hi) is not None))
 
 
 def _split(text: str, pieces: list, quote: int, at: int, end: int) -> None:
@@ -132,9 +175,10 @@ def _joined(rx, text: str, lo: int, hi: int):
     to the end of the regex's match from there, or over that key's lines when the regex matches nothing there, so
     another finding before it (a password between the keys) keeps the next key masked. A BEGIN line inside a match
     starts a piece only after a `"` (its own JSON string, see _split). So a list of BEGIN lines stays one finding.
-    The union of the pieces holds the union of the regex's matches. Each BEGIN line is tried once, and its lead is
-    bounded (_LEAD_MAX): linear in the text, beside the regex's own matches."""
+    The union of the pieces holds the union of the regex's matches. Each BEGIN line is tried once, and the leads
+    share one memo (_lead_end): linear in the text, beside the regex's own matches."""
     pieces: list = []
+    memo: dict = {}
     pos = lo
     quote, scanned = -1, lo     # the last `"` in the last piece, read up to `scanned`; -1: none
     for m in rx.finditer(text, lo, hi):
@@ -168,7 +212,7 @@ def _joined(rx, text: str, lo: int, hi: int):
             at_end = h.end() == last[1]
             if not (at_end or quote >= 0):
                 continue
-            lead = _lead_end(text, h.end(), hi)
+            lead = _lead_end(text, h.end(), hi, memo)
             if not _material(text, lead, hi):
                 continue
             nxt = rx.match(text, h.start(), hi)
