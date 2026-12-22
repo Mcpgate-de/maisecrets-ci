@@ -276,6 +276,15 @@ class RecordGzipPoolTests(unittest.TestCase):
             self.assertLess(len(normalise.normalise(self.BOMB, ("decode",)).text), 10_000,
                             "the inner pool did not refill the outer one")
 
+    def test_a_run_after_an_authorization_label_inflates_once_per_record(self):
+        # #243: the late scan of auth-scheme-any-case runs when a text holds the word authorization; its copy runs no
+        # decode stage, so each record still opens its gzip run once, as before the rule
+        for form in ("Authorization: x\nKEY=" + ESC + "[0m{}" + ESC + "[0m", "authorization: bearer KEY={}"):
+            with self.subTest(form=form):
+                obj = [{"f": form.format(self.BOMB)} for _ in range(100)]
+                _total, calls, _found = self._inflated(obj)
+                self.assertEqual(calls, 100)
+
     def test_a_run_whose_output_is_refused_does_not_inflate(self):
         """63 text runs take the candidates of a record; the gzip run then takes the last for its bytes, and the take
         of its output would refuse it. The inflate must not run, or each record inflates without paying the pool. The

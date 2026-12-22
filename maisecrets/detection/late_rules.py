@@ -86,6 +86,21 @@ def _plain(text: str):
     return normalise(text, tuple(s for s in STAGES if s != "decode"))
 
 
+@contextlib.contextmanager
+def _no_decode():
+    """The late scans of auth-scheme-any-case run no decode stage in their copies (normalise.NO_DECODE), as _plain."""
+    try:
+        from .normalise import NO_DECODE
+    except ImportError:   # a copy of detect.py without its sibling modules: no copy
+        yield
+        return
+    token = NO_DECODE.set(True)
+    try:
+        yield
+    finally:
+        NO_DECODE.reset(token)
+
+
 def _auth_hinted(text: str, channel: str) -> bool:
     """Whether the word authorization is in the text, or in the tool channel in its copy without disguises."""
     if _AUTH_HINT_RE.search(text):
@@ -213,13 +228,15 @@ def added(text: str, hits: list, enabled, rule_list, channel: str, path: str, au
         firsts = run(text, other_on, other) if der and (other or other_on) else []
         found = []
         if mine or mine_on:
-            if label:
-                found = run(text, mine_on, mine)
-            for a, b in values:   # the ordinary scan of the field after the label, with its copy and offsets
-                for x, y in [(a, b)] + _scheme_parts(text, a, b, ch):
-                    shift = x - len(_AUTH_LABEL)
-                    found += [core.Match(m.kind, m.type, m.value, m.start + shift, m.end + shift)
-                              for m in run(_AUTH_LABEL + text[x:y], mine_on, mine) if m.start >= len(_AUTH_LABEL)]
+            with _no_decode():
+                if label:
+                    found = run(text, mine_on, mine)
+                for a, b in values:   # the ordinary scan of the field after the label, with its copy and offsets
+                    for x, y in [(a, b)] + _scheme_parts(text, a, b, ch):
+                        shift = x - len(_AUTH_LABEL)
+                        found += [core.Match(m.kind, m.type, m.value, m.start + shift, m.end + shift)
+                                  for m in run(_AUTH_LABEL + text[x:y], mine_on, mine)
+                                  if m.start >= len(_AUTH_LABEL)]
     except core.ScanIncomplete:
         raise core.ScanIncomplete(list(hits)) from None
     finally:
