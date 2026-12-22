@@ -3,16 +3,16 @@ such as the output file of a command in the background, and `route` serves only 
 No server, no client."""
 import importlib.util
 import json
-import socket
-import subprocess
+import os
+import threading
 import sys
 import tempfile
-import time
 import unittest
 import urllib.request
+from http.server import HTTPServer
 from pathlib import Path
 
-# a direct opener: the system proxy (macOS reads it from the system settings) never sees the local fake upstream
+# a direct opener: a system proxy never sees the local fake upstream
 _DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -108,27 +108,21 @@ class TokenCountRecordTests(unittest.TestCase):
     number (#242: before, its body was answered and lost, so no leak scan read it)."""
 
     def setUp(self):
+        # the server runs in this process, in a thread, as the other server tests do: a child process on the GitHub
+        # macOS runner never answered on its port (alive, no error output), whatever the wait
         self.dir = Path(tempfile.mkdtemp(prefix="ms-fake-up-"))
-        (self.dir / "scenario.json").write_text(json.dumps({"turns": [{"text": "first turn"}]}))
-        with socket.socket() as sock:
-            sock.bind(("127.0.0.1", 0))
-            self.port = sock.getsockname()[1]
-        self.err = (self.dir / "err").open("wb")
-        self.addCleanup(self.err.close)
-        self.proc = subprocess.Popen([sys.executable, str(ROOT / "harness" / "fake_anthropic.py"),
-                                      str(self.dir / "scenario.json"), str(self.dir / "out"), str(self.port)],
-                                     stdout=subprocess.DEVNULL, stderr=self.err)
-        self.addCleanup(self.proc.wait, 10)
-        self.addCleanup(self.proc.terminate)
-        deadline = time.monotonic() + 30   # a slow CI runner (macOS) needs more than 5 s for the start
-        while time.monotonic() < deadline and self.proc.poll() is None:
-            try:
-                _DIRECT.open(f"http://127.0.0.1:{self.port}/", timeout=0.5)
-                return
-            except OSError:
-                time.sleep(0.1)
-        self.fail(f"the fake upstream did not start (exit {self.proc.poll()}): "
-                  f"{(self.dir / 'err').read_text(errors='replace')[-400:]}")
+        fresh = importlib.util.spec_from_file_location("_fake_srv", ROOT / "harness" / "fake_anthropic.py")
+        srv = importlib.util.module_from_spec(fresh)
+        fresh.loader.exec_module(srv)   # a fresh module: its counters start at 0
+        srv.SCENARIO = {"turns": [{"text": "first turn"}]}
+        srv.OUT_DIR = str(self.dir / "out")
+        os.makedirs(srv.OUT_DIR)
+        server = HTTPServer(("127.0.0.1", 0), srv.H)
+        self.port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
 
     def post(self, path, body):
         req = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", data=json.dumps(body).encode(),
