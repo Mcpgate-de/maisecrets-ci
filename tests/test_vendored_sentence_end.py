@@ -3,11 +3,15 @@
 Run: python3 -m unittest tests.test_vendored_sentence_end -v
 336 vendored rules end with a terminator for an assignment (a quote, a space, ";" or a line end). Before 0.7.11 a
 token before ". , : ) ! ?" in a sentence lost the whole hit. Values are built at run time from pieces.
+betterleaks after v1.10.1 (891f99f) writes two other end forms; tests/data holds its rules, and the next sync must keep
+the same sentence end (#248).
 """
 from __future__ import annotations
 
+import json
 import os
 import random
+import re
 import string
 import sys
 import unittest
@@ -19,6 +23,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _isolate  # noqa: E402,F401  first: a temp vault home, never the real one
 
 from maisecrets import detect  # noqa: E402
+from maisecrets.detection.vendored_patches import _UPSTREAM_ENDS as UPSTREAM_ENDS  # noqa: E402
 
 R = random.Random(711)
 LOW = string.ascii_lowercase + string.digits
@@ -65,6 +70,131 @@ class SentenceEndTests(unittest.TestCase):
             for text in (f'm := map[string]string{{{tok}: "x"}}\n', f"names = [{tok}, 'y']\n"):
                 with self.subTest(rule=rule_id, text=text[:4]):
                     self.assertNotIn(rule_id, [k for k, _v in hits(text, "tool")])
+
+
+# betterleaks main after v1.10.1 (891f99f, 2026-12-18) ends 367 rules with one of two new forms (#248)
+UPSTREAM_PAREN_END = r"""(?:\\?['"\x60]|[\s;)]|\\[nr]|$)"""
+UPSTREAM_TOKEN_END = r"""(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])"""
+DATA = ROOT / "tests" / "data"
+ENDS_TO_REVIEW = ("mapbox-api-token", "tailscale-api-key" + ".1")
+
+
+def _rules_891f99f() -> list[dict]:
+    lines = (DATA / "betterleaks-891f99f-regexes.jsonl").read_text(encoding="utf-8").splitlines()
+    return [json.loads(x) for x in lines if x and not x.startswith("#")]
+
+
+def _token(rule_id: str, r: random.Random) -> tuple[str, str]:
+    """A synthetic value for a rule of betterleaks-end-forms.json, and the text before it."""
+    if rule_id == "npm-access-token":
+        return "my key is ", "np" + "m_" + "".join(r.choice(LOW) for _ in range(36))
+    if rule_id == "notion-api-token":
+        return "my key is ", ("nt" + "n_" + "".join(r.choice(string.digits) for _ in range(11))
+                              + "".join(r.choice(ALNUM) for _ in range(35)))
+    if rule_id == "anthropic-api-key":
+        return "my key is ", ("sk" + "-ant-api03-" + "".join(r.choice(ALNUM + "_-") for _ in range(92))
+                              + r.choice(ALNUM) + "AA")
+    if rule_id == "algolia-api-key":
+        return "algolia key = ", "".join(r.choice(LOW) for _ in range(32))
+    return "", ""
+
+
+class UpstreamEndFormTests(unittest.TestCase):
+    """The end forms of betterleaks after v1.10.1 load as the sentence end of 0.7.11 (#248)."""
+
+    def test_the_old_and_the_new_end_form_load_as_the_same_rule(self):
+        pairs = json.loads((DATA / "betterleaks-end-forms.json").read_text(encoding="utf-8"))["rules"]
+        forms = set()
+        for rule_id, p in pairs.items():
+            with self.subTest(rule=rule_id):
+                old, new = p["v1.10.1"], p["891f99f"]
+                self.assertNotEqual(old, new)
+                forms.add(UPSTREAM_TOKEN_END if new.endswith(UPSTREAM_TOKEN_END) else UPSTREAM_PAREN_END)
+                a = detect._patched({"id": rule_id, "regex": old})["regex"]
+                b = detect._patched({"id": rule_id, "regex": new})["regex"]
+                self.assertEqual(a, b)
+                self.assertTrue(b.endswith(detect._SENTENCE_END))
+        self.assertEqual(forms, {UPSTREAM_PAREN_END, UPSTREAM_TOKEN_END})
+
+    def test_a_new_form_rule_ends_a_token_at_a_sentence_end_and_not_at_a_bare_comma(self):
+        pairs = json.loads((DATA / "betterleaks-end-forms.json").read_text(encoding="utf-8"))["rules"]
+        r = random.Random(248)
+        tried = 0
+        for rule_id, p in pairs.items():
+            before, tok = _token(rule_id, r)
+            if not tok:
+                continue
+            tried += 1
+            for form in ("v1.10.1", "891f99f"):
+                rx = re.compile(detect._re2_to_python(detect._patched({"id": rule_id, "regex": p[form]})["regex"]))
+                for end in (".", ":", "!", "?"):
+                    for tail in (" thanks", ""):
+                        with self.subTest(rule=rule_id, form=form, end=end, tail=tail):
+                            m = rx.search(f"{before}{tok}{end}{tail}")
+                            self.assertIsNotNone(m)
+                            self.assertEqual(m.group(1), tok)
+                # upstream ends a token rule at these; our rules do not (code, not a sentence)
+                for after in (",prod", "|base64", "&next=1", "#note", ")x", ': "x"'):
+                    with self.subTest(rule=rule_id, form=form, after=after):
+                        self.assertIsNone(rx.search(f"{before}{tok}{after}\n"))
+        self.assertEqual(tried, 4)
+
+    def test_every_rule_of_891f99f_with_a_new_end_form_gets_the_sentence_end(self):
+        rules = _rules_891f99f()
+        self.assertEqual(len(rules), 507)   # 508 with a regex, one left out (see the fixture's first line)
+        paren = [x for x in rules if x["regex"].endswith(UPSTREAM_PAREN_END)]
+        token = [x for x in rules if x["regex"].endswith(UPSTREAM_TOKEN_END)]
+        self.assertEqual((len(paren), len(token)), (219, 148))
+        patched, skipped = 0, []
+        for x in paren + token:
+            p = detect._patched(x)
+            if p is None:
+                skipped.append(x["id"])
+                continue
+            end = UPSTREAM_TOKEN_END if x["regex"].endswith(UPSTREAM_TOKEN_END) else UPSTREAM_PAREN_END
+            with self.subTest(rule=x["id"]):
+                # the body stays as upstream wrote it; only the end changes
+                self.assertEqual(p["regex"], x["regex"][:-len(end)] + detect._SENTENCE_END)
+                patched += 1
+        self.assertEqual(skipped, ["nuget-api-key"])   # left out by its BETTERLEAKS_PATCHES entry
+        self.assertEqual(patched + len(skipped), 367)
+
+    def test_the_rules_with_a_new_end_form_that_reach_the_detector(self):
+        # _load_betterleaks() drops a skipReport rule before _patched(); a filter it cannot read drops more (the
+        # fixture holds no filters, so this is the count before the filters)
+        new_form = [x for x in _rules_891f99f() if x["regex"].endswith((UPSTREAM_PAREN_END, UPSTREAM_TOKEN_END))]
+        reported = [x for x in new_form if not x.get("skipReport")]
+        self.assertEqual((len(new_form) - len(reported), len(reported)), (32, 335))
+        loaded = [p for p in map(detect._patched, reported) if p is not None]
+        self.assertEqual(len(loaded), 334)
+        self.assertTrue(all(p["regex"].endswith(detect._SENTENCE_END) for p in loaded))
+
+    def test_a_new_end_form_inside_a_regex_is_left_alone(self):
+        by_id = {x["id"]: x for x in _rules_891f99f()}
+        for rule_id in ("dockerhub-personal-access-token-identifier", "upstash-developer-api-key.1"):
+            with self.subTest(rule=rule_id):
+                rx = by_id[rule_id]["regex"]
+                self.assertIn(UPSTREAM_PAREN_END, rx)   # inside, not at the end
+                self.assertFalse(rx.endswith(UPSTREAM_ENDS))
+                self.assertEqual(detect._patched(by_id[rule_id])["regex"], rx)
+
+    def test_a_rule_whose_upstream_end_changed_to_another_form_waits_for_review(self):
+        # these rules load now with the sentence end; at 891f99f they end otherwise (mapbox: any non-token character,
+        # so also "," and "|"; the tailscale key: a word boundary), which _patched() does not map. This goes red on the
+        # sync MR: check each new end against the sentence end, then map it or keep upstream's, and drop it here
+        vendored = {r["id"]: r for r in detect.betterleaks_config()["rules"]}
+        loaded = {r.id for r in detect._load_betterleaks()}
+        for rule_id in ENDS_TO_REVIEW:
+            with self.subTest(rule=rule_id):
+                self.assertIn(rule_id, loaded)
+                self.assertTrue(vendored[rule_id]["regex"].endswith(detect._VENDORED_END),
+                                f"{rule_id}: changed upstream end, needs review at sync (#248)")
+        # the list is exactly the loaded rules of v1.10.1 whose end at 891f99f is no form _patched() maps
+        new = {x["id"]: x for x in _rules_891f99f()}
+        changed = {i for i, r in vendored.items() if r.get("regex", "").endswith(detect._VENDORED_END)
+                   and i in new and not new[i]["regex"].endswith(UPSTREAM_ENDS)}
+        self.assertEqual(changed - loaded, {"generic-api-key"})   # left out today, so its end does not matter
+        self.assertEqual(changed & loaded, set(ENDS_TO_REVIEW))
 
 
 if __name__ == "__main__":
