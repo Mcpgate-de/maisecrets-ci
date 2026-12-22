@@ -875,6 +875,17 @@ class Round6Tests(unittest.TestCase):
                 self.assertEqual(len(value), 1024)
                 self.assertEqual(key_clear(text, k, D.findings(text, channel="tool")), 0)
 
+    def test_an_armor_value_over_1024_characters_is_no_armor_line(self):
+        """Over the limit the value is text: the lines after it are no key body of that header."""
+        lines = key(82, "RSA PRIVATE KEY").split("\n")[1:3]
+        for n in (1025, 3000):
+            value = ("Note%03d " * 400 % tuple(range(400)))[:n]
+            text = f"{self.H1}\n{self.PROSE}\n{self.H2}\nComment: {value}\n" + "\n".join(lines) + "\nmore prose here\n"
+            for channel in CHANNELS:
+                with self.subTest(value=n, channel=channel):
+                    got = [(m.start, m.end) for m in D.findings(text, channel=channel) if m.kind == "private-key"]
+                    self.assertEqual(got, [m.span() for m in UPSTREAM.finditer(text)])
+
     def test_key_lines_joined_by_any_short_tag_or_a_bar(self):
         """Gate B round 6 MEDIUM: the narrow HTML set lost </li><li>, </td><td>, <span>, <tr> joins that round 5
         masked; a legacy key joined by `|` without spaces stayed clear."""
@@ -896,15 +907,25 @@ class Round6Tests(unittest.TestCase):
         import tracemalloc
         text = f"{self.H2}\n" + " " * 200_000 + "Comment: a note\n" + " \n" * 50_000 + "Version: 2\n"
         memo: dict = {}
+        calls, rx = [], PM._SEP_TOKEN_RE
+
+        class Counted:
+            def match(self, *args):
+                calls.append(args[1])
+                return rx.match(*args)
+
+        PM._SEP_TOKEN_RE = Counted()
         tracemalloc.start()
         try:
             end = PM._lead_end(text, len(self.H2), len(text), memo)
             peak = tracemalloc.get_traced_memory()[1]
         finally:
             tracemalloc.stop()
+            PM._SEP_TOKEN_RE = rx
         self.assertEqual(end, len(text))
         self.assertLessEqual(len(memo), 2)
         self.assertLess(peak, 100_000)
+        self.assertLess(len(calls), 20)     # one match for a run of spaces, not one per character
 
     def test_a_tag_with_much_white_space_before_an_armor_line_raises_nothing(self):
         """The kind of a run reads a block of 64 characters: a tag longer than that is no line break."""
@@ -939,6 +960,8 @@ class Round6GuardTests(unittest.TestCase):
     def test_a_line_that_repeats_the_one_before_is_no_key_line(self):
         x, y = "Ab3+Cd4xEfGh5+Ij6yKl7+Mn8zOp", "Qr9+St0wUvWx1+Yz2aBcDe3+Fg4h"
         self.assert_regex_only(f"{x}\n{x}\n{y}\n{y}x\n")
+        a, b = "Ab3+Cd4xEfGh5+Ij6yKl", "Mn7+Op8zQrSt9+Uv0wWx"
+        self.assert_regex_only(f"{a}\n{b}\n{b}\n")    # a later line again, inside the first 64 characters
 
     def test_path_lines_of_64_characters_are_no_key_lines(self):
         a = "src/main/java/com/Acme2/Service/impl/KeyLoaderImplementation2xyz"
@@ -1000,6 +1023,88 @@ class Round6GuardTests(unittest.TestCase):
             found = by_leaf({"a": value}).get(("a",), [])
             with self.subTest(key=name):
                 self.assertEqual(key_clear(value, k, found), 0)
+
+
+class Round7Tests(unittest.TestCase):
+    """Round 7 of the gates: the rules of key material for every line of a key cut short, separators read token by
+    token there too, and an encrypted key with armor headers."""
+
+    H1, H2, PROSE, CUT = Round6Tests.H1, Round6Tests.H2, Round6Tests.PROSE, Round6Tests.CUT
+
+    def test_the_same_long_path_or_id_three_times_after_a_second_header_gets_no_more_than_the_regex(self):
+        """codex HIGH round 7: _material read 64 characters, and the lines after them were taken without its rules."""
+        for line in ("src/main/java/com/Example/Service2/impl/KeyLoaderImplementation2xyzAb",
+                     "ConfigurationFileLocationOfTheProductionServer2AndSomeMoreIdentifier9x",
+                     "ConfigurationFileLocationOfTheProductionServer2AndSomeMoreIdenti"):
+            text = f"{self.H1}\n{self.PROSE}\n{self.H2}\n" + "\n".join([line] * 3) + "\n"
+            for channel in CHANNELS:
+                with self.subTest(line=len(line), channel=channel):
+                    got = [(m.start, m.end) for m in D.findings(text, channel=channel) if m.kind == "private-key"]
+                    self.assertEqual(got, [m.span() for m in UPSTREAM.finditer(text)])
+
+    def test_the_lines_of_a_cut_key_end_at_a_repeated_line_or_another_width(self):
+        k = key(80, "RSA PRIVATE KEY").split("\n")
+        a, b, c = k[1], k[2], k[3]
+        for name, lines, kept in (("repeated", [a, b, b, c], 2), ("other width", [a, b, c[:50] + "x" * 20, c], 2),
+                                  ("last short", [a, b, c[:44]], 3)):
+            body = "\n".join(lines)
+            text = f"{self.CUT}\n{self.H2}\n{body}\nsome words after it"
+            at = text.index(body)
+            found = D.findings(text, channel="tool")
+            with self.subTest(case=name):
+                keep = "\n".join(lines[:kept])
+                self.assertEqual(clear(text, found, at, at + len(keep)), [])
+                rest = text[at + len(keep):]
+                self.assertEqual(len(clear(text, found, at + len(keep))), len("".join(rest.split())))
+
+    def test_a_cut_pgp_key_keeps_its_checksum_line(self):
+        p = pgp(81).rstrip("\n").split("\n")
+        k = "\n".join(p[:-1])   # no END line
+        text = self.CUT + "\n" + k
+        self.assertTrue(p[-2].startswith("="))
+        self.assertEqual(key_clear(text, k, D.findings(text, channel="tool")), 0)
+
+    def test_a_last_short_line_before_a_line_break_ends_the_lines_of_a_cut_key(self):
+        """Gate B keyfuzz round 7: a PKCS#8 key wrapped at 60 with a last line of 4, no END line, words after it: the
+        escaped line break before the last line stayed clear (next: masked)."""
+        body = "".join(key(83, "PRIVATE KEY", size=1216).split("\n")[1:-2])
+        self.assertEqual(len(body) % 60, 4)
+        k = f"{DASHES}BEGIN PRIVATE KEY{DASHES}\n" + "\n".join(body[i:i + 60] for i in range(0, len(body), 60))
+        for form in ("text", "json"):
+            text = self.CUT + "\n" + k + "\nthanks"
+            kk = k
+            if form == "json":
+                text, kk = json.dumps({"m": text}), json.dumps(k)[1:-1]
+            at = text.index(kk)
+            with self.subTest(form=form):
+                self.assertEqual(clear(text, D.findings(text, channel="tool"), at, at + len(kk)), [])
+
+    def test_an_identifier_then_many_spaces_needs_little_memory_end_to_end(self):
+        """codex HIGH round 7: the key lines regex kept state per separator: 25 MB for 200,000 spaces."""
+        import tracemalloc
+        ident = "ConfigurationFileLocationOfTheProductionServer2AndSomeMoreIdentifier9"
+        text = f"{self.H1}\n{self.PROSE}\n{self.H2}\n{ident}" + " " * 200_000 + "end"
+        D.findings(text, channel="tool")    # the regexes compile on first use: not part of the cost
+        tracemalloc.start()
+        try:
+            found = D.findings(text, channel="tool")
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertLess(peak, 4_000_000)
+        self.assertTrue(all(m.end < text.index(ident) + len(ident) + 64 for m in found if m.kind == "private-key"))
+
+    def test_an_encrypted_key_with_armor_headers_wrapped_short_is_masked(self):
+        """Gate B round 7: a legacy encrypted body is random bytes: no DER start, and maybe no `+` or `/`."""
+        body = next(b for b in (base64.b64encode(random.Random(s).randbytes(1200)).decode() for s in range(500))
+                    if not set("+/") & set(b[:64]) and b[0] != "M")
+        for w in (32, 48):
+            k = (f"{DASHES}BEGIN RSA PRIVATE KEY{DASHES}\nProc-Type: 4,ENCRYPTED\n"
+                 f"DEK-Info: AES-256-CBC,0123456789ABCDEF0123456789ABCDEF\n\n"
+                 + "\n".join(body[i:i + w] for i in range(0, len(body), w)) + f"\n{DASHES}END RSA PRIVATE KEY{DASHES}")
+            text = self.CUT + "\n" + k
+            with self.subTest(width=w):
+                self.assertEqual(key_clear(text, k, D.findings(text, channel="tool")), 0)
 
 
 class FieldBoundTests(unittest.TestCase):

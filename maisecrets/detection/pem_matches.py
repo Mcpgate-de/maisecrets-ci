@@ -76,19 +76,15 @@ _PRIVATE_RE = _LazyRx(r"(?i)-----BEGIN[ A-Z0-9_-]{0,100}?PRIVATE KEY(?: BLOCK)?-
 _HEADER_MAX = 132   # -----BEGIN, 100 characters, PRIVATE KEY BLOCK-----
 # a line break: escaped, &#10;, URL-encoded, and as HTML <br>, <p> or <div> (the end of an armor value or a short line)
 _BREAK = r"\\+(?:[nrt]|u000[aAdD])|</?(?i:br|p|div)\s*/?>|&#(?:1[03]|x0?[aAdD]);|%0[aAdD]"
-# between key lines also any short tag (</td><td>, <span>) and a `|`
-_SEP = r"(?:\s|\\+(?:[nrt]|u000[aAdD])|</?[A-Za-z]{1,4}\s*/?>|&#(?:1[03]|x0?[aAdD]);|%0[aAdD]|\|)"
-# one separator of a run: white space and `|` as one class, so a long run of them is one step. A run is read token by
-# token in _lead_end: a repeated group in one regex keeps state per repetition (325 MB for 1.6 million breaks)
+# one separator: a line break, and between key lines also any short tag (</td><td>, <span>) and a `|`. White space
+# and `|` are one class, so a long run of them is one step. Runs are read token by token (_skip, _lead_end): a
+# repeated group in one regex keeps state per repetition (325 MB for 1.6 million breaks)
 _SEP_TOKEN_RE = _LazyRx(r"[\s|]+|\\+(?:[nrt]|u000[aAdD])|</?[A-Za-z]{1,4}\s*/?>|&#(?:1[03]|x0?[aAdD]);|%0[aAdD]")
 _NARROW_TAG_RE = _LazyRx(r"</?(?i:br|p|div)\s*/?>")
 # a line under 64 characters is a key line only before a line break, not before a space or a `|`: words and table
 # cells are no key lines (a key joined with spaces has lines of 64 or more)
 _EOL = rf"(?=[ \t]*(?:[\n\r]|{_BREAK}|$|-----|[\"']))"
 _EOL_RE = _LazyRx(_EOL)
-# key lines after a BEGIN line, then a last short line that ends the key
-_LINES_RE = _LazyRx(rf"(?:{_SEP}*(?:[A-Za-z0-9+/=]{{64,}}|[A-Za-z0-9+/=]{{8,63}}{_EOL}))*"
-                    rf"(?:{_SEP}*[A-Za-z0-9+/]{{1,7}}(?:={{1,2}}|(?={_SEP}*(?:$|-----|[\"']))))?")
 _HEADER_RE = _LazyRx(r"[A-Za-z][A-Za-z0-9-]{1,30}: ")   # an armor header line: Proc-Type:, Version:, Comment:
 _VALUE_MAX = 1024   # characters of an armor value, without the line break after it
 _BREAK_MAX = 64     # the longest line break read after a value of _VALUE_MAX
@@ -100,10 +96,12 @@ _VALUE_ENDS = {"lf": _LazyRx(r"[\n\r]"), "esc": _LazyRx(r"\\+(?:[nrt]|u000[aAdD]
 _HEX = frozenset("0123456789abcdefABCDEF")
 _DER_STARTS = ("M", "b3BlbnNzaC1rZXktdjE")   # base64 of a DER SEQUENCE (0x30), or of "openssh-key-v1"
 _B64_RUN_RE = _LazyRx(r"[A-Za-z0-9+/=]+")
-_CUT_END_RE = _LazyRx(rf"{_SEP}*(?:$|-----|[\"'])")
-_CHUNK_RE = _LazyRx(rf"{_SEP}*([A-Za-z0-9+/=]{{1,64}})")
-# what may follow key material of under 64 characters: the end, a `-----` line, a quote, or a last short line
-_AFTER_RE = _LazyRx(rf"{_SEP}*(?:[A-Za-z0-9+/]{{1,7}}={{0,2}}{_SEP}*)?(?:$|-----|[\"'])")
+_CHUNK_RE = _LazyRx(r"[A-Za-z0-9+/=]{1,64}")
+_SHORT_RE = _LazyRx(r"=?[A-Za-z0-9+/]{1,7}={0,2}")   # a last short line, or the checksum line of a PGP block
+_PAD_RE = _LazyRx(r"[A-Za-z0-9+/]{1,7}={1,2}")
+_GAP_MAX = 64       # separators between two key lines: a line break, an indent, tags; more ends the key
+# armor headers of an encrypted PEM key or a PGP block: its body is random bytes, not DER
+_ARMOR_RE = _LazyRx(r"(?:Proc-Type|DEK-Info|Version): ")
 _TAIL_RE = _LazyRx(r"(?i)KEY(?: BLOCK)?-----")
 _TAIL_MAX = 128     # the token tail of core.py (no GitLab prefix)
 
@@ -192,29 +190,96 @@ def _lead_end(text: str, pos: int, hi: int, memo: dict) -> int:
     return p
 
 
-def _material(text: str, p: int, hi: int) -> bool:
+def _skip(text: str, p: int, hi: int, most: int = 0) -> int:
+    """The end of the separators at p, read token by token (a repeated group in one regex keeps state per
+    repetition); -1 if `most` is given and they run longer."""
+    lim = min(hi, p + most) if most else hi
+    t = _SEP_TOKEN_RE.match(text, p, lim)
+    while t is not None:
+        p = t.end()
+        t = _SEP_TOKEN_RE.match(text, p, lim)
+    if most and p == lim < hi and _SEP_TOKEN_RE.match(text, p, hi) is not None:
+        return -1
+    return p
+
+
+def _ends(text: str, p: int, hi: int) -> bool:
+    """After the separators at p: the end, a `-----` line or a quote."""
+    p = _skip(text, p, hi)
+    return p >= hi or text.startswith("-----", p, hi) or text[p] in "\"'"
+
+
+def _after(text: str, p: int, hi: int) -> bool:
+    """What may follow the last line of a key: the end, a `-----` line, a quote, or a last short line."""
+    q = _skip(text, p, hi, _GAP_MAX)
+    m = None if q < 0 else _SHORT_RE.match(text, q, hi)
+    return _ends(text, p if m is None else m.end(), hi)
+
+
+def _line(text: str, p: int, hi: int, rx=_B64_RUN_RE):
+    """The next key line after at most _GAP_MAX separators, or None."""
+    q = _skip(text, p, hi, _GAP_MAX)
+    return None if q < 0 else rx.match(text, q, hi)
+
+
+def _material(text: str, p: int, hi: int, armor: bool = False) -> bool:
     """Key material at p, after the lead of a BEGIN line: base64 lines of 64 characters, or of 8 or more before a
     line break (not a space or a `|`), all of one width but the first and the last, no line the same as the one
     before. Read up to 64 characters: at least 40, not all hex digits, with an upper and a lower case letter and a
     digit, `+` or `/`; a "/" in no more than one of 12 characters (a path has more); two or more lines under 64 hold
-    a "+" or "/" or start as DER or OpenSSH (ids do not). Under 64 characters, only the end, a `-----` line, a quote
-    or a last short line may follow. So a hash, a name, a path, ids, a table or prose after a header in a document is
-    no key body (#252)."""
+    a "+" or "/" or start as DER or OpenSSH (ids do not); after armor headers of an encrypted key (`armor`), random
+    bytes, these two do not apply. Under 64 characters, only the end, a `-----` line, a quote or a last short line may
+    follow. A second line the same as the first is no key either. So a hash, a name, a path, ids, a table or prose
+    after a header in a document is no key body (#252)."""
+    first = _line(text, p, hi)
+    if first is not None:
+        again = _line(text, first.end(), hi)
+        if again is not None and again.group() == first.group():
+            return False    # the first line again: a list of the same path or id, no key
     got, width = "", 0
     while len(got) < 64:
-        c = _CHUNK_RE.match(text, p, hi)
-        n = 0 if c is None else len(c.group(1))
+        c = _line(text, p, hi, _CHUNK_RE)
+        n = 0 if c is None else len(c.group())
         if n < 8 or (n < 64 and _EOL_RE.match(text, c.end(), hi) is None):
             break
-        if width and (n != width and _AFTER_RE.match(text, c.end(), hi) is None and not (n == 64 and len(got) == width)
-                      or got.endswith(c.group(1))):
+        if width and (n != width and not _after(text, c.end(), hi) and not (n == 64 and len(got) == width)
+                      or got.endswith(c.group())):
             break   # key lines have one width (the first may be short, the last is), and no line repeats the one before
-        got, p, width = got + c.group(1), c.end(), n if n == 64 else width or n
+        got, p, width = got + c.group(), c.end(), n if n == 64 else width or n
     return (len(got) >= 40 and not _HEX.issuperset(got) and any(x.isupper() for x in got)
             and any(x.islower() for x in got) and any(x.isdigit() or x in "+/" for x in got)
-            and got.count("/") * 12 <= len(got)
-            and (width >= 64 or len(got) == width or "+" in got or "/" in got or got.startswith(_DER_STARTS))
-            and (len(got) >= 64 or _AFTER_RE.match(text, p, hi) is not None))
+            and (armor or got.count("/") * 12 <= len(got)
+                 and (width >= 64 or len(got) == width or "+" in got or "/" in got or got.startswith(_DER_STARTS)))
+            and (len(got) >= 64 or _after(text, p, hi)))
+
+
+def _lines_end(text: str, p: int, hi: int) -> int:
+    """The end of the key lines of a key cut short, at p after its lead: lines of 64 or more, or of 8 or more before a
+    line break, of one width (the first may be short before a line of 64; a shorter line is the last one, a longer one
+    ends the key before it), no line the same as the one before, then a last short line (before the end, or before a
+    line break after key lines) or the checksum line of a PGP block. The same rules as _material, for every line; at
+    most _GAP_MAX separators between two lines."""
+    end, prev, width, first_end = p, "", 0, 0
+    while True:
+        r = _line(text, end, hi)
+        if r is None:
+            break
+        line, n = r.group(), len(r.group())
+        if n < 8 or (n < 64 and _EOL_RE.match(text, r.end(), hi) is None) or line == prev:
+            break
+        if width and n != width and not (n == 64 and end == first_end):   # a short first line, then lines of 64
+            if n < width or _after(text, r.end(), hi):
+                end = r.end()   # the last line of a key is shorter
+            break
+        end, prev, width = r.end(), line, n if n == 64 else width or n
+        first_end = first_end or end
+    m = _line(text, end, hi, _PAD_RE)
+    if m is not None:
+        return m.end()
+    m = _line(text, end, hi, _SHORT_RE)
+    if m is None or "=" in m.group()[1:] or _B64_RUN_RE.match(text, m.end(), hi) is not None:
+        return end
+    return m.end() if _ends(text, m.end(), hi) or (width and _EOL_RE.match(text, m.end(), hi)) else end
 
 
 def _key_line(text: str, at: int, hi: int, memo: dict) -> bool:
@@ -223,7 +288,7 @@ def _key_line(text: str, at: int, hi: int, memo: dict) -> bool:
     after that header are none: its body goes to the field end only when it is such a cut key; a key with key
     material there is a piece of _joined already (round 6, #252)."""
     m = _B64_RUN_RE.match(text, _lead_end(text, at, hi, memo), hi)
-    return m is not None and not _HEX.issuperset(m.group()) and _CUT_END_RE.match(text, m.end(), hi) is not None
+    return m is not None and not _HEX.issuperset(m.group()) and _ends(text, m.end(), hi)
 
 
 def _split(text: str, pieces: list, quote: int, at: int, end: int) -> None:
@@ -281,13 +346,13 @@ def _joined(rx, text: str, lo: int, hi: int):
             if not (at_end or quote >= 0):
                 continue
             lead = _lead_end(text, h.end(), hi, memo)
-            if not _material(text, lead, hi):
+            if not _material(text, lead, hi, _ARMOR_RE.search(text, h.end(), min(lead, h.end() + 64)) is not None):
                 continue
             nxt = rx.match(text, h.start(), hi)
             if nxt is not None:
                 end = max(nxt.end(), last[1]) if at_end else last[1]
             elif at_end:    # a key cut short after the match: its key lines, which the body rules no longer take
-                end = _LINES_RE.match(text, lead, hi).end()
+                end = _lines_end(text, lead, hi)
             else:
                 end = last[1]
             if quote >= 0:
