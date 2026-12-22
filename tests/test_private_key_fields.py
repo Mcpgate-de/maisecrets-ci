@@ -60,6 +60,7 @@ SHORT = key(1)[:60]          # the BEGIN line and 24 characters: fewer than the 
 END_ONLY = f"{DASHES}END OPENSSH PRIVATE KEY{DASHES}"
 PASSWORD = "Zq7Xw9" + "Hunter2x"   # built from parts: the repository scan reads literals
 REDIS = "127.0.0.1:6379> AUTH " + PASSWORD
+KEY_LINES = re.compile(r"(?:(?:\s|\\+[nrt])*[A-Za-z0-9+/=]{16,})*")
 UPSTREAM = re.compile(r"(?i)-----BEGIN[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----[\s\S-]{64,}?KEY(?: BLOCK)?-----")
 
 
@@ -296,12 +297,202 @@ class NeverLessThanTheRegexTests(unittest.TestCase):
             if not want:
                 continue
             compared += 1
+            spans = sorted((m.start, m.end) for m in detect.scan(text, enabled={"private-key"}, channel="tool"))
             got = set()
-            for m in detect.scan(text, enabled={"private-key"}, channel="tool"):
-                got.update(range(m.start, m.end))
+            for a, e in spans:
+                got.update(range(a, e))
+            # past the regex only over a match of the regex from a private key's BEGIN line, or over its key lines
+            allowed = set(want)
+            for h in re.finditer(r"(?i)-----BEGIN[ A-Z0-9_-]{0,100}?PRIVATE KEY(?: BLOCK)?-----", text):
+                m = UPSTREAM.match(text, h.start())
+                if m:
+                    allowed.update(range(m.start(), m.end()))
+                allowed.update(range(h.end(), KEY_LINES.match(text, h.end()).end()))
             with self.subTest(text=text[:200]):
                 self.assertEqual(want - got, set())
+                self.assertEqual(got - allowed, set())
+                self.assertTrue(all(0 <= a < e <= len(text) for a, e in spans))
+                self.assertTrue(all(e <= a2 for (_, e), (a2, _) in zip(spans, spans[1:])))
         self.assertGreater(compared, 100)
+
+    def test_a_document_with_two_private_headers_and_a_public_one_gets_no_more(self):
+        """codex on baa4fa2b: prose after the BEGIN line a match ends on is no key body, so no piece goes past."""
+        d = DASHES
+        prose = " is the header of a PKCS#1 key; the next line names the elliptic curve form of the same idea "
+        for text in (f"{d}BEGIN RSA PRIVATE KEY{d}{prose}{d}BEGIN EC PRIVATE KEY{d}{prose}{d}BEGIN PUBLIC KEY{d}"
+                     f"{prose}{d}END PUBLIC KEY{d}",
+                     f"{d}BEGIN RSA PRIVATE KEY{d}\n{prose}\n{d}BEGIN EC PRIVATE KEY{d}\n{prose}\n"
+                     f"{d}BEGIN PUBLIC KEY{d}\n{prose}\n"):
+            for channel in CHANNELS:
+                with self.subTest(text=text[:60], channel=channel):
+                    got = [(m.start, m.end) for m in D.findings(text, channel=channel) if m.kind == "private-key"]
+                    self.assertEqual(got, [m.span() for m in UPSTREAM.finditer(text)])
+
+
+def key_clear(text: str, k: str, found: list) -> int:
+    """The characters of the last copy of key k in text that no finding covers, white space left out."""
+    cov = set()
+    for m in found:
+        cov.update(range(m.start, m.end))
+    i = text.rindex(k)
+    return sum(1 for j in range(i, i + len(k)) if j not in cov and not text[j].isspace())
+
+
+class FindingsTests(unittest.TestCase):
+    """Gate B round 2 of #252: the output of findings(), not only the matcher. The token tail of core.py took the
+    `-----BEGIN` after a key's last `KEY-----`, and the overlap step then dropped the next key."""
+
+    RSA, ENC = key(21, "RSA PRIVATE KEY"), encrypted(22)
+    ENDL = f"{DASHES}END RSA PRIVATE KEY{DASHES}"
+
+    def forms(self, text: str, k: str):
+        yield "text", key_clear(text, k, D.findings(text, channel="tool"))
+        yield "fields", key_clear(text, k, D.findings(text, channel="tool", fields=[(0, len(text), ("a",))]))
+        for layout in ("lines", "json"):
+            found = [m for leaf, m in L.findings_by_leaf(D, {"x": "hello", "a": text}, channel="tool", layout=layout)
+                     if leaf is not None and leaf.path == ("a",)]
+            yield layout, key_clear(text, k, found)
+
+    def test_a_key_after_a_cut_key_whose_end_line_touches_a_begin_line(self):
+        rsa = self.RSA
+        for last in (self.ENC, key(23, "PRIVATE KEY"), rsa):
+            shapes = {
+                "cut, END glued to BEGIN, cut, key": rsa[:80] + self.ENDL + rsa[:31] + "\n" + rsa[:45] + last,
+                "key, glued header, cut, key": rsa.rstrip("\n") + rsa[:31] + "\n" + rsa[:45] + last,
+                "escaped cut, cut, public header": (rsa[:40].replace("\n", "\\n") + rsa[:45] + f"{DASHES}BEGIN PUBLIC"
+                                                    f" KEY{DASHES}" + rsa[:31] + "\n" + rsa[:45] + last),
+            }
+            for name, text in shapes.items():
+                for form, n in self.forms(text, last):
+                    with self.subTest(shape=name, last=last[:30], form=form):
+                        self.assertEqual(n, 0)
+
+    def test_a_key_in_a_later_json_string_after_a_cut_key_glued_to_it(self):
+        """Gate B round 2, shape b: in layout json the piece of the key starts after the `"` of its own string."""
+        rsa = self.RSA
+        for k in (self.ENC, key(24), rsa):
+            for b in (rsa[:45] + k, rsa[:45] + rsa[:80] + k):
+                for layout in ("lines", "json"):
+                    with self.subTest(key=k[:30], b=len(b) - len(k), layout=layout):
+                        found = [m for leaf, m in L.findings_by_leaf(D, {"a": rsa[:40], "b": b}, channel="tool",
+                                                                       layout=layout) if leaf and leaf.path == ("b",)]
+                        self.assertEqual(key_clear(b, k, found), 0)
+                        self.assertEqual(clear(b, found), [])     # the cut key before it in its string too
+
+    def test_two_keys_glued_without_a_line_break(self):
+        """cat a.pem b.pem, the first file without its last line break: `KEY----------BEGIN`."""
+        for a, b in ((self.RSA, self.ENC), (self.RSA, key(25, "EC PRIVATE KEY", 120)), (key(26), key(27))):
+            text = a.rstrip("\n") + b
+            for form, n in self.forms(text, b):
+                with self.subTest(a=a[:30], b=b[:30], form=form):
+                    self.assertEqual(n, 0)
+
+    def test_a_key_cut_short_after_a_match_keeps_its_key_lines(self):
+        """recfuzz seed 3: a match that ends on a later cut key's BEGIN line kept the body rule from that key's lines,
+        and the regex matches nothing from it (no KEY----- after it)."""
+        rsa, ec = self.RSA, key(30, "EC PRIVATE KEY", 120)
+        cut = rsa[:80]
+        vals = [ec.replace("\n", "\\n"), '"' + ec + cut, "KEY" + DASHES + cut + " " + cut]
+        for layout in ("lines", "json"):
+            with self.subTest(layout=layout):
+                found = [m for leaf, m in L.findings_by_leaf(D, {f"f{i}": v for i, v in enumerate(vals)},
+                                                             channel="tool", layout=layout)
+                         if leaf is not None and leaf.path == ("f2",)]
+                self.assertEqual(key_clear(vals[2], cut, found), 0)
+        text = cut + " " + cut
+        self.assertEqual(key_clear(text, cut, D.findings(text, channel="tool")), 0)
+
+    def test_a_match_from_a_later_json_string_starts_a_piece_there(self):
+        """recfuzz seed 1: the regex's next match starts in a later JSON string, inside the piece before; it starts a
+        piece of its own after the `"` of its string, so its leaf gets it."""
+        h = f"{DASHES}BEGIN RSA PRIVATE KEY{DASHES}"
+        body13 = self.RSA.split("\n")[1][:13]
+        vals = [h + "x", f"{DASHES}BEGIN PUBLIC KEY{DASHES}KEY{DASHES}" + self.RSA[:80] + "hello world",
+                h + "\n" + body13 + " " + self.ENDL + h, '"' + h]
+        for layout in ("lines", "json"):
+            with self.subTest(layout=layout):
+                found = [m for leaf, m in L.findings_by_leaf(D, {f"f{i}": v for i, v in enumerate(vals)},
+                                                             channel="tool", layout=layout)
+                         if leaf is not None and leaf.path == ("f2",)]
+                self.assertEqual(clear(vals[2], found), [])
+
+    def test_two_begin_lines_glued_are_read_as_the_regex_reads_them(self):
+        """recfuzz seed 1: two RSA BEGIN lines glued together, then a short body. The regex may end the header at
+        the first `PRIVATE KEY` line end; the matcher reads the shortest header too, so the cut key in its
+        field keeps the span of next."""
+        h = f"{DASHES}BEGIN RSA PRIVATE KEY{DASHES}"
+        line = self.RSA.split("\n")[1]
+        vals = [h + "\n" + line[:48] + self.ENDL, h + h + "\n" + line[:13] + "x", f"{DASHES}BEGIN PUBLIC KEY{DASHES}"]
+        for layout in ("lines", "json"):
+            with self.subTest(layout=layout):
+                found = [m for leaf, m in L.findings_by_leaf(D, {f"f{i}": v for i, v in enumerate(vals)},
+                                                             channel="tool", layout=layout)
+                         if leaf is not None and leaf.path == ("f1",)]
+                self.assertEqual(clear(vals[1], found), [])
+
+    def test_a_cut_key_at_a_field_end_after_a_match_is_masked_to_the_field_end(self):
+        """recfuzz seeds 1 and 2: a match ends on the BEGIN line of a key cut short at its field end (a body under 16
+        characters, or a public key after it). The regex on the whole record reads on into a later field; the
+        matcher masks the rest of the field, from the end of the match (next lost it in the recfuzz records)."""
+        h, e = f"{DASHES}BEGIN RSA PRIVATE KEY{DASHES}", "\\n"
+        rsa, ec = self.RSA, key(31, "EC PRIVATE KEY", 120)
+        line = rsa.split("\n")[1]
+        pub = "-----BEGIN PUBLIC KEY-----\n" + base64.b64encode(bytes(range(200))).decode()[:150]
+        records = {
+            "short body": ([h + h + "\n" + line[:13] + e + h + "\n" + line[:13],
+                            ec.replace("\n", e) + " " + self.ENDL + f"{DASHES}BEGIN EC PRIVATE KEY{DASHES}",
+                            "\nhello world", rsa[:80] + h + e + line[:8] + self.ENDL], 0),
+            "public key after it": ([rsa[:80], rsa[:80] + '"' + h + e + line[:8] + pub,
+                                     self.ENDL + ec.replace("\n", e) + '"' + h, e + ec], 1),
+        }
+        for name, (vals, i) in records.items():
+            with self.subTest(record=name):
+                found = [m for leaf, m in L.findings_by_leaf(D, {f"f{n}": v for n, v in enumerate(vals)},
+                                                             channel="tool", layout="lines")
+                         if leaf is not None and leaf.path == (f"f{i}",)]
+                self.assertEqual(clear(vals[i], found), [])
+
+    def test_random_records_mask_every_full_key(self):
+        """A findings()-level fuzz: records of cut keys, full keys (also escaped), quotes, breaks and words. Each
+        full key is masked whole in its leaf (layouts lines and json), with fields= and in the joined text."""
+        rsa, ec, enc = self.RSA, key(28, "EC PRIVATE KEY", 120), encrypted(29, 600)
+        full = [ec.rstrip("\n"), enc.rstrip("\n"), ec.rstrip("\n").replace("\n", "\\n")]
+        toks = full + [rsa[:31], rsa[:45], rsa[:80], rsa[:40].replace("\n", "\\n"), "\\n", '"', "\n", " ",
+                       "hello world", self.ENDL, "KEY" + DASHES, f"{DASHES}BEGIN PUBLIC KEY{DASHES}", "x"]
+        r = random.Random(2522)
+        checked = 0
+        for _ in range(250):
+            vals = ["".join(r.choice(toks) for _ in range(r.randrange(1, 5))) for _ in range(r.randrange(1, 5))]
+            obj = {f"f{i}": v for i, v in enumerate(vals)}
+            per = {}
+            for layout in ("lines", "json"):
+                for leaf, m in L.findings_by_leaf(D, obj, channel="tool", layout=layout):
+                    if leaf is not None:
+                        per.setdefault((layout, leaf.path[0]), []).append(m)
+            text = "\n".join(vals)
+            fields, pos = [], 0
+            for i, v in enumerate(vals):
+                if v:
+                    fields.append((pos, pos + len(v), (f"f{i}",)))
+                pos += len(v) + 1
+            in_text = D.findings(text, channel="tool", fields=fields)
+            for i, v in enumerate(vals):
+                for k in full:
+                    if k not in v:
+                        continue
+                    checked += 1
+                    with self.subTest(vals=[x[:50] for x in vals], leaf=i, key=k[:30]):
+                        for layout in ("lines", "json"):
+                            self.assertEqual(key_clear(v, k, per.get((layout, f"f{i}"), [])), 0, layout)
+                        at = sum(len(x) + 1 for x in vals[:i])
+                        shifted = [m for m in in_text if m.end > at and m.start < at + len(v)]
+                        cov = set()
+                        for m in shifted:
+                            cov.update(range(m.start - at, m.end - at))
+                        j = v.rindex(k)
+                        self.assertEqual([c for c in range(j, j + len(k)) if c not in cov and not v[c].isspace()],
+                                         [], "fields")
+        self.assertGreater(checked, 100)
 
 
 class FieldBoundTests(unittest.TestCase):

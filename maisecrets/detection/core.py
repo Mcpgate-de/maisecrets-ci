@@ -2886,7 +2886,7 @@ def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: 
             # around one (the README example was flagged, 2026-09-26)
             if _references().hit_is_a_reference(text, start, secret):
                 continue
-            if rule.type == "SECRET" and "der-key-end" not in filters:   # a key body ends by its structure
+            if rule.type == "SECRET" and "der-key-end" not in filters and rule.id != "private-key":   # structure
                 # a fixed-length shape (betterleaks: glpat-[\w-]{20}) stops inside a longer token and
                 # the tail would stay in the clear (4 chars of a 24-char token, 2026-09-26): the
                 # value runs to the end of the token characters

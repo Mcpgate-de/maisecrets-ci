@@ -1,12 +1,26 @@
-# c1-a-full-private-key-after-a-key-cut-short-is-masked: the test owns the rule; this file names it and the mutation that must turn it red.
+# c1-a-full-private-key-after-a-key-cut-short-is-masked: an invariant belief. Each mutation must turn at least one owning test red, and each owning test must be red under at least one mutation.
 belief = "c1-a-full-private-key-after-a-key-cut-short-is-masked"
+kind = "invariant"
 control = "C1"
 serves = ["M1.3"]
-statement = "A private key cut short (a BEGIN line, no END line) before a full key leaves the full key masked whole: where the private-key regex ends a body at the BEGIN line of a next key, or runs over it, the matcher (pem_matches.py) gives that key a piece of its own from its BEGIN line to its END line. Each span of the regex alone stays covered, so a short key after a BEGIN line and an encrypted key after an escaped line break keep the coverage of next. This holds in a text, with fields=, in a record of findings_by_leaf and in its layout json, in the tool and the prompt channel (#252)."
-runner = ["tests/test_private_key_fields.py::LaterKeyTests::test_a_full_key_after_a_key_cut_short_is_masked_in_a_record", "tests/test_private_key_fields.py::LaterKeyTests::test_a_full_key_after_a_key_cut_short_is_masked_in_a_text", "tests/test_private_key_fields.py::LaterKeyTests::test_escaped_line_breaks_keep_both_keys_masked"]
+statement = "A full private key after a key cut short (a BEGIN line, no END line) is masked whole in the output of findings(): in a text, with fields=, and in each leaf of a record of findings_by_leaf in layouts lines and json, in the tool and the prompt channel (#252). Where the private-key regex ends a body at the BEGIN line of a next key that has key material after it, the matcher (pem_matches.py) gives that key a piece of its own: from its BEGIN line, or after the last quote before it (its own JSON string), to the end of the regex's match from that line. The private-key rule gets no token tail in core.py, so a key end glued to a next BEGIN line does not take that line and drop the next key. The union of the pieces holds every span of the regex alone."
+runner = ["tests/test_private_key_fields.py::LaterKeyTests::test_a_full_key_after_a_key_cut_short_is_masked_in_a_record", "tests/test_private_key_fields.py::LaterKeyTests::test_a_full_key_after_a_key_cut_short_is_masked_in_a_text", "tests/test_private_key_fields.py::FindingsTests::test_two_keys_glued_without_a_line_break", "tests/test_private_key_fields.py::FindingsTests::test_a_key_in_a_later_json_string_after_a_cut_key_glued_to_it", "tests/test_private_key_fields.py::FindingsTests::test_random_records_mask_every_full_key"]
 
-[proof]
+[[proof]]
+path = "no piece of its own for the next key"
 file = "maisecrets/detection/pem_matches.py"
-find = '''                last[1] = t
-                pieces.append([t, end])'''
-replace = '''                last[1] = end'''
+find = '''            pieces.append([t, max(nxt.end(), last[1]) if at_end else last[1]])
+            last[1], quote = t, -1'''
+replace = '''            last[1] = max(nxt.end(), last[1]) if at_end else last[1]'''
+
+[[proof]]
+path = "the token tail takes the next BEGIN line"
+file = "maisecrets/detection/core.py"
+find = '''            if rule.type == "SECRET" and "der-key-end" not in filters and rule.id != "private-key":   # structure'''
+replace = '''            if rule.type == "SECRET" and "der-key-end" not in filters:'''
+
+[[proof]]
+path = "the piece starts in the JSON string before"
+file = "maisecrets/detection/pem_matches.py"
+find = '''            t = quote + 1 if quote >= 0 else h.start()'''
+replace = '''            t = h.start()'''
