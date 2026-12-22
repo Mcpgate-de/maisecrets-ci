@@ -182,7 +182,7 @@ baidu-qianfan-api-key-bce-v3                               bce\-v3\/ALTAK\-(?:(?
 bitbucket-data-center-http-access-token     BBDC-  [A-Za-z0-9+/@_\-]{40,50}
 brevo-smtp-key-standard                     xsmtpsib-  [a-f0-9]{64}\-[A-Za-z0-9]{16}
 buildkite-portal-token-long-lived-ephemeral-user-invoked   bkpat_(?:(?<![A-Za-z0-9_-]bkpat_)|(?<=\\[nrt]bkpat_))[A-Za-z0-9_\-]{54}(?![A-Za-z0-9_-])
-canadian-digital-service-gc-notify-api-key  gcntfy-  (?:[^\W_A-Z]|[_-]){1,255}\-[0-9a-f]{8}\-[0-9a-f]{4}\-[0-9a-f]{4}\-[0-9a-f]{4}\-[0-9a-f]{12}\-[0-9a-f]{8}\-[0-9a-f]{4}\-[0-9a-f]{4}\-[0-9a-f]{4}\-[0-9a-f]{12}
+canadian-digital-service-gc-notify-api-key  gcntfy-  (?:[^\W_A-Z]|[_-]){1,765}\-[0-9a-f]{8}\-[0-9a-f]{4}\-[0-9a-f]{4}\-[0-9a-f]{4}\-[0-9a-f]{12}\-[0-9a-f]{8}\-[0-9a-f]{4}\-[0-9a-f]{4}\-[0-9a-f]{4}\-[0-9a-f]{12}
 cashfree-secret-key-production              cfsk_ma_prod_  [A-Za-z0-9_]{20,}
 cashfree-secret-key-sandbox                 cfsk_ma_test_  [A-Za-z0-9_]{20,}
 checkout-com-sandbox-secret-key-current     sk_sbox_  [a-z0-9]{27}

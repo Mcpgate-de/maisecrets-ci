@@ -660,13 +660,44 @@ class ResearchedFormatTests(unittest.TestCase):
     def test_repeated_starts_of_the_new_gitlab_and_gc_notify_rules_scan_in_linear_time(self):
         # the instance-prefix lookbehind lets each "a-gljsrt-" start a match; with an unbounded header each start
         # read to the end of the run (codex review of 1d849fd1: 4,000 repeats took 399 ms, 4 times 2,000). A letter
-        # outside ASCII before "gcntfy-" passes the edge too, and the name class reads such letters
+        # outside ASCII before "gcntfy-" passes the edge too, and the name class reads such letters. 8,000 repeats:
+        # at 4,000 the unbounded header still passed on Python 3.12 (codex review of b68ccfd0)
         from _timing import assert_linear
         shapes = {"gljsrt": "a-gljsrt-eyJ", "gljsrt-header": "a-gljsrt-eyJ" + "x" * 17 + ".eyJ",
                   "glhcat": "a-glhcat-x", "gcntfy": "\u00e9gcntfy-"}
         for label, unit in shapes.items():
             with self.subTest(shape=label):
-                assert_linear(self, lambda text: detect.scan(text, channel="tool"), lambda n, u=unit: u * n, 4000)
+                assert_linear(self, lambda text: detect.scan(text, channel="tool"), lambda n, u=unit: u * n, 8000)
+
+    def test_the_job_token_rule_takes_header_and_claims_of_its_bounds_and_no_more(self):
+        # header 20 to 80 characters, claims 40 to 8103 (GitLab refuses a job token over 8192 bytes), signature 43
+        r = random.Random(1226)
+        b64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-"
+
+        def part(n: int) -> str:
+            return "eyJ" + "".join(r.choice(b64) for _ in range(n - 3))
+        sig = "".join(r.choice(b64) for _ in range(43))
+        cases = [(20, 40, True), (19, 40, False), (80, 40, True), (81, 40, False),
+                 (36, 40, True), (36, 39, False), (36, 8103, True), (36, 8104, False)]
+        for head, claims, hit in cases:
+            tok = "gljs" + "rt-" + part(head) + "." + part(claims) + "." + sig
+            found = ("gitlab-job-scoped-runner-token", tok) in kinds(f"token: {tok}\n", "tool")
+            with self.subTest(head=head, claims=claims):
+                self.assertEqual(found, hit)
+
+    def test_a_gc_notify_name_is_taken_up_to_765_characters_after_normalisation(self):
+        # notification-api keeps 255 characters of the name, and email_safe() then splits each character by NFD:
+        # a Hangul syllable gives three (U+AC01 is the largest split of a kept character in Unicode 13 to 17)
+        import unicodedata
+        r = random.Random(1227)
+        uuids = ["-".join("".join(r.choice("0123456789abcdef") for _ in range(n)) for n in (8, 4, 4, 4, 12))
+                 for _u in range(2)]
+        for count, extra, hit in ((85, "", True), (86, "", True), (255, "", True), (255, "a", False), (256, "", False)):
+            name = unicodedata.normalize("NFD", "\uac01" * count) + extra
+            tok = "gcntfy-" + name + "-" + "-".join(uuids)
+            found = ("canadian-digital-service-gc-notify-api-key", tok) in kinds(f"key {tok} here", "tool")
+            with self.subTest(count=count, extra=extra):
+                self.assertEqual(found, hit)
 
     def test_a_tuist_token_of_twenty_bytes_is_found_and_a_non_canonical_end_is_not(self):
         # 20 bytes in padded base64: the last character before "=" holds 4 bits of data and 2 zero bits
