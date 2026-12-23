@@ -2,8 +2,8 @@
 
 pem_next_baseline.json holds, for each case of pem_cases.py, the characters that origin/next 8d845f94 masked at each
 entry point (scan(), findings() without fields= and with one field or one field per line, findings_with(),
-findings_by_leaf() in the layouts lines and json), on both channels. This tree must mask each of them: it runs the regex path of next and only adds parts
-(pem_matches.py, late_rules.added). The file was written by the real release, not by a patched copy of this tree.
+findings_by_leaf() in the layouts lines and json), on both channels. This tree must mask each of them: it runs the
+regex path of next and only adds parts (pem_matches.py, late_rules.added). The file was written by the real release, not by a patched copy of this tree.
 Write it again only from a checkout of the release before:
 `python3 tests/pem_cases.py <checkout> > tests/pem_next_baseline.json`.
 

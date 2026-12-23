@@ -6,8 +6,9 @@ Synthetic values: every key body is seeded random bytes after the first bytes of
 
 writes the file from a checkout of the release before (origin/next 8d845f94 for #252). Each text is read with
 scan(), findings() (also with fields=: one field for the whole text, and one field per line), findings_with(), and
-findings_by_leaf() in the layouts lines and json, on both channels; each record with findings_by_leaf() in both layouts. A covered character is one inside a finding; a
-record gives one set per string, by its place in the walk of json_text."""
+findings_by_leaf() in the layouts lines and json, on both channels; each record with findings_by_leaf() in both
+layouts. A covered character is one inside a finding; a record gives one set per string, by its place in the walk
+of json_text."""
 from __future__ import annotations
 
 import base64
