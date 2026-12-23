@@ -8,9 +8,12 @@ tool result, for the output of a failed call and for a prompt (also through the 
 text as it came:
 
 1. It finds every place: the rule hits, and the stored and resolved values at every place they stand.
-2. It joins the places that overlap into components and stores the new values in one write.
-3. It searches the text once more for the values that step 2 stored, outside every component (the release before
-   found them again by their fingerprint).
+2. It joins the places that overlap into components and stores the new values in one write. A component longer
+   than 512 characters and than twice its longest part is not one value: each rule hit grown over the stored values
+   it reaches is one, and the rest of each stored value shows its own reference.
+3. It searches the text once more for the values that step 2 stored, outside every component: in the candidates of
+   each token, as they stand and as a base64, hex, URL-encoded or JSON-escaped copy (the release before found them
+   again by their fingerprint in the same candidates).
 4. It replaces each component and each place of step 3 once, from right to left, and builds the output once.
 
 ## Use it as a library

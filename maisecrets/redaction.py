@@ -27,6 +27,7 @@ from .tool_output import (_EXACT_MIN_LEN, _TOKEN_SPLIT_RE, _a_full_name, _candid
 _ALNUM = re.compile(r"[^\W_]")     # a letter or a digit
 _WORD = re.compile(r"\w")
 _BIG_COMPONENT = 64                # above this many places and hits, no per-hit union of the release before
+_JOINED_MAX = 512                  # a joined value longer than this, and than twice its longest part, is split
 
 
 @dataclasses.dataclass
@@ -375,6 +376,30 @@ def redact(text: str, matches: list, vault, session: str | None, resolved: list 
             hit["n"] += 1
             add(mine[0].value)
             continue
+        if not one and b - a > max(_JOINED_MAX, 2 * max(x[1] - x[0] for x in members)):
+            # a long chain of values and hits (Gate B of #260: one entry of 1,827 characters): each union of the
+            # release before is a value of its own, and the rest of each place between them shows its reference
+            us = _unions(text, mine, own)
+            pos = a
+            for lo, hi, u in [(u.start, u.end, u) for u in us] + [(b, b, None)]:
+                if pos < lo:
+                    outer = _outer([p for p in own if p.start < lo and pos < p.end])
+                    first = {}
+                    for p in outer:
+                        first.setdefault((p.start, p.end), p.ref)
+                    refs = list(dict.fromkeys(first.values()))
+                    pieces.append((pos, lo, "".join(refs)))
+                    hit["n"] += 1
+                    admit += [p.key for p in outer if p.key and p.ref in refs]
+                    add(text[pos:lo])
+                if u is not None:
+                    shown.append(u)
+                    pieces.append((lo, hi, u))
+                pos = max(pos, hi)
+            for kind, i in ((x[2], x[3]) for x in members):
+                if kind == 0 and not within(hits[i], server_reach):
+                    inner.append(hits[i])
+            continue
         if one:
             m = mine[0]
         else:
@@ -413,8 +438,8 @@ def redact(text: str, matches: list, vault, session: str | None, resolved: list 
         keys = list(dict.fromkeys(admit))
         entries.extend(Entry.from_meta(vault._index["entries"][k]) for k in keys)
         vault.admit_many(keys, session)
-    shown_values = forms_of(resolved) if exact else {}
-    shown_values.update({text[p.start:p.end]: 1 for p in found})
+    # the values of this text only: a resolved form that is not in it is no reason to strip a display (Gate B of #260)
+    shown_values = {text[p.start:p.end]: 1 for p in found}
     by_len = sorted({len(v) for v in shown_values if len(v) >= 4})
 
     def leaks(d: str) -> bool:
@@ -494,7 +519,8 @@ def _store(text: str, before: list, shown: list, inner: list, vault, session, to
 def _again(text: str, pieces: list, kept: list, prompt: bool) -> list:
     """The other places of the values this result just stored, outside every component: (start, end, [entries]) of
     each, joined where they overlap. The release before stored the rule hits first and then found the new values
-    again by their fingerprint, in the rest of the text: `token=<v>` and later `user <v>` masked both."""
+    again by their fingerprint, in the rest of the text: `token=<v>` and later `user <v>` masked both, and so did a
+    base64, hex, URL-encoded or JSON-escaped copy of <v>. This search takes the same candidates of each token."""
     needles: dict = {}
     for value, e in kept:
         # as the fingerprint search: from 8 characters, a live entry, in a typed prompt not a quiet one
@@ -504,19 +530,29 @@ def _again(text: str, pieces: list, kept: list, prompt: bool) -> list:
         return []
     taken = sorted((a, b) for a, b, _w in pieces)
     starts = [a for a, _b in taken]
-    # only a value that is a candidate of a token outside every component, as the fingerprint search of the release
-    # before found it on the text with the components replaced: a stored `bluebird` alone masks no part of
-    # `bluebirdhouse` (codex review of #260). Each component is one character here, which no tokenizer splits at
+    # the fingerprint search of the release before, on the text with the components replaced: each candidate of a
+    # token outside every component (also base64, hex, URL-encoded or JSON-escaped, Gate B of #260) that is a value
+    # stored here, and the raw form it has in the text. A stored `bluebird` alone masks no part of `bluebirdhouse`
+    # (codex review of #260). Each component is one character here, which no tokenizer splits at
     rest, at = [], 0
     for a, b in taken:
         rest += [text[at:a], "\0"]
         at = max(at, b)
     rest.append(text[at:])
-    cands: set = set()
-    for token in _tokens("".join(rest)):
-        if len(token) >= _EXACT_MIN_LEN:
-            cands.update(c for c in _candidates(token) if c in needles)
-    needles = {v: e for v, e in needles.items() if v in cands}
+    rest_text = "".join(rest)
+    # a stored name of two words is found in another case too (Vault.fold_of)
+    folds = {v.casefold(): v for v, e in needles.items() if e.type == "NAME" and len(v.split()) >= 2}
+    raws: dict = {}
+    for token in _tokens(rest_text):
+        if len(token) < _EXACT_MIN_LEN:
+            continue
+        for cand in _candidates(token):
+            v = cand if cand in needles else folds.get(cand.casefold()) if folds and " " in cand else None
+            if v is None:
+                continue
+            # a decoded candidate is not in the text; its encoded form is
+            raws.setdefault(cand if cand in rest_text else _raw_form(token, cand), needles[v])
+    needles = raws
     if not needles:
         return []
     guard = _Guard(text)

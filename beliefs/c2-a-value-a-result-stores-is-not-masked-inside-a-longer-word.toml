@@ -7,5 +7,5 @@ runner = ["tests/test_redaction.py::OneDiscoveryTests::test_a_value_a_rule_finds
 
 [proof]
 file = "maisecrets/redaction.py"
-find = "    needles = {v: e for v, e in needles.items() if v in cands}\n"
-replace = ""
+find = "    needles = raws\n"
+replace = "    needles = {**needles, **raws}\n"

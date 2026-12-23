@@ -2,7 +2,7 @@
 belief = "c2-a-value-found-once-is-masked-at-every-place"
 control = "C2"
 serves = ["M1.2"]
-statement = "A value a rule finds in a tool result and the hook stores is masked at its other places in the same result too, as when the release before found it again by its fingerprint."
+statement = "A value a rule finds in a tool result and the hook stores is masked at its other places in the same result too, where it is a candidate of a token: as it stands, and as a base64, hex, URL-encoded or JSON-escaped copy, as the fingerprint search of the release before found it."
 runner = ["tests/test_redaction.py::OneDiscoveryTests::test_a_value_a_rule_finds_once_is_masked_at_its_other_places_too"]
 
 [proof]
