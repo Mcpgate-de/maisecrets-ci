@@ -3,9 +3,15 @@
 `maisecrets/detection/` is the detector: it finds secrets and personal data in text. It holds no plugin, no home
 folder and no reference form of its own. The plugin gives those to it; a library caller can give its own.
 
-The core finds hits; it does not replace them. The plugin replaces them in `maisecrets/redaction.py` (#260): for a
-tool result, for the output of a failed call and for a prompt (also through the mod), it finds the rule hits and the
-stored values once, on the text as it came, joins the places that overlap, and replaces each joined place once.
+The core finds hits; it does not replace them. The plugin replaces them in `maisecrets/redaction.py` (#260), for a
+tool result, for the output of a failed call and for a prompt (also through the mod), in these steps, each on the
+text as it came:
+
+1. It finds every place: the rule hits, and the stored and resolved values at every place they stand.
+2. It joins the places that overlap into components and stores the new values in one write.
+3. It searches the text once more for the values that step 2 stored, outside every component (the release before
+   found them again by their fingerprint).
+4. It replaces each component and each place of step 3 once, from right to left, and builds the output once.
 
 ## Use it as a library
 

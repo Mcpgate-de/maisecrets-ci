@@ -55,8 +55,9 @@ class _Guard:
 
 def occurrences(text: str, needles) -> list:
     """(start, needle) for each place of each needle in `text`; at a place where several start, the longest. Many
-    needles are found in one pass over the text through an index of their first characters (a find per needle cost
-    each needle the whole text)."""
+    needles are found in one pass: one pattern shaped as a tree of their characters, so the regular expression engine
+    walks the shared start of many needles once at each place (an index of the first characters walked each needle
+    of a shared start at each place: quadratic in numbered labels, codex review of #260)."""
     needles = sorted({n for n in needles if n}, key=lambda n: (-len(n), n))
     out: list = []
     if len(needles) <= 8:
@@ -66,18 +67,58 @@ def occurrences(text: str, needles) -> list:
                 out.append((at, n))
                 at = text.find(n, at + 1)
         return out
-    width = min(4, min(len(n) for n in needles))
-    index: dict = {}
-    for n in needles:                       # the longest first in each list
-        index.setdefault(n[:width], []).append(n)
-    heads = re.compile("(?=(" + "|".join(sorted({re.escape(k[0]) for k in index})) + "))")
-    for m in heads.finditer(text):
-        at = m.start()
-        for n in index.get(text[at:at + width], ()):
-            if text.startswith(n, at):
-                out.append((at, n))
-                break
+    rx = _tree_pattern(tuple(needles))
+    if rx is None:
+        return [(at, n) for n in needles for at in _finds(text, n)]
+    for m in rx.finditer(text):
+        out.append((m.start(), m.group(1)))
     return out
+
+
+def _finds(text: str, n: str):
+    at = text.find(n)
+    while at >= 0:
+        yield at
+        at = text.find(n, at + 1)
+
+
+_TREE_CACHE: dict = {}
+
+
+def _tree_pattern(needles: tuple):
+    """A pattern that finds, at each place, the longest needle that starts there: a tree of the needles' characters,
+    each chain of one child joined into one literal; at each node the longer ways come first. None when the
+    regular expression engine refuses it (a nesting too deep)."""
+    rx = _TREE_CACHE.get(needles)
+    if rx is not None or needles in _TREE_CACHE:
+        return rx
+    tree: dict = {}
+    for n in needles:
+        node = tree
+        for ch in n:
+            node = node.setdefault(ch, {})
+        node[""] = True
+
+    def part(node: dict) -> str:
+        alts = []
+        for ch in sorted(k for k in node if k):
+            child, lit = node[ch], ch
+            while len(child) == 1 and "" not in child:      # a chain of one child: one literal
+                (nxt, child), = child.items()
+                lit += nxt
+            alts.append(re.escape(lit) + part(child))
+        if not alts:
+            return ""
+        body = alts[0] if len(alts) == 1 else "(?:" + "|".join(alts) + ")"
+        return "(?:" + body + ")?" if "" in node else body
+    try:
+        rx = re.compile("(?=(" + part(tree) + "))")
+    except (RecursionError, re.error, OverflowError):
+        rx = None
+    if len(_TREE_CACHE) > 16:
+        _TREE_CACHE.clear()
+    _TREE_CACHE[needles] = rx
+    return rx
 
 
 def forms_of(resolved: list | None) -> dict:
@@ -268,10 +309,18 @@ def redact(text: str, matches: list, vault, session: str | None, resolved: list 
         i = bisect.bisect_right(by_start, m.start) - 1
         return i >= 0 and ends[i] >= m.end
 
+    longest = max((p.end - p.start for p in found), default=0)
+
+    def near(a: int, b: int) -> list:
+        # the places that overlap [a, b): only those that start in [a - longest, b), found by bisect (a scan of every
+        # place for each hit was quadratic, codex review of #260)
+        lo, hi = bisect.bisect_left(by_start, a - longest), bisect.bisect_left(by_start, b)
+        return [found[i] for i in range(lo, hi) if found[i].end > a]
+
     hits: list = []
     for m in matches:
         if found and value_files.is_import_kind(m.kind):
-            cover = [(p.start, p.end) for p in found if p.start < m.end and m.start < p.end]
+            cover = [(p.start, p.end) for p in near(m.start, m.end)]
             hits += _import_rest(text, m, cover) if cover else [m]
         else:
             hits.append(m)
@@ -279,7 +328,8 @@ def redact(text: str, matches: list, vault, session: str | None, resolved: list 
     for m in hits:
         inside = within(m, reach)
         if inside and term_files.is_term_kind(m.kind):
-            inside = _dropped(text, m, [(p.start, p.end) for p in found if p.start <= m.start and m.end <= p.end])
+            inside = _dropped(text, m, [(p.start, p.end) for p in near(m.start, m.end)
+                                        if p.start <= m.start and m.end <= p.end])
         live.append(not inside)
     tokens = dict(short_server)
 

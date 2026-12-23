@@ -8,6 +8,7 @@ one stayed in clear (codex review of #253, round 5).
 from __future__ import annotations
 
 import os
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -24,6 +25,7 @@ Path(_isolate.HOME, "config.json").write_text(CONFIG)
 from maisecrets import detect, hooks, redaction  # noqa: E402
 from maisecrets.vault import Vault  # noqa: E402
 import _hygiene  # noqa: E402
+from _timing import assert_linear  # noqa: E402
 from _hygiene import CLAUDE  # noqa: E402
 
 USER = "alice" + "9xy"
@@ -96,8 +98,10 @@ class OneDiscoveryTests(_Base):
                 v.put(value, "SECRET", "manual", session="S1")
             out = self.bash(f"{short}/{PIECE} and {short}\n")
             self.assertNotIn(PIECE, out)
-            outs.append(out.count("\u27e6"))
+            # the whole output with each reference as one mark: the same text in both orders
+            outs.append(re.sub("\u27e6[A-Z]+_c\\d+(?::[^\u27e7]*)?\u27e7", "<REF>", out))
         self.assertEqual(outs[0], outs[1])
+        self.assertEqual(outs[0], "<REF> and <REF>\n")
 
     def test_a_value_a_rule_finds_once_is_masked_at_its_other_places_too(self):
         # the release before stored the rule hit first and found it again by its fingerprint in the rest of the text
@@ -132,6 +136,9 @@ class OneDiscoveryTests(_Base):
         live = Vault().live_fingerprints()
         self.assertIn(Vault().fingerprint(token + tail), live)
         self.assertIn(Vault().fingerprint(token), live)
+        # a later output that repeats it shows placeholders only, no character of the value
+        out = self.bash(f"again {token}{tail}\n")
+        self.assertRegex(out, "\\Aagain (\u27e6SECRET_c\\d+\u27e7)+\n\\Z")
 
 
 class PlacesTests(unittest.TestCase):
@@ -150,6 +157,14 @@ class PlacesTests(unittest.TestCase):
         want = sorted((at, n) for at in range(len(text)) for n in [max(
             (n for n in needles if text.startswith(n, at)), key=len, default=None)] if n)
         self.assertEqual(sorted(redaction.occurrences(text, needles)), want)
+
+    def test_many_values_with_a_shared_start_are_found_in_linear_time(self):
+        # codex review of #260: numbered labels shared their first characters, and an index of the first characters
+        # walked each of them at each place (250 values 0.9 ms, 2000 values 83.5 ms)
+        def make(n):
+            needles = [f"item-label-{i:06d}-Kx" for i in range(n)]
+            return needles, " ".join(needles)
+        assert_linear(self, lambda x: redaction.occurrences(x[1], x[0]), make, 4096)
 
 
 class OneStoreWriteTests(_Base):
