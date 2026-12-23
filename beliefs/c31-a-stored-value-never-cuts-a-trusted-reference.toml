@@ -2,10 +2,10 @@
 belief = "c31-a-stored-value-never-cuts-a-trusted-reference"
 control = "C31"
 serves = ["M3.3"]
-statement = "The exact replacement of a stored value (tool_output._replace_outside_references) skips each place that touches the bracket, the kind or the id of a reference a gateway gave this session: a wrong mask that once stored such an id no longer breaks the reference."
+statement = "The exact replacement of a stored value (redaction._fingerprint_places) skips each place that touches the bracket, the kind or the id of a reference a gateway gave this session: a wrong mask that once stored such an id no longer breaks the reference."
 runner = ["tests/test_weak_entries.py::TrustedReferenceTests::test_a_stored_value_never_cuts_a_trusted_reference"]
 
 [proof]
-file = "maisecrets/tool_output.py"
-find = '''        if _overlaps(i, i + len(raw), guarded):'''
-replace = '''        if False:'''
+file = "maisecrets/redaction.py"
+find = "        if not guard.hits(at, at + len(raw)):\n"
+replace = "        if True:\n"

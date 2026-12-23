@@ -3,6 +3,10 @@
 `maisecrets/detection/` is the detector: it finds secrets and personal data in text. It holds no plugin, no home
 folder and no reference form of its own. The plugin gives those to it; a library caller can give its own.
 
+The core finds hits; it does not replace them. The plugin replaces them in `maisecrets/redaction.py` (#260): for a
+tool result, for the output of a failed call and for a prompt (also through the mod), it finds the rule hits and the
+stored values once, on the text as it came, joins the places that overlap, and replaces each joined place once.
+
 ## Use it as a library
 
 `pyproject.toml` builds the core as a wheel. It holds `maisecrets/__init__.py` and `maisecrets/detection/` with its

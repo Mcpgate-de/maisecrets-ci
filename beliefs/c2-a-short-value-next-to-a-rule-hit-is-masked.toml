@@ -1,0 +1,11 @@
+# c2-a-short-value-next-to-a-rule-hit-is-masked: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c2-a-short-value-next-to-a-rule-hit-is-masked"
+control = "C2"
+serves = ["M1.2"]
+statement = "A resolved value under 4 characters is masked where a letter or a digit next to it lies inside another place that is masked too, as when the release before replaced that place first."
+runner = ["tests/test_redaction.py::PlacesTests::test_a_short_value_next_to_a_rule_hit_is_found"]
+
+[proof]
+file = "maisecrets/redaction.py"
+find = "            and (b == len(text) or not letter.match(text, b) or inside(b)))\n"
+replace = "            and (b == len(text) or not letter.match(text, b)))\n"

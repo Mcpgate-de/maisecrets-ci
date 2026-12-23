@@ -1,0 +1,476 @@
+"""The redaction of a tool result or a prompt (#260): one discovery on the text as it came, one union, one
+replacement from right to left.
+
+Before, the hook found values on the text, then found them again on text it had already changed: the rule hits were
+replaced first, then the values this session resolved, then each stored value found by its fingerprint, each as a
+global replace in the order of its candidates. A replacement could destroy the evidence for a later one: a rule hit
+inside `AUTH <user> <password>` (one stored value) cut the value and the user stayed in clear, and a shorter stored
+value replaced first cut a longer one that held it (`X` before `X/otherpiece`).
+
+Now every place is found on the text as it came: each rule hit, each form of a resolved value, each short resolved
+value and resolved full name, and each stored value found by its fingerprint, at every place it stands. The places
+that overlap make one component, and each component is replaced once. A component that a rule hit reaches beyond its
+stored values becomes one new value; a component of stored values only gets their placeholders, as before. Each rule
+hit inside a component is stored as its own entry as well, so a later result that holds it alone is masked. A value
+this result stores is then masked at its other places outside every component, as the fingerprint search of the
+release before found it there."""
+from __future__ import annotations
+
+import bisect
+import dataclasses
+import re
+
+from . import term_files, value_files, value_origin
+from .tool_output import (_EXACT_MIN_LEN, _TOKEN_SPLIT_RE, _a_full_name, _candidates, _raw_form, _resolved_forms,
+                          _trusted_reference_spans)
+
+_ALNUM = re.compile(r"[^\W_]")     # a letter or a digit
+_WORD = re.compile(r"\w")
+_BIG_COMPONENT = 64                # above this many places and hits, no per-hit union of the release before
+
+
+@dataclasses.dataclass
+class Place:
+    """A stored value at one place of the text: its reference, the key to admit (a value found by its fingerprint),
+    and whether a server gave it (a Sensitive Reference)."""
+    start: int
+    end: int
+    ref: str
+    key: str | None = None
+    server: bool = False
+
+
+class _Guard:
+    """The kind and the id of each trusted reference (tool_output._trusted_reference_spans): sorted, disjoint, so
+    one bisect tells whether a span touches one."""
+
+    def __init__(self, text: str) -> None:
+        self.spans = sorted(_trusted_reference_spans(text))
+        self.starts = [a for a, _b in self.spans]
+
+    def hits(self, a: int, b: int) -> bool:
+        i = bisect.bisect_left(self.starts, b) - 1
+        return i >= 0 and self.spans[i][1] > a
+
+
+def occurrences(text: str, needles) -> list:
+    """(start, needle) for each place of each needle in `text`; at a place where several start, the longest. Many
+    needles are found in one pass over the text through an index of their first characters (a find per needle cost
+    each needle the whole text)."""
+    needles = sorted({n for n in needles if n}, key=lambda n: (-len(n), n))
+    out: list = []
+    if len(needles) <= 8:
+        for n in needles:
+            at = text.find(n)
+            while at >= 0:
+                out.append((at, n))
+                at = text.find(n, at + 1)
+        return out
+    width = min(4, min(len(n) for n in needles))
+    index: dict = {}
+    for n in needles:                       # the longest first in each list
+        index.setdefault(n[:width], []).append(n)
+    heads = re.compile("(?=(" + "|".join(sorted({re.escape(k[0]) for k in index})) + "))")
+    for m in heads.finditer(text):
+        at = m.start()
+        for n in index.get(text[at:at + width], ()):
+            if text.startswith(n, at):
+                out.append((at, n))
+                break
+    return out
+
+
+def forms_of(resolved: list | None) -> dict:
+    """{form: reference} of the values this session resolved; a form of two values keeps the first one's."""
+    by_form: dict = {}
+    for value, ref in resolved or []:
+        for form in _resolved_forms(value):
+            by_form.setdefault(form, ref)
+    return by_form
+
+
+def _plain(refs: str, leaks) -> str:
+    """`refs` with the display part taken out of each reference whose display shows a value of this text (`leaks`):
+    the display of an IP grown over a server value showed the server value. The release before found such a value
+    again in the display, after the replacement."""
+    from .placeholder import CLOSE, OPEN, REF_RE
+    if ":" not in refs:
+        return refs
+
+    def one(m):
+        d = m.group("display") or m.group("ldisplay")
+        if d and leaks(d):
+            return f"{OPEN}{m.group('type')}_{m.group('key')}{CLOSE}" if m.group("type") else \
+                f"<{m.group('ltype')}_{m.group('lkey')}>"
+        return m.group(0)
+    return REF_RE.sub(one, refs)
+
+
+def _bounded(text: str, a: int, b: int, inside, letter) -> bool:
+    """No `letter` next to text[a:b], or the one next to it lies in a span that is replaced too (the release before
+    replaced that span first, and its placeholder ends in a bracket)."""
+    return ((a == 0 or not letter.match(text, a - 1) or inside(a - 1))
+            and (b == len(text) or not letter.match(text, b) or inside(b)))
+
+
+class _Cover:
+    """Whether a position lies in one of the given spans: sorted, joined, one bisect."""
+
+    def __init__(self, spans) -> None:
+        joined: list = []
+        for a, b in sorted(spans):
+            if joined and a <= joined[-1][1]:
+                joined[-1][1] = max(joined[-1][1], b)
+            else:
+                joined.append([a, b])
+        self.spans = joined
+        self.starts = [a for a, _b in joined]
+
+    def __call__(self, p: int) -> bool:
+        i = bisect.bisect_right(self.starts, p) - 1
+        return i >= 0 and p < self.spans[i][1]
+
+
+def places(text: str, vault, resolved: list | None, prompt: bool = False, hits: list = ()) -> list:
+    """Every place of `text` that holds a stored value, found on the text as it came (sorted by start). `hits`: the
+    rule hits, which bound a short value or a name next to them as the release before did."""
+    guard = _Guard(text)
+    found: list = []
+    by_form = forms_of(resolved)
+    for at, form in occurrences(text, by_form):
+        if not guard.hits(at, at + len(form)):
+            ref = by_form[form]
+            found.append(Place(at, at + len(form), ref, None, ref.startswith("\u27e6sref:")))
+    inside = _Cover([(m.start, m.end) for m in hits] + [(p.start, p.end) for p in found])
+    for value, ref in resolved or []:
+        if _a_full_name(value, ref):
+            # a name of two words or more in any case, as whole words: `joachim demo` is the stored Joachim Demo (#39)
+            for m in re.finditer(re.escape(value), text, re.IGNORECASE):
+                if (m.group(0) != value and _bounded(text, m.start(), m.end(), inside, _WORD)
+                        and not guard.hits(m.start(), m.end())):
+                    found.append(Place(m.start(), m.end(), ref, None, ref.startswith("\u27e6sref:")))
+        elif value and len(value) < 4:
+            # under 4 characters only where no letter or digit stands next to it: a plain substring replace of `a`
+            # broke every word of the output (Codex review, 2026-09-28)
+            at = text.find(value)
+            while at >= 0:
+                end = at + len(value)
+                if _bounded(text, at, end, inside, _ALNUM) and not guard.hits(at, end):
+                    found.append(Place(at, end, ref, None, ref.startswith("\u27e6sref:")))
+                at = text.find(value, at + 1)
+    found += _fingerprint_places(text, vault, prompt, guard)
+    found.sort(key=lambda p: (p.start, -p.end))
+    return found
+
+
+def _fingerprint_places(text: str, vault, prompt: bool, guard: _Guard) -> list:
+    """The places of the live stored values found by the keyed fingerprint of each token (no value is read from the
+    store): every place of each, not only the token it was found in."""
+    if vault is None:
+        return []
+    live = vault.live_fingerprints(prompt)   # a typed prompt does not hunt a quiet entry (Entry.quiet)
+    if not live:
+        return []
+    folds = vault.live_folds(prompt)
+    tokens = list(_TOKEN_SPLIT_RE.split(text))
+    # a value with spaces or quotes survives no tokenizer; the rest of a KEY=value line does
+    for line in text.splitlines():
+        line = line.strip()
+        tokens.append(line)
+        for sep in ("=", ":"):
+            if sep in line:
+                tokens.append(line.split(sep, 1)[1].strip())
+    raws: dict = {}
+    seen: set = set()
+    from .vault import Entry
+    for token in tokens:
+        if len(token) < _EXACT_MIN_LEN:
+            continue
+        for cand in _candidates(token):
+            if len(cand) < _EXACT_MIN_LEN or cand in seen:
+                continue
+            seen.add(cand)
+            key = live.get(vault.fingerprint(cand))
+            if key is None and folds and " " in cand:
+                key = folds.get(vault.fold_fingerprint(cand))    # a stored name of two words, in another case
+            if key is None:
+                continue
+            # a URL-decoded or JSON-unescaped candidate is not in the text; its encoded form is
+            raw = cand if cand in text else _raw_form(token, cand)
+            raws.setdefault(raw, (key, Entry.from_meta(vault._index["entries"][key]).ref))
+    out = []
+    for at, raw in occurrences(text, raws):
+        if not guard.hits(at, at + len(raw)):
+            key, ref = raws[raw]
+            out.append(Place(at, at + len(raw), ref, key))
+    return out
+
+
+def _import_rest(text: str, m, cover: list) -> list:
+    """The parts of an import hit outside the stored spans `cover`, each a hit of the import when it holds a word
+    character: an import only adds masking, and a stored value keeps its own placeholder, so one that resolves still
+    resolves (as detect._term_rest for a span that a rule took)."""
+    out, pos = [], m.start
+    for a, b in sorted(cover) + [(m.end, m.end)]:
+        words = [w.span() for w in _WORD.finditer(text, pos, min(a, m.end))]
+        if words:
+            # from its first to its last word character: the separators next to a stored value stay
+            lo, hi = words[0][0], words[-1][1]
+            out.append(dataclasses.replace(m, value=text[lo:hi], start=lo, end=hi))
+        pos = max(pos, b)
+    return out
+
+
+def _dropped(text: str, m, inside: list) -> bool:
+    """A rule hit inside a stored value: the value is masked whole by its own placeholder. A term that a stored value
+    only equals stays a term (no word character between it and the edges of each value it is in): an address stored
+    before the list named it kept its resolvable placeholder (Gate A, round 2)."""
+    if not inside:
+        return False
+    return not (term_files.is_term_kind(m.kind) and not any(
+        _WORD.search(text, a, m.start) or _WORD.search(text, m.end, b) for a, b in inside))
+
+
+def _store_value(m) -> str:
+    # a term goes into the store as its entity id (every spelling gets the entity's one placeholder, and the store
+    # never holds the term); an imported value goes in as its import id and value id
+    return (term_files.store_value(m.kind) if term_files.is_term_kind(m.kind)
+            else value_files.store_value(m.kind) if value_files.is_import_kind(m.kind) else m.value)
+
+
+def redact(text: str, matches: list, vault, session: str | None, resolved: list | None, *, prompt: bool = False,
+           tool: bool = False, found_in: str = "", short_server: list = (), exact: bool = True,
+           hit: dict | None = None, entries: list | None = None, values: list | None = None) -> tuple:
+    """(text with each rule hit and each stored value replaced, the hits as they were replaced). `matches`: the rule
+    hits (fixtures already out). `exact`: hunt the stored values too (resolved forms, fingerprints). `short_server`:
+    (value, token) of the server values the exact redaction does not hunt; a rule hit that is one of them alone gets
+    the token. Keys are minted in one vault transaction, under one budget for the result."""
+    hit = {"n": 0} if hit is None else hit
+    entries = [] if entries is None else entries
+    values = [] if values is None else values
+    seen = set(values)
+
+    def add(v: str) -> None:       # a set beside the list: a membership test in the list was quadratic in the hits
+        if v not in seen:
+            seen.add(v)
+            values.append(v)
+    found = places(text, vault, resolved, prompt, matches) if exact and vault is not None else []
+    by_start = [p.start for p in found]
+    # the largest end of the places that start at or before each place, for the containment of a hit
+    reach: list = []
+    for p in found:
+        reach.append(max(reach[-1], p.end) if reach else p.end)
+    server_reach: list = []
+    for p in found:
+        server_reach.append(max(server_reach[-1] if server_reach else -1, p.end if p.server else -1))
+
+    def within(m, ends) -> bool:
+        i = bisect.bisect_right(by_start, m.start) - 1
+        return i >= 0 and ends[i] >= m.end
+
+    hits: list = []
+    for m in matches:
+        if found and value_files.is_import_kind(m.kind):
+            cover = [(p.start, p.end) for p in found if p.start < m.end and m.start < p.end]
+            hits += _import_rest(text, m, cover) if cover else [m]
+        else:
+            hits.append(m)
+    live = []
+    for m in hits:
+        inside = within(m, reach)
+        if inside and term_files.is_term_kind(m.kind):
+            inside = _dropped(text, m, [(p.start, p.end) for p in found if p.start <= m.start and m.end <= p.end])
+        live.append(not inside)
+    tokens = dict(short_server)
+
+    # a dropped hit lies inside a place: it never widens a component, and the place comes first at the same span
+    items = sorted([(m.start, m.end, 0, i) for i, m in enumerate(hits)]
+                   + [(p.start, p.end, 1, i) for i, p in enumerate(found)],
+                   key=lambda x: (x[0], -x[1], not (x[2] or live[x[3]])))
+    groups: list = []
+    for item in items:
+        end = item[1] if item[2] or live[item[3]] else item[0]
+        if groups and item[0] < groups[-1][1]:
+            groups[-1][1] = max(groups[-1][1], end)
+            groups[-1][2].append(item)
+        else:
+            groups.append([item[0], end, [item]])
+
+    pieces: list = []          # (start, end, text or the match whose entry goes there)
+    shown: list = []           # the hits as replaced
+    before: list = []          # the union of each hit with the values it overlaps, as the release before stored it
+    inner: list = []           # each hit inside a shown one, stored as its own entry
+    admit: list = []
+    for a, b, members in groups:
+        mine = [hits[i] for kind, i in ((x[2], x[3]) for x in members) if kind == 0 and live[i]]
+        own = [found[i] for kind, i in ((x[2], x[3]) for x in members) if kind == 1]
+        if not mine:
+            outer = _outer(own)
+            first: dict = {}
+            for p in outer:          # two values with the same text at one place: the first one's reference
+                first.setdefault((p.start, p.end), p.ref)
+            refs = list(dict.fromkeys(first.values()))
+            pieces.append((a, b, "".join(refs)))
+            hit["n"] += 1
+            admit += [p.key for p in outer if p.key and p.ref in refs]
+            for v in [text[a:b]] + [text[p.start:p.end] for p in outer]:
+                add(v)
+            for kind, i in ((x[2], x[3]) for x in members):
+                if kind == 0 and not within(hits[i], server_reach):
+                    inner.append(hits[i])
+            continue
+        one = len(members) == 1
+        if one and mine[0].value in tokens:
+            # an unhunted server value (short, or a word) only at the place a rule found it
+            pieces.append((a, b, tokens[mine[0].value]))
+            hit["n"] += 1
+            add(mine[0].value)
+            continue
+        if one:
+            m = mine[0]
+        else:
+            terms = [x for x in mine if term_files.is_term_kind(x.kind)]
+            first_hit = terms[0] if terms else mine[0]
+            m = dataclasses.replace(first_hit, value=text[a:b], start=a, end=b)
+            if len(members) <= _BIG_COMPONENT:
+                before += _unions(text, mine, own)
+            for kind, i in ((x[2], x[3]) for x in members):
+                if kind == 0 and not within(hits[i], server_reach):
+                    inner.append(hits[i])
+        shown.append(m)
+        pieces.append((a, b, m))
+    stored, kept = _store(text, before, shown, inner, vault, session, tool, found_in)
+    for a, b, own in _again(text, pieces, kept, prompt) if exact else ():
+        outer = _outer(own)
+        first = {}
+        for p in outer:
+            first.setdefault((p.start, p.end), p.ref)
+        refs = list(dict.fromkeys(first.values()))
+        pieces.append((a, b, "".join(refs)))
+        hit["n"] += 1
+        admit += [p.key for p in outer if p.key and p.ref in refs]
+        add(text[a:b])
+    for a, b, what in pieces:
+        if not isinstance(what, str):
+            e = stored.get(id(what))
+            if e is not None:
+                entries.append(e)
+            hit["n"] += 1
+            add(what.value)
+    for m in inner:
+        add(m.value)
+    if admit and vault is not None:
+        from .vault import Entry
+        keys = list(dict.fromkeys(admit))
+        entries.extend(Entry.from_meta(vault._index["entries"][k]) for k in keys)
+        vault.admit_many(keys, session)
+    shown_values = forms_of(resolved) if exact else {}
+    shown_values.update({text[p.start:p.end]: 1 for p in found})
+    by_len = sorted({len(v) for v in shown_values if len(v) >= 4})
+
+    def leaks(d: str) -> bool:
+        # a display that holds a value of this text: each piece of the display of a length some value has
+        return any(d[i:i + n] in shown_values for n in by_len for i in range(len(d) - n + 1))
+
+    parts: list = []
+    at = len(text)
+    for a, b, what in sorted(pieces, key=lambda x: x[0], reverse=True):
+        if isinstance(what, str):
+            ref = what
+        else:
+            e = stored.get(id(what))
+            ref = e.ref if e is not None else f"\u27e6{what.type}\u27e7"
+        ref = _plain(ref, leaks) if by_len else ref
+        parts.append(text[b:at])
+        parts.append(ref)
+        at = a
+    parts.append(text[:at])
+    out = "".join(reversed(parts))
+    return out, shown
+
+
+def _outer(own: list) -> list:
+    """The places that no other place of the list holds (a place of the same span is no other place). `own` is sorted
+    by start, the longest first."""
+    out = []
+    end = end_before = ends_here = -1    # the largest end: of all so far, of the earlier starts, at this start
+    start = None
+    for p in own:
+        if p.start != start:
+            start, end_before, ends_here = p.start, end, -1
+        if end_before < p.end and ends_here <= p.end:
+            out.append(p)
+        ends_here = max(ends_here, p.end)
+        end = max(end, p.end)
+    return out
+
+
+def _unions(text: str, mine: list, own: list) -> list:
+    """Each hit grown over the places it overlaps, joined where two overlap: the values the release before stored
+    for these hits, so a later result that holds one of them alone is masked as before."""
+    out: list = []
+    for m in sorted(mine, key=lambda x: x.start):
+        cover = [(p.start, p.end) for p in own if p.start < m.end and m.start < p.end]
+        a = min([m.start] + [x for x, _ in cover])
+        b = max([m.end] + [y for _, y in cover])
+        if out and a < out[-1].end:
+            last = out.pop()
+            a, b = min(a, last.start), max(b, last.end)
+            m = m if term_files.is_term_kind(m.kind) and not term_files.is_term_kind(last.kind) else last
+        out.append(m if (a, b) == (m.start, m.end) else dataclasses.replace(m, value=text[a:b], start=a, end=b))
+    return out
+
+
+def _store(text: str, before: list, shown: list, inner: list, vault, session, tool: bool, found_in: str) -> dict:
+    """{id(match): entry} for the shown hits, in one put_many with one budget for the result: the shown values
+    first, then the values the release before stored, then each hit inside a shown one. Above the budget a value is
+    not stored (a shown one is masked as ⟦TYPE⟧ without a key)."""
+    rows: list = []
+    index: dict = {}
+    owner: dict = {}
+    for m in shown + before + inner:
+        k = (_store_value(m), m.type, m.kind)
+        if k not in index:
+            index[k] = len(rows)
+            rows.append(m)
+        owner[id(m)] = index[k]
+    if not rows or vault is None:
+        return {}, []
+    got = vault.put_many([(_store_value(m), m.type, m.kind) for m in rows], session=session, tool=tool,
+                         found=value_origin.found(text, rows, found_in) if found_in else None)
+    kept = [(m.value, got[j]) for j, m in enumerate(rows) if got[j] is not None and _store_value(m) == m.value]
+    return {i: got[j] for i, j in owner.items()}, kept
+
+
+def _again(text: str, pieces: list, kept: list, prompt: bool) -> list:
+    """The other places of the values this result just stored, outside every component: (start, end, [entries]) of
+    each, joined where they overlap. The release before stored the rule hits first and then found the new values
+    again by their fingerprint, in the rest of the text: `token=<v>` and later `user <v>` masked both."""
+    needles: dict = {}
+    for value, e in kept:
+        # as the fingerprint search: from 8 characters, a live entry, in a typed prompt not a quiet one
+        if len(value) >= _EXACT_MIN_LEN and not e.weak and not (prompt and e.quiet):
+            needles.setdefault(value, e)
+    if not needles:
+        return []
+    taken = sorted((a, b) for a, b, _w in pieces)
+    starts = [a for a, _b in taken]
+    guard = _Guard(text)
+
+    def free(a: int, b: int) -> bool:
+        i = bisect.bisect_right(starts, a) - 1
+        if i >= 0 and taken[i][1] > a:
+            return False
+        return i + 1 >= len(taken) or taken[i + 1][0] >= b
+
+    out: list = []
+    for at, v in sorted(occurrences(text, needles), key=lambda x: (x[0], -len(x[1]))):
+        end = at + len(v)
+        if not free(at, end) or guard.hits(at, end):
+            continue
+        if out and at < out[-1][1]:
+            out[-1][1] = max(out[-1][1], end)
+            out[-1][2].append(Place(at, end, needles[v].ref, needles[v].key))
+        else:
+            out.append([at, end, [Place(at, end, needles[v].ref, needles[v].key)]])
+    return out

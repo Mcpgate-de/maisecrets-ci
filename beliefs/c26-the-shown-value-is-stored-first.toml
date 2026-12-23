@@ -1,0 +1,11 @@
+# c26-the-shown-value-is-stored-first: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c26-the-shown-value-is-stored-first"
+control = "C26"
+serves = ["M1.3"]
+statement = "A result stores its values in one write under one budget: the values it shows first, then each rule hit inside a shown value as its own entry, so the budget never leaves a shown value without a key for a hit inside it."
+runner = ["tests/test_redaction.py::OneStoreWriteTests::test_a_result_stores_its_values_in_one_write_and_the_shown_ones_first"]
+
+[proof]
+file = "maisecrets/redaction.py"
+find = "    for m in shown + before + inner:\n"
+replace = "    for m in inner + shown + before:\n"

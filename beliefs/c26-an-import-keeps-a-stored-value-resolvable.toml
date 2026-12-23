@@ -6,6 +6,6 @@ statement = "An imported value that the store holds already keeps the stored pla
 runner = ["tests/test_values.py::Hooks::test_a_stored_resolvable_value_keeps_its_placeholder_and_its_entry", "tests/test_values.py::Hooks::test_a_stored_value_inside_an_imported_phrase_keeps_its_placeholder"]
 
 [proof]
-file = "maisecrets/hooks.py"
-find = "        if cover and value_files.is_import_kind(m.kind):\n"
+file = "maisecrets/redaction.py"
+find = "        if found and value_files.is_import_kind(m.kind):\n"
 replace = "        if False:\n"

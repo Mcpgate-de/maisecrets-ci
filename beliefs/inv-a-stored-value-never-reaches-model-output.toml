@@ -18,9 +18,9 @@ runner = [
 
 [[proof]]
 path = "the encodings of a value this session resolved"
-file = "maisecrets/tool_output.py"
-find = "        for form in _resolved_forms(value):\n            at = out.find(form)\n"
-replace = "        for form in []:\n            at = out.find(form)\n"
+file = "maisecrets/redaction.py"
+find = "        for form in _resolved_forms(value):\n            by_form.setdefault(form, ref)\n"
+replace = "        for form in []:\n            by_form.setdefault(form, ref)\n"
 
 [[proof]]
 path = "JSON escaped twice (a JSON document in an MCP text)"
@@ -30,9 +30,9 @@ replace = "*escaped]"
 
 [[proof]]
 path = "the fingerprint match of a live value"
-file = "maisecrets/tool_output.py"
-find = "            if key is None:\n                continue\n            from .vault import Entry"
-replace = "            if True:\n                continue\n            from .vault import Entry"
+file = "maisecrets/redaction.py"
+find = "            if key is None:\n                continue\n            # a URL-decoded"
+replace = "            if True:\n                continue\n            # a URL-decoded"
 
 [[proof]]
 path = "the Codex block reason carries the redacted output"
@@ -87,4 +87,3 @@ path = "another session's value, encoded as hex or base64 by a command"
 file = "maisecrets/tool_output.py"
 find = "    yield from _decoded(token)\n"
 replace = "    yield from ()\n"
-
