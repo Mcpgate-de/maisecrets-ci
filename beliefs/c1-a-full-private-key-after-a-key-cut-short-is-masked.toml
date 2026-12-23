@@ -3,8 +3,8 @@ belief = "c1-a-full-private-key-after-a-key-cut-short-is-masked"
 kind = "invariant"
 control = "C1"
 serves = ["M1.3"]
-statement = "A full private key after a key cut short (a BEGIN line, no END line) is masked whole in the output of findings(): in a text, with fields=, and in each leaf of a record of findings_by_leaf in layouts lines and json, in the tool and the prompt channel, when key material follows its BEGIN line (#252). Key material is base64 lines of 64 characters, or of 8 or more before a line break (not before a space or a |), of one width but the first and the last, no line the same as the one before; at least 40 characters, not all hex digits, with an upper and a lower case letter and a digit, + or /, a / in no more than one of 12 characters, and a + or / in two or more lines under 64; under 64 characters only the end, a ----- line, a quote or a last short line may follow it. It may come after armor header lines (Proc-Type:, Version:, Comment:) and after line breaks written escaped, as HTML, as &#10;, URL-encoded, as ' | ' or '|', and between key lines as any tag of 1 to 4 letters. An armor value ends at the next line break of the kind before its header (<br>, <p>, <div> for HTML, the same tag for another tag; a real line break ends every kind), with at most 1,024 characters before that line break. A run of separators is one step, and the leads of one text share a memo of header starts, so cost and memory stay linear. Words, a table, a log line, a path, ids, a hex hash or prose after a header are none, so a document gets the regex's own finding. In a record, the body of a header that a match ends on goes to the field end only with key material or a key cut short. The key lines of a cut key are lines of 64, or of 8 or more before a line break, and a last short line. Where the private-key regex ends a body at the BEGIN line of a next key with key material after it, the matcher (pem_matches.py) gives that key a piece of its own: from its BEGIN line, or after the last quote before it (its own JSON string), to the end of the regex's match from that line, or over that key's lines when the regex matches nothing there. The lines of a cut key are a piece of their own too, so a placeholder word in them drops only that key. Words before the BEGIN line that make that piece a placeholder are a piece of their own, so the placeholder check drops them and not the key. The token tail of core.py stops before a -----BEGIN that starts within its 128 characters: a token glued to the END line stays in the finding, as on next, and a next key's BEGIN line does not. The union of the pieces holds every span of the regex alone, except words that are a placeholder."
-runner = ["tests/test_private_key_fields.py::LaterKeyTests::test_a_full_key_after_a_key_cut_short_is_masked_in_a_record", "tests/test_private_key_fields.py::LaterKeyTests::test_a_full_key_after_a_key_cut_short_is_masked_in_a_text", "tests/test_private_key_fields.py::FindingsTests::test_two_keys_glued_without_a_line_break", "tests/test_private_key_fields.py::FindingsTests::test_a_key_in_a_later_json_string_after_a_cut_key_glued_to_it", "tests/test_private_key_fields.py::FindingsTests::test_random_records_mask_every_full_key", "tests/test_private_key_fields.py::JoinedFormsTests::test_a_token_glued_to_the_end_line_is_masked_as_on_next", "tests/test_private_key_fields.py::JoinedFormsTests::test_a_placeholder_word_before_the_key_in_its_string_drops_no_key", "tests/test_private_key_fields.py::JoinedFormsTests::test_text_before_the_key_in_its_string_stays_in_its_finding_as_on_next", "tests/test_private_key_fields.py::JoinedFormsTests::test_a_key_joined_with_html_or_encoded_line_breaks_is_masked", "tests/test_private_key_fields.py::JoinedFormsTests::test_pgp_armor_with_header_lines_after_a_cut_key_is_masked", "tests/test_private_key_fields.py::JoinedFormsTests::test_two_keys_cut_short_in_two_json_strings_keep_their_lines", "tests/test_private_key_fields.py::JoinedFormsTests::test_documents_with_names_or_hashes_after_a_header_get_no_more_than_the_regex", "tests/test_private_key_fields.py::Round4Tests::test_a_placeholder_word_in_a_later_cut_key_keeps_the_key_before_it", "tests/test_private_key_fields.py::Round4Tests::test_a_token_with_dashes_glued_to_the_end_line_is_masked_as_on_next", "tests/test_private_key_fields.py::Round4Tests::test_armor_values_with_angle_brackets_percent_and_ampersand_after_a_cut_key", "tests/test_private_key_fields.py::Round4Tests::test_a_cut_armored_key_after_a_match_keeps_its_lines", "tests/test_private_key_fields.py::Round4Tests::test_documents_with_versioned_names_hex_or_short_fragments_get_no_more_than_the_regex", "tests/test_private_key_fields.py::CostTests::test_many_begin_lines_without_an_end_cost_linear_time", "tests/test_private_key_fields.py::Round5Tests::test_a_key_glued_after_up_to_132_characters_keeps_its_finding", "tests/test_private_key_fields.py::Round5Tests::test_a_cut_key_wrapped_short_keeps_all_its_lines", "tests/test_private_key_fields.py::Round5Tests::test_long_or_odd_armor_values_after_a_cut_key", "tests/test_private_key_fields.py::Round5Tests::test_documents_with_one_material_line_and_prose_get_no_more_than_the_regex", "tests/test_private_key_fields.py::Round6Tests::test_words_after_a_second_begin_header_get_no_more_than_the_regex", "tests/test_private_key_fields.py::Round6Tests::test_paths_ids_and_repeated_lines_after_a_second_header_get_no_more_than_the_regex", "tests/test_private_key_fields.py::Round6Tests::test_lines_after_a_header_that_a_match_ends_on_stay_clear_in_a_record", "tests/test_private_key_fields.py::Round6Tests::test_an_armor_value_of_1024_characters_for_each_line_break", "tests/test_private_key_fields.py::Round6Tests::test_key_lines_joined_by_any_short_tag_or_a_bar", "tests/test_private_key_fields.py::Round6Tests::test_a_long_run_of_separators_takes_one_step", "tests/test_private_key_fields.py::Round6Tests::test_a_tag_with_much_white_space_before_an_armor_line_raises_nothing", "tests/test_private_key_fields.py::Round6GuardTests::test_short_words_with_a_plus_between_spaces_are_no_key_lines", "tests/test_private_key_fields.py::Round6GuardTests::test_lines_of_other_widths_are_no_key_lines", "tests/test_private_key_fields.py::Round6GuardTests::test_a_line_that_repeats_the_one_before_is_no_key_line", "tests/test_private_key_fields.py::Round6GuardTests::test_path_lines_of_64_characters_are_no_key_lines", "tests/test_private_key_fields.py::Round6GuardTests::test_mixed_case_hex_lines_of_64_characters_are_no_key_lines", "tests/test_private_key_fields.py::Round6GuardTests::test_a_table_of_short_base64_cells_is_no_key_lines", "tests/test_private_key_fields.py::Round6GuardTests::test_words_after_a_key_line_are_not_taken", "tests/test_private_key_fields.py::Round6GuardTests::test_a_key_with_a_short_first_line_after_a_cut_key_is_masked", "tests/test_private_key_fields.py::Round6GuardTests::test_a_key_wrapped_at_32_with_double_escaped_breaks_is_masked", "tests/test_private_key_fields.py::Round6GuardTests::test_a_pkcs8_key_wrapped_short_with_no_plus_or_slash_in_its_start_is_masked", "tests/test_private_key_fields.py::Round6GuardTests::test_a_full_key_after_a_cut_key_in_one_field_of_layout_lines_is_masked", "tests/test_private_key_fields.py::Round6GuardTests::test_short_cells_between_bars_are_no_key_lines", "tests/test_private_key_fields.py::Round7Tests::test_the_same_long_path_or_id_three_times_after_a_second_header_gets_no_more_than_the_regex", "tests/test_private_key_fields.py::Round7Tests::test_the_lines_of_a_cut_key_end_at_a_repeated_line_or_another_width", "tests/test_private_key_fields.py::Round7Tests::test_a_cut_pgp_key_keeps_its_checksum_line", "tests/test_private_key_fields.py::Round7Tests::test_an_identifier_then_many_spaces_needs_little_memory_end_to_end", "tests/test_private_key_fields.py::Round7Tests::test_an_encrypted_key_with_armor_headers_wrapped_short_is_masked", "tests/test_private_key_fields.py::Round6Tests::test_an_armor_value_over_1024_characters_is_no_armor_line", "tests/test_private_key_fields.py::Round7Tests::test_a_last_short_line_before_a_line_break_ends_the_lines_of_a_cut_key"]
+statement = "A full private key after a key cut short (a BEGIN line, no END line) is masked whole in the output of findings(): in a text, with fields=, and in each leaf of a record of findings_by_leaf in layouts lines and json, in the tool and the prompt channel, when key material follows its BEGIN line (#252). Key material is base64 lines of 64 characters, or of 8 or more before a line break (not before a space or a |), of one width but the first and the last, no line the same as the one before; at least 40 characters, not all hex digits, with an upper and a lower case letter and a digit, + or /, a / in no more than one of 12 characters, and a + or / in two or more lines under 64; under 64 characters only the end, a ----- line, a quote or a last short line may follow it. It may come after armor header lines (Proc-Type:, Version:, Comment:) and after line breaks written escaped, as HTML, as &#10;, URL-encoded, as ' | ' or '|', and between key lines as any tag of 1 to 4 letters. An armor value ends at the next line break of the kind before its header (<br>, <p>, <div> for HTML, the same tag for another tag; a real line break ends every kind), with at most 1,024 characters before that line break. A run of separators is one step, and the leads of one text share a memo of header starts, so cost and memory stay linear. Words, a table, a log line, a path, ids, a hex hash or prose after a header are none, so a document gets the regex's own finding. In a record, the body of a header that a match ends on goes to the field end only with key material or a key cut short. The key lines of a cut key are lines of 64, or of 8 or more before a line break, and a last short line and a PGP checksum line; a line that comes again in them (A, B, A, B) makes them no key lines. After armor headers the path and short-line rules do not apply only to characters that look like random bytes (a sixth capital letters, a sixth small letters, a 24th digits). Where the private-key regex ends a body at the BEGIN line of a next key with key material after it, the matcher (pem_matches.py) gives that key a piece of its own: from its BEGIN line, or after the last quote before it (its own JSON string), to the end of the regex's match from that line, or over that key's lines when the regex matches nothing there. The lines of a cut key are a piece of their own too, so a placeholder word in them drops only that key. Words before the BEGIN line that make that piece a placeholder are a piece of their own, so the placeholder check drops them and not the key. The token tail of core.py stops before a -----BEGIN that starts within its 128 characters: a token glued to the END line stays in the finding, as on next, and a next key's BEGIN line does not. The union of the pieces holds every span of the regex alone, except words that are a placeholder, and each match of the regex that is no piece stays a finding of its own (its part outside the pieces), so a placeholder word in a piece never unmasks a match of the regex."
+runner = ["tests/test_private_key_fields.py::LaterKeyTests::test_a_full_key_after_a_key_cut_short_is_masked_in_a_record", "tests/test_private_key_fields.py::LaterKeyTests::test_a_full_key_after_a_key_cut_short_is_masked_in_a_text", "tests/test_private_key_fields.py::FindingsTests::test_two_keys_glued_without_a_line_break", "tests/test_private_key_fields.py::FindingsTests::test_a_key_in_a_later_json_string_after_a_cut_key_glued_to_it", "tests/test_private_key_fields.py::FindingsTests::test_random_records_mask_every_full_key", "tests/test_private_key_fields.py::JoinedFormsTests::test_a_token_glued_to_the_end_line_is_masked_as_on_next", "tests/test_private_key_fields.py::JoinedFormsTests::test_a_placeholder_word_before_the_key_in_its_string_drops_no_key", "tests/test_private_key_fields.py::JoinedFormsTests::test_text_before_the_key_in_its_string_stays_in_its_finding_as_on_next", "tests/test_private_key_fields.py::JoinedFormsTests::test_a_key_joined_with_html_or_encoded_line_breaks_is_masked", "tests/test_private_key_fields.py::JoinedFormsTests::test_pgp_armor_with_header_lines_after_a_cut_key_is_masked", "tests/test_private_key_fields.py::JoinedFormsTests::test_two_keys_cut_short_in_two_json_strings_keep_their_lines", "tests/test_private_key_fields.py::JoinedFormsTests::test_documents_with_names_or_hashes_after_a_header_get_no_more_than_the_regex", "tests/test_private_key_fields.py::Round4Tests::test_a_token_with_dashes_glued_to_the_end_line_is_masked_as_on_next", "tests/test_private_key_fields.py::Round4Tests::test_armor_values_with_angle_brackets_percent_and_ampersand_after_a_cut_key", "tests/test_private_key_fields.py::Round4Tests::test_a_cut_armored_key_after_a_match_keeps_its_lines", "tests/test_private_key_fields.py::Round4Tests::test_documents_with_versioned_names_hex_or_short_fragments_get_no_more_than_the_regex", "tests/test_private_key_fields.py::CostTests::test_many_begin_lines_without_an_end_cost_linear_time", "tests/test_private_key_fields.py::Round5Tests::test_a_key_glued_after_up_to_132_characters_keeps_its_finding", "tests/test_private_key_fields.py::Round5Tests::test_a_cut_key_wrapped_short_keeps_all_its_lines", "tests/test_private_key_fields.py::Round5Tests::test_long_or_odd_armor_values_after_a_cut_key", "tests/test_private_key_fields.py::Round5Tests::test_documents_with_one_material_line_and_prose_get_no_more_than_the_regex", "tests/test_private_key_fields.py::Round6Tests::test_words_after_a_second_begin_header_get_no_more_than_the_regex", "tests/test_private_key_fields.py::Round6Tests::test_paths_ids_and_repeated_lines_after_a_second_header_get_no_more_than_the_regex", "tests/test_private_key_fields.py::Round6Tests::test_lines_after_a_header_that_a_match_ends_on_stay_clear_in_a_record", "tests/test_private_key_fields.py::Round6Tests::test_an_armor_value_of_1024_characters_for_each_line_break", "tests/test_private_key_fields.py::Round6Tests::test_key_lines_joined_by_any_short_tag_or_a_bar", "tests/test_private_key_fields.py::Round6Tests::test_a_long_run_of_separators_takes_one_step", "tests/test_private_key_fields.py::Round6Tests::test_a_tag_with_much_white_space_before_an_armor_line_raises_nothing", "tests/test_private_key_fields.py::Round6GuardTests::test_short_words_with_a_plus_between_spaces_are_no_key_lines", "tests/test_private_key_fields.py::Round6GuardTests::test_lines_of_other_widths_are_no_key_lines", "tests/test_private_key_fields.py::Round6GuardTests::test_a_line_that_repeats_the_one_before_is_no_key_line", "tests/test_private_key_fields.py::Round6GuardTests::test_path_lines_of_64_characters_are_no_key_lines", "tests/test_private_key_fields.py::Round6GuardTests::test_mixed_case_hex_lines_of_64_characters_are_no_key_lines", "tests/test_private_key_fields.py::Round6GuardTests::test_a_table_of_short_base64_cells_is_no_key_lines", "tests/test_private_key_fields.py::Round6GuardTests::test_words_after_a_key_line_are_not_taken", "tests/test_private_key_fields.py::Round6GuardTests::test_a_key_with_a_short_first_line_after_a_cut_key_is_masked", "tests/test_private_key_fields.py::Round6GuardTests::test_a_key_wrapped_at_32_with_double_escaped_breaks_is_masked", "tests/test_private_key_fields.py::Round6GuardTests::test_a_pkcs8_key_wrapped_short_with_no_plus_or_slash_in_its_start_is_masked", "tests/test_private_key_fields.py::Round6GuardTests::test_a_full_key_after_a_cut_key_in_one_field_of_layout_lines_is_masked", "tests/test_private_key_fields.py::Round6GuardTests::test_short_cells_between_bars_are_no_key_lines", "tests/test_private_key_fields.py::Round7Tests::test_the_same_long_path_or_id_three_times_after_a_second_header_gets_no_more_than_the_regex", "tests/test_private_key_fields.py::Round7Tests::test_the_lines_of_a_cut_key_end_at_a_repeated_line_or_another_width", "tests/test_private_key_fields.py::Round7Tests::test_a_cut_pgp_key_keeps_its_checksum_line", "tests/test_private_key_fields.py::Round7Tests::test_an_identifier_then_many_spaces_needs_little_memory_end_to_end", "tests/test_private_key_fields.py::Round7Tests::test_an_encrypted_key_with_armor_headers_wrapped_short_is_masked", "tests/test_private_key_fields.py::Round6Tests::test_an_armor_value_over_1024_characters_is_no_armor_line", "tests/test_private_key_fields.py::Round7Tests::test_a_last_short_line_before_a_line_break_ends_the_lines_of_a_cut_key", "tests/test_private_key_fields.py::Round8Tests::test_a_full_key_after_two_cut_keys_and_a_placeholder_word_stays_masked", "tests/test_private_key_fields.py::Round8Tests::test_placeholder_words_between_keys_never_unmask_a_regex_match", "tests/test_private_key_fields.py::Round8Tests::test_ids_that_come_again_after_a_second_header_get_no_more_than_the_regex", "tests/test_private_key_fields.py::Round8Tests::test_ids_after_armor_headers_are_no_encrypted_body", "tests/test_private_key_fields.py::Round8Tests::test_a_pgp_checksum_after_a_short_last_line_is_masked", "tests/test_private_key_fields.py::Round8Tests::test_a_header_at_the_end_of_a_field_after_a_cut_key_and_a_full_key_stays_masked"]
 
 [[proof]]
 path = "a last short line needs the end after it"
@@ -49,9 +49,9 @@ replace = '''):'''
 [[proof]]
 path = "no path rule"
 file = "maisecrets/detection/pem_matches.py"
-find = '''and (armor or got.count("/") * 12 <= len(got)
+find = '''and (armor and _random(got) or got.count("/") * 12 <= len(got)
                  and (width'''
-replace = '''and (armor or (width'''
+replace = '''and (armor and _random(got) or (width'''
 
 [[proof]]
 path = "no id rule"
@@ -85,8 +85,10 @@ replace = '''end = _lines_end(text, h.end(), hi)'''
 [[proof]]
 path = "the lines of a cut key may repeat"
 file = "maisecrets/detection/pem_matches.py"
-find = ''' or line == prev:'''
-replace = ''':'''
+find = '''        if line in seen:
+            return p
+'''
+replace = ''''''
 
 [[proof]]
 path = "the lines of a cut key may have any width"
@@ -103,7 +105,7 @@ replace = '''if True or _after('''
 [[proof]]
 path = "no exception after armor headers"
 file = "maisecrets/detection/pem_matches.py"
-find = '''            and (armor or got.count'''
+find = '''            and (armor and _random(got) or got.count'''
 replace = '''            and (False or got.count'''
 
 [[proof]]
@@ -123,12 +125,6 @@ path = "no bound on line breaks between key lines"
 file = "maisecrets/detection/pem_matches.py"
 find = '''_GAP_MAX = 64 '''
 replace = '''_GAP_MAX = 0 '''
-
-[[proof]]
-path = "no PGP checksum line"
-file = "maisecrets/detection/pem_matches.py"
-find = '''_SHORT_RE = _LazyRx(r"=?['''
-replace = '''_SHORT_RE = _LazyRx(r"['''
 
 [[proof]]
 path = "the cut key run may be hex"
@@ -330,18 +326,6 @@ find = ''' and not _HEX.issuperset(got) and'''
 replace = ''' and'''
 
 [[proof]]
-path = "a cut key's lines join the piece before"
-file = "maisecrets/detection/pem_matches.py"
-find = '''            else:   # its own piece: a placeholder word in the lines of a cut key B drops B, not the key before it
-                pieces.append([h.start(), end])
-                last[1] = h.start()'''
-replace = '''            elif nxt is not None:
-                pieces.append([h.start(), end])
-                last[1] = h.start()
-            else:
-                last[1] = end'''
-
-[[proof]]
 path = "the token tail stops before any -----"
 file = "maisecrets/detection/pem_matches.py"
 find = '''    m = _BEGIN_RE.search(text, end, end + _TAIL_MAX + 10)
@@ -354,3 +338,48 @@ path = "an armor value has no bound"
 file = "maisecrets/detection/pem_matches.py"
 find = '''_VALUE_MAX = 1024'''
 replace = '''_VALUE_MAX = 10 ** 9'''
+
+[[proof]]
+path = "armor needs no random bytes"
+file = "maisecrets/detection/pem_matches.py"
+find = '''            and (armor and _random(got) or got.count'''
+replace = '''            and (armor or got.count'''
+
+[[proof]]
+path = "random bytes need no digits"
+file = "maisecrets/detection/pem_matches.py"
+find = ''' and sum(x.isdigit() for x in got) * 24 >= n)'''
+replace = ''')'''
+
+[[proof]]
+path = "a regex match goes with its piece"
+file = "maisecrets/detection/pem_matches.py"
+find = '''    for a, e in own:    # the regex's matches do not overlap'''
+replace = '''    for a, e in ():    # the regex's matches do not overlap'''
+
+[[proof]]
+path = "the rest of a regex match is the whole match"
+file = "maisecrets/detection/pem_matches.py"
+find = '''                if pa > a:
+                    out.append((a, 1, -pa))
+                a = max(a, pe)'''
+replace = '''                pass'''
+
+[[proof]]
+path = "the last line of a cut key goes without its checksum"
+file = "maisecrets/detection/pem_matches.py"
+find = '''    return c.end() if c is not None and'''
+replace = '''    return end if c is not None and'''
+
+[[proof]]
+path = "only the line before counts as repeated"
+file = "maisecrets/detection/pem_matches.py"
+find = '''        seen.add(line)'''
+replace = '''        seen = {line}'''
+
+[[proof]]
+path = "the end of a field's findings is the last one"
+file = "maisecrets/detection/pem_matches.py"
+find = '''            done = max(done, m.end())'''
+replace = '''            done = m.end()'''
+

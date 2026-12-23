@@ -12,6 +12,7 @@ whole record reads it: the spans are bounded by the field, that one decision is 
 stops this rule's token tail before a next BEGIN line (tail_end). Moved out of core.py (its size limit)."""
 from __future__ import annotations
 
+import bisect
 import re
 
 from .lazy_regex import LazyRx as _LazyRx
@@ -99,6 +100,7 @@ _B64_RUN_RE = _LazyRx(r"[A-Za-z0-9+/=]+")
 _CHUNK_RE = _LazyRx(r"[A-Za-z0-9+/=]{1,64}")
 _SHORT_RE = _LazyRx(r"=?[A-Za-z0-9+/]{1,7}={0,2}")   # a last short line, or the checksum line of a PGP block
 _PAD_RE = _LazyRx(r"[A-Za-z0-9+/]{1,7}={1,2}")
+_CRC_RE = _LazyRx(r"=[A-Za-z0-9+/]{4}(?![A-Za-z0-9+/=])")   # the checksum line of a PGP block
 _GAP_MAX = 64       # separators between two key lines: a line break, an indent, tags; more ends the key
 # armor headers of an encrypted PEM key or a PGP block: its body is random bytes, not DER
 _ARMOR_RE = _LazyRx(r"(?:Proc-Type|DEK-Info|Version): ")
@@ -225,12 +227,13 @@ def _line(text: str, p: int, hi: int, rx=_B64_RUN_RE):
 def _material(text: str, p: int, hi: int, armor: bool = False) -> bool:
     """Key material at p, after the lead of a BEGIN line: base64 lines of 64 characters, or of 8 or more before a
     line break (not a space or a `|`), all of one width but the first and the last, no line the same as the one
-    before. Read up to 64 characters: at least 40, not all hex digits, with an upper and a lower case letter and a
-    digit, `+` or `/`; a "/" in no more than one of 12 characters (a path has more); two or more lines under 64 hold
-    a "+" or "/" or start as DER or OpenSSH (ids do not); after armor headers of an encrypted key (`armor`), random
-    bytes, these two do not apply. Under 64 characters, only the end, a `-----` line, a quote or a last short line may
-    follow. A second line the same as the first is no key either. So a hash, a name, a path, ids, a table or prose
-    after a header in a document is no key body (#252)."""
+    before. Read whole lines until 64 characters or more (at most 127): at least 40, not all hex digits, with an
+    upper and a lower case letter and a digit, `+` or `/`; a "/" in no more than one of 12 characters (a path has
+    more); two or more lines under 64 hold a "+" or "/" or start as DER or OpenSSH (ids do not); after armor headers
+    of an encrypted key (`armor`) these two do not apply when the characters look like random bytes (_random).
+    Under 64 characters, only the end, a `-----` line, a quote or a last short line may follow. A second line the
+    same as the first is no key either. So a hash, a name, a path, ids, a table or prose after a header in a
+    document is no key body (#252)."""
     first = _line(text, p, hi)
     if first is not None:
         again = _line(text, first.end(), hi)
@@ -248,31 +251,53 @@ def _material(text: str, p: int, hi: int, armor: bool = False) -> bool:
         got, p, width = got + c.group(), c.end(), n if n == 64 else width or n
     return (len(got) >= 40 and not _HEX.issuperset(got) and any(x.isupper() for x in got)
             and any(x.islower() for x in got) and any(x.isdigit() or x in "+/" for x in got)
-            and (armor or got.count("/") * 12 <= len(got)
+            and (armor and _random(got) or got.count("/") * 12 <= len(got)
                  and (width >= 64 or len(got) == width or "+" in got or "/" in got or got.startswith(_DER_STARTS)))
             and (len(got) >= 64 or _after(text, p, hi)))
+
+
+def _random(got: str) -> bool:
+    """Base64 of random bytes, as the body of an encrypted key: about 40 % capital letters, 40 % small letters and
+    15 % digits; at least one sixth capital and small letters and one 24th digits. 64 characters of random bytes miss
+    it in about 0.15 % (then the other rules judge them). Words joined to ids (ConfigurationFileLocationServer2)
+    have fewer capitals and digits."""
+    n = len(got)
+    return (sum(x.isupper() for x in got) * 6 >= n and sum(x.islower() for x in got) * 6 >= n
+            and sum(x.isdigit() for x in got) * 24 >= n)
 
 
 def _lines_end(text: str, p: int, hi: int) -> int:
     """The end of the key lines of a key cut short, at p after its lead: lines of 64 or more, or of 8 or more before a
     line break, of one width (the first may be short before a line of 64; a shorter line is the last one, a longer one
-    ends the key before it), no line the same as the one before, then a last short line (before the end, or before a
-    line break after key lines) or the checksum line of a PGP block. The same rules as _material, for every line; at
+    ends the key before it), then a last short line (before the end, or before a line break after key lines) and
+    the checksum line of a PGP block. A line that came before in these lines (A, A or A, B, A, B) makes them a list
+    of paths or ids: no key lines at all, as a key repeats no line. The same rules as _material, for every line; at
     most _GAP_MAX separators between two lines."""
-    end, prev, width, first_end = p, "", 0, 0
+    end, width, first_end, seen = p, 0, 0, set()
     while True:
         r = _line(text, end, hi)
         if r is None:
             break
         line, n = r.group(), len(r.group())
-        if n < 8 or (n < 64 and _EOL_RE.match(text, r.end(), hi) is None) or line == prev:
+        if n < 8 or (n < 64 and _EOL_RE.match(text, r.end(), hi) is None) or not line.strip("="):
             break
+        if line in seen:
+            return p
         if width and n != width and not (n == 64 and end == first_end):   # a short first line, then lines of 64
             if n < width or _after(text, r.end(), hi):
                 end = r.end()   # the last line of a key is shorter
             break
-        end, prev, width = r.end(), line, n if n == 64 else width or n
+        seen.add(line)
+        end, width = r.end(), n if n == 64 else width or n
         first_end = first_end or end
+    end = _last_line(text, end, hi, width)
+    c = _line(text, end, hi, _CRC_RE)
+    return c.end() if c is not None and (_ends(text, c.end(), hi) or _EOL_RE.match(text, c.end(), hi)) else end
+
+
+def _last_line(text: str, end: int, hi: int, width: int) -> int:
+    """The end of a last short line after `end`: one with padding, or one before the end or before a line break
+    after key lines; else `end`."""
     m = _line(text, end, hi, _PAD_RE)
     if m is not None:
         return m.end()
@@ -308,9 +333,12 @@ def _joined(rx, text: str, lo: int, hi: int):
     to the end of the regex's match from there, or over that key's lines when the regex matches nothing there, so
     another finding before it (a password between the keys) keeps the next key masked. A BEGIN line inside a match
     starts a piece only after a `"` (its own JSON string, see _split). So a list of BEGIN lines stays one finding.
-    The union of the pieces holds the union of the regex's matches. Each BEGIN line is tried once, and the leads
-    share one memo (_lead_end): linear in the text, beside the regex's own matches."""
+    The union of the pieces holds the union of the regex's matches, and each match of the regex that is no piece
+    is a finding of its own too: a piece that a placeholder word drops (core) never takes a match of the regex with
+    it (codex round 8, #252). Each BEGIN line is tried once, and the leads share one memo (_lead_end): linear in the
+    text, beside the regex's own matches."""
     pieces: list = []
+    own: list = []      # the regex's matches of these pieces
     memo: dict = {}
     pos = lo
     quote, scanned = -1, lo     # the last `"` in the last piece, read up to `scanned`; -1: none
@@ -319,6 +347,7 @@ def _joined(rx, text: str, lo: int, hi: int):
             # a match from a BEGIN line inside a piece that the piece did not take over: it joins the piece, or after
             # a `"` it starts one there (its own JSON string)
             last = pieces[-1]
+            own.append((m.start(), m.end()))
             if m.end() <= last[1]:
                 continue
             q = text.rfind('"', max(scanned, last[0]), m.start())
@@ -329,10 +358,8 @@ def _joined(rx, text: str, lo: int, hi: int):
             else:
                 last[1] = m.end()
         else:
-            for a, e in pieces:
-                if e > a:
-                    yield _Span(text, a, e)
-            pieces = [[m.start(), m.end()]]
+            yield from _spans(text, pieces, own)
+            pieces, own = [[m.start(), m.end()]], [(m.start(), m.end())]
             quote = -1
         while True:
             last = pieces[-1]
@@ -363,9 +390,32 @@ def _joined(rx, text: str, lo: int, hi: int):
             quote = -1
             if nxt is None:     # then none from a later BEGIN line either: [\s\S-] takes any text
                 break
-    for a, e in pieces:
+    yield from _spans(text, pieces, own)
+
+
+def _spans(text: str, pieces: list, own: list):
+    """The pieces, then the rest of each match of the regex that is no piece: the match without the pieces inside
+    it, after the pieces that start at the same place. A piece that a placeholder word drops (core) then leaves the
+    match of the regex to its own finding (codex round 8, #252); a piece that stays takes the rest, as the overlap
+    goes to the first span."""
+    got = sorted({(a, e) for a, e in pieces if e > a})
+    out = [(a, 0, -e) for a, e in got]
+    starts, kept = [a for a, _ in got], set(got)
+    for a, e in own:    # the regex's matches do not overlap: each piece is read for one match at most
+        if (a, e) in kept:
+            continue
+        i = bisect.bisect_left(starts, a)
+        while i < len(got) and got[i][0] < e:
+            pa, pe = got[i]
+            if pe <= e:
+                if pa > a:
+                    out.append((a, 1, -pa))
+                a = max(a, pe)
+            i += 1
         if e > a:
-            yield _Span(text, a, e)
+            out.append((a, 1, -e))
+    for a, _, e in sorted(set(out)):
+        yield _Span(text, a, -e)
 
 
 def pem_matches(regex, text: str):
@@ -387,7 +437,7 @@ def pem_matches(regex, text: str):
         fe = field_end(text, b.start())
         done = b.start()
         for m in _joined(rx, text, b.start(), fe):
-            done = m.end()
+            done = max(done, m.end())   # a regex match after its pieces ends before them
             yield m
         # a key cut short in its field, that the regex reads on into a later field (as on the whole text): up to the
         # end of its field. Each later private-key header of the field fails too, so the first one is enough. It may

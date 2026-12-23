@@ -367,18 +367,21 @@ for leaf, m in findings_by_leaf(detector, response):     # layout "lines", the d
   of the cleaned copy, #199); 6 since the next release (an unclosed vCard in one field ends with that field, #204);
   7 since the next release (a private key's match ends with the field it starts in, so it hides no phone number or
   IBAN of a later field; a full key after a key cut short, or glued to the END line of a key, is masked whole in
-  each field it is in when key material follows its BEGIN line. The check of key material reads the first 64
-  characters: base64 lines of 64 characters, or of 8 or more before a line break (not before a space or a `|`),
-  all of one width but the first and the last, no line the same as the line before, and a second line not the same
-  as the first. These characters hold at least 40, not all hex digits, with an upper and a lower case letter and a
-  digit, `+` or `/`. A `/` is in no more than one of 12 characters, and two or more lines under 64 hold a `+` or a
-  `/` or start as DER (`M`) or OpenSSH; after `Proc-Type:`, `DEK-Info:` or `Version:` (an encrypted PEM key, a PGP
-  block: random bytes) these two rules do not apply. Under 64 characters, only the end, a `-----` line, a quote or a
-  last short line may follow. The lines of a key cut short after its match then follow the same rules line by line:
-  the key ends before a line the same as the one before or longer than the others, after a shorter line, or after
-  more than 64 characters of line breaks; then a last short line (before the end or a line break) or the
-  checksum line of a PGP block. So words, a table, a log line, a path or a list of ids after a header is no key
-  body. Before the
+  each field it is in when key material follows its BEGIN line. The check of key material reads whole lines (of
+  at most 64 characters each, a longer line in parts of 64) until it holds 64 characters or more, so at most 127:
+  base64 lines of 64 characters, or of 8 or more before a line break (not before a space or a `|`), all of one
+  width but the first and the last, no line the same as the line before, and a second line not the same as the
+  first. These characters hold at least 40, not all hex digits, with an upper and a lower case letter and a digit,
+  `+` or `/`. A `/` is in no more than one of 12 characters, and two or more lines under 64 hold a `+` or a `/` or
+  start as DER (`M`) or OpenSSH. After `Proc-Type:`, `DEK-Info:` or `Version:` (an encrypted PEM key, a PGP block)
+  these two rules do not apply when the characters look like random bytes: at least one sixth capital letters, one
+  sixth small letters and one 24th digits. Under 64 characters, only the end, a `-----` line, a quote or a last
+  short line may follow. The lines of a key cut short after its match then follow the same rules line by line: the
+  key ends before a line longer than the others, after a shorter line, or after more than 64 characters of line
+  breaks; then a last short line (before the end or a line break) and the checksum line of a PGP block. A line that
+  comes again in these lines (A, A or A, B, A, B) makes them no key lines at all. So words, a table, a log line, a
+  path or a list of ids after a header is no key body. Each match of the private-key regex stays a finding of its
+  own beside the pieces: a placeholder word in a piece never unmasks a match of the regex. Before the
   material, armor header lines (`Name: value`, such as `Proc-Type:`, `Version:`, `Comment:`) and line breaks are
   skipped. A line break is a real one, `\n` or `\r` escaped, `\u000a`, `&#10;`, `%0A`, ` | ` or `|`, and between
   key lines also a tag of 1 to 4 letters (`</td><td>`, `<span>`). An armor value ends at the next line break of

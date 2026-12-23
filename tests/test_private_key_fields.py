@@ -31,6 +31,7 @@ from maisecrets import detect  # noqa: E402
 from maisecrets.detection import Detector  # noqa: E402
 from maisecrets.detection import leaves as L  # noqa: E402
 from maisecrets.detection import pem_matches as PM  # noqa: E402
+from maisecrets.detection.value_checks import looks_like_placeholder  # noqa: E402
 
 D = Detector()
 DASHES = "-" * 5
@@ -1045,7 +1046,7 @@ class Round7Tests(unittest.TestCase):
     def test_the_lines_of_a_cut_key_end_at_a_repeated_line_or_another_width(self):
         k = key(80, "RSA PRIVATE KEY").split("\n")
         a, b, c = k[1], k[2], k[3]
-        for name, lines, kept in (("repeated", [a, b, b, c], 2), ("other width", [a, b, c[:50] + "x" * 20, c], 2),
+        for name, lines, kept in (("repeated", [a, b, b, c], 0), ("other width", [a, b, c[:50] + "x" * 20, c], 2),
                                   ("last short", [a, b, c[:44]], 3)):
             body = "\n".join(lines)
             text = f"{self.CUT}\n{self.H2}\n{body}\nsome words after it"
@@ -1105,6 +1106,104 @@ class Round7Tests(unittest.TestCase):
             text = self.CUT + "\n" + k
             with self.subTest(width=w):
                 self.assertEqual(key_clear(text, k, D.findings(text, channel="tool")), 0)
+
+
+class Round8Tests(unittest.TestCase):
+    """Round 8 of the gates: a regex match stays a finding of its own, a list of lines that repeat is no key, the
+    armor exception needs random bytes, and a PGP checksum after a short last line."""
+
+    H1, H2, PROSE, CUT = Round6Tests.H1, Round6Tests.H2, Round6Tests.PROSE, Round6Tests.CUT
+
+    @staticmethod
+    def ed25519(seed: int) -> str:
+        return base64.b64encode(bytes.fromhex("302e020100300506032b657004220420")
+                                + random.Random(seed).randbytes(32)).decode()
+
+    def test_a_full_key_after_two_cut_keys_and_a_placeholder_word_stays_masked(self):
+        """codex BLOCKER round 8: the second cut key took the regex's match from its BEGIN line to the END line of
+        the third key, with `example` in it; the placeholder check dropped that piece and the third key with it."""
+        b, e = f"{DASHES}BEGIN PRIVATE KEY{DASHES}", f"{DASHES}END PRIVATE KEY{DASHES}"
+        b1, b2, b3 = self.ed25519(5), self.ed25519(6), self.ed25519(22361)
+        self.assertGreaterEqual(b3.count("/"), 6)
+        k3 = f"{b}\n{b3[:32]}\n{b3[32:]}\n{e}"
+        for x in range(44, 65, 4):      # a first key of 44 or more: next masks the third key (under 44 it does not)
+            for y in range(0, 65, 8):
+                for word in ("example", "sample", "your_key", "xxxxxxxx"):
+                    text = f"{b}\n{b1[:x]}\n{b}\n{b2[:y]}\n{word}\n{k3}"
+                    for channel in CHANNELS:
+                        with self.subTest(x=x, y=y, word=word, channel=channel):
+                            self.assertEqual(key_clear(text, k3, D.findings(text, channel=channel)), 0)
+
+    def test_placeholder_words_between_keys_never_unmask_a_regex_match(self):
+        """Each match of the regex without a placeholder word in it stays covered, whatever the pieces around it."""
+        r = random.Random(84)
+        words = ("example", "sample", "your_key", "dummy", "fake", "placeholder", "notes", "<redacted>", "")
+        kinds = ("PRIVATE KEY", "RSA PRIVATE KEY", "EC PRIVATE KEY")
+        for i in range(150):
+            parts = []
+            for _ in range(r.randint(2, 4)):
+                kind, body = r.choice(kinds), self.ed25519(r.randrange(10 ** 6)) * r.randint(1, 4)
+                w = r.choice((32, 48, 64))
+                lines = [body[j:j + w] for j in range(0, len(body), w)]
+                full = r.random() < 0.5
+                if not full:
+                    lines = lines[:r.randint(0, len(lines))]
+                parts.append("\n".join([f"{DASHES}BEGIN {kind}{DASHES}"] + lines
+                                       + ([f"{DASHES}END {kind}{DASHES}"] if full else [])))
+                parts.append(r.choice(words))
+            text = "\n".join(parts)
+            for channel in CHANNELS:
+                found = D.findings(text, channel=channel)
+                for m in UPSTREAM.finditer(text):
+                    if looks_like_placeholder(m.group()):
+                        continue
+                    with self.subTest(i=i, channel=channel, match=m.span()):
+                        self.assertEqual(clear(text, found, *m.span()), [])
+
+    def test_ids_that_come_again_after_a_second_header_get_no_more_than_the_regex(self):
+        """Gate B round 8: A, B, A, B of ids of 64 to 71 characters were masked; a key repeats no line."""
+        ids = ["ConfigurationFileLocationOfTheProductionServer2AndSomeMoreIdentifier9x",
+               "ApplicationServiceRegistryEntryForTheBillingBackend2AndMoreIdentifiers"]
+        for lines in (ids * 2, ids + ids[:1], [ids[0], ids[1], ids[1]]):
+            text = f"{self.H1}\n{self.PROSE}\n{self.H2}\n" + "\n".join(lines) + "\n"
+            for channel in CHANNELS:
+                with self.subTest(n=len(lines), channel=channel):
+                    found = D.findings(text, channel=channel)
+                    at = text.index(lines[0])
+                    self.assertEqual(len(clear(text, found, at)), len("".join(text[at:].split())))
+
+    def test_ids_after_armor_headers_are_no_encrypted_body(self):
+        """codex MEDIUM round 8: after Version: two ids of 32 characters took the armor exception. Paths of
+        capital words have no digit."""
+        ids = ("ConfigurationFileLocationServer2\nConfigurationFileLocationServer3",
+               "Src/Main/Java/Org/Acme/Billing/Ui\nSrc/Main/Java/Org/Acme/Payroll/Db")
+        for header, lines in ((h, x) for h in ("Version: 2", "Proc-Type: 4,ENCRYPTED") for x in ids):
+            text = f"{self.CUT}\n{DASHES}BEGIN PGP PRIVATE KEY BLOCK{DASHES}\n{header}\n\n{lines}\n"
+            at = text.index(lines)
+            with self.subTest(header=header, lines=lines[:8]):
+                found = D.findings(text, channel="tool")
+                self.assertEqual(len(clear(text, found, at)), len("".join(text[at:].split())))
+
+    def test_a_pgp_checksum_after_a_short_last_line_is_masked(self):
+        """codex LOW round 8: the short last line ended the key before the checksum line."""
+        lines = [x for x in pgp(85).split("\n") if len(x) == 64]
+        line = lines[0] + "\n" + lines[1]
+        for last in ("bg==", "bgAb"):
+            k = f"{DASHES}BEGIN PGP PRIVATE KEY BLOCK{DASHES}\n\n{line}\n{last}\n=AbCd"
+            text = self.CUT + "\n" + k
+            with self.subTest(last=last):
+                self.assertEqual(key_clear(text, k, D.findings(text, channel="tool")), 0)
+
+    def test_a_header_at_the_end_of_a_field_after_a_cut_key_and_a_full_key_stays_masked(self):
+        """recfuzz round 8: the rest of a regex match came after its pieces, so the record path took the end of the
+        field's findings from it and left the last BEGIN line clear (next masks it, as a later field ends a key)."""
+        rsa, ec = key(3, "RSA PRIVATE KEY"), key(4, "EC PRIVATE KEY").rstrip("\n")
+        head = f"{DASHES}BEGIN RSA PRIVATE KEY{DASHES}"
+        value = rsa[:80] + ec + "\n" + head
+        for layout in ("lines", "json"):
+            with self.subTest(layout=layout):
+                found = by_leaf({"x": "hello", "a": value, "b": ec}, layout=layout).get(("a",), [])
+                self.assertEqual(clear(value, found, value.rindex(head)), [])
 
 
 class FieldBoundTests(unittest.TestCase):
