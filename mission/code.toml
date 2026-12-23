@@ -76,6 +76,7 @@
 "maisecrets/detection/encoded_mail.py" = { controls = ["C1"] }
 "maisecrets/detection/presidio_regex.py" = { controls = ["C1"] }
 "maisecrets/detection/export_cells.py" = { controls = ["C2"] }
+"maisecrets/detection/field_lines.py" = { controls = ["C1"] }
 "maisecrets/detection/fields.py" = { controls = ["C1"] }
 "maisecrets/detection/holder_line.py" = { controls = ["C1"] }
 "maisecrets/detection/id_labels.py" = { controls = ["C1"] }

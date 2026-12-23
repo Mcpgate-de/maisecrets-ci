@@ -262,11 +262,26 @@ def one_gzip_pool(size: int = MAX_DECODED):
     if _POOL.get() is not None:
         yield
         return
-    token = _POOL.set([size, 0])
+    token = _POOL.set([size, 0, {}, False])   # the pool, its cuts, the output of each run, read again
     try:
         yield
     finally:
         _POOL.reset(token)
+
+
+@contextlib.contextmanager
+def read_again():
+    """Inside a pool: a gzip run the pool inflated gives that output again, with no inflate and no charge. The last step
+    of a record scan reads a string again (#245); a new inflate there made the pool bound of #116 hold no more."""
+    pool = _POOL.get()
+    if pool is None:
+        yield
+        return
+    held, pool[3] = pool[3], True
+    try:
+        yield
+    finally:
+        pool[3] = held
 
 
 def pool_cuts() -> int:
@@ -314,6 +329,10 @@ def _gunzip(raw: bytes, budget: Budget, own: int):
     if raw[:2] != b"\x1f\x8b":
         return None
     pool = _POOL.get()
+    if pool is not None and pool[3] and raw in pool[2]:
+        out = pool[2][raw]   # a prefix of an inflate is the inflate to that cap
+        out = None if out is None or budget.candidates <= 0 else out[:max(0, budget.decoded)]
+        return out if out is not None and budget.take(len(out)) else None
     cap = budget.decoded if pool is None else min(budget.decoded, own + pool[0])
     if budget.candidates <= 0 or cap <= 0:
         if pool is not None:
@@ -326,6 +345,8 @@ def _gunzip(raw: bytes, budget: Budget, own: int):
             pool[1] += 1   # the stream did not end: a limit ended it, or it is cut (base64 wrapped into lines, #214)
         elif out is not None and more:
             pool[1] += 1   # a further gzip member (cat a.gz b.gz) is not read: the text is read in part (#214)
+        if raw not in pool[2] or len(out or b"") > len(pool[2][raw] or b""):
+            pool[2][raw] = out
     if out is None or not budget.take(len(out)):
         return None
     return out

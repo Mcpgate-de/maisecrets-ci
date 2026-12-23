@@ -7,5 +7,5 @@ runner = ["tests/test_tool_channel_normaliser.py::RecordGzipPoolTests::test_a_re
 
 [proof]
 file = "maisecrets/detection/leaves.py"
-find = '''        with one_gzip_pool():'''
-replace = '''        with contextlib.nullcontext():'''
+find = '''            pool.enter_context(one_gzip_pool())'''
+replace = '''            pool.enter_context(contextlib.nullcontext())'''
