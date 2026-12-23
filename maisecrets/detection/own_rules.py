@@ -396,6 +396,14 @@ OWN_RULES: list[dict] = [
     {"id": "sonarqube-analysis-token", "type": "SECRET", "context": ("sonar", "sonarqube", "sonarcloud"),
      "require_context": True,
      "regex": r"sq[ap]_(?:(?<![A-Za-z0-9_]sq[ap]_)|(?<=\\[nrt]sq[ap]_))[0-9a-f]{40}(?![A-Za-z0-9_])"},
+    # #258: a Gitea or Forgejo access token is 40 hex digits, the shape of a git commit id, so only where the server
+    # names it: the line of `forgejo admin user generate-access-token`, and the API answer that creates a token
+    # ("sha1" right before "token_last_eight", in compact, indented or key-sorted JSON, also inside a JSON string)
+    {"id": "gitea-access-token-created", "type": "SECRET", "secret_group": 1,
+     "regex": r"Access token was successfully created: ([0-9a-f]{40})(?![0-9A-Za-z_])"},
+    {"id": "gitea-access-token-api", "type": "SECRET", "secret_group": 1,
+     "regex": r"\\?\"sha1\\?\":[ \t]?\\?\"([0-9a-f]{40})\\?\"(?=[ \t]*,[ \t]*(?:\\[nrt]|[\r\n])*[ \t]*"
+              r"\\?\"token_last_eight\\?\")"},
 ]
 
 

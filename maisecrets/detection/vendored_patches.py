@@ -97,6 +97,15 @@ BETTERLEAKS_PATCHES = {
             r"""{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})(?::\d{1,5})?)*)/?(?:(?P<authdb>[\w-]{1,64})?(?P<options>\?\w+=[\w@"""
             r"""/.$-]+(?:&(?:amp;)?\w+=[\w@/.$-]+)*)?)?)(?:['"\s;\x60]|\\[nr]|\b|$)"""),
         "reason": "the host and the database name split a long run in every way: quadratic (#246)"},
+    # Forgejo is a fork of Gitea with the same token, and Codeberg is its largest host: FORGEJO_KEY, forgejo_access and
+    # a name with "pat" (GITEA_PAT, FORGEJO_PAT) were no hit (#258). "pat" before a letter (gitea_path) is no label
+    "gitea-access-token": {
+        "add_keywords": ("forgejo", "codeberg"),
+        "expect": r"""(?i)(?:gitea[_.-]?(?:token|key|secret|access))(?:[ \t\w.-]{0,20})[\s'"]{0,3}"""
+                  r"""(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}([a-f0-9]{40})(?:\\?['"\x60]|[\s;]|\\[nr]|$)""",
+        "regex": r"""(?i)(?:(?:gitea|forgejo|codeberg)[_.-]?(?:token|key|secret|access|pat(?![a-z])))"""
+                 r"""(?:[ \t\w.-]{0,20})[\s'"]{0,3}"""
+                 r"""(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}([a-f0-9]{40})(?:\\?['"\x60]|[\s;]|\\[nr]|$)"""},
 }
 
 

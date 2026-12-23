@@ -524,10 +524,13 @@ SOURCES = dict([
      'gljsrt-eyJ[0-9A-Za-z_-]{17,60}\\.eyJ[0-9A-Za-z_-]{37,300}\\.[0-9A-Za-z_-]{43}'),
     ('tuist-api-token',
      'tuist_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}_[A-Za-z0-9+/]{26}[AEIMQUYcgkosw048]='),
+    # 0.9.68, #258: Gitea's and Forgejo's OAuth2 client secret (GenerateClientSecret, 32 bytes in base32)
+    ('gitea-oauth2-client-secret',
+     'gto_[a-z2-7]{51}[aq]'),
 ])
 # formats whose body has no upper length and a short lower one: any cut of a token is again one
 OPEN_ENDED = {"aws-bedrock-short-term-api-key"}
-N_RULES = 253
+N_RULES = 254
 
 
 def token(rule_id: str) -> str:

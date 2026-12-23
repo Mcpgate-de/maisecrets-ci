@@ -474,3 +474,6 @@ unkey-api-key                               unkey_  [1-9A-HJ-NP-Za-km-z]{8}unkey
 gitlab-health-check-access-token            glhcat-(?:(?<![A-Za-z0-9_-]glhcat-)|(?<=\\[nrt]glhcat-)|(?<=[A-Za-z0-9]-glhcat-))[0-9A-Za-z_-]{23,300}\.[0-9a-z]{2}\.[0-9a-z]{2}[0-9a-z]{7}(?![A-Za-z0-9_-])
 gitlab-job-scoped-runner-token              gljsrt-(?:(?<![A-Za-z0-9_-]gljsrt-)|(?<=\\[nrt]gljsrt-)|(?<=[A-Za-z0-9]-gljsrt-))eyJ[0-9A-Za-z_-]{17,77}\.eyJ[0-9A-Za-z_-]{37,8100}\.[0-9A-Za-z_-]{43}(?![A-Za-z0-9_-])
 tuist-api-token                             tuist_  [0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}_[A-Za-z0-9+/]{26}[AEIMQUYcgkosw048]=
+# 0.9.68, #258: a Gitea or Forgejo OAuth2 client secret, gto_ and 32 random bytes in lower-case base32 without padding
+# (GenerateClientSecret in models/auth/oauth2.go). 52 characters; the last holds 1 bit of data and 4 zero bits.
+gitea-oauth2-client-secret                  gto_  [a-z2-7]{51}[aq]
