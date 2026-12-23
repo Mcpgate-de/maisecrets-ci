@@ -327,9 +327,10 @@ def _inflate(raw: bytes, cap: int):
 
 
 def _inflate_once(raw: bytes, cap: int, pool):
-    """_inflate(raw, cap), from the pool's last inflate of the same bytes where that gives the same answer: the late
-    rules scan a hinted string again (#250). The caller charges and counts it as an inflate, so what is withheld and
-    what each scan decodes stay as before; only zlib's work is not done twice."""
+    """_inflate(raw, cap), from the pool's longest inflate of the same bytes whenever that output decides the answer
+    for the new cap exactly: the late rules scan a hinted string again (#250). zlib runs again after a smaller first
+    cap, and for a stream that breaks within the cap (no output to keep). The caller charges and counts it as an
+    inflate, so what is withheld and what each scan decodes stay as before; only zlib's work is not done twice."""
     memo = None if pool is None else pool[4]
     got = None if memo is None else memo.get(raw)
     if got is not None:

@@ -504,8 +504,10 @@ class ResultGzipPoolTests(unittest.TestCase):
         return out["hookSpecificOutput"]["updatedToolOutput"]["items"]
 
     def test_many_gzip_bombs_cost_one_pool_and_the_strings_past_it_are_withheld(self):
+        """Each string has a bomb of its own: zlib's memo unpacks equal runs once (#250), which would hide work past
+        the pool."""
         from maisecrets import hooks
-        items = ["KEY=" + self.BOMB for _ in range(100)]
+        items = ["KEY=" + base64.b64encode(gz(b"a" * 60000 + str(i).encode())).decode() for i in range(100)]
         inflated = []
         real = normalise._inflate
 
@@ -515,7 +517,7 @@ class ResultGzipPoolTests(unittest.TestCase):
             return got
         with mock.patch.object(normalise, "_inflate", spy):
             out = hooks.post_tool(self._payload(items))
-        self.assertLessEqual(sum(inflated), hooks.GZIP_POOL + normalise.GZIP_OWN * len(self.BOMB) * 100,
+        self.assertLessEqual(sum(inflated), hooks.GZIP_POOL + normalise.GZIP_OWN * sum(len(s) - 4 for s in items),
                              "the whole result inflates one pool and each run's own part")
         held = [s for s in self._items(out) if s == hooks.GZIP_HELD]
         self.assertGreater(len(held), 50, "the strings past the pool are withheld")
@@ -640,6 +642,60 @@ class ResultGzipPoolTests(unittest.TestCase):
                     pool = normalise._POOL.get()
                     for cap in order:
                         self.assertEqual(normalise._inflate_once(raw, cap, pool), normalise._inflate(raw, cap), cap)
+
+    def test_the_memo_falls_back_to_zlib_where_it_does_not_hold_the_answer(self):
+        """#250: zlib runs again after a smaller first cap and for a stream that breaks within the cap; the memo
+        answers a smaller cap after a larger one and any cap after the whole output."""
+        data = gz(b"line of a log\n" * 3000)   # 42,000 bytes
+        broken = data[:-8] + b"\x00" * 8      # a wrong trailer: it breaks only at the end
+        for name, raw, caps, runs in (("smaller first cap, then larger", data, [10, 20_000, 42_000], 3),
+                                      ("larger first cap, then smaller", data, [20_000, 10, 19_999], 1),
+                                      ("whole output first", data, [100_000, 10, 42_000, 5], 1),
+                                      ("a stream that breaks within the cap", broken, [100_000, 100_000], 2),
+                                      ("a broken stream read before its break", broken, [20_000, 10, 100_000], 2)):
+            inflated: list = []
+            with self.subTest(case=name), normalise.one_gzip_pool(1_048_576), self._counted(inflated):
+                pool = normalise._POOL.get()
+                for cap in caps:
+                    normalise._inflate_once(raw, cap, pool)
+                self.assertEqual(len(inflated), runs, "zlib runs")
+
+    def test_the_memo_lives_only_in_its_pool(self):
+        """#250: outside a pool, and after a pool closed, each inflate runs zlib."""
+        blob = base64.b64encode(gz(b"0" * 30000)).decode()
+        inflated: list = []
+        with self._counted(inflated):
+            normalise.normalise("K=" + blob, ("decode",))
+            normalise.normalise("K=" + blob, ("decode",))
+            self.assertEqual(len(inflated), 2, "no pool: zlib runs for each read")
+            with normalise.one_gzip_pool(1_048_576):
+                normalise.normalise("K=" + blob, ("decode",))
+                normalise.normalise("K=" + blob, ("decode",))
+            self.assertEqual(len(inflated), 3, "in a pool: once")
+            normalise.normalise("K=" + blob, ("decode",))
+            self.assertEqual(len(inflated), 4, "after the pool: zlib runs again")
+
+    def test_a_repeated_run_leaves_the_pool_as_next_after_each_read(self):
+        """#250: the same gzip run read again and again, in a pool that runs out: after each read the pool's balance and
+        cuts are those of next; a read in read_again() takes nothing from the pool, as on next."""
+        blob = base64.b64encode(gz(b"0" * 76000)).decode()   # each read takes the text's whole budget
+        small = base64.b64encode(gz(b"1" * 20000)).decode()   # read whole while the pool lasts
+        seen = {}
+        for name in ("next", "head"):
+            steps = []
+            with normalise.one_gzip_pool(200_000), \
+                    (self._without_memo() if name == "next" else contextlib.nullcontext()):
+                for _ in range(5):
+                    for run in (blob, small):
+                        text = normalise.normalise("K=" + run, ("decode",)).text
+                        steps.append((normalise._POOL.get()[0], normalise.pool_cuts(), len(text)))
+                with normalise.read_again():
+                    text = normalise.normalise("K=" + blob, ("decode",)).text
+                    steps.append((normalise._POOL.get()[0], normalise.pool_cuts(), len(text)))
+            seen[name] = steps
+        self.assertEqual(seen["head"], seen["next"])
+        self.assertEqual(seen["head"][-1][:2], seen["head"][-2][:2], "read_again() takes nothing from the pool")
+        self.assertLess(seen["head"][-2][0], seen["head"][0][0], "premise: the pool runs out over the reads")
 
     def test_a_hinted_string_inflates_each_gzip_run_once_and_scans_as_before(self):
         """#250: the late rules scan a hinted string again; that scan takes the gzip output of the first one from the
