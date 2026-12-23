@@ -45,10 +45,11 @@ class _Base(unittest.TestCase):
         _hygiene.patch(self, hooks, "_scrub_transcript_later", lambda *a, **kw: None)
 
     def clean(self) -> None:
-        import shutil
+        # the files of the store only: another module of the same run keeps a directory in the shared home (the fake
+        # clipboard of test_hooks_paths), and a test there then reached the tripwire of the real tool
         for p in Path(_isolate.HOME).iterdir():
-            if p.name != "config.json":
-                shutil.rmtree(p, ignore_errors=True) if p.is_dir() else p.unlink()
+            if p.name != "config.json" and p.is_file():
+                p.unlink()
         hooks._live_cache.clear()
 
     def bash(self, stdout: str) -> str:
@@ -62,6 +63,33 @@ class _Base(unittest.TestCase):
         hooks._live_cache.clear()
         cfg = hooks.load_config()
         return hooks._take_values_out(text, hooks._prompt_hits(text), cfg, hooks.Vault(cfg), "S1")[0]
+
+    def failed(self, error: str, report: list | None = None) -> list:
+        """The values a failed call gives to the transcript clean; its answer goes into `report`."""
+        import tempfile
+        seen: list = []
+        _hygiene.patch(self, hooks, "_scrub_transcript", lambda path, values, refs: seen.extend(values) or True)
+        with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as f:
+            f.write("{}\n")
+        self.addCleanup(os.unlink, f.name)
+        hooks._live_cache.clear()
+        r = hooks.post_tool_failure({"hook_event_name": "PostToolUseFailure", "tool_name": "Bash", "session_id": "S1",
+                                     "transcript_path": f.name, **CLAUDE, "tool_input": {"command": "x"},
+                                     "error": error})
+        if report is not None:
+            report.append(r)
+        return seen
+
+    def recorded(self):
+        """A patch of Vault.put_many that keeps each call's values and what the store gave back."""
+        calls = []
+        real = Vault.put_many
+
+        def put_many(vault, items, *a, **k):
+            got = real(vault, items, *a, **k)
+            calls.append(([i[0] for i in items], list(got)))
+            return got
+        return calls, mock.patch.object(Vault, "put_many", put_many)
 
 
 class OneDiscoveryTests(_Base):
@@ -169,6 +197,9 @@ class OneDiscoveryTests(_Base):
                 out = self.bash(f"password: {value}\n{line}")
                 self.assertNotIn(forms[name], out)
                 self.assertNotIn(value, out)
+                # the encoded piece only, not the whole token (Gate B A1)
+                for keep in {"url": ("https://h.example/?t=", "&z=1"), "json": ('{"v": "', '"}')}.get(name, ()):
+                    self.assertIn(keep, out)
                 self.clean()
                 seen: list = []
                 _hygiene.patch(self, hooks, "_scrub_transcript", lambda path, values, refs: seen.extend(values) or True)
@@ -181,6 +212,29 @@ class OneDiscoveryTests(_Base):
                                          "tool_input": {"command": "x"}, "error": f"password: {value}\n{line}"})
                 self.assertIn(value, seen)
                 self.assertTrue(any(forms[name] in v for v in seen), seen)
+
+    def test_an_encoded_copy_of_a_stored_value_a_rule_hit_cuts_is_masked(self):
+        # Gate B of #260, round 2: the plain value stood in the text too, so the search took it as the raw form of
+        # the decoded candidate and left the encoded copy in clear; the release before replaced the value first
+        import base64
+        value = "Kd4wM/Rp7" + '"' + "Zq2xT"
+        forms = {"base64": base64.b64encode(value.encode()).decode(), "hex": value.encode().hex(),
+                 "url": "%2F".join(x.replace('"', "%22") for x in value.split("/")),
+                 "json": "".join("\\u%04x" % ord(c) for c in value)}
+        for name, form in forms.items():
+            for order in ("after", "before"):
+                body = f"password: {value}"
+                text = f"{body}\nenc {form}\n" if order == "after" else f"enc {form}\n{body}\n"
+                with self.subTest(form=name, order=order):
+                    self.clean()
+                    Vault().put(value, "SECRET", "manual", session="S1")
+                    out = self.bash(text)
+                    self.assertNotIn(form, out)
+                    self.assertNotIn(value, out)
+                    self.clean()
+                    Vault().put(value, "SECRET", "manual", session="S1")
+                    seen = self.failed(text)
+                    self.assertTrue(any(form in v for v in seen), (name, order))
 
     def test_a_trusted_reference_that_holds_a_value_a_rule_finds_stays_whole(self):
         # Gate B M22 of #260: the second search masks no part of the kind or the id of a reference a gateway gave
@@ -203,6 +257,89 @@ class OneDiscoveryTests(_Base):
                                        tool=True)
         self.assertIn(f"\nkept {shown} here\n", out)
         self.assertNotIn(f"password: {rid}", out)
+
+    def test_a_name_found_once_is_masked_in_another_case_and_a_secret_is_not(self):
+        # Gate B A3, A4: a stored name of two words is found in any case (Vault.fold_of), another value only as it is
+        from maisecrets.detection.core import Match
+        name = "Ilka" + " " + "Brennwaldxq"
+        for label, copy in (("lower", name.lower()), ("upper", name.upper())):
+            with self.subTest(case=label):
+                self.clean()
+                text = f"Inhaber: {name}\nname={copy}\n"
+                a = text.index(name)
+                out, _ = redaction.redact(text, [Match("ner-person", "NAME", name, a, a + len(name))], Vault(), "S1",
+                                          [], tool=True)
+                self.assertNotIn(copy, out)
+        secret = "Qv7" + " " + "Lm2Wp9RkTd"
+        self.clean()
+        text = f"key: {secret}\nname={secret.lower()}\n"
+        a = text.index(secret)
+        out, _ = redaction.redact(text, [Match("password", "SECRET", secret, a, a + len(secret))], Vault(), "S1", [],
+                                  tool=True)
+        self.assertNotIn(secret, out)
+        self.assertIn(f"name={secret.lower()}\n", out)
+
+    def test_a_weak_value_is_not_hunted_at_its_other_places(self):
+        # Gate B A7: a word a label rule took is masked where the rule found it, and the word stays elsewhere
+        line = "DB_PASS" + "WORD=" + "postgres"
+        out = self.bash(f"{line}\nrun postgres now\n")
+        self.assertNotIn(line, out)
+        self.assertIn("\nrun postgres now\n", out)
+
+    def test_a_value_found_inside_another_found_value_leaves_no_part_of_it(self):
+        # Gate B A10: the places of two new values that overlap are joined; a later place inside an earlier one left
+        # the rest of the earlier one in clear
+        inner = "Lw5P" + "Hj7Nc2Xd"
+        outer = "Qm4Tz8" + inner + "Ef7Gh9Ub"
+        out = self.bash(f"password: {outer}\npasswd: {inner}\nsee {outer} and {inner}\n")
+        for piece in ("Qm4Tz8", "Lw5P", "Ef7Gh9"):
+            self.assertNotIn(piece, out)
+
+    def test_a_failed_call_names_the_entry_of_a_hit_inside_a_shown_value(self):
+        # Gate B A11: the hit inside a shown value is its own entry; where it stands alone, the report names it
+        # (a label rule: alone, with no label, no rule finds the value again)
+        value = "Kt3Wq8" + "Zm1Hs5"
+        tail = " Yp4" + "Nb7Rc"
+        v = Vault()
+        e = v.put(value[-5:] + tail, "SECRET", "manual", session="S1")
+        v.record_resolve(e.key, "S1", "Bash", "test")
+        report: list = []
+        self.failed(f"password: {value}{tail}\nsee {value}\n", report)
+        key = Vault().live_fingerprints().get(Vault().fingerprint(value))
+        self.assertIsNotNone(key)
+        self.assertIn(key, report[0]["systemMessage"])
+
+    def test_a_display_shows_no_value_of_the_text_and_keeps_its_hint_otherwise(self):
+        # Gate B P1 to P3: a display that holds a value this session resolved, at a place in this text, is taken out;
+        # a short value (below 4 characters) of the text takes no display away
+        iban = "DE89" + "3704" + "0044" + "0532" + "0130" + "00"
+        for value, kept in (("DE89", False), ("89", True)):
+            with self.subTest(value=value):
+                self.clean()
+                v = Vault()
+                e = v.put(value, "SECRET", "manual", session="S1")
+                v.record_resolve(e.key, "S1", "Bash", "test")
+                out = self.bash(f"iban {iban} and {value} here\n")
+                self.assertNotIn(iban, out)
+                if kept:
+                    self.assertRegex(out, "\u27e6IBAN_c\\d+:DE89")
+                else:
+                    self.assertNotIn("DE89", out)
+
+    def test_an_import_that_starts_inside_a_stored_value_keeps_the_value_resolvable(self):
+        # Gate B O1: the places that start before an import hit and reach into it clip the hit; without them the
+        # import took the stored value into a mask-only placeholder
+        from maisecrets.detection.core import Match
+        value = "Rb6Kq1" + "Wz8Lp3"
+        v = Vault()
+        e = v.put(value, "SECRET", "manual", session="S1")
+        v.record_resolve(e.key, "S1", "Bash", "test")
+        text = f"x {value}Yt5Gm2Hc y\n"
+        a = text.index(value) + 6
+        imp = Match("import:v1a2b3c4d:v5e6f7a8b", "SECRET", text[a:a + 14], a, a + 14)
+        out, _ = redaction.redact(text, [imp], Vault(), "S1", hooks._resolved_values(Vault(), "S1"), tool=True)
+        self.assertIn(e.ref, out)
+        self.assertNotIn("Yt5Gm2Hc", out)
 
     def test_a_value_a_rule_finds_is_not_hunted_inside_a_longer_word_alone(self):
         # codex review of #260: the second search found the value as a substring; the release before found it only as
@@ -284,45 +421,72 @@ class OneStoreWriteTests(_Base):
         for value in (first, second):
             e = v.put(value, "SECRET", "manual", session="S1")
             v.record_resolve(e.key, "S1", "Bash", "test")
-        calls = []
-        real = Vault.put_many
-
-        def put_many(self, items, *a, **k):
-            calls.append([i[0] for i in items])
-            return real(self, items, *a, **k)
+        calls, patch = self.recorded()
         whole = token + " Zz9" + "Kk2Vb" + " Yy7" + "Hh3Jc"
         cfg = {**load_config(), "max_new_entries_per_result": 1}
-        with mock.patch.object(Vault, "put_many", put_many), mock.patch.object(hooks, "load_config", return_value=cfg):
+        with patch, mock.patch.object(hooks, "load_config", return_value=cfg):
             out = self.bash(f"token {whole}\n")
-        self.assertEqual(calls[0][0], whole)
-        self.assertRegex(out, "\\Atoken \u27e6SECRET_c\\d+\u27e7\n\\Z")
+        self.assertEqual(len(calls), 1)
+        values, got = calls[0]
+        self.assertEqual(values[0], whole)
+        # the store admitted the first value only (codex review of #260): the shown one has the key
+        self.assertIsNotNone(got[0])
+        self.assertEqual(got[1:], [None] * (len(got) - 1))
+        self.assertEqual(out, f"token {got[0].ref}\n")
         # Gate B M17: the union of the release before is in the same write, after the shown value
-        self.assertIn(token + " Zz9" + "Kk2Vb", calls[0][1:])
+        self.assertIn(token + " Zz9" + "Kk2Vb", values[1:])
+
+    def chain(self):
+        """A hit, a chain of 44 stored values that each overlap the next, and one long value at its end."""
+        token = "ghp_" + "Ef56Tz9Po4" + "Wu1Lp6Zq8Vs0An5Rg7Ju3" + "Xa4Hk"
+        segs = [f"Sg{i:02d}" + "Qx7Lm2Wp" for i in range(44)]
+        # the long one: twice its length is below the length of the chain, eight times above it (Gate B S5)
+        tail = "Tl" + "Rk8Vn3Bq6Hd9Jw2Ys5" * 7
+        values = ([token[-6:] + " " + segs[0]] + [f"{segs[i - 1]} {segs[i]}" for i in range(1, len(segs))]
+                  + [f"{segs[-1]} {tail[:6]}"])
+        v = Vault()
+        refs = []
+        for value in values:
+            e = v.put(value, "SECRET", "manual", session="S1")
+            v.record_resolve(e.key, "S1", "Bash", "test")
+            refs.append(e.ref)
+        # the long value was stored in another session: found by its fingerprint, its key joins this session
+        e = v.put(tail, "SECRET", "manual", session="S2")
+        values.append(tail)
+        refs.append(e.ref)
+        text = "token " + token + " " + " ".join(segs) + " " + tail + "\n"
+        return token, segs, tail, values, refs, text
 
     def test_a_long_chain_of_stored_values_is_not_one_long_entry(self):
         # Gate B of #260: a hit and a chain of stored values that each overlap the next made one entry of 1,827
         # characters; the release before stored the hit grown over the value it reaches. Now a long chain keeps that
         # union, and the rest of each value between shows its reference
-        token = "ghp_" + "Ef56Tz9Po4" + "Wu1Lp6Zq8Vs0An5Rg7Ju3" + "Xa4Hk"
-        segs = [f"Sg{i:02d}" + "Qx7Lm2Wp" for i in range(44)]
-        values = [token[-6:] + " " + segs[0]] + [f"{segs[i - 1]} {segs[i]}" for i in range(1, len(segs))]
-        v = Vault()
-        for value in values:
-            e = v.put(value, "SECRET", "manual", session="S1")
-            v.record_resolve(e.key, "S1", "Bash", "test")
-        calls = []
-        real = Vault.put_many
-
-        def put_many(self, items, *a, **k):
-            calls.append([i[0] for i in items])
-            return real(self, items, *a, **k)
-        text = "token " + token + " " + " ".join(segs) + "\n"
-        self.assertGreater(len(text), 600)
-        with mock.patch.object(Vault, "put_many", put_many):
+        token, segs, tail, values, refs, text = self.chain()
+        longest = max(len(x) for x in values)
+        self.assertGreater(len(text), max(512, 2 * longest))
+        self.assertLess(len(text), 8 * longest)
+        calls, patch = self.recorded()
+        with patch:
             out = self.bash(text)
-        self.assertRegex(out, "\\Atoken (\u27e6SECRET_c\\d+\u27e7)+\n\\Z")
-        self.assertLessEqual(max(len(x) for x in calls[0]), 512, [len(x) for x in calls[0]])
-        self.assertIn(token + " " + segs[0], calls[0])
+        self.assertEqual(len(calls), 1, "one write")
+        stored = calls[0][0]
+        self.assertTrue(all(len(x) <= 512 for x in stored), [len(x) for x in stored])
+        self.assertEqual(stored[0], token + " " + segs[0])
+        self.assertIn(token, stored[1:], "the hit inside the union is its own entry (Gate B S4)")
+        # the union, then the reference of each later value once, in order (Gate B S1, S7); the first value is in
+        # the union and shows no reference of its own
+        self.assertEqual(out, "token " + calls[0][1][0].ref + "".join(refs[1:]) + "\n")
+
+    def test_a_long_chain_in_a_failed_call_names_and_cleans_every_value(self):
+        # Gate B S2, S3: the values between the unions go to the transcript clean, and their keys to the report
+        token, segs, tail, values, refs, text = self.chain()
+        report: list = []
+        joined = "\n".join(self.failed(text, report))
+        for piece in segs + [tail, token]:
+            self.assertIn(piece, joined)
+        # the value of the other session joins this one and is named; the values this session resolved are its own
+        self.assertIn(refs[-1].split(":")[0].rstrip("\u27e7"), report[0]["systemMessage"])
+        self.assertIn("S1", Vault()._index["entries"][refs[-1].split(":")[0].strip("\u27e6\u27e7")]["sessions"])
 
 
 if __name__ == "__main__":

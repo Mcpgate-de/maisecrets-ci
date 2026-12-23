@@ -2,10 +2,25 @@
 belief = "c2-an-encoded-copy-of-a-found-value-is-masked"
 control = "C2"
 serves = ["M1.2"]
-statement = "A base64, hex, URL-encoded or JSON-escaped copy of a value a rule finds in the same result is masked, in a tool result and in the output of a failed call (whose transcript clean takes the copy too), as the release before masked it."
-runner = ["tests/test_redaction.py::OneDiscoveryTests::test_an_encoded_copy_of_a_value_a_rule_finds_is_masked_too"]
+statement = "A base64, hex, URL-encoded or JSON-escaped copy of a value in the same text is masked, as the release before masked it: of a value a rule finds and the hook stores, and of a value stored before, also when a rule hit cuts, crosses or holds that value and the plain value stands in the text too. In a tool result and in the output of a failed call, whose transcript clean takes the copy; only the encoded piece of a token, not the whole token."
+kind = "invariant"
+runner = ["tests/test_redaction.py::OneDiscoveryTests::test_an_encoded_copy_of_a_value_a_rule_finds_is_masked_too",
+          "tests/test_redaction.py::OneDiscoveryTests::test_an_encoded_copy_of_a_stored_value_a_rule_hit_cuts_is_masked"]
 
-[proof]
+[[proof]]
+path = "the search of the stored values takes the plain value for an encoded candidate"
 file = "maisecrets/redaction.py"
-find = "            raws.setdefault(cand if cand in rest_text else _raw_form(token, cand), needles[v])\n"
-replace = "            raws.setdefault(cand, needles[v])\n"
+find = "            if cand not in token:\n                raws.setdefault(_raw_form(token, cand), (key, ref))\n"
+replace = ""
+
+[[proof]]
+path = "the second search takes the plain value for an encoded candidate"
+file = "maisecrets/redaction.py"
+find = "            if cand not in token:\n                raws.setdefault(_raw_form(token, cand), needles[v])\n"
+replace = ""
+
+[[proof]]
+path = "the second search masks the whole token"
+file = "maisecrets/redaction.py"
+find = "                raws.setdefault(_raw_form(token, cand), needles[v])\n"
+replace = "                raws.setdefault(token, needles[v])\n"

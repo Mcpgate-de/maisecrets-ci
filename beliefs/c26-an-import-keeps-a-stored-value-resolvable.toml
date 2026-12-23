@@ -2,10 +2,10 @@
 belief = "c26-an-import-keeps-a-stored-value-resolvable"
 control = "C26"
 serves = ["M1.3"]
-statement = "An imported value that the store holds already keeps the stored placeholder, its type and its kind: an import never turns a resolvable value into a mask-only one."
-runner = ["tests/test_values.py::Hooks::test_a_stored_resolvable_value_keeps_its_placeholder_and_its_entry", "tests/test_values.py::Hooks::test_a_stored_value_inside_an_imported_phrase_keeps_its_placeholder"]
+statement = "An import hit that starts inside a stored value is cut at the value, also when the value starts before the hit: the value keeps its own resolvable placeholder and the rest of the hit is masked."
+runner = ["tests/test_redaction.py::OneDiscoveryTests::test_an_import_that_starts_inside_a_stored_value_keeps_the_value_resolvable"]
 
 [proof]
 file = "maisecrets/redaction.py"
-find = "        if found and value_files.is_import_kind(m.kind):\n"
-replace = "        if False:\n"
+find = "        lo, hi = bisect.bisect_left(by_start, a - longest), bisect.bisect_left(by_start, b)\n"
+replace = "        lo, hi = bisect.bisect_left(by_start, a), bisect.bisect_left(by_start, b)\n"

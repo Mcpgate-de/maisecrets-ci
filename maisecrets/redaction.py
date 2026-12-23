@@ -222,23 +222,30 @@ def _fingerprint_places(text: str, vault, prompt: bool, guard: _Guard) -> list:
     folds = vault.live_folds(prompt)
     tokens = _tokens(text)
     raws: dict = {}
-    seen: set = set()
+    seen: dict = {}            # candidate -> key: one fingerprint per candidate
     from .vault import Entry
     for token in tokens:
         if len(token) < _EXACT_MIN_LEN:
             continue
         for cand in _candidates(token):
-            if len(cand) < _EXACT_MIN_LEN or cand in seen:
+            if len(cand) < _EXACT_MIN_LEN:
                 continue
-            seen.add(cand)
-            key = live.get(vault.fingerprint(cand))
-            if key is None and folds and " " in cand:
-                key = folds.get(vault.fold_fingerprint(cand))    # a stored name of two words, in another case
+            if cand not in seen:
+                key = live.get(vault.fingerprint(cand))
+                if key is None and folds and " " in cand:
+                    key = folds.get(vault.fold_fingerprint(cand))    # a stored name of two words, in another case
+                seen[cand] = key
+            key = seen[cand]
             if key is None:
                 continue
-            # a URL-decoded or JSON-unescaped candidate is not in the text; its encoded form is
-            raw = cand if cand in text else _raw_form(token, cand)
-            raws.setdefault(raw, (key, Entry.from_meta(vault._index["entries"][key]).ref))
+            # a decoded candidate (base64, hex, URL, JSON escape) is not a piece of its token: its encoded form is in
+            # the text, also when the plain value stands elsewhere in it (Gate B of #260, round 2); the plain value
+            # is searched where it stands
+            ref = Entry.from_meta(vault._index["entries"][key]).ref
+            if cand not in token:
+                raws.setdefault(_raw_form(token, cand), (key, ref))
+            if cand in text:
+                raws.setdefault(cand, (key, ref))
     out = []
     for at, raw in occurrences(text, raws):
         if not guard.hits(at, at + len(raw)):
@@ -429,6 +436,8 @@ def redact(text: str, matches: list, vault, session: str | None, resolved: list 
             e = stored.get(id(what))
             if e is not None:
                 entries.append(e)
+            elif not (term_files.is_term_kind(what.kind) or value_files.is_import_kind(what.kind)):
+                hit["unkeyed"] = hit.get("unkeyed", 0) + 1     # above the budget: masked as ⟦TYPE⟧ without a key
             hit["n"] += 1
             add(what.value)
     for m in inner:
@@ -550,8 +559,11 @@ def _again(text: str, pieces: list, kept: list, prompt: bool) -> list:
             v = cand if cand in needles else folds.get(cand.casefold()) if folds and " " in cand else None
             if v is None:
                 continue
-            # a decoded candidate is not in the text; its encoded form is
-            raws.setdefault(cand if cand in rest_text else _raw_form(token, cand), needles[v])
+            # a decoded candidate is not a piece of its token: its encoded form is in the text (as above)
+            if cand not in token:
+                raws.setdefault(_raw_form(token, cand), needles[v])
+            if cand in rest_text:
+                raws.setdefault(cand, needles[v])
     needles = raws
     if not needles:
         return []

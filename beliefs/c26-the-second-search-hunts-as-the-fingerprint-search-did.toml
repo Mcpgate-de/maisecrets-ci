@@ -1,0 +1,40 @@
+# c26-the-second-search-hunts-as-the-fingerprint-search-did: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c26-the-second-search-hunts-as-the-fingerprint-search-did"
+control = "C26"
+serves = ["M1.3"]
+statement = "The search for the other places of the values a result stores hunts as the fingerprint search of the release before: a name of two words in any case and another value only as it is, no weak word, the places of two values that overlap as one piece, and the key of each value it finds joins the session and the report."
+kind = "invariant"
+runner = ["tests/test_redaction.py::OneDiscoveryTests::test_a_name_found_once_is_masked_in_another_case_and_a_secret_is_not",
+          "tests/test_redaction.py::OneDiscoveryTests::test_a_weak_value_is_not_hunted_at_its_other_places",
+          "tests/test_redaction.py::OneDiscoveryTests::test_a_value_found_inside_another_found_value_leaves_no_part_of_it",
+          "tests/test_redaction.py::OneDiscoveryTests::test_a_failed_call_names_the_entry_of_a_hit_inside_a_shown_value"]
+
+[[proof]]
+path = "no case fold"
+file = "maisecrets/redaction.py"
+find = "    folds = {v.casefold(): v for v, e in needles.items() if e.type == \"NAME\" and len(v.split()) >= 2}\n"
+replace = "    folds = {}\n"
+
+[[proof]]
+path = "a case fold for any type"
+file = "maisecrets/redaction.py"
+find = "if e.type == \"NAME\" and len(v.split()) >= 2}\n"
+replace = "if len(v.split()) >= 2}\n"
+
+[[proof]]
+path = "a weak word hunted"
+file = "maisecrets/redaction.py"
+find = "        if len(value) >= _EXACT_MIN_LEN and not e.weak and not (prompt and e.quiet):\n"
+replace = "        if len(value) >= _EXACT_MIN_LEN and not (prompt and e.quiet):\n"
+
+[[proof]]
+path = "overlapping places not joined"
+file = "maisecrets/redaction.py"
+find = "        if out and at < out[-1][1]:\n            out[-1][1]"
+replace = "        if False:\n            out[-1][1]"
+
+[[proof]]
+path = "the keys not admitted"
+file = "maisecrets/redaction.py"
+find = "        admit += [p.key for p in outer if p.key and p.ref in refs]\n        add(text[a:b])\n"
+replace = "        add(text[a:b])\n"

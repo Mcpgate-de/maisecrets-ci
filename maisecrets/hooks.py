@@ -2802,7 +2802,7 @@ def post_tool_failure(payload: dict) -> dict:
                  else "maisecrets cleans the transcript on disk shortly after" if later else
                  "maisecrets cleaned the transcript on disk now, but could not start the later pass" if now else
                  "maisecrets could not clean the transcript on disk")
-    unkeyed = max(0, len(dict.fromkeys(values)) - len(refs)) if matches else 0
+    unkeyed = hit.get("unkeyed", 0)      # the shown values the budget left without a key, not the hits inside them
     cap = (f" {unkeyed} more were not stored (too many in one result), so a repeat of those is found only by its "
            "format." if unkeyed else "")
     from . import events
