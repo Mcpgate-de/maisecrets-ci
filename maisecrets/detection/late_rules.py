@@ -84,15 +84,6 @@ def _plain_stages():
     return tuple(s for s in STAGES if s != "decode")
 
 
-def _read_again():
-    """normalise.read_again(), or no block: a copy of detect.py without its sibling modules."""
-    try:
-        from .normalise import read_again
-    except ImportError:
-        return contextlib.nullcontext()
-    return read_again()
-
-
 def _plain(text: str):
     """The tool channel's copy of the text without disguises, but without the decode stage: a label or a scheme word in
     another case inside a base64, hex or gzip run is not read, also in the value of an Authorization field
@@ -229,8 +220,7 @@ def added(text: str, hits: list, enabled, rule_list, channel: str, path: str, au
         return core._scan(t, on, rule_list=rl or None, channel=ch, path=path or "", stages=stages)
     token = LATE_PASS.set(True)
     try:
-        with _read_again():   # the first scan's gzip output, from the pool: no second inflate or charge (#250)
-            firsts = run(text, other_on, other) if der and (other or other_on) else []
+        firsts = run(text, other_on, other) if der and (other or other_on) else []
         found = []
         if mine or mine_on:
             plain = _plain_stages()   # the late auth scans' own copies only, not a scan that a callback starts

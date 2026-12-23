@@ -1274,16 +1274,17 @@ class GzipPool(unittest.TestCase):
         return base64.b64encode(out.getvalue()).decode()
 
     def inflated(self, obj, step=True):
-        """(the inflates, their bytes, the findings of the record scan); step=False: without the last step."""
+        """(the inflates, their bytes, the findings of the record scan); step=False: without the last step. An inflate
+        is one that the pool charges, also one that zlib's memo answers (#250)."""
         from unittest import mock
         from maisecrets.detection import field_lines, normalise
-        got, real = [], normalise._inflate
+        got, real = [], normalise._inflate_once
 
         def spy(*a):
             out = real(*a)
             got.append(out[1])
             return out
-        with mock.patch.object(normalise, "_inflate", spy), \
+        with mock.patch.object(normalise, "_inflate_once", spy), \
                 mock.patch.object(field_lines, "record_added", field_lines.record_added if step else lambda *a: []):
             found = record(self.d, obj)
         return len(got), sum(got), found

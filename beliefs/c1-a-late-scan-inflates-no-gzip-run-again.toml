@@ -1,12 +1,22 @@
-# c1-a-late-scan-inflates-no-gzip-run-again: the test owns the rule; this file names it and the mutation that must turn it red.
+# c1-a-late-scan-inflates-no-gzip-run-again: the test owns the rule; this file names it and the mutations that must turn it red.
 belief = "c1-a-late-scan-inflates-no-gzip-run-again"
 control = "C1"
 serves = ["M1.3"]
-statement = "The scan of the late rules (late_rules.added) reads the gzip output of the first scan from the pool, so a string with the late rules' hint inflates each gzip run once and pays the pool once, and a result that fits the pool once is not withheld because of the hint."
-runner = ["tests/test_tool_channel_normaliser.py::ResultGzipPoolTests::test_a_hinted_string_inflates_each_gzip_run_once_and_pays_the_pool_once",
-          "tests/test_tool_channel_normaliser.py::ResultGzipPoolTests::test_a_hinted_result_just_under_the_pool_is_not_withheld"]
+statement = "Inside a gzip pool, zlib inflates the same gzip bytes once: a later read of them (the scan of the late rules, the same run in another string) takes the output from the pool's memo, cut to its own cap, and is charged and counted as an inflate. So each scan decodes, finds and withholds what it did with a new inflate."
+runner = ["tests/test_tool_channel_normaliser.py::ResultGzipPoolTests::test_a_memo_inflate_answers_as_zlib_for_every_cap",
+          "tests/test_tool_channel_normaliser.py::ResultGzipPoolTests::test_a_hinted_string_inflates_each_gzip_run_once_and_scans_as_before",
+          "tests/test_tool_channel_normaliser.py::ResultGzipPoolTests::test_a_hinted_result_near_the_pool_inflates_once_and_answers_as_before",
+          "tests/test_tool_channel_normaliser.py::ResultGzipPoolTests::test_a_hex_key_after_a_hinted_gzip_run_keeps_its_whole_hit",
+          "tests/test_tool_channel_normaliser.py::ResultGzipPoolTests::test_an_unhinted_gzip_key_after_hinted_blobs_is_withheld_as_before"]
 
-[proof]
-file = "maisecrets/detection/late_rules.py"
-find = '''        with _read_again():   # the first scan's gzip output'''
-replace = '''        with contextlib.nullcontext():   # the first scan's gzip output'''
+[[proof]]
+path = "zlib runs again for each read"
+file = "maisecrets/detection/normalise.py"
+find = '''    got = None if memo is None else memo.get(raw)'''
+replace = '''    got = None'''
+
+[[proof]]
+path = "a read from the memo is not cut to its cap"
+file = "maisecrets/detection/normalise.py"
+find = '''            return out[:cap], cap, False, False'''
+replace = '''            return out, len(out), False, False'''
