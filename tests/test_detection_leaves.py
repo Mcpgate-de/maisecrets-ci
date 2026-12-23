@@ -578,6 +578,15 @@ class NameAboveBankBlockInALeafTests(unittest.TestCase):
     HOLDER = "Lotte Brandeis"
     IBAN = "DE89" + "370400440532013000"
 
+    def setUp(self):
+        # the record scan itself: the last step of #245 (field_lines) reads a string after its label alone too, and
+        # would find the name without the holder line's reading of the string start
+        from unittest import mock
+        from maisecrets.detection import field_lines
+        patch = mock.patch.object(field_lines, "record_added", lambda *_a: [])
+        patch.start()
+        self.addCleanup(patch.stop)
+
     def kinds(self, obj) -> list:
         return sorted((leaf.path, m.type, m.value) for leaf, m in L.findings_by_leaf(D, obj) if leaf is not None)
 

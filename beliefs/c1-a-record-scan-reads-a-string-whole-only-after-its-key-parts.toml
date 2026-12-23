@@ -7,5 +7,6 @@ runner = ["tests/test_private_key_body_add_only.py::LateStepTests::test_a_record
 
 [proof]
 file = "maisecrets/detection/leaves.py"
-find = '''                e.read = [x for x in e.read if not _late.hinted(x.value, _late.auth_field(x.path), channel)]'''
-replace = '''                e.read = list(e.read)'''
+find = '''                e.read = [x for x in e.read if not _late.hinted(x.value, _late.auth_field(x.path), channel)
+                          and not (wait and wait(x))]'''
+replace = '''                e.read = [x for x in e.read if not (wait and wait(x))]'''
