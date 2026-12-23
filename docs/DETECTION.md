@@ -193,6 +193,15 @@ d.findings("0171 4829173", channel="tool")                                      
   finding covers in part adds nothing, a match that needs the text after a `fields=` span (a lookahead that must see
   it) is not read, and a value that only the record around the string gives (a key/value block of several fields)
   stays with the record scan.
+- **A password alone on the first line of a field** (since the next release, #240): in findings() and findings_with()
+  with `fields=` (any span) and in findings_by_leaf (layout lines, a string after its label), the tool channel only. A
+  span or a string that holds a line break and text after it, whose first line is one token: 8 to 32 ASCII characters
+  with small and capital letters, a digit and a sign, no code sign, path or address (`" ' ( ) [ ] { } < > = , ; / \ :
+  @ .`), not `#` or `-` first and no `++` or `--` last, no hex id, and the evidence of chance of a value without a
+  label (`bare_value_is_a_credential`: no word, no placeholder, no value that names itself). It is a `SECRET` of the
+  kind `lone-first-line`, added after the step above where it overlaps no finding; it is no label rule, so test code
+  keeps it as it keeps a value under a password field. A field of one line is not read: an id looks the same. False alarms on the bank of `scripts/measure_fp_bank.py` with each file and each JSON string as a
+  field: +0.
 - **Without `fields`** (or with an empty list) a scan is the one of before: `scripts/detection_fingerprint.py` gives
   the same bytes. Each field costs two scans of its value, one with the label and one bare. In `findings()` with no
   `path`, a field over the whole text costs one, since the scan of the text is its bare scan; `scan(..., fields=)`

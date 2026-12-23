@@ -259,7 +259,65 @@ def _spans(text: str, fields) -> list:
     return out
 
 
+# a password alone on the first line of a field (#240): no code sign, path or address; no hex id
+_LONE_OFF = frozenset("\"'`()[]{}<>=,;/\\:@.")
+_LONE_HEX = re.compile(r"[0-9a-fA-F]+(?:-[0-9a-fA-F]+)*")
+_NONBLANK = re.compile(r"[^ \t\r\n]")
+_LONE_GLUE = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.+/%#$!&*@~^")
+
+
+def _lone_token(v: str) -> bool:
+    """A first line that is a password by its form: 8 to 32 ASCII characters, small and capital letters, a digit and a
+    sign; not a comment, a flag or a MIME boundary first, no `++`/`--` last; then the evidence of chance of a value
+    without a label, which also refuses a word, a placeholder and a value that names itself (#240)."""
+    from . import core
+    if not (8 <= len(v) <= 32 and v.isascii() and v.isprintable()) or v[0] in "-#" or v.endswith(("++", "--")):
+        return False
+    if not (any(c.islower() for c in v) and any(c.isupper() for c in v) and any(c.isdigit() for c in v)):
+        return False
+    if all(c.isalnum() for c in v) or any(c in _LONE_OFF or c.isspace() for c in v):
+        return False
+    return not _LONE_HEX.fullmatch(v) and core.bare_value_is_a_credential(v)
+
+
+def lone_added(text: str, hits: list, fields, channel: str, also=()) -> list:
+    """`hits` and the password alone on the first line of each fields= span that holds a line break and text after it
+    (#240), where it overlaps nothing taken (`hits`, `also`). The tool channel only: a typed prompt keeps its strict
+    rules. No label rule: test code does not make it a fixture, as a value under a password field."""
+    from . import core
+    if channel != "tool":
+        return hits
+    breaks = [m.start() for m in _BREAK_RE.finditer(text)]
+    found, judged = [], {}   # spans that share a first line judge its token once
+    for a, b in sorted(set(_spans(text, fields))):
+        i = bisect.bisect_left(breaks, a)
+        if i == len(breaks) or breaks[i] >= b or breaks[i] - a > 64 or a and text[a - 1] in _LONE_GLUE:
+            continue   # no first line, a long one, or a span that starts inside a token
+        x, y = a, breaks[i]
+        while x < y and text[x] in " \t":
+            x += 1
+        while y > x and text[y - 1] in " \t":
+            y -= 1
+        if (x, y) in judged or not _NONBLANK.search(text, breaks[i], min(b, breaks[i] + _TAIL)):
+            continue
+        judged[x, y] = True
+        if _lone_token(text[x:y]):
+            found.append(core.Match("lone-first-line", "SECRET", text[x:y], x, y, 1.0, None))
+    if not found:
+        return hits
+    taken = _Taken([(m.start, m.end) for m in hits] + [(m.start, m.end) for m in also], len(text))
+    new = [m for m in found if taken.take(m.start, m.end)]
+    return sorted(hits + new, key=lambda m: (m.start, m.end)) if new else hits
+
+
 def added(text: str, hits: list, fields, channel: str = "tool", path: str = "", deadline=None, also=()) -> list:
+    """The step of #245 (_lines_added), then the password alone on a field's first line (lone_added, #240)."""
+    hits = _lines_added(text, hits, fields, channel, path, deadline, also)
+    return lone_added(text, hits, fields, channel, also)
+
+
+def _lines_added(text: str, hits: list, fields, channel: str = "tool", path: str = "", deadline=None,
+                 also=()) -> list:
     """`hits` and each hit of a span of `fields` read alone that overlaps nothing taken (`hits` and `also`: the key
     parts of findings_with), for each span that holds a line break and starts inside a line. The span is read with the
     text after it (up to _TAIL characters) and with nothing after it; a hit counts only if both reads give it, so no
@@ -340,7 +398,8 @@ def record_added(found: list, every: list, lab, channel: str, kwargs: dict) -> l
             if core._deadline.passed():
                 raise core.ScanIncomplete([])
             if leaf.value not in seen:
-                seen[leaf.value] = _alone(leaf.value, _on(leaf.value, on), channel, kwargs.get("path", ""), "\n")
+                got = _alone(leaf.value, _on(leaf.value, on), channel, kwargs.get("path", ""), "\n")
+                seen[leaf.value] = lone_added(leaf.value, got, [(0, len(leaf.value))], channel)
             taken = _Taken([(m.start, m.end) for m in mine.get(id(leaf), [])], len(leaf.value) + 1)
             new += [(leaf, m) for m in _add(taken, 0, seen[leaf.value])]
     except core.ScanIncomplete as cut:
