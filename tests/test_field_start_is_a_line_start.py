@@ -1453,7 +1453,7 @@ class Cost(unittest.TestCase):
         def run(arg):
             text, spans = arg
             self.assertEqual(len(self.d.findings(text, "tool", fields=spans)), len(spans))
-        assert_linear(self, run, make, 2048)
+        assert_linear(self, run, make, 2048, hang=7.0, wall=20.0)   # Windows CI: 3.4 s of CPU for the big input
 
     def test_spread_values_in_another_order_than_in_the_string_cost_linear_time(self):
         # Codex round 5, HIGH: the places taken were a list with an insertion per place; values found in one order
