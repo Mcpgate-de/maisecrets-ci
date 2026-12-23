@@ -4,9 +4,9 @@ A tool result often holds a field whose first line is the password and whose nex
 (`notes`, a ticket description, a chat message). No rule found it: the value has no label, and a token alone on a line
 is also how an id, a word, a path or a hash looks. The step reads only the first line of a field (a fields= span or a
 record string) that holds a line break and text after it, and only a token that looks made up: 8 to 32 characters,
-small and capital letters, a digit and a sign, no code sign, no path or address, and the evidence of chance of a
-value without a label (detect.bare_value_is_a_credential). It runs after the scan of before and adds a hit only where
-no finding lies. Synthetic values only; each is built from parts, so the repository scan reads no literal.
+small and capital letters, a digit and a sign other than - _ +, no code sign, no path or address, no id or name of
+parts, and the evidence of chance of a value without a label (detect.bare_value_is_a_credential). It runs last, after
+the scan of before, the step of #245, its spread and the name service, and adds a hit only where no finding lies. Synthetic values only; each is built from parts, so the repository scan reads no literal.
 
 Run: python3 -m unittest tests.test_lone_first_line -v
 """
@@ -25,8 +25,8 @@ from maisecrets.detection import NO_REFERENCES, NO_SOURCES, Active, Detector, Ho
 
 D = Detector(regions=Active(regions=("generic", "de", "us"), languages=("en", "de"), source="lone-test"),
              sources=NO_SOURCES, references=NO_REFERENCES, host=Host(user="", year=2026))
-PASSWORDS = ("Kx7#pQ2" + "!vR9m", "Tr0ub4dor" + "&3Lq", "N8w!" + "zR2p", "9fKq-" + "Lm2_xV7", "qW8%zM3" + "!tL5",
-             "Sommer" + "2024!")
+PASSWORDS = ("Kx7#pQ2" + "!vR9m", "Tr0ub4dor" + "&3Lq", "N8w!" + "zR2p", "qW8%zM3" + "!tL5",
+             "Sommer" + "2024!", "Kx7pQ2vR" + "9mZt#Lq", "Gamma" + "152*")
 NOTE = "\nfor the staging database, valid until Friday"
 
 
@@ -47,11 +47,13 @@ def by_leaf(obj) -> list:
 class LoneFirstLineTests(unittest.TestCase):
     def test_a_password_on_the_first_line_of_a_field_is_masked(self):
         for pw in PASSWORDS:
-            with self.subTest(shape=len(pw)):
+            with self.subTest(shape=PASSWORDS.index(pw)):
                 self.assertEqual(by_field(pw + NOTE), [("SECRET", pw)])
                 self.assertEqual(by_field("  " + pw + " \r" + NOTE), [("SECRET", pw)], "blanks and a CRLF around it")
                 text = "notes: " + pw + NOTE
                 self.assertEqual(by_field(text, start=7), [("SECRET", pw)], "a span inside the text")
+                text = 'notes="' + pw + NOTE
+                self.assertEqual(by_field(text, start=7), [("SECRET", pw)], "a span inside a token after a quote")
                 self.assertEqual(by_leaf({"notes": pw + NOTE}), [(("notes",), "SECRET", pw)])
                 self.assertEqual(by_leaf({"comments": [{"body": pw + NOTE}]}),
                                  [(("comments", 0, "body"), "SECRET", pw)])
@@ -61,9 +63,14 @@ class LoneFirstLineTests(unittest.TestCase):
         self.assertEqual([m.type for m in D.findings(pw + NOTE, channel="tool")], [], "no field")
         self.assertEqual(by_field(pw), [], "a field of one line: an id looks the same")
         self.assertEqual(by_field(pw + "\n   \n"), [], "only blanks after the line break")
+        text = pw + NOTE
+        self.assertEqual(D.findings(text, "tool", fields=[(0, len(pw) + 1, ("notes",))]), [],
+                         "the text after the line break lies outside the span")
         self.assertEqual(by_leaf({"notes": pw}), [])
         self.assertEqual(by_field(pw + NOTE, channel="prompt"), [], "a typed prompt keeps its strict rules")
         self.assertEqual(by_field("see below\n" + pw + NOTE), [], "not the first line")
+        self.assertEqual(by_field("\n" + pw + NOTE), [], "a blank first line")
+        self.assertEqual(by_field(pw + " for db" + NOTE), [], "two tokens on the first line")
         self.assertEqual(by_field("id7" + pw + NOTE, start=3), [], "a span that starts inside a token")
         self.assertEqual(by_field(pw + "Zq9" * 8 + NOTE), [], "a first line of more than 32 characters")
 
@@ -75,7 +82,8 @@ class LoneFirstLineTests(unittest.TestCase):
                       "items[0]." + "Name2", "fooBar" + "Baz2!x" + "x" * 30, "my-Service" + "-v2",
                       "ABCD-" + "1234-EFGH",
                       "Passw0rd" + "123!", "your-Token" + "-123!", "ChangeMe" + "2024!", "A1b2C3d4-" + "E5f6",
-                      "Ab12-Cd34" + "-Ef56", "Kx7#pQ2" + "\u00e9vR9m", "Kx7#pQ2" + "\u0007vR9m"):
+                      "Ab12-Cd34" + "-Ef56", "Kx7#pQ2" + "\u00e9vR9m", "Kx7#pQ2" + "\u0007vR9m",
+                      "hT4" + "vB8nQz2w"):
             with self.subTest(first=first[:12]):
                 self.assertEqual(by_field(first + NOTE), plain(first + NOTE))
 
@@ -103,7 +111,8 @@ class LoneFirstLineTests(unittest.TestCase):
         def types(name):
             return [m.type for m in D.findings(text, channel="tool", path="tests/test_login.py",
                                                fields=[(0, len(text), (name,))])]
-        self.assertEqual(types("notes"), types("password"))
+        self.assertEqual(types("notes"), ["SECRET"])
+        self.assertEqual(types("password"), ["SECRET"])
 
     def test_many_fields_and_a_long_first_line_take_linear_time(self):
         from maisecrets.detection.field_lines import lone_added
@@ -133,6 +142,8 @@ class LoneFirstLineTests(unittest.TestCase):
 
         assert_linear(self, step, blank_first, 40000)
         assert_linear(self, step, blank_tail, 40000)
+        text, spans = blank_tail(40000)
+        self.assertEqual([(m.start, m.end) for m in step((text, spans))], [(0, len(pw))], "the last span finds it")
 
     def test_spans_that_share_a_first_line_judge_its_token_once(self):
         from unittest import mock
@@ -146,6 +157,199 @@ class LoneFirstLineTests(unittest.TestCase):
             got = field_lines.lone_added(text, [], spans, "tool")
         self.assertEqual([(m.start, m.end) for m in got], [(0, len(pw))])
         self.assertEqual(len(calls), 1)
+
+
+class FilterTests(unittest.TestCase):
+    """Gate B of #240: each filter refuses a token that the evidence of chance takes and no other filter refuses."""
+
+    def assert_text(self, first):
+        from maisecrets.detection import core
+        self.assertTrue(core.bare_value_is_a_credential(first), "the evidence of chance takes it")
+        self.assertEqual(by_field(first + NOTE), plain(first + NOTE))
+
+    def test_each_filter_refuses_its_token(self):
+        for c in "\"'`()[]{}<>=,;/\\:@.":
+            with self.subTest(sign=c):
+                self.assert_text("Kx7" + c + "pQ2!vR9m")
+        for name, first in (("no small letter", "KXQZ7#P2!VR9M"), ("no capital", "kxqz7#p2!vr9m"),
+                            ("no digit", "Kxq#pQz!vRwm"), ("7 characters", "Kx7#pQ!"), ("a flag", "-Kx7#pQ2!vR9m"),
+                            ("a comment", "#Kx7#pQ2!vR9m"), ("++ last", "Kx7#pQ2!vR9m++"),
+                            ("-- last", "Kx7#pQ2!vR9m--"),
+                            ("a ticket key first", "QX-7Kp#2!vRm9"), ("a type prefix", "cus_Kx7#pQ2!vR9m"),
+                            ("base64 text", "QWxhZGRpbjpv!x9"), ("a platform", "Debian12!Aarch64"),
+                            ("a word of the list", "Update7!Queue"), ("camelCase", "isCronEnabled3?"),
+                            ("camelCase and a number", "UsersBuild#6570"), ("a device", "FRITZ!Box-7590"),
+                            ("letters, digits and - _ + only", "9fKq-Lm2_xV7"), ("base64url", "Zqxvkt7-Wbrnmp9"),
+                            ("base64", "Kx7pQ2vR9m+Zt")):
+            with self.subTest(filter=name):
+                self.assert_text(first)
+
+    def test_short_or_mixed_case_humps_are_no_words(self):
+        # a name needs words: humps of three letters, one small letter or a word in mixed case make no name
+        for first in ("TheBox" + "V4&Sun", "xDelta" + "7!Kq", "uPdate" + "7!Kq"):
+            with self.subTest(first=first[:6]):
+                self.assertEqual(by_field(first + NOTE), [("SECRET", first)])
+
+    def test_a_span_after_an_underscore_starts_inside_a_token(self):
+        pw = PASSWORDS[0]
+        for glue in ("_", "-", "+", "%", "x", "7"):
+            with self.subTest(glue=glue):
+                self.assertEqual(by_field("id" + glue + pw + NOTE, start=3), [])
+
+    def test_the_result_is_in_the_order_of_the_text(self):
+        from maisecrets.detection import Match
+        from maisecrets.detection.field_lines import lone_added
+        pw = PASSWORDS[0]
+        text = pw + NOTE
+        later = Match("probe", "SECRET", "staging", text.index("staging"), text.index("staging") + 7, 1.0, None)
+        got = lone_added(text, [later], [(0, len(text))], "tool")
+        self.assertEqual([(m.kind, m.start) for m in got], [("lone-first-line", 0), ("probe", later.start)])
+
+    def test_a_key_part_of_findings_with_keeps_its_place(self):
+        from maisecrets.detection import Match
+        from maisecrets.detection.field_lines import lone_added
+        pw = PASSWORDS[0]
+        text = pw + NOTE
+        part = Match("auth-scheme-any-case", "SECRET", pw[2:9], 2, 9, 1.0, None)
+        self.assertEqual(lone_added(text, [], [(0, len(text))], "tool", also=[part]), [])
+        self.assertEqual(len(lone_added(text, [], [(0, len(text))], "tool")), 1)
+
+    def test_a_typed_prompt_keeps_its_strict_rules_in_a_record(self):
+        pw = PASSWORDS[0]
+        obj = {"notes": pw + NOTE}
+        self.assertEqual(list(leaves.findings_by_leaf(D, obj, channel="prompt")), [])
+        self.assertEqual(len(list(leaves.findings_by_leaf(D, obj, channel="tool"))), 1)
+
+    def test_a_label_that_names_no_secret_keeps_the_value(self):
+        pw = PASSWORDS[0]
+        text = pw + NOTE
+        for label in ("nextPageToken", "api_key_id", "key", "token_expires_at"):
+            with self.subTest(label=label):
+                self.assertEqual(D.findings(text, "tool", fields=[(0, len(text), (label,))]), [])
+                self.assertEqual(by_leaf({label: text}), [])
+        self.assertEqual(by_field(text), [("SECRET", pw)], "the label notes names no id")
+        both = [(0, len(text), ("nextPageToken",)), (0, len(text), ("notes",))]
+        self.assertEqual([m.kind for m in D.findings(text, "tool", fields=both)], ["lone-first-line"],
+                         "one label of the span that does not keep it is enough")
+
+
+class Remote:
+    """A name service that answers one span over the start of the text unless a finding lies there (the contract)."""
+    format = "stub"
+
+    def __init__(self, end):
+        self.end, self.sent = end, []
+
+    def ask(self, text, occupied, deadline=None):
+        from maisecrets.detection.remote import OFF
+        self.sent.append(list(occupied))
+        free = not any(a < self.end and 0 < b for a, b in occupied)
+        return ([(0, self.end, "PERSON", 0.9)] if free else []), OFF
+
+
+def covered(found) -> set:
+    return {i for m in found for i in range(m.start, m.end)}
+
+
+class ReviewTests(unittest.TestCase):
+    """Gate A of #240: the step runs after next's scan, the step of #245, its spread and the name service, and adds
+    characters only."""
+
+    def test_a_record_keeps_the_longer_value_that_the_step_of_245_spread(self):
+        short = PASSWORDS[0]
+        long = short + "-More9" + "Data"
+        parts = {"note": short + "\nmore", "description": "AUTH " + long + "\nOK", "copy": long}
+        for order in (("note", "description", "copy"), ("copy", "description", "note"),
+                      ("description", "copy", "note")):
+            with self.subTest(order=order):
+                obj = {k: parts[k] for k in order}
+                got = {}
+                for leaf, m in leaves.findings_by_leaf(D, obj):
+                    got.setdefault(leaf.path[0], set()).update(range(m.start, m.end))
+                self.assertEqual(got.get("copy"), set(range(len(long))))
+                self.assertEqual(got.get("description"), set(range(5, 5 + len(long))))
+                self.assertEqual(got.get("note"), set(range(len(short))))
+
+    def test_a_value_of_the_step_spreads_into_free_characters_only(self):
+        pw = PASSWORDS[0]
+        got = {}
+        for leaf, m in leaves.findings_by_leaf(D, {"notes": pw + NOTE, "other": "seen " + pw + " here"}):
+            got.setdefault(leaf.path[0], []).append(leaf.value[m.start:m.end])
+        self.assertEqual(got, {"notes": [pw], "other": [pw]})
+
+    def test_the_name_service_answers_before_the_step(self):
+        pw = PASSWORDS[0]
+        text = pw + "\nExample"
+        svc = Remote(20)
+        found = D.findings_with(text, "tool", fields=[(0, len(text), ("notes",))], remote=svc).findings
+        self.assertEqual(svc.sent, [[]], "the step hides nothing from the service")
+        self.assertEqual(covered(found), set(range(20)), "the longer remote span stays whole")
+        found = D.findings_with(text, "tool", fields=[(0, len(text), ("notes",))]).findings
+        self.assertEqual([(m.kind, m.start, m.end) for m in found], [("lone-first-line", 0, len(pw))])
+        found = D.findings_with(text, "tool", fields=[(0, len(text), ("notes",))], remote=Remote(5)).findings
+        self.assertEqual(covered(found), set(range(5)), "a remote span over a part: the step adds nothing over it")
+
+    def test_a_finding_over_a_part_of_the_token_keeps_it(self):
+        from maisecrets.detection import Match
+        from maisecrets.detection.field_lines import lone_added
+        pw = PASSWORDS[0]
+        text = "x: " + pw + NOTE
+        a = 3
+        part = Match("probe", "SECRET", text[a + 4:a + 20], a + 4, a + 20, 1.0, None)
+        self.assertEqual(lone_added(text, [part], [(a, len(text))], "tool"), [part])
+        got = lone_added(text, [], [(a, len(text))], "tool")
+        self.assertEqual([(m.start, m.end) for m in got], [(a, a + len(pw))], "translated to the offsets of the text")
+
+    def test_a_record_string_with_a_finding_over_a_part_of_the_token_keeps_it(self):
+        from maisecrets.detection import Sources, user_rule
+        pw = PASSWORDS[0]
+        rule = user_rule("probe-part", "SECRET", r"(Kx7#pQ2)", keywords=("kx7#",), secret_group=1)
+
+        class Given(Sources):
+            def user_rules(self):
+                return [rule]
+        d = Detector(regions=Active(regions=("generic",), languages=("en",), source="lone-test"), sources=Given(),
+                     references=NO_REFERENCES, host=Host(user="", year=2026))
+        found = [(m.kind, m.start, m.end) for _leaf, m in leaves.findings_by_leaf(d, {"notes": pw + NOTE})]
+        self.assertEqual(found, [("user:probe-part", 0, 7)])
+
+    def test_the_allow_list_holds_back_the_value_and_the_rule(self):
+        from maisecrets.detection import Sources
+        pw = PASSWORDS[0]
+        for values, ids in ((frozenset({pw}), frozenset()), (frozenset(), frozenset({"lone-first-line"}))):
+            class Allow(Sources):
+                def allow_list(self, values=values, ids=ids):
+                    return values, ids
+            d = Detector(regions=Active(regions=("generic",), languages=("en",), source="lone-test"), sources=Allow(),
+                         references=NO_REFERENCES, host=Host(user="", year=2026))
+            with self.subTest(values=bool(values)):
+                text = pw + NOTE
+                self.assertEqual(d.findings(text, "tool", fields=[(0, len(text), ("notes",))]), [])
+                self.assertEqual(list(leaves.findings_by_leaf(d, {"notes": text})), [])
+                self.assertEqual(d.findings_with(text, "tool", fields=[(0, len(text), ("notes",))]).findings, [])
+
+    def test_long_blanks_and_a_crlf_do_not_end_the_search(self):
+        pw = PASSWORDS[0]
+        for text in (pw + "\n" + " " * 255 + "x", pw + "\r\n" + " " * 254 + "x", pw + " " * 53 + "\nx",
+                     " " * 300 + pw + " " * 300 + "\r\n" + "\n" * 300 + "x"):
+            with self.subTest(size=len(text)):
+                self.assertEqual(by_field(text), [("SECRET", pw)])
+
+    def test_names_of_parts_and_pieces_of_base64_stay_text(self):
+        for first in ("Linux-x86" + "_64", "Linux-x86" + "-64", "x86_64-" + "Linux", "MacOS-" + "arm64",
+                      "X86_64" + "Debug", "v2024-" + "RC1", "Fix-" + "Bug1234", "Node18-" + "Alpine",
+                      "armv7_" + "Debian", "QWxhZGRpbjpv" + "cGVu+Xk9", "ZXhhbXBsZS1k" + "YXRh_A12"):
+            with self.subTest(first=first[:8]):
+                self.assertEqual(by_field(first + NOTE), plain(first + NOTE))
+
+    def test_a_record_reads_a_string_after_its_label_only(self):
+        # layout lines writes a string without a label (the root, an item of a list) on a line of its own: the step
+        # of #245 does not read it, and neither does this one
+        pw = PASSWORDS[0]
+        self.assertEqual(by_leaf(pw + NOTE), [])
+        self.assertEqual(by_leaf([pw + NOTE]), [])
+        self.assertEqual(by_leaf({"notes": pw + NOTE}), [(("notes",), "SECRET", pw)])
+
 
 if __name__ == "__main__":
     unittest.main()

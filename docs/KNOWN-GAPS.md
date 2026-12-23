@@ -39,6 +39,17 @@ a to-do.
   (fields=) that starts inside such a value is read from its own start. A string of a JSON object in layout
   json now gives the hit of layout lines where the JSON text writes a tab or a line break as an escape
   (`Basic  Bearer\t<value>`), also for the exact word: a hit that the code before #243 did not give.
+- **A password alone on the first line of a field is masked in a narrow form only (#240).** The step reads a
+  field of an API answer (findings() and findings_with() with `fields=`, and findings_by_leaf in layout lines). The
+  plugin's own hook scans a tool result without `fields=`, so it does not run this step: in Claude Code and Codex a
+  password without a label stays in the clear, as before. The step masks a token of 8 to 32 ASCII characters with
+  small and capital letters, a digit and a sign other than `- _ +`, and no code sign, path or address
+  (`" ' ( ) [ ] { } < > = , ; / \ : @ .`). Measured on 300 generated passwords for each alphabet: all of ASCII 3
+  to 11, the default signs of a password manager (`!@#$%^&*`) 132 to 174, letters and digits with `- _` 0, letters
+  and digits only 0. It also leaves in the clear a word with a number and a sign that reads as a name of parts or
+  as words in camelCase (`Update7!Queue`, `isCronEnabled3?`), a first line after a blank line, a string without a
+  label (the root, an item of a list), a line break other than LF or CR (U+2028), a tab and text on the first line,
+  and a field of one line. A word with a number and a sign (`Gamma152*`) is masked, also when it is an id.
 - **Terminal escapes in a tool result (#213).** The text of a window title (OSC 0,
   1 or 2) is scanned on its own, up to 512 characters and the first 64 distinct
   titles of a text; a value found there is masked at its place in the title. The text of other terminal commands (a link target of OSC 8, OSC 7, 9, 777, 1337,
@@ -69,7 +80,7 @@ a to-do.
   terminal (a push approval) can still make it wait, and so can `RequestTTY` in an ssh_config, which the hook
   does not read: the call then waits until it times out. A credential file under sudo that the name list misses
   (a system file of a service maisecrets does not know) reaches the result, and C2 does not mask a password hash
-  or a Wi-Fi key that stands without a label. `git log` over `ssh -t` starts the host's pager, which waits until the call
+  or a Wi-Fi key that stands without a label (the step of #240 reads fields of an API answer, not a tool result). `git log` over `ssh -t` starts the host's pager, which waits until the call
   times out, and with `log.showSignature` in the host's git configuration it starts gpg. A question before
   such a read gave no protection of the output either: the person approves the command, not what it prints.
 - **The status knows the mod only from its rows in `hooks.log`.** The mod

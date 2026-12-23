@@ -784,15 +784,26 @@ def findings_by_leaf(detector, obj, channel: str = "tool", layout: str = "lines"
             if len(e.findings) == len(found):
                 raise _timing.attach(e) from None
             new, read = e.findings[len(found):], {id(x) for x in e.read}   # the new values spread before it raises
-        if not new:
-            return found
-        try:
-            out = _spread(found + new, every, new, kwargs.get("deadline"))
-        except ScanIncomplete as e:
-            e.read = [x for x in e.read if read is None or id(x) in read]
-            raise _timing.attach(e) from None
+        out = found
+        if new:
+            try:
+                out = _spread(found + new, every, new, kwargs.get("deadline"))
+            except ScanIncomplete as e:
+                e.read = [x for x in e.read if read is None or id(x) in read]
+                raise _timing.attach(e) from None
         if read is not None:
             raise _timing.attach(ScanIncomplete(out, "deadline", [x for x in every if id(x) in read]))
+        return _lone_last(run, out, every, lab, channel, kwargs.get("deadline"))
+
+
+def _lone_last(run, out: list, every: list, lab, channel: str, deadline) -> list:
+    """#240, after the step of #245 and its spread: a password alone on a string's first line, spread only into free
+    characters. A cut drops the new hits and keeps `out`."""
+    from .field_lines import record_lone
+    try:
+        lone = run(record_lone, out, every, lab, channel)
+        return _spread(out + lone, every, lone, deadline) if lone else out
+    except ScanIncomplete:
         return out
 
 

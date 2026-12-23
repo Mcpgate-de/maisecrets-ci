@@ -193,15 +193,25 @@ d.findings("0171 4829173", channel="tool")                                      
   finding covers in part adds nothing, a match that needs the text after a `fields=` span (a lookahead that must see
   it) is not read, and a value that only the record around the string gives (a key/value block of several fields)
   stays with the record scan.
-- **A password alone on the first line of a field** (since the next release, #240): in findings() and findings_with()
-  with `fields=` (any span) and in findings_by_leaf (layout lines, a string after its label), the tool channel only. A
-  span or a string that holds a line break and text after it, whose first line is one token: 8 to 32 ASCII characters
-  with small and capital letters, a digit and a sign, no code sign, path or address (`" ' ( ) [ ] { } < > = , ; / \ :
-  @ .`), not `#` or `-` first and no `++` or `--` last, no hex id, and the evidence of chance of a value without a
-  label (`bare_value_is_a_credential`: no word, no placeholder, no value that names itself). It is a `SECRET` of the
-  kind `lone-first-line`, added after the step above where it overlaps no finding; it is no label rule, so test code
-  keeps it as it keeps a value under a password field. A field of one line is not read: an id looks the same. False alarms on the bank of `scripts/measure_fp_bank.py` with each file and each JSON string as a
-  field: +0.
+- **A password alone on the first line of a field** (since the next release, #240): in findings(), findings_with()
+  with `fields=` and findings_by_leaf (layout lines, a string after its label: not the root string or an item of a
+  list), the tool channel only. The plugin's hook scans a tool result without `fields=` and does not run it. A span
+  that does not start inside a token (no letter, digit or one of `_ - . + / % # $ ! & * @ ~ ^` before it), under a
+  label that names a secret or nothing (not a cursor, an id, the time or state of a secret or a lone `key`, as for
+  the spread), whose first line after blanks is one token, with a line break after it and another token after that
+  line break inside the span (blank lines and blanks of any length between them). The token: 8 to 32 printable
+  ASCII characters with small and capital letters, a digit and a sign other than `- _ +` (an id of base64 or
+  base64url has these only), no code sign, path or address (`" ' ( ) [ ] { } < > = , ; / \ : @ .`), not `#` or `-`
+  first and no `++` or `--` last, no ticket key (`PBE-2738...`) or type prefix (`cus_`, `prod_`) first, no name of
+  two parts or more between signs where each part is words, a short run of letters in one case or a number
+  (`Linux-x86_64`, `FRITZ!Box-7590`, `Done!Merged2PR`), no words in camelCase (`isCronEnabled3?`), no run of 12
+  letters and digits whose base64 is printable text, and the evidence of chance of a value without a label
+  (`bare_value_is_a_credential`). It is a `SECRET` of the kind `lone-first-line`. It runs last: after the step above,
+  its spread in a record and the name service of findings_with() (its hit hides no span from the service), and it
+  adds a hit only where no finding lies; in a record its value then spreads into free characters only. The allow
+  list holds back its exact value, and the rule id `lone-first-line` switches it off. It is no label rule, so test
+  code keeps it as it keeps a value under a password field. A field of one line is not read: an id looks the same.
+  The form is narrow: the limits and the measured share of generated passwords are in KNOWN-GAPS.md.
 - **Without `fields`** (or with an empty list) a scan is the one of before: `scripts/detection_fingerprint.py` gives
   the same bytes. Each field costs two scans of its value, one with the label and one bare. In `findings()` with no
   `path`, a field over the whole text costs one, since the scan of the text is its bare scan; `scan(..., fields=)`

@@ -11,6 +11,7 @@ raises ScanIncomplete."""
 from __future__ import annotations
 
 import bisect
+import contextvars
 import re
 
 # a rule that anchors at a line start: ^ in multi-line mode, or a lookbehind that reads a line break, read from the
@@ -259,50 +260,148 @@ def _spans(text: str, fields) -> list:
     return out
 
 
-# a password alone on the first line of a field (#240): no code sign, path or address; no hex id
+# a password alone on the first line of a field (#240): no code sign, path or address
 _LONE_OFF = frozenset("\"'`()[]{}<>=,;/\\:@.")
-_LONE_HEX = re.compile(r"[0-9a-fA-F]+(?:-[0-9a-fA-F]+)*")
-_NONBLANK = re.compile(r"[^ \t\r\n]")
 _LONE_GLUE = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.+/%#$!&*@~^")
+_TOKEN = re.compile(r"\S+")
+# a name of parts: words, a short run of letters in one case, a number (Linux-x86_64, Fix-Bug1234, v2024-RC1)
+_PART = re.compile(r"([A-Za-z]*)(\d*)([A-Za-z]*)")
+_TECH = frozenset("linux macos darwin windows ubuntu debian alpine aarch amd arm armv riscv mips debug release beta "
+                  "alpha stable nightly hotfix bugfix feature build".split())
+_ALNUM_RUN = re.compile(r"[A-Za-z0-9]{12,}")
+_SIGNS = re.compile(r"[^A-Za-z0-9]+")
+_HUMP = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])")
+# an id: a ticket key first (PBE-2738_Hotfix), a prefix of a type in small letters (cus_, pi_, prod_, price_1)
+_ID_START = re.compile(r"[A-Z][A-Z0-9]{1,9}-\d|[a-z]{2,8}_[A-Za-z0-9]")
+_LONE_HELD = contextvars.ContextVar("lone_held", default=False)
+KIND = "lone-first-line"
+
+
+def _word(run: str) -> bool:
+    from . import core
+    from .value_checks import english_words
+    if run in (run.lower(), run.capitalize(), run.upper()) and run.lower() in english_words():
+        return True   # a word of the list: one rare letter pair (update) is too much for reads_as_word
+    return run.lower() in _TECH or core.reads_as_word(run)
+
+
+def _humps(run: str) -> bool:
+    """Words in camelCase (isReportsEnabled, UsersBuild, OrdersV): each hump a word of two letters or more or one
+    capital letter, and one hump of four letters or more."""
+    humps = _HUMP.findall(run)
+    return ("".join(humps) == run and len(humps) >= 2 and any(len(h) >= 4 for h in humps)
+            and all(len(h) == 1 and h.isupper() or len(h) >= 2 and _word(h) for h in humps))
+
+
+def _letters_ok(run: str) -> bool:
+    if len(run) <= 3:
+        return run in (run.lower(), run.upper(), run.capitalize())
+    return _word(run) or _humps(run)
+
+
+def _named(v: str) -> bool:
+    """A name of two parts or more between signs, each part words or a short run of letters and a number: a platform,
+    a build, a release, a branch, a device or a commit subject (Linux-x86_64, MacOS-arm64, v2024-RC1, Fix-Bug1234,
+    FRITZ!Box-7590, C++17_Std, Done!Merged2PR). One part is a name only with words in camelCase (isCronEnabled3?);
+    one word with a number and a sign stays a password (Sommer2024!)."""
+    parts = [p for p in _SIGNS.split(v) if p]
+    runs = []
+    for part in parts:
+        m = _PART.fullmatch(part)
+        if not m or not all(_letters_ok(r) for r in (m.group(1), m.group(3)) if r):
+            return False
+        runs += [r for r in (m.group(1), m.group(3)) if r]
+    return len(parts) >= 2 or any(len(r) > 3 and _humps(r) for r in runs)
+
+
+def _b64_text(v: str) -> bool:
+    """A run of 12 letters and digits or more whose base64 is printable text: a piece of an encoded value."""
+    import base64
+    import binascii
+    for m in _ALNUM_RUN.finditer(v):
+        run = m.group()[:len(m.group()) // 4 * 4]
+        try:
+            raw = base64.b64decode(run, validate=True)
+        except (binascii.Error, ValueError):
+            continue
+        if all(32 <= c < 127 for c in raw):
+            return True
+    return False
 
 
 def _lone_token(v: str) -> bool:
     """A first line that is a password by its form: 8 to 32 ASCII characters, small and capital letters, a digit and a
-    sign; not a comment, a flag or a MIME boundary first, no `++`/`--` last; then the evidence of chance of a value
+    sign other than - _ +; not a comment, a flag or a MIME boundary first, no `++`/`--` last; no ticket key or type
+    prefix first, no name of parts and no piece of base64 text; then the evidence of chance of a value
     without a label, which also refuses a word, a placeholder and a value that names itself (#240)."""
     from . import core
     if not (8 <= len(v) <= 32 and v.isascii() and v.isprintable()) or v[0] in "-#" or v.endswith(("++", "--")):
         return False
     if not (any(c.islower() for c in v) and any(c.isupper() for c in v) and any(c.isdigit() for c in v)):
         return False
-    if all(c.isalnum() for c in v) or any(c in _LONE_OFF or c.isspace() for c in v):
+    if all(c.isalnum() or c in "-_+" for c in v) or any(c in _LONE_OFF for c in v):
+        return False   # letters, digits, - _ + only: an id of base64url (nanoid, a video id) or base64 has this form
+    if _ID_START.match(v) or _named(v) or _b64_text(v):
         return False
-    return not _LONE_HEX.fullmatch(v) and core.bare_value_is_a_credential(v)
+    return core.bare_value_is_a_credential(v)
+
+
+def label_keeps(path) -> bool:
+    """The last name of `path` names no secret (a cursor, a key of a file, an id, the time or state of a secret, a
+    lone `key`): a value under it stays text, as leaves._keeps decides for a spread."""
+    from . import fields as fl
+    if not isinstance(path, (tuple, list)):
+        return False
+    words = fl.label_words(next((p for p in reversed(path) if isinstance(p, str)), ""))
+    return words == ["key"] or fl.names_no_secret(words)
+
+
+def _label_kept(fields) -> set:
+    """The spans of `fields` whose every label names no secret (label_keeps)."""
+    keeps: dict = {}
+    for sp in fields or ():
+        try:
+            a, b, path = sp[0], sp[1], (sp[2] if len(sp) > 2 else ())
+        except (TypeError, IndexError, KeyError):
+            continue
+        if isinstance(a, int) and isinstance(b, int):
+            keeps[(a, b)] = keeps.get((a, b), True) and label_keeps(path)
+    return {k for k, v in keeps.items() if v}
 
 
 def lone_added(text: str, hits: list, fields, channel: str, also=()) -> list:
-    """`hits` and the password alone on the first line of each fields= span that holds a line break and text after it
-    (#240), where it overlaps nothing taken (`hits`, `also`). The tool channel only: a typed prompt keeps its strict
-    rules. No label rule: test code does not make it a fixture, as a value under a password field."""
+    """`hits` and the password alone on the first line of each span of `fields` (#240): a span that does not start
+    inside a token, whose first line after blanks is one token (a line break follows it inside the span), with a
+    token after that line break inside the span. Added where it overlaps nothing taken (`hits`, `also`), unless the
+    allow list holds the value or the rule id. The tool channel only: a typed prompt keeps its strict rules. No label
+    rule: test code does not make it a fixture, as a value under a password field."""
     from . import core
-    if channel != "tool":
+    spans = sorted(set(_spans(text, fields))) if channel == "tool" else ()
+    if not spans:
         return hits
+    values, ids = core.allow_list()
+    if core.switched_off(KIND, ids):
+        return hits
+    kept = _label_kept(fields)
     breaks = [m.start() for m in _BREAK_RE.finditer(text)]
-    found, judged = [], {}   # spans that share a first line judge its token once
-    for a, b in sorted(set(_spans(text, fields))):
+    toks = [(m.start(), m.end()) for m in _TOKEN.finditer(text)] if breaks else []
+    ends = [e for _s, e in toks]
+    found, judged = [], set()   # spans that share a first line judge its token once
+    for a, b in spans:
+        if a and text[a - 1] in _LONE_GLUE or (a, b) in kept:
+            continue   # a span that starts inside a token, or under a label that names no secret
+        j = bisect.bisect_right(ends, a)   # the first token that ends after a
         i = bisect.bisect_left(breaks, a)
-        if i == len(breaks) or breaks[i] >= b or breaks[i] - a > 64 or a and text[a - 1] in _LONE_GLUE:
-            continue   # no first line, a long one, or a span that starts inside a token
-        x, y = a, breaks[i]
-        while x < y and text[x] in " \t":
-            x += 1
-        while y > x and text[y - 1] in " \t":
-            y -= 1
-        if (x, y) in judged or not _NONBLANK.search(text, breaks[i], min(b, breaks[i] + _TAIL)):
+        if j + 1 >= len(toks) or i == len(breaks):
             continue
-        judged[x, y] = True
-        if _lone_token(text[x:y]):
-            found.append(core.Match("lone-first-line", "SECRET", text[x:y], x, y, 1.0, None))
+        x, y = max(toks[j][0], a), toks[j][1]
+        # the token ends inside the span, before the first line break, and a token follows that break in the span
+        if not (y <= breaks[i] < toks[j + 1][0] < b) or (x, y) in judged:
+            continue
+        judged.add((x, y))
+        v = text[x:y]
+        if v not in values and _lone_token(v):
+            found.append(core.Match(KIND, "SECRET", v, x, y, 1.0, None))
     if not found:
         return hits
     taken = _Taken([(m.start, m.end) for m in hits] + [(m.start, m.end) for m in also], len(text))
@@ -310,10 +409,29 @@ def lone_added(text: str, hits: list, fields, channel: str, also=()) -> list:
     return sorted(hits + new, key=lambda m: (m.start, m.end)) if new else hits
 
 
+def record_lone(out: list, every: list, lab, channel: str) -> list:
+    """findings_by_leaf (layout lines), after the step of #245 and its spread: the (leaf, match) of the password alone
+    on the first line of each string after its label (lone_added), where no finding of that string lies."""
+    wait = waits(lab)
+    mine: dict = {}
+    for leaf, m in out:
+        if leaf is not None:
+            mine.setdefault(id(leaf), []).append(m)
+    new, seen = [], {}
+    for leaf in every:
+        if not wait(leaf) or label_keeps(leaf.path):
+            continue
+        if leaf.value not in seen:
+            seen[leaf.value] = lone_added(leaf.value, [], [(0, len(leaf.value))], channel)
+        taken = _Taken([(m.start, m.end) for m in mine.get(id(leaf), [])], len(leaf.value) + 1)
+        new += [(leaf, m) for m in seen[leaf.value] if taken.take(m.start, m.end)]
+    return new
+
+
 def added(text: str, hits: list, fields, channel: str = "tool", path: str = "", deadline=None, also=()) -> list:
     """The step of #245 (_lines_added), then the password alone on a field's first line (lone_added, #240)."""
     hits = _lines_added(text, hits, fields, channel, path, deadline, also)
-    return lone_added(text, hits, fields, channel, also)
+    return hits if _LONE_HELD.get() else lone_added(text, hits, fields, channel, also)
 
 
 def _lines_added(text: str, hits: list, fields, channel: str = "tool", path: str = "", deadline=None,
@@ -398,8 +516,7 @@ def record_added(found: list, every: list, lab, channel: str, kwargs: dict) -> l
             if core._deadline.passed():
                 raise core.ScanIncomplete([])
             if leaf.value not in seen:
-                got = _alone(leaf.value, _on(leaf.value, on), channel, kwargs.get("path", ""), "\n")
-                seen[leaf.value] = lone_added(leaf.value, got, [(0, len(leaf.value))], channel)
+                seen[leaf.value] = _alone(leaf.value, _on(leaf.value, on), channel, kwargs.get("path", ""), "\n")
             taken = _Taken([(m.start, m.end) for m in mine.get(id(leaf), [])], len(leaf.value) + 1)
             new += [(leaf, m) for m in _add(taken, 0, seen[leaf.value])]
     except core.ScanIncomplete as cut:
