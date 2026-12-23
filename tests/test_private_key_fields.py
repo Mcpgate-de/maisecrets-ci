@@ -43,9 +43,14 @@ DASHES = "-" * 5
 CHANNELS = ("tool", "prompt")
 
 
+PKCS1 = b"\x30\x82\x04\xa4\x02\x01\x00"   # a DER SEQUENCE and the version 0 of a PKCS#1 key
+# an OpenPGP secret key packet, old format with a 2-byte length: version 4, a creation time, RSA (1)
+PGP_SECRET = b"\x95\x01\xd8\x04\x65\x00\x00\x00\x01"
+
+
 def key(seed: int, kind: str = "OPENSSH PRIVATE KEY", size: int = 400) -> str:
     r = random.Random(seed)
-    start = b"openssh-key-v1\x00" if kind.startswith("OPENSSH") else b"\x30\x82"
+    start = b"openssh-key-v1\x00" if kind.startswith("OPENSSH") else PKCS1
     body = base64.b64encode(start + bytes(r.randrange(256) for _ in range(size))).decode()
     lines = "\n".join(body[i:i + 64] for i in range(0, len(body), 64))
     return f"{DASHES}BEGIN {kind}{DASHES}\n{lines}\n{DASHES}END {kind}{DASHES}\n"
@@ -64,7 +69,7 @@ def encrypted(seed: int, size: int = 1200) -> str:
 def pgp(seed: int, size: int = 600, comment: str = "a synthetic test key") -> str:
     """A PGP private key block with armor header lines (Version:, Comment:) before its body."""
     r = random.Random(seed)
-    body = base64.b64encode(b"\x95" + bytes(r.randrange(256) for _ in range(size))).decode()   # a secret key packet
+    body = base64.b64encode(PGP_SECRET + bytes(r.randrange(256) for _ in range(size))).decode()
     lines = "\n".join(body[i:i + 64] for i in range(0, len(body), 64))
     crc = base64.b64encode(bytes(r.randrange(256) for _ in range(3))).decode()
     kind = "PGP PRIVATE KEY BLOCK"
@@ -432,17 +437,29 @@ class FindingsTests(unittest.TestCase):
 
     def test_a_match_from_a_later_json_string_starts_a_piece_there(self):
         """recfuzz seed 1: the regex's next match starts in a later JSON string, inside the piece before; it starts a
-        piece of its own after the `"` of its string, so its leaf gets it."""
+        piece of its own after the `"` of its string, so its leaf gets it. Round 10: the string holds a header, 13
+        characters and an END line, no key material, so in layout lines it stays as on next (clear)."""
         h = f"{DASHES}BEGIN RSA PRIVATE KEY{DASHES}"
         body13 = self.RSA.split("\n")[1][:13]
         vals = [h + "x", f"{DASHES}BEGIN PUBLIC KEY{DASHES}KEY{DASHES}" + self.RSA[:80] + "hello world",
                 h + "\n" + body13 + " " + self.ENDL + h, '"' + h]
+        obj = {f"f{i}": v for i, v in enumerate(vals)}
         for layout in ("lines", "json"):
+            def run(lay=layout):
+                return list(L.findings_by_leaf(D, obj, channel="tool", layout=lay))
             with self.subTest(layout=layout):
+                now, was = leaf_covered(run()).get(("f2",), set()), leaf_covered(as_next(run)).get(("f2",), set())
+                self.assertEqual(now, was)
+        self.assertEqual(clear(vals[2], [m for leaf, m in L.findings_by_leaf(D, obj, channel="tool", layout="json")
+                                         if leaf is not None and leaf.path == ("f2",)]), [])
+        key = h + "\n" + "\n".join(self.RSA.split("\n")[1:3]) + "\n" + self.ENDL
+        vals[2] = key + h   # with key material the string is masked in both layouts
+        for layout in ("lines", "json"):
+            with self.subTest(layout=layout, material=True):
                 found = [m for leaf, m in L.findings_by_leaf(D, {f"f{i}": v for i, v in enumerate(vals)},
                                                              channel="tool", layout=layout)
                          if leaf is not None and leaf.path == ("f2",)]
-                self.assertEqual(clear(vals[2], found), [])
+                self.assertEqual(clear(key, found), [])
 
     def test_two_begin_lines_glued_are_read_as_the_regex_reads_them(self):
         """recfuzz seed 1: two RSA BEGIN lines glued together, then a short body. The regex may end the header at
@@ -478,7 +495,8 @@ class FindingsTests(unittest.TestCase):
                 found = [m for leaf, m in L.findings_by_leaf(D, {f"f{n}": v for n, v in enumerate(vals)},
                                                              channel="tool", layout="lines")
                          if leaf is not None and leaf.path == (f"f{i}",)]
-                self.assertEqual(clear(vals[i], found), [])
+                # the `"` before the public key's record is in a match that core judged whole: as on next (round 10)
+                self.assertEqual([j for j in clear(vals[i], found) if vals[i][j] != '"'], [])
 
     def test_random_records_mask_every_full_key(self):
         """A findings()-level fuzz: records of cut keys, full keys (also escaped), quotes, breaks and words. Each
@@ -756,7 +774,7 @@ class Round5Tests(unittest.TestCase):
     def test_a_cut_key_wrapped_short_keeps_all_its_lines(self):
         """codex HIGH 3: the key material check read lines of 8 characters, the key lines only lines of 16."""
         rng = random.Random(63)
-        body = base64.b64encode(bytes(rng.randrange(256) for _ in range(500))).decode()
+        body = base64.b64encode(PKCS1 + bytes(rng.randrange(256) for _ in range(500))).decode()
         for w in (8, 12, 16, 32):
             b = f"{DASHES}BEGIN RSA PRIVATE KEY{DASHES}\n" + "\n".join(body[i:i + w] for i in range(0, len(body), w))
             text = self.CUT + "\n" + b
@@ -1077,7 +1095,7 @@ class Round7Tests(unittest.TestCase):
     def test_a_last_short_line_before_a_line_break_ends_the_lines_of_a_cut_key(self):
         """Gate B keyfuzz round 7: a PKCS#8 key wrapped at 60 with a last line of 4, no END line, words after it: the
         escaped line break before the last line stayed clear (next: masked)."""
-        body = "".join(key(83, "PRIVATE KEY", size=1216).split("\n")[1:-2])
+        body = "".join(key(83, "PRIVATE KEY", size=1211).split("\n")[1:-2])
         self.assertEqual(len(body) % 60, 4)
         k = f"{DASHES}BEGIN PRIVATE KEY{DASHES}\n" + "\n".join(body[i:i + 60] for i in range(0, len(body), 60))
         for form in ("text", "json"):
@@ -1354,8 +1372,8 @@ class Round9Tests(unittest.TestCase):
 
         def b64(pre, n):
             return base64.b64encode(pre + r.randbytes(n)).decode()
-        a = f"{DASHES}BEGIN PRIVATE KEY{DASHES}\n\n" + b64(b"\x30\x82\x04\xa4", 48)[:32]
-        body = b64(b"\x30\x82\x04\xa4", 300)
+        a = f"{DASHES}BEGIN PRIVATE KEY{DASHES}\n\n" + b64(PKCS1, 48)[:32]
+        body = b64(PKCS1, 300)
         b = f"{DASHES}BEGIN RSA PRIVATE KEY{DASHES}" + "".join("\\n" + body[i:i + 70] for i in range(0, 280, 70))
         c = f"{DASHES}BEGIN OPENSSH PRIVATE KEY{DASHES}\n\n" + b64(b"openssh-key-v1\x00", 48)[:60]
         for word in ("normal", "notes"):
@@ -1380,6 +1398,320 @@ class Round9Tests(unittest.TestCase):
                     now = covered(D.findings(text, channel=channel))
                     was = covered(as_next(lambda: D.findings(text, channel=channel)))
                     self.assertEqual(sorted(now - was), [])
+
+
+def b64_of(hex_start: str, n: int = 40, seed: int = 0) -> str:
+    """Base64 of the bytes `hex_start`, then n seeded random bytes."""
+    return base64.b64encode(bytes.fromhex(hex_start.replace(" ", "")) + random.Random(seed).randbytes(n)).decode()
+
+
+class Round10Tests(unittest.TestCase):
+    """Round 10 of the gates: findings_with() adds what findings() adds; the start check reads the structure of a key;
+    padding ends the lines of a cut key; a cut late pass keeps the passes before it; a match core judged is not
+    added again."""
+
+    KEY_STARTS = {   # the first bytes of each kind of private key body
+        "PKCS#1": "30 82 04 a4 02 01 00", "PKCS#8": "30 82 04 bd 02 01 00 30 0d", "SEC1 P-256": "30 77 02 01 01",
+        "SEC1 P-384": "30 81 a4 02 01 01", "PKCS#8 Ed25519": "30 2e 02 01 00 30 05 06 03 2b 65 70",
+        "PKCS#8 v2": "30 53 02 01 01", "encrypted PKCS#8 PBES2": "30 82 05 0c 30 4e 06 09 2a 86 48 86 f7 0d 01 05 0d",
+        "encrypted PKCS#8 PKCS#12": "30 82 02 9e 30 1c 06 0a 2a 86 48 86 f7 0d 01 0c 01 03",
+        "OpenPGP v4 RSA": "95 01 d8 04 65 00 00 00 01", "OpenPGP v4 EdDSA": "94 58 04 65 00 00 00 16",
+        "OpenPGP subkey": "9d 01 d8 04 65 00 00 00 01", "OpenPGP new format": "c5 58 04 65 00 00 00 16",
+        "OpenPGP new subkey": "c7 5d 04 65 00 00 00 12", "OpenPGP v6": "c5 4b 06 65 00 00 00 1b 00 00 00 20",
+        "OpenPGP v3": "95 01 d8 03 65 00 00 00 00 00 01", "OpenPGP 4-byte length": "96 00 00 01 d8 04 65 00 00 00 01",
+    }
+    NO_KEY_STARTS = {   # certificates, public keys, other packets, lengths not in their shortest form
+        "certificate": "30 82 03 0b 30 82 01 f3 a0 03 02 01 02 02 14",
+        "RSA public key": "30 82 01 22 30 0d 06 09 2a 86 48 86 f7 0d 01 01 01 05 00 03 82 01 0f 00",
+        "EC public key": "30 59 30 13 06 07 2a 86 48 ce 3d 02 01 06 08 2a 86 48 ce 3d 03 01 07 03 42 00",
+        "long length under 128": "30 81 05 02 01 00", "long length with a zero": "30 82 00 7f 02 01 00",
+        "3-byte length with a zero": "30 83 00 01 00 02 01 00", "4-byte length": "30 84 00 00 01 00 02 01 00",
+        "version 2": "30 82 04 a4 02 01 02", "OpenPGP public key": "99 01 0d 04 65 00 00 00 01",
+        "OpenPGP version 9": "95 01 d8 09 65 00 00 00 01", "OpenPGP algorithm 99": "95 01 d8 04 65 00 00 00 63",
+        "OpenPGP indeterminate length": "97 04 65 00 00 00 01 00 00",
+        "OpenPGP partial length": "c5 e0 04 65 00 00 00 01",
+        "OpenPGP user id": "b4 1c 54 65 73 74 20 3c 74 65 73 74 40",
+        "digest with a high first byte": "a5 3c 11 9e 07 d2",
+    }
+
+    def test_the_start_check_reads_the_structure_of_a_key(self):
+        """Gate B M2 and codex MEDIUM round 10: any first byte with the high bit set and any DER length passed."""
+        for name, start in self.KEY_STARTS.items():
+            with self.subTest(start=name):
+                self.assertTrue(PM._starts_a_key(b64_of(start)))
+        for name, start in self.NO_KEY_STARTS.items():
+            with self.subTest(start=name):
+                self.assertFalse(PM._starts_a_key(b64_of(start)))
+        self.assertTrue(PM._starts_a_key("b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQ"))
+        for word in ("serverConfigurationModuleName2AndDeploymentConfigurationForApplication42",
+                     "ModuleConfigurationServerName001", "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"):
+            with self.subTest(word=word):
+                self.assertFalse(PM._starts_a_key(word))
+
+    def no_more_than_next(self, text: str, what: str):
+        for channel in CHANNELS:
+            with self.subTest(what=what, channel=channel):
+                now = covered(D.findings(text, channel=channel))
+                was = covered(as_next(lambda: D.findings(text, channel=channel)))
+                self.assertEqual(sorted(now - was), [])
+
+    def test_digests_certificates_public_keys_and_ids_after_a_private_header_get_no_more_than_next(self):
+        """Gate B M2 round 10: 19 of 40 lists of sha512 digests and 18 of 40 of sha384 under a private header were
+        masked, and certificate and public key bodies; codex: a long id that starts with a small letter."""
+        import hashlib
+        head = f"{DASHES}BEGIN PRIVATE KEY{DASHES}"
+        for seed in range(40):
+            rng = random.Random(seed)
+            for name, fn in (("sha512", hashlib.sha512), ("sha384", hashlib.sha384)):
+                dig = "\n".join(base64.b64encode(fn(rng.randbytes(8)).digest()).decode() for _ in range(4))
+                self.no_more_than_next(f"{CUT}\nChecksums of the release files:\n{head}\n{dig}\nthanks", name)
+        for name, start in self.NO_KEY_STARTS.items():
+            body = "\n".join(textwrap.wrap(b64_of(start, 300, 5), 64))
+            self.no_more_than_next(f"{CUT}\n{head}\n{body}\nthanks", name)
+        codex = "serverConfigurationModuleName2AndDeploymentConfigurationForApplication42"
+        self.no_more_than_next(f"{CUT}\n{head}\n{head}\n{codex}\n", "codex id")
+
+    def test_every_kind_of_key_start_after_a_cut_key_is_masked(self):
+        """The narrower start check still takes each kind of private key: its body after a cut key is masked."""
+        for name, start in self.KEY_STARTS.items():
+            body = "\n".join(textwrap.wrap(b64_of(start, 600, 6), 64))
+            k = f"{DASHES}BEGIN PRIVATE KEY{DASHES}\n{body}\n{DASHES}END PRIVATE KEY{DASHES}"
+            text = f"{CUT}\n{k}\n"
+            for channel in CHANNELS:
+                with self.subTest(start=name, channel=channel):
+                    self.assertEqual(key_clear(text, k, D.findings(text, channel=channel)), 0)
+
+    def test_a_padded_line_ends_the_lines_of_a_cut_key(self):
+        """codex HIGH round 10: after a padded line of 64 the lines went on; a label after it was masked. A shorter,
+        an equal and a longer next line stay clear (next: all of the lines are clear), the key lines are masked."""
+        body = base64.b64encode(PKCS1 + random.Random(10).randbytes(88)).decode()
+        self.assertEqual((len(body), body.count("=")), (128, 1))
+        lines = f"{body[:64]}\n{body[64:]}"
+        short = base64.b64encode(PKCS1 + random.Random(11).randbytes(66)).decode()
+        self.assertTrue(len(short) % 64 < 64 and short.endswith("="))
+        shapes = {"shorter": (lines, "BuildStatus"), "equal": (lines, "BuildStatusOfTheNightlyPipeline" * 2 + "Ok"),
+                  "longer": (lines, "BuildStatusOfTheNightlyPipelineForTheMainBranchIsGreenAgainToday1234567"),
+                  "short padded line": (f"{short[:64]}\n{short[64:]}", "Done")}
+        for name, (key_lines, after) in shapes.items():
+            text = f"{CUT}\n{DASHES}BEGIN RSA PRIVATE KEY{DASHES}\n{key_lines}\n{after}\nthanks"
+            at, end = text.index(key_lines), text.index(after)
+            for channel in CHANNELS:
+                with self.subTest(shape=name, channel=channel):
+                    found = D.findings(text, channel=channel)
+                    self.assertEqual(clear(text, found, at, at + len(key_lines)), [])
+                    self.assertEqual(len(clear(text, found, end, end + len(after))), len(after))
+        self.assertEqual(len(shapes["equal"][1]), 64)
+
+    def test_findings_with_and_no_service_masks_what_findings_masks(self):
+        """codex HIGH and Gate B round 10: keys() missed the hint of the private-key step, so findings_with() left
+        clear what findings() masked (211,000 characters in the Gate B corpus)."""
+        r = random.Random(1010)
+        toks = [CUT, FULL, SHORT, key(7, "EC PRIVATE KEY"), pgp(9), encrypted(3), encrypted(4)[:500], END_ONLY, REDIS,
+                "hello", "\n", "\\n", " ", '"']
+        texts = [CUT + "\n" + encrypted(5), CUT + "\n" + pgp(6), CUT[:110] + "\n" + FULL]
+        for _ in range(40):
+            text = r.choice(("", "\n", " ")).join(r.choice(toks) for _ in range(r.randint(2, 5)))
+            texts.append(json.dumps({"m": text}) if r.random() < 0.2 else text)
+        for i, text in enumerate(texts):
+            fields = [(0, len(text), ("notes",))]
+            for channel in CHANNELS:
+                with self.subTest(text=i, channel=channel):
+                    self.assertEqual(covered(D.findings_with(text, channel).findings),
+                                     covered(D.findings(text, channel)))
+                    self.assertEqual(covered(D.findings_with(text, channel, fields=fields).findings),
+                                     covered(D.findings(text, channel, fields=fields)))
+
+    def test_a_cut_private_key_pass_keeps_the_late_parts_before_it(self):
+        """codex MEDIUM round 10: a ScanIncomplete in the private-key pass gave the hits alone, without the parts of
+        the DER pass before it. Deterministic: the pass raises when it runs."""
+        body = "\n".join(FULL.splitlines()[1:-1])   # a key body without its lines: the DER late rule
+        text = f"{body}\n{CUT}"
+        whole = D.findings(text, channel="tool")
+        der = [(m.kind, m.start, m.end) for m in whole if m.kind in late_rules.LATE_IDS]
+        self.assertTrue(der, "premise: the DER pass adds a part")
+
+        def cut(regex, t):
+            raise core.ScanIncomplete([])
+            yield
+        with mock.patch.object(PM, "pem_added", cut):
+            with self.assertRaises(core.ScanIncomplete) as got:
+                D.findings(text, channel="tool")
+            kept = {(m.kind, m.start, m.end) for m in got.exception.findings}
+            self.assertLessEqual(set(der), kept)
+            with self.assertRaises(core.ScanIncomplete) as got:
+                late_rules.added(text, [], None, None, "tool", "")
+            self.assertLessEqual(set(der), {(m.kind, m.start, m.end) for m in got.exception.findings})
+
+    def test_the_private_key_pass_checks_the_deadline_between_its_regex_runs(self):
+        import time
+        rule = next(r for r in core.rules() if r.id == "private-key")
+        text = f"{CUT}\n{FULL}"
+        token = core._deadline.set_for(time.monotonic() - 1)
+        try:
+            with self.assertRaises(core.ScanIncomplete):
+                list(PM.pem_added(rule.regex, text))
+            with self.assertRaises(core.ScanIncomplete):
+                PM.taken_out(rule.regex, text, [], [], "private-key")
+        finally:
+            core._deadline.reset(token)
+        self.assertTrue(list(PM.pem_added(rule.regex, text)))
+
+    def test_a_match_that_another_rule_took_gives_only_its_later_key(self):
+        """A cut key, a password line, a full key: the password rule takes its value, and next drops the regex match
+        from the cut key to the full key's BEGIN line. That decision stays (taken_out): the cut key and the line stay
+        as on next; the full key from its BEGIN line is masked."""
+        line = "password: " + PASSWORD
+        for sep in ("\n", "\r\n"):
+            text = CUT + sep + line + sep + FULL
+            at = text.index(FULL)
+            for channel in CHANNELS:
+                with self.subTest(sep=sep, channel=channel):
+                    now = covered(D.findings(text, channel=channel))
+                    was = covered(as_next(lambda: D.findings(text, channel=channel)))
+                    self.assertTrue(was & set(range(text.index(line), at)), "premise: next masks the password")
+                    self.assertEqual(sorted(i for i in now - was if i < at), [])
+                    self.assertEqual(clear(text, D.findings(text, channel=channel), at), [])
+
+    def test_a_whole_key_on_one_line_is_a_part_of_the_last_step(self):
+        """Gate B shard s_mix2_0 case 759 (round 10): a string holds an END line, then a whole PGP key whose lines
+        are joined with spaces, its body random bytes after a tag byte (Gate B's pgpsyn). Its regex match is a whole
+        piece, and _material reads no key in it. In that record
+        the scan of the record does not give it, so the part of the last step must: the piece is one whole key
+        (BEGIN, its END, no BEGIN between), and pem_added gives it, as in round 9."""
+        r = random.Random(7)
+        body = base64.b64encode(bytes([0x95]) + bytes(r.randrange(256) for _ in range(900))).decode()   # no packet
+        h = f"{DASHES}BEGIN PGP PRIVATE KEY BLOCK{DASHES}"
+        one = " ".join([h] + [body[i:i + 70] for i in range(0, len(body), 70)]
+                       + ["=eiwc", f"{DASHES}END PGP PRIVATE KEY BLOCK{DASHES}"])
+        rule = next(x for x in core.rules() if x.id == "private-key")
+        ec = base64.b64encode(bytes(r.randrange(256) for _ in range(120))).decode()   # ciphertext of a legacy key
+        legacy = " ".join([f"{DASHES}BEGIN EC PRIVATE KEY{DASHES}", "Proc-Type: 4,ENCRYPTED",
+                           "DEK-Info: AES-128-CBC,0123456789ABCDEF0123456789ABCDEF", ""]
+                          + [ec[i:i + 32] for i in range(0, len(ec), 32)] + [f"{DASHES}END EC PRIVATE KEY{DASHES}"])
+        for whole in (one, legacy):   # the END line of the kind of its BEGIN line: with and without " BLOCK"
+            text = END_ONLY + whole
+            with self.subTest(whole=whole[:40]):
+                self.assertIn((len(END_ONLY), len(text)),
+                              [(m.start(), m.end()) for m in PM.pem_added(rule.regex, text)])
+                self.assertEqual(clear(text, D.findings(text, channel="tool"), len(END_ONLY)), [])
+
+    def test_a_line_of_another_width_after_a_short_key_start_is_no_key_line(self):
+        """Replay round 10 ("lines of any width"): a line of 40 that starts a key, then a line of 30. Key lines have
+        one width, so _material stops after the first line, and 40 characters with more lines after them are no key.
+        Without the rule it reads 70 characters and masks both lines; the start check alone does not stop that."""
+        r = random.Random(4)
+        first = base64.b64encode(PKCS1 + bytes(r.randrange(256) for _ in range(60))).decode()[:40]
+        other = base64.b64encode(bytes(r.randrange(256) for _ in range(40))).decode()[:30]
+        h = f"{DASHES}BEGIN EC PRIVATE KEY{DASHES}"
+        for body in (f"{first}\n{other}\n", f"{first}\n{other}\n{other}{first[:20]}\n"):
+            text = f"{CUT}\n{h}\n{body}some words after it"
+            at = text.index(body)
+            for channel in CHANNELS:
+                with self.subTest(lines=body.count("\n"), channel=channel):
+                    now = covered(D.findings(text, channel=channel))
+                    was = covered(as_next(lambda: D.findings(text, channel=channel)))
+                    self.assertEqual(sorted(i for i in now - was if at <= i < at + len(body)), [])
+
+    def test_a_path_or_ids_after_a_key_start_are_no_key_lines(self):
+        """Replay round 10 ("no path rule", "no id rule"): the strict start check passes, and only these rules of
+        _material stop the lines. A key start, then a line with a "/" in each other character (a path); two lines of
+        40 that start an OpenPGP secret key packet but hold no "+" or "/" (ids); lines of 64 that start such a packet
+        but hold no digit, "+" or "/" ("any 40 base64 characters are key material"); hex lines after the armor
+        headers of an encrypted key, where the start check does not apply ("hex lines are key material"); a padded
+        first line of 40 that starts a key, then another line: padding ends the body ("padding ends no material")."""
+        r = random.Random(5)
+        start = base64.b64encode(PKCS1 + bytes(r.randrange(256) for _ in range(30))).decode()[:32]
+        seed = 0
+        while True:
+            q = random.Random(seed)
+            ids = base64.b64encode(PGP_SECRET + bytes(q.randrange(256) for _ in range(70))).decode()[:80]
+            if "+" not in ids and "/" not in ids:
+                break
+            seed += 1
+        seed = 0
+        while True:   # 64 characters that start a secret key packet, with no digit, "+" or "/" (seed 20056)
+            q = random.Random(seed)
+            plain = base64.b64encode(PGP_SECRET + bytes(q.randrange(256) for _ in range(100))).decode()
+            if not any(x.isdigit() or x in "+/" for x in plain[:64]):
+                break
+            seed += 1
+        hexed = "".join(r.choice("0123456789abcdefABCDEF") for _ in range(128))
+        padded = base64.b64encode(PKCS1 + bytes(r.randrange(256) for _ in range(22))).decode()   # 40, ends in "="
+        h = f"{DASHES}BEGIN EC PRIVATE KEY{DASHES}"
+        armor = (f"{DASHES}BEGIN RSA PRIVATE KEY{DASHES}\nProc-Type: 4,ENCRYPTED\n"
+                 "DEK-Info: AES-128-CBC,0123456789ABCDEF0123456789ABCDEF\n")
+        for name, head, body in (("path", h, f"{start}\na/b/c/d/e/f/g/h/i/j/k/l/m/n/op/q\n"),
+                                 ("ids", h, f"{ids[:40]}\n{ids[40:]}\n"),
+                                 ("no digit", h, f"{plain[:64]}\n{plain[64:128]}\n"),
+                                 ("hex after armor", armor, f"{hexed[:64]}\n{hexed[64:]}\n"),
+                                 ("padded first line", h, f"{padded}\n{hexed[:40]}\n")):
+            text = f"{CUT}\n{head}\n{body}some words after it"
+            at = text.index(body)
+            for channel in CHANNELS:
+                with self.subTest(name, channel=channel):
+                    now = covered(D.findings(text, channel=channel))
+                    was = covered(as_next(lambda: D.findings(text, channel=channel)))
+                    self.assertEqual(sorted(i for i in now - was if at <= i < at + len(body)), [])
+
+    def test_a_whole_key_stays_only_where_a_hit_before_it_runs_into_it(self):
+        """taken_out (round 10): a whole key in which _material reads no key is a part only where a private-key hit
+        starts before its match and runs into it (core dropped the match for that hit: Gate B case 759). Where a hit
+        starts at the match, core judged it; with no hit, next did not read it in that string (FP document 851)."""
+        r = random.Random(7)
+        body = base64.b64encode(bytes([0x95]) + bytes(r.randrange(256) for _ in range(300))).decode()
+        h = f"{DASHES}BEGIN PGP PRIVATE KEY BLOCK{DASHES}"
+        one = " ".join([h] + [body[i:i + 70] for i in range(0, len(body), 70)]
+                       + [f"{DASHES}END PGP PRIVATE KEY BLOCK{DASHES}"])
+        text = END_ONLY + one
+        at = len(END_ONLY)
+        rule = next(x for x in core.rules() if x.id == "private-key")
+        parts = [core.Match("private-key", "SECRET", one, at, len(text))]
+
+        def hit(a, b):
+            return core.Match("private-key", "SECRET", text[a:b], a, b)
+        for name, hits, kept in (("a hit runs into it", [hit(0, at + 10)], True),
+                                 ("a hit starts at it", [hit(at, at + 50)], False),
+                                 ("no hit", [], False)):
+            with self.subTest(name):
+                got = PM.taken_out(rule.regex, text, hits, parts, "private-key")
+                self.assertEqual(got == parts, kept)
+        # keyfuzz round 10: a real key whose lines are joined with spaces, in the string after a cut key: its body
+        # starts a key (_key_body), so it stays with no hit, as in round 9
+        lines = key(5, "RSA PRIVATE KEY").splitlines()
+        body = "".join(lines[1:-1])   # lines of 32: _material reads no key in them when spaces join them
+        spaced = " ".join([lines[0]] + [body[i:i + 32] for i in range(0, len(body), 32)] + [lines[-1]])
+        text = END_ONLY + spaced
+        part = [core.Match("private-key", "SECRET", spaced, at, len(text))]
+        self.assertEqual(PM.taken_out(rule.regex, text, [], part, "private-key"), part)
+        for layout in ("lines", "json"):
+            with self.subTest(layout=layout):
+                found = by_leaf({"a": CUT, "b": spaced}, layout=layout)
+                self.assertEqual(key_clear(spaced, spaced, found.get(("b",), [])), 0)
+
+    def test_a_whole_match_without_key_material_is_not_added(self):
+        """Gate B L1 round 10: a k8s Secret under an encrypted header with a `-----END` line after its base64 value:
+        next ends the finding at the value; the last step added the END line as a part. In a record the same string
+        after a cut key gets no more than next either (the FP documents of Gate B), and a full key there is masked."""
+        val = base64.b64encode(DASHES.encode() + b"BEGIN PRIVATE KEY" + DASHES.encode() + b"\n...").decode()
+        for head in ("ENCRYPTED PRIVATE KEY", "PRIVATE KEY"):   # FP document 851: the END line of its own kind
+            text = (f"Notes:\n{DASHES}BEGIN {head}{DASHES}\napiVersion: v1\nkind: Secret\ndata:\n"
+                    f"  tls.key: {val}\n{DASHES}END PRIVATE KEY{DASHES}")
+            for channel in CHANNELS:
+                with self.subTest(head=head, channel=channel):
+                    self.assertEqual(covered(D.findings(text, channel=channel)),
+                                     covered(as_next(lambda: D.findings(text, channel=channel))))
+                    self.assertEqual(covered(D.findings_with(text, channel).findings),
+                                     covered(as_next(lambda: D.findings(text, channel=channel))))
+            obj = {"a": CUT, "b": text, "c": "x"}
+            for channel in CHANNELS:
+                for layout in ("lines", "json"):
+                    def run(lay=layout, ch=channel, o=obj):
+                        return list(L.findings_by_leaf(D, o, channel=ch, layout=lay))
+                    with self.subTest(head=head, channel=channel, layout=layout, form="record"):
+                        self.assertEqual(leaf_covered(run()).get(("b",), set()),
+                                         leaf_covered(as_next(run)).get(("b",), set()))
+        found = by_leaf({"a": CUT, "b": FULL})   # a whole match with key material in a later string
+        self.assertEqual(clear(FULL, found.get(("b",), [])), [])
 
 
 class FieldBoundTests(unittest.TestCase):
@@ -1437,7 +1769,7 @@ class CostTests(unittest.TestCase):
         # Gate B round 4: each armor value holds the next BEGIN line, so a lead without a bound reads all of them
         chain = f"Cx: {DASHES}BEGIN RSA PRIVATE KEY{DASHES}\nDx: " + "y" * 70 + "\n"
         r57 = random.Random(57)
-        line = base64.b64encode(b"\x30\x82" + bytes(r57.randrange(256) for _ in range(46))).decode()
+        line = base64.b64encode(PKCS1 + bytes(r57.randrange(256) for _ in range(41))).decode()
         mixed = f"{DASHES}BEGIN RSA PRIVATE KEY{DASHES}\n{line}\n"   # key material: the matcher's extension path
         head = len(mixed.split("\n")[0])
         self.assertTrue(PM._material(mixed, PM._lead_end(mixed, head, len(mixed), {}), len(mixed)))

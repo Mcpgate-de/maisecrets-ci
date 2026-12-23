@@ -77,6 +77,8 @@ class _Span:
 
 
 _BEGIN_RE = _LazyRx(r"(?i)-----BEGIN")
+_WHOLE_KEY_RE = _LazyRx(r"(?s)-----BEGIN ([A-Z0-9 ]{0,40}?)PRIVATE KEY( BLOCK|)-----(?:(?!-----BEGIN).)*?"
+                        r"-----END \1PRIVATE KEY\2-----")
 # the shortest header: the regex may end one at its first PRIVATE KEY-----
 _PRIVATE_RE = _LazyRx(r"(?i)-----BEGIN[ A-Z0-9_-]{0,100}?PRIVATE KEY(?: BLOCK)?-----")
 # a line break: escaped, &#10;, URL-encoded, and as HTML <br>, <p> or <div> (the end of an armor value or a short line)
@@ -108,6 +110,10 @@ _CRC_RE = _LazyRx(r"=[A-Za-z0-9+/]{4}(?![A-Za-z0-9+/=])")   # the checksum line 
 _GAP_MAX = 64       # separators between two key lines: a line break, an indent, tags; more ends the key
 # armor headers of an encrypted PEM key or a PGP block: its body is random bytes, not DER
 _ARMOR_RE = _LazyRx(r"(?:Proc-Type|DEK-Info|Version): ")
+# the public key algorithms of OpenPGP (RFC 9580 9.1): RSA, Elgamal, DSA, ECDH, ECDSA, EdDSA, X25519 to Ed448
+_PGP_ALGOS = frozenset((1, 2, 3, 16, 17, 18, 19, 20, 22, 25, 26, 27, 28))
+# the start of the PKCS#5 (1.2.840.113549.1.5) and PKCS#12 PBE (1.2.840.113549.1.12) OIDs
+_PBE_OIDS = (bytes.fromhex("2a864886f70d0105"), bytes.fromhex("2a864886f70d010c"))
 _TAIL_MAX = 128     # the token tail of core.py (no GitLab prefix)
 
 
@@ -236,8 +242,9 @@ def _material(text: str, p: int, hi: int, armor: bool = False) -> bool:
     before. Read whole lines until 64 characters or more (at most 127): at least 40, not all hex digits, with an
     upper and a lower case letter and a digit, `+` or `/`; a "/" in no more than one of 12 characters (a path has
     more); two or more lines under 64 hold a "+" or "/" or start as DER or OpenSSH (ids do not); the first bytes are
-    those of a key (_starts_a_key); after armor headers of an encrypted key (`armor`) these three do not apply when
-    the characters look like random bytes (_random). A line that ends in `=` padding is the last one.
+    those of a key (_starts_a_key). After armor headers of an encrypted key (`armor`) these three (the "/" rule,
+    the rule for lines under 64 and the start) do not apply when the characters look like random bytes (_random).
+    A line that ends in `=` padding is the last one.
     Under 64 characters, only the end, a `-----` line, a quote or a last short line may follow. A second line the
     same as the first is no key either. So a hash, a name, a path, ids, a table or prose after a header in a
     document is no key body (#252)."""
@@ -266,25 +273,62 @@ def _material(text: str, p: int, hi: int, armor: bool = False) -> bool:
 
 
 def _starts_a_key(got: str) -> bool:
-    """The first bytes of a key body: a DER SEQUENCE (0x30, then a long length, or a short one and an INTEGER or a
-    SEQUENCE: PKCS#1, PKCS#8, SEC1, an encrypted PKCS#8), an OpenPGP packet (its first bit is set), or
-    "openssh-key-v1". Ids (ModuleConfig...),
-    base64 of text or JSON (a JWT), and bytes from 0 up are none (codex M1 round 9)."""
+    """The first bytes of a private key body: "openssh-key-v1"; an OpenPGP secret key or secret subkey packet (tag 5
+    or 7, in the old or the new packet format); or a DER SEQUENCE with a canonical length and then the version 0 or 1
+    (PKCS#1, PKCS#8, SEC1) or the SEQUENCE of a PKCS#5 or PKCS#12 encryption algorithm (an encrypted PKCS#8 key).
+    Ids, base64 of text or JSON (a JWT), digests, certificates and public keys are none (round 10, #252)."""
     if got.startswith(_OPENSSH):
         return True
+    head = got[:32]
     try:
-        b = base64.b64decode(got[:8], validate=True)
+        b = base64.b64decode(head[:len(head) // 4 * 4], validate=True)
     except ValueError:
         return False
     if len(b) < 6:
         return False
     if b[0] & 0x80:
-        return True
-    if b[0] != 0x30:
+        return _pgp_secret(b)
+    at = _der_length(b, 1) if b[0] == 0x30 else None
+    if at is None:
         return False
-    if b[1] < 0x80:
-        return b[1] >= 2 and b[2] in (0x02, 0x30)
-    return 0x81 <= b[1] <= 0x83   # a long length of 1 to 3 bytes
+    if b[at:at + 3] in (b"\x02\x01\x00", b"\x02\x01\x01"):
+        return True
+    inner = _der_length(b, at + 1) if b[at:at + 1] == b"\x30" else None
+    return inner is not None and b[inner:inner + 1] == b"\x06" and b[inner + 2:inner + 10] in _PBE_OIDS
+
+
+def _pgp_secret(b: bytes) -> bool:
+    """An OpenPGP secret key or secret subkey packet (tag 5 or 7): the old format (0x94-0x97, 0x9C-0x9F) with a length
+    of 1, 2 or 4 bytes, or the new one (0xC5, 0xC7) with a full length; then the version 3 to 6 and a known public key
+    algorithm after the creation time (and the days of a version 3 key). Random bytes pass in about 1 of 30,000."""
+    t = b[0]
+    if 0x94 <= t <= 0x97 or 0x9C <= t <= 0x9F:
+        if t & 3 == 3:
+            return False   # an indeterminate length: no key packet
+        i = 1 + (1, 2, 4)[t & 3]
+    elif t in (0xC5, 0xC7):
+        n = b[1]
+        if 224 <= n < 255:
+            return False   # a partial length: no key packet
+        i = 2 if n < 192 else 3 if n < 224 else 6
+    else:
+        return False
+    v = b[i] if i < len(b) else 0
+    at = i + (7 if v == 3 else 5)
+    return 3 <= v <= 6 and at < len(b) and b[at] in _PGP_ALGOS
+
+
+def _der_length(b: bytes, i: int):
+    """The index after the DER length at b[i]: a short one, or a long one of 1 to 3 bytes in its shortest form;
+    None for any other."""
+    if i >= len(b):
+        return None
+    if b[i] < 0x80:
+        return i + 1
+    k = b[i] - 0x80
+    if not 1 <= k <= 3 or i + 1 + k > len(b) or b[i + 1] == 0 or k == 1 and b[i + 1] < 0x80:
+        return None
+    return i + 1 + k
 
 
 def _random(got: str) -> bool:
@@ -303,8 +347,9 @@ def _lines_end(text: str, p: int, hi: int) -> int:
     ends the key before it), then a last short line (before the end, or before a line break after key lines) and
     the checksum line of a PGP block. A line that came before in these lines (A, A or A, B, A, B) makes them a list
     of paths or ids: no key lines at all, as a key repeats no line. The same rules as _material, for every line; at
-    most _GAP_MAX separators between two lines."""
-    end, width, first_end, seen = p, 0, 0, set()
+    most _GAP_MAX separators between two lines. A line that ends in `=` padding is the last one: only the checksum
+    line of a PGP block may follow it."""
+    end, width, first_end, seen, padded = p, 0, 0, set(), False
     while True:
         r = _line(text, end, hi)
         if r is None:
@@ -316,12 +361,16 @@ def _lines_end(text: str, p: int, hi: int) -> int:
             return p
         if width and n != width and not (n == 64 and end == first_end):   # a short first line, then lines of 64
             if n < width:
-                end = r.end()   # the last line of a key is shorter; a longer one ends the key before it
+                end, padded = r.end(), line.endswith("=")   # the last line is shorter; a longer one ends the key
             break
         seen.add(line)
         end, width = r.end(), n if n == 64 else width or n
         first_end = first_end or end
-    end = _last_line(text, end, hi, width)
+        if line.endswith("="):
+            padded = True
+            break
+    if not padded:
+        end = _last_line(text, end, hi, width)
     c = _line(text, end, hi, _CRC_RE)
     return c.end() if c is not None and (_ends(text, c.end(), hi) or _EOL_RE.match(text, c.end(), hi)) else end
 
@@ -346,15 +395,6 @@ def _material_at(text: str, at: int, lead: int, hi: int, memo: dict) -> bool:
     got = memo.get(key)
     if got is None:
         got = memo[key] = _material(text, lead, hi, armor)
-    return got
-
-
-def _lines_end_at(text: str, lead: int, hi: int, memo: dict) -> int:
-    """_lines_end, once per lead and end."""
-    key = ("l", lead, hi)
-    got = memo.get(key)
-    if got is None:
-        got = memo[key] = _lines_end(text, lead, hi)
     return got
 
 
@@ -417,7 +457,7 @@ def _joined(rx, text: str, lo: int, hi: int):
             if nxt is not None:
                 end = max(nxt.end(), last[1]) if at_end else last[1]
             elif at_end:    # a key cut short after the match: its key lines, which the body rules no longer take
-                end = _lines_end_at(text, lead, hi, memo)
+                end = _lines_end(text, lead, hi)   # once per text: no match follows
             else:
                 end = last[1]
             if quote >= 0:
@@ -526,13 +566,28 @@ def pem_matches(text: str, base):
         yield m
 
 
+def _check() -> None:
+    """Past the deadline of the scan, ScanIncomplete: between the traversals of the regex in the last step."""
+    from . import deadline
+    if deadline.passed():
+        raise deadline.ScanIncomplete([])
+
+
 def pem_added(regex, text: str):
     """The pieces of _joined, cut at each start and end of the regex's matches, so the judgement of core reads the
-    new part alone. late_rules.added keeps only the parts that no finding covers and that are not in a match of
-    the regex that a finding overlaps (taken_out, #252)."""
+    new part alone. A piece that is a whole match of the regex comes only as one whole key (BEGIN, its END, no BEGIN
+    between: a PGP block on one line, Gate B case 759) or with key material after one of its BEGIN lines: in the same
+    text core judged that match (a k8s Secret under a private header, Gate B L1 round 10), and in a string of
+    findings_by_leaf next read the match only as a part of the record (a document whose string holds a header and
+    prose). late_rules.added keeps only the parts that no finding covers and that are not in a match of the regex that a
+    finding overlaps (taken_out, #252)."""
     rx = regex._for(text) if hasattr(regex, "_for") else regex
-    cuts = sorted({x for m in rx.finditer(text) for x in m.span()})
+    whole = {m.span() for m in rx.finditer(text)}
+    cuts = sorted({x for s in whole for x in s})
+    _check()
     for a, e in _joined(rx, text, 0, len(text)):
+        if (a, e) in whole and not _keyed(text, a, e) and not _WHOLE_KEY_RE.fullmatch(text, a, e):
+            continue   # a whole match with no key material in it: core judged it, or next did not read it alone
         i = bisect.bisect_right(cuts, a)
         while a < e:
             c = cuts[i] if i < len(cuts) and cuts[i] < e else e
@@ -540,25 +595,71 @@ def pem_added(regex, text: str):
             a, i = c, i + 1
 
 
-def taken_out(regex, text: str, hits: list, parts: list) -> list:
-    """`parts` without each part inside a match of the regex that a hit of another rule overlaps (`hits`): next took
-    that finding first and dropped the match, and that decision stays (a block of ids with an AWS key id between
-    BEGIN and END lines is no key). The BEGIN line of a key whose lines go on past the match stays (a key after a
-    key cut short and a password line). A match that a private-key finding overlaps (a key glued to the END line of
-    the one before) or that its own checks dropped still gives its later key."""
+def _keyed(text: str, a: int, e: int) -> bool:
+    """Whether key material follows a private BEGIN line in text[a:e], read up to e. The pieces do not overlap, and
+    the leads of one piece share a memo: each line is read once."""
+    memo: dict = {}
+    for h in _PRIVATE_RE.finditer(text, a, e):
+        if _material_at(text, h.end(), _lead_end(text, h.end(), e, memo), e, memo):
+            return True
+    return False
+
+
+_B64_TOKEN_RE = _LazyRx(r"[A-Za-z0-9+/]+=*")
+
+
+def _key_body(text: str, a: int, e: int) -> bool:
+    """Whether the whole key text[a:e] holds the body of a key that _material cannot read (its lines joined with
+    spaces): the header of an encrypted PEM key, or base64 words after the last `Name:` word that start a key
+    (_starts_a_key). A k8s Secret between the lines (FP document 851) starts no key."""
+    words = text[text.index("-----", a + 5) + 5:text.rindex("-----END", a, e)].split()
+    if "Proc-Type:" in words and "4,ENCRYPTED" in words:
+        return True
+    i = max((j for j, w in enumerate(words) if ":" in w), default=-1)
+    body = words[i + 1:]
+    if body and body[-1].startswith("=") and len(body[-1]) <= 5:
+        body = body[:-1]    # the checksum line of a PGP block
+    got = "".join(body)
+    return len(got) >= 64 and all(_B64_TOKEN_RE.fullmatch(w) for w in body) and _starts_a_key(got)
+
+
+def taken_out(regex, text: str, hits: list, parts: list, rule_id: str) -> list:
+    """`parts` without each part inside a match of the regex that a hit of another rule overlaps: next took that
+    finding first and dropped the match, and that decision stays (a block of ids with an AWS key id between BEGIN
+    and END lines is no key). The BEGIN line of a key whose lines go on past the match stays (a key after a key cut
+    short and a password line). A match that a private-key finding overlaps (a key glued to the END line of the one
+    before) or that its own checks dropped still gives its later key. A whole match that is one whole key with no
+    key material for _material stays only where its body starts a key (_key_body: lines joined with spaces) or where
+    a private-key hit starts before it and runs into it: there core dropped it for that hit (Gate B case 759).
+    Elsewhere core judged it, or next did not read it alone (a k8s Secret between a BEGIN and an END line, Gate B L1
+    and FP document 851)."""
     rx = regex._for(text) if hasattr(regex, "_for") else regex
-    hs, he = [], []   # the runs that the hits cover, in order
-    for a, b in sorted((m.start, m.end) for m in hits):
-        if hs and a <= he[-1]:
-            he[-1] = max(he[-1], b)
-        else:
-            hs.append(a)
-            he.append(b)
-    taken = []
-    for a, b in (m.span() for m in rx.finditer(text)):
-        i = bisect.bisect_right(he, a)
-        if i < len(hs) and hs[i] < b:
-            taken.append((a, b))
+
+    def runs(of):   # the runs that the hits cover, in order
+        rs, re_ = [], []
+        for a, b in sorted((m.start, m.end) for m in of):
+            if rs and a <= re_[-1]:
+                re_[-1] = max(re_[-1], b)
+            else:
+                rs.append(a)
+                re_.append(b)
+        return rs, re_
+
+    def hit(rs, re_, a, b):
+        i = bisect.bisect_right(re_, a)
+        return i < len(rs) and rs[i] < b
+    ks, ke = runs([m for m in hits if m.kind == rule_id])
+    spans = [m.span() for m in rx.finditer(text)]
+    _check()
+
+    def dropped(a):   # a private-key hit starts before the match and runs into it: core dropped the match for it
+        i = bisect.bisect_right(ks, a) - 1
+        return i >= 0 and ks[i] < a < ke[i]
+    whole = {a for a, b in spans if not dropped(a) and _WHOLE_KEY_RE.fullmatch(text, a, b) and not _keyed(text, a, b)
+             and not _key_body(text, a, b)}
+    parts = [p for p in parts if p.start not in whole]
+    hs, he = runs([m for m in hits if m.kind != rule_id])
+    taken = [(a, b) for a, b in spans if hit(hs, he, a, b)]
     if not taken:
         return parts
     starts = [a for a, _ in taken]

@@ -1,0 +1,67 @@
+"""A text or a record with private key blocks loses no masked character against the release before #252.
+
+pem_next_baseline.json holds, for each case of pem_cases.py, the characters that origin/next 8d845f94 masked at each
+entry point (scan(), findings() with and without fields=, findings_with(), findings_by_leaf() in the layouts lines
+and json), on both channels. This tree must mask each of them: it runs the regex path of next and only adds parts
+(pem_matches.py, late_rules.added). The file was written by the real release, not by a patched copy of this tree.
+Write it again only from a checkout of the release before:
+`python3 tests/pem_cases.py <checkout> > tests/pem_next_baseline.json`.
+
+Run: python3 -m unittest tests.test_pem_next_baseline -v
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+sys.path.insert(0, HERE)
+import _isolate  # noqa: E402,F401  first: a temp vault home, never the real one
+import pem_cases  # noqa: E402
+
+import maisecrets.detection as det  # noqa: E402
+from maisecrets.detection import leaves  # noqa: E402
+
+
+def chars(spans) -> set:
+    return {i for a, b in spans for i in range(a, b)}
+
+
+def load() -> dict:
+    with open(os.path.join(HERE, "pem_next_baseline.json"), encoding="utf-8") as f:
+        return json.load(f)
+
+
+class NoCharacterLost(unittest.TestCase):
+    def test_each_character_the_release_before_masked_is_masked(self):
+        before = load()
+        now = pem_cases.coverage(pem_cases.detector(det), leaves)
+        self.assertEqual(sorted(now), sorted(before), "the cases of pem_cases.py and of the file are the same")
+        lost = []
+        for case, entries in before.items():
+            for entry, spans in entries.items():
+                got = now[case][entry]
+                if isinstance(spans, dict):   # a record: one set per string
+                    for string, s in spans.items():
+                        gone = chars(s) - chars(got.get(string, []))
+                        if gone:
+                            lost.append((case, entry, string, len(gone)))
+                else:
+                    gone = chars(spans) - chars(got)
+                    if gone:
+                        lost.append((case, entry, len(gone)))
+        self.assertEqual(lost, [])
+
+    def test_the_file_holds_masked_characters_at_each_entry_point(self):
+        """Premise: the release before masked something at each entry point, so an empty file cannot pass."""
+        before = load()
+        for entry in ("tool", "prompt", "tool scan", "tool fields", "tool with", "tool leaf lines", "tool leaf json"):
+            with self.subTest(entry=entry):
+                self.assertTrue(any(entries.get(entry) for entries in before.values()))
+
+
+if __name__ == "__main__":
+    unittest.main()

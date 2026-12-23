@@ -157,6 +157,13 @@ def hinted(text: str, auth: bool = False, channel: str = "prompt") -> bool:
                 or (auth and _field_hinted(text, 0, len(text), channel)))
 
 
+def _hints(text: str, ch: str, auth=()) -> tuple:
+    """(der, pem, label, values): what each late step of added() reads. keys() asks the same, so findings_with()
+    adds the parts that findings() adds (round 10, #252)."""
+    return (bool(_DER_HINT_RE.search(text)), bool(_PEM_HINT_RE.search(text)), _auth_hinted(text, ch),
+            auth_fields(text, auth, ch) if auth else [])
+
+
 @contextlib.contextmanager
 def held():
     """A block whose scans add no late hits: the entry point around it adds them last (final)."""
@@ -169,20 +176,28 @@ def held():
 
 def final(text: str, hits: list, channel: str, path: str, deadline=None, auth=(), where=None) -> list:
     """The last step of an entry point: `added` with every late rule of the detector, under the deadline (past it,
-    ScanIncomplete with `hits`). auth-scheme-any-case is a label rule like auth-scheme: a part of it in test code goes
+    ScanIncomplete with `hits` and the parts of the late passes that ran to their end). auth-scheme-any-case is a
+    label rule like auth-scheme: a part of it in test code goes
     through the check of the fixtures (core.is_fixture), as findings() checks `hits` before this step. `where`: for
     one string of findings_by_leaf, a function of a part that gives (the text, start, end) where the scan of its
     layout read it, so the check reads the part where it read the hits of the other rules."""
     from . import core
+    old = {id(m) for m in hits}
     token = core._deadline.set_for(deadline)
     try:
-        got = added(text, hits, None, None, channel, path, auth)
-        if got is hits:
-            return hits
-        old = {id(m) for m in hits}
-        return [m for m in got if id(m) in old or not _fixture(m, text, path, where)]
+        try:
+            got = added(text, hits, None, None, channel, path, auth)
+        except core.ScanIncomplete as e:
+            cut = e
+        else:
+            if got is hits:
+                return hits
+            return [m for m in got if id(m) in old or not _fixture(m, text, path, where)]
     finally:
         core._deadline.reset(token)
+    # the parts of the passes before the cut, under the same check, which runs whole (as in findings()) (codex round 10)
+    raise core.ScanIncomplete([m for m in cut.findings if id(m) in old or not _fixture(m, text, path, where)],
+                              cut.reason) from None
 
 
 def _fixture(m, text: str, path: str, where) -> bool:
@@ -197,15 +212,13 @@ def _fixture(m, text: str, path: str, where) -> bool:
 
 def added(text: str, hits: list, enabled, rule_list, channel: str, path: str, auth=()) -> list:
     """`hits` and each part of a hit of a `late` rule that no hit of `hits` covers (`enabled` and `rule_list` as for
-    core.scan). A hit of `hits` keeps its span, rule and type; a scan cut by its deadline gives `hits`. `auth`: the
+    core.scan). A hit of `hits` keeps its span, rule and type; a scan cut by its deadline raises ScanIncomplete with
+    `hits` and the parts of the passes before the cut. `auth`: the
     (start, end) of each value of an Authorization field, scanned once more after the label _AUTH_LABEL.
     auth-scheme-any-case runs on its own after the other late rules: a DER body that next finds after `bearer` keeps
     its hit (a whole span would change its kind), and a rest of 16 characters and more is added."""
     ch = "tool" if channel == "tool" else "prompt"
-    der = bool(_DER_HINT_RE.search(text))
-    pem = bool(_PEM_HINT_RE.search(text))
-    label = _auth_hinted(text, ch)
-    values = auth_fields(text, auth, ch) if auth else []
+    der, pem, label, values = _hints(text, ch, auth)
     if not (der or pem or label or values):
         return hits
     from . import core
@@ -225,28 +238,27 @@ def added(text: str, hits: list, enabled, rule_list, channel: str, path: str, au
     def run(t: str, on, rl, stages=None) -> list:
         return core._scan(t, on, rule_list=rl or None, channel=ch, path=path or "", stages=stages)
     token = LATE_PASS.set(True)
+    firsts, found, added_keys, cut = [], [], [], False   # each is set when its pass ran to its end
     try:
-        firsts = run(text, other_on, other) if der and (other or other_on) else []
-        found = []
+        if der and (other or other_on):
+            firsts = run(text, other_on, other)
         if mine or mine_on:
             plain = _plain_stages()   # the late auth scans' own copies only, not a scan that a callback starts
-            if label:
-                found = run(text, mine_on, mine, plain)
+            got = run(text, mine_on, mine, plain) if label else []
             for a, b in values:   # the ordinary scan of the field after the label, with its copy and offsets
                 for x, y in [(a, b)] + _scheme_parts(text, a, b, ch):
                     shift = x - len(_AUTH_LABEL)
-                    found += [core.Match(m.kind, m.type, m.value, m.start + shift, m.end + shift)
-                              for m in run(_AUTH_LABEL + text[x:y], mine_on, mine, plain)
-                              if m.start >= len(_AUTH_LABEL)]
+                    got += [core.Match(m.kind, m.type, m.value, m.start + shift, m.end + shift)
+                            for m in run(_AUTH_LABEL + text[x:y], mine_on, mine, plain)
+                            if m.start >= len(_AUTH_LABEL)]
+            found = got
         if pem and (keys or keys_on):
             with _pem.adding():
-                added_keys = run(text, keys_on, keys)
+                got = run(text, keys_on, keys)
             rule = next(r for r in (keys or core.rules()) if r.id == PEM_ID)
-            added_keys = _pem.taken_out(rule.regex, text, [m for m in hits if m.kind != PEM_ID], added_keys)
-        else:
-            added_keys = []
-    except core.ScanIncomplete:
-        raise core.ScanIncomplete(list(hits)) from None
+            added_keys = _pem.taken_out(rule.regex, text, hits, got, PEM_ID)
+    except core.ScanIncomplete:   # the passes before the cut keep their parts (codex round 10)
+        cut = True
     finally:
         LATE_PASS.reset(token)
     new = [core.Match(m.kind, m.type, text[a:b], a, b) for m, a, b in pieces(text, hits, firsts)]
@@ -258,7 +270,10 @@ def added(text: str, hits: list, enabled, rule_list, channel: str, path: str, au
     # so each hit keeps its span and every character next masks stays masked (#252)
     new += [core.Match(m.kind, m.type, text[a:b], a, b)
             for m, a, b in pieces(text, list(hits) + new, added_keys, False)]
-    return sorted(list(hits) + new, key=lambda m: (m.start, m.end)) if new else hits
+    out = sorted(list(hits) + new, key=lambda m: (m.start, m.end)) if new else hits
+    if cut:
+        raise core.ScanIncomplete(list(out))
+    return out
 
 
 def _outer(found: list) -> list:
@@ -274,7 +289,7 @@ def _outer(found: list) -> list:
 def keys(text: str, hits: list, channel: str, path: str, deadline=None, auth=()) -> list:
     """The key parts that final() adds to `hits`."""
     ch = "tool" if channel == "tool" else "prompt"
-    if not (_DER_HINT_RE.search(text) or _auth_hinted(text, ch) or (auth and auth_fields(text, auth, ch))):
+    if not any(_hints(text, ch, auth)):
         return []
     have = {(m.start, m.end, m.kind) for m in hits}
     return [m for m in final(text, hits, channel, path, deadline, auth) if (m.start, m.end, m.kind) not in have]
@@ -314,6 +329,10 @@ def last(text: str, hits: list, parts: list) -> list:
     from . import core
     new = [core.Match(m.kind, m.type, text[a:b], a, b) for m, a, b in pieces(text, hits, parts)
            if m.kind != AUTH_ID or b - a >= _MIN_REST] if parts else []
+    keys = [m for m in parts if m.kind == PEM_ID]   # a key part keeps its edges, as in added()
+    if keys:
+        new = [m for m in new if m.kind != PEM_ID]
+        new += [core.Match(m.kind, m.type, text[a:b], a, b) for m, a, b in pieces(text, list(hits) + new, keys, False)]
     return sorted(list(hits) + new, key=lambda m: (m.start, m.end)) if new else hits
 
 

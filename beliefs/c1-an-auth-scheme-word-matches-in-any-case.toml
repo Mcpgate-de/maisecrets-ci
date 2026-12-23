@@ -41,10 +41,8 @@ replace = ''''''
 [[proof]]
 path = "the late pass does not run the rule on a label"
 file = "maisecrets/detection/late_rules.py"
-find = '''            if label:
-                found = run(text, mine_on, mine, plain)'''
-replace = '''            if False:
-                found = run(text, mine_on, mine, plain)'''
+find = '''            got = run(text, mine_on, mine, plain) if label else []'''
+replace = '''            got = run(text, mine_on, mine, plain) if False else []'''
 
 [[proof]]
 path = "the tool channel reads no disguised label"
@@ -57,10 +55,8 @@ replace = '''    if True:
 [[proof]]
 path = "a DER hit takes the whole late scan of the value"
 file = "maisecrets/detection/late_rules.py"
-find = '''            if label:
-                found = run(text, mine_on, mine, plain)'''
-replace = '''            if label and not firsts:
-                found = run(text, mine_on, mine, plain)'''
+find = '''            got = run(text, mine_on, mine, plain) if label else []'''
+replace = '''            got = run(text, mine_on, mine, plain) if label and not firsts else []'''
 
 [[proof]]
 path = "a short rest is a hit"

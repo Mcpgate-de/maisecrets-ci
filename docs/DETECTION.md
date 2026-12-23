@@ -400,23 +400,35 @@ for leaf, m in findings_by_leaf(detector, response):     # layout "lines", the d
   first. These characters hold at least 40, not all hex digits, with an upper and a lower case letter and a digit,
   `+` or `/`. A `/` is in no more than one of 12 characters, and two or more lines under 64 hold a `+` or a `/` or
   start as DER (`M`) or OpenSSH. After `Proc-Type:`, `DEK-Info:` or `Version:` (an encrypted PEM key, a PGP block)
-  these two rules do not apply when the characters look like random bytes: at least one sixth capital letters, one
+  three rules do not apply when the characters look like random bytes (the `/` rule, the rule for lines under 64
+  and the start check below): at least one sixth capital letters, one
   sixth small letters and one 24th digits. Under 64 characters, only the end, a `-----` line, a quote or a last
   short line may follow. The lines of a key cut short after its match then follow the same rules line by line: the
-  key ends before a line longer than the others, after a shorter line, or after more than 64 characters of line
-  breaks; then a last short line (before the end or a line break) and the checksum line of a PGP block. A line that
+  key ends before a line longer than the others, after a shorter line, after a line that ends in `=` padding, or
+  after more than 64 characters of line breaks; then a last short line (before the end or a line break, not after
+  padding) and the checksum line of a PGP block. A line that
   comes again in these lines (A, A or A, B, A, B) makes them no key lines at all. So words, a table, a log line, a
-  path or a list of ids after a header is no key body. The first bytes of the material are those of a key: a DER
-  SEQUENCE (`0x30`, then a long length, or a short length and an INTEGER or a SEQUENCE), an OpenPGP packet (high
-  bit set) or `openssh-key-v1`; a line that ends in `=` padding is the last one. So distinct ids, base64 of text,
-  JSON or counting bytes, and a list of digests are no key body. A longer line ends the key also at the end of the
+  path or a list of ids after a header is no key body. The first bytes of the material are those of a private key:
+  a DER SEQUENCE (`0x30`) with a length in its shortest form, then the version 0 or 1 (PKCS#1, PKCS#8, SEC1) or the
+  SEQUENCE of a PKCS#5 or PKCS#12 encryption algorithm (an encrypted PKCS#8 key); an OpenPGP secret key or secret
+  subkey packet (tag 5 or 7, old or new format, version 3 to 6, a known public key algorithm); or `openssh-key-v1`.
+  A line that ends in `=` padding is the last one. So distinct ids, base64 of text, JSON or counting bytes, lists
+  of digests (sha256, sha384, sha512), certificates and public keys are no key body. A longer line ends the key also at the end of the
   text. The private-key regex runs first, exactly as before this change, with its own placeholder and other checks;
   its findings come first. The pieces of key material come in the last step, with the `late` rules: a piece is
   cut at the bounds of the regex's matches and judged by the same checks, and only its parts that no finding
   covers are added. A piece that fails a check adds nothing. A regex match that a finding of another rule
-  overlaps stays as before; only the BEGIN line of a key whose lines go on past that match is added. So every
-  character that a finding masked before stays masked, in each channel, in a text, with `fields=` and in both layouts of `findings_by_leaf` (a test
-  compares each against the scan without this change). `findings_by_leaf` reads each string alone for this
+  overlaps stays as before; only the BEGIN line of a key whose lines go on past that match is added. A piece that is
+  a whole regex match adds something only if it has key material after one of its BEGIN lines, or if it is one
+  whole key (its BEGIN and END lines, no BEGIN between) whose body starts a key (lines joined with spaces) or that a
+  private-key finding before it runs into: in the same text the
+  regex step judged it, and in a string of `findings_by_leaf` the release before read it only as a part of the
+  record.
+  `findings_with()` adds the same parts as `findings()`. Past the deadline, the late step gives the parts of the
+  passes that ran to their end. So every character that a finding masked before stays masked, in each channel, in
+  a text, with `fields=`, in `findings_with()` and in both layouts of `findings_by_leaf`.
+  `tests/test_pem_next_baseline.py` checks this against the spans that the release before (8d845f94) itself wrote
+  for 80 cases; random texts are compared against that release's regex path patched into this tree. `findings_by_leaf` reads each string alone for this
   step. In a record scan a regex match that runs past its field ends at that field end; it is judged on the
   whole match, as before. Before the
   material, armor header lines (`Name: value`, such as `Proc-Type:`, `Version:`, `Comment:`) and line breaks are
