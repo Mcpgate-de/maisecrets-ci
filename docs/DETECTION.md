@@ -91,6 +91,32 @@ for m in d.findings(text, channel="tool", path="notes.txt"):
 
 The rule tables and the helpers of `core.py` are no API: they change with the rules.
 
+**Line ends** (since the next release, #253): the rules end a line at `\n`, so with `\r\n` line ends
+`AUTH <value>\r\n` was no Redis line and a password after its label was cut. Now `scan`, `findings` (with and
+without `fields`), `findings_with` and `leaves.findings_by_leaf` read a text with `\r\n` line ends, or with lone `\r`
+line ends and no `\n`, twice (`line_ends.py`). The first read is the exact call of the release before, `fields`
+included. The second reads the LF form (the `\r` of each `\r\n` dropped; in a text with no `\n` each `\r` as
+`\n`) and puts each hit back in the caller's text. Each hit of the first read stays as it is, so a filter after the
+scan, such as `is_fixture` on the hook path, sees the hits of the release before. Of a hit of the LF form only the
+characters that no hit covers are added, as hits of their own that overlap nothing, and only when each hit it
+overlaps has its type (where hits of two types touch, nothing is added there): a password cut at its line end gets
+its rest as a second hit. A part of white space only, and an AUTH before a SASL mechanism of the IANA list, an RFC
+or an HTTP version name (in any case, also before signs), are no addition. The merge sorts the hits once and then
+uses one index over all types; it counts its work and stops at the deadline. A cut of the merge of a record names the
+leaves it finished in `read`. A cut or an ordinary failure of the second read leaves every hit of the first, and
+`findings_with` keeps its remote status. After a cut, the hits found in time are put back once and merged within one
+recovery deadline. A record also looks at the deadline while it makes the LF copy and while it lays out both
+objects for the second read; a cut there gives the first read as the release before gave it. These bounds are the
+library's: the cost of a hook that redacts the hits is the hook's. In a tool
+result, a rule hit that overlaps a stored value (resolved in this session, or found by its fingerprint) grows over
+the whole chain of stored values and hits that overlap it, so no part of the chain stays in clear
+(`hooks._join_exact_places`). A run of `\r` before a `\n` and a
+lone `\r` in a text with `\n` stay as they are, and a hit that ran past a lone `\r` before still does (#257 is
+open). `findings_with` asks the remote detector once, with the text as given, and returns its status as it is.
+`findings_by_leaf` asks a caller's `label` once per path and puts `fields` (layout json) in the JSON text of the
+copy; each pair holds the caller's leaf. A text with a CR line end costs two reads; a text without a `\r` is
+scanned as before.
+
 `core.py` keeps ten parts in modules of their own, so that each file stays readable: `value_checks.py` (the
 checks of a value), `own_rules.py` (`OWN_RULES`, `FALLBACK_RULES`), `text_index.py` (the index of a text and the
 test-code check), `encoded_mail.py` (an address with its @ as %40), `keyword_tail.py` (the vendored keyword
