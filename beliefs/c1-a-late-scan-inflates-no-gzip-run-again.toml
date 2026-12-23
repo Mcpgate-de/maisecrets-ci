@@ -1,5 +1,6 @@
-# c1-a-late-scan-inflates-no-gzip-run-again: the test owns the rule; this file names it and the mutations that must turn it red.
+# c1-a-late-scan-inflates-no-gzip-run-again: an invariant belief. Each mutation must turn at least one owning test red, and each owning test must be red under at least one mutation.
 belief = "c1-a-late-scan-inflates-no-gzip-run-again"
+kind = "invariant"
 control = "C1"
 serves = ["M1.3"]
 statement = "Inside a gzip pool, zlib inflates the same gzip bytes once: a later read of them (the scan of the late rules, the same run in another string) takes the output from the pool's memo (its longest inflate of those bytes) whenever that output decides the answer for its own cap exactly, cut to that cap, and is charged and counted as an inflate; zlib runs again after a smaller first cap and for a stream that breaks within the cap. So each scan decodes, finds and withholds what it did with a new inflate."
@@ -23,3 +24,11 @@ path = "a read from the memo is not cut to its cap"
 file = "maisecrets/detection/normalise.py"
 find = '''            return out[:cap], cap, False, False'''
 replace = '''            return out, len(out), False, False'''
+
+[[proof]]
+path = "the late scan reads the first scan's gzip output with no charge (4cc29bc3)"
+file = "maisecrets/detection/late_rules.py"
+find = '''        firsts = run(text, other_on, other) if der and (other or other_on) else []'''
+replace = '''        from .normalise import read_again
+        with read_again():
+            firsts = run(text, other_on, other) if der and (other or other_on) else []'''
