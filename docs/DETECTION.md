@@ -399,14 +399,16 @@ for leaf, m in findings_by_leaf(detector, response):     # layout "lines", the d
   width but the first and the last, no line the same as the line before, and a second line not the same as the
   first. These characters hold at least 40, not all hex digits, with an upper and a lower case letter and a digit,
   `+` or `/`. A `/` is in no more than one of 12 characters, and two or more lines under 64 hold a `+` or a `/` or
-  start as DER (`M`) or OpenSSH. After `Proc-Type:`, `DEK-Info:` or `Version:` (an encrypted PEM key, a PGP block)
-  three rules do not apply when the characters look like random bytes (the `/` rule, the rule for lines under 64
-  and the start check below): at least one sixth capital letters, one
-  sixth small letters and one 24th digits. Under 64 characters, only the end, a `-----` line, a quote or a last
+  start as DER (`M`) or OpenSSH. After the armor of an encrypted PEM key (`Proc-Type: 4,ENCRYPTED`, then
+  `DEK-Info:` with a known CBC cipher and an IV of one cipher block in hex) three rules do not apply (the `/` rule,
+  the rule for lines under 64 and the start check below) when the body decodes to whole blocks of that cipher, or,
+  for a body cut short, when its characters look like random bytes: at least one sixth capital letters, one sixth
+  small letters and one 24th digits. Other armor lines (`Version:`, `Comment:`) change no rule: the body of a PGP
+  block starts with its secret key packet. Under 64 characters, only the end, a `-----` line, a quote or a last
   short line may follow. The lines of a key cut short after its match then follow the same rules line by line: the
   key ends before a line longer than the others, after a shorter line, after a line that ends in `=` padding, or
   after more than 64 characters of line breaks; then a last short line (before the end or a line break, not after
-  padding) and the checksum line of a PGP block. A line that
+  padding) and, only in a PGP block, the checksum line (`=` and 4 characters). A line that
   comes again in these lines (A, A or A, B, A, B) makes them no key lines at all. So words, a table, a log line, a
   path or a list of ids after a header is no key body. The first bytes of the material are those of a private key:
   a DER SEQUENCE (`0x30`) with a length in its shortest form, then the version 0 or 1 (PKCS#1, PKCS#8, SEC1) or the
@@ -430,7 +432,10 @@ for leaf, m in findings_by_leaf(detector, response):     # layout "lines", the d
   `tests/test_pem_next_baseline.py` checks this against the spans that the release before (8d845f94) itself wrote
   for 80 cases; random texts are compared against that release's regex path patched into this tree. `findings_by_leaf` reads each string alone for this
   step. In a record scan a regex match that runs past its field ends at that field end; it is judged on the
-  whole match, as before. Before the
+  whole match, as before. Where that field holds only the BEGIN line (with its armor lines and a closing quote),
+  the finding stays only if the release before reported a private-key finding at that start: a second scan of the
+  record under the regex path of the release before decides it, once per record and only for such a field. So a
+  header alone in a field is no new finding in either layout. Before the
   material, armor header lines (`Name: value`, such as `Proc-Type:`, `Version:`, `Comment:`) and line breaks are
   skipped. A line break is a real one, `\n` or `\r` escaped, `\u000a`, `&#10;`, `%0A`, ` | ` or `|`, and between
   key lines also a tag of 1 to 4 letters (`</td><td>`, `<span>`). An armor value ends at the next line break of

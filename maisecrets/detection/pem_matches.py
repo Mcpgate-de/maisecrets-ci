@@ -103,13 +103,18 @@ _VALUE_ENDS = {"lf": _LazyRx(r"[\n\r]"), "esc": _LazyRx(r"\\+(?:[nrt]|u000[aAdD]
 _HEX = frozenset("0123456789abcdefABCDEF")
 _OPENSSH = "b3BlbnNzaC1rZXktdjE"   # base64 of "openssh-key-v1"
 _B64_RUN_RE = _LazyRx(r"[A-Za-z0-9+/=]+")
+_KEY_CHAR_RE = _LazyRx(r"[A-Za-z0-9+/]")
 _CHUNK_RE = _LazyRx(r"[A-Za-z0-9+/=]{1,64}")
 _SHORT_RE = _LazyRx(r"=?[A-Za-z0-9+/]{1,7}={0,2}")   # a last short line, or the checksum line of a PGP block
 _PAD_RE = _LazyRx(r"[A-Za-z0-9+/]{1,7}={1,2}")
 _CRC_RE = _LazyRx(r"=[A-Za-z0-9+/]{4}(?![A-Za-z0-9+/=])")   # the checksum line of a PGP block
 _GAP_MAX = 64       # separators between two key lines: a line break, an indent, tags; more ends the key
-# armor headers of an encrypted PEM key or a PGP block: its body is random bytes, not DER
-_ARMOR_RE = _LazyRx(r"(?:Proc-Type|DEK-Info|Version): ")
+# the armor of an encrypted PEM key (RFC 1421): Proc-Type, then DEK-Info with the cipher and its IV in hex
+_PROC_RE = _LazyRx(r"Proc-Type: 4,ENCRYPTED")
+_DEK_RE = _LazyRx(r"DEK-Info: ([A-Z0-9-]{3,24}),([0-9A-Fa-f]{16,32})(?![0-9A-Za-z+/=])")
+# the CBC ciphers of an encrypted PEM key (OpenSSL), by their block size: the IV is one block
+_BLOCK16_RE = _LazyRx(r"(?:AES|CAMELLIA|ARIA)-(?:128|192|256)-CBC|SEED-CBC|SM4-CBC")
+_BLOCK8_RE = _LazyRx(r"DES-(?:EDE3?-)?CBC|DESX-CBC|BF-CBC|CAST5?-CBC|IDEA-CBC|RC2-(?:40-|64-)?CBC")
 # the public key algorithms of OpenPGP (RFC 9580 9.1): RSA, Elgamal, DSA, ECDH, ECDSA, EdDSA, X25519 to Ed448
 _PGP_ALGOS = frozenset((1, 2, 3, 16, 17, 18, 19, 20, 22, 25, 26, 27, 28))
 # the start of the PKCS#5 (1.2.840.113549.1.5) and PKCS#12 PBE (1.2.840.113549.1.12) OIDs
@@ -236,14 +241,16 @@ def _line(text: str, p: int, hi: int, rx=_B64_RUN_RE):
     return None if q < 0 else rx.match(text, q, hi)
 
 
-def _material(text: str, p: int, hi: int, armor: bool = False) -> bool:
+def _material(text: str, p: int, hi: int, block: int = 0) -> bool:
     """Key material at p, after the lead of a BEGIN line: base64 lines of 64 characters, or of 8 or more before a
     line break (not a space or a `|`), all of one width but the first and the last, no line the same as the one
     before. Read whole lines until 64 characters or more (at most 127): at least 40, not all hex digits, with an
     upper and a lower case letter and a digit, `+` or `/`; a "/" in no more than one of 12 characters (a path has
     more); two or more lines under 64 hold a "+" or "/" or start as DER or OpenSSH (ids do not); the first bytes are
-    those of a key (_starts_a_key). After armor headers of an encrypted key (`armor`) these three (the "/" rule,
-    the rule for lines under 64 and the start) do not apply when the characters look like random bytes (_random).
+    those of a key (_starts_a_key). After the armor of an encrypted PEM key (`block`, its cipher block size:
+    _encrypted) these three (the "/" rule, the rule for lines under 64 and the start) do not apply when the body
+    is whole blocks of the cipher (_whole_blocks) or, for a body cut short, its characters look like random bytes
+    (_random). Other armor (Version:, Comment:) changes no rule: a PGP body starts with its packet.
     A line that ends in `=` padding is the last one.
     Under 64 characters, only the end, a `-----` line, a quote or a last short line may follow. A second line the
     same as the first is no key either. So a hash, a name, a path, ids, a table or prose after a header in a
@@ -253,7 +260,7 @@ def _material(text: str, p: int, hi: int, armor: bool = False) -> bool:
         again = _line(text, first.end(), hi)
         if again is not None and again.group() == first.group():
             return False    # the first line again: a list of the same path or id, no key
-    got, width = "", 0
+    got, width, lead = "", 0, p
     while len(got) < 64:
         c = _line(text, p, hi, _CHUNK_RE)
         n = 0 if c is None else len(c.group())
@@ -266,7 +273,7 @@ def _material(text: str, p: int, hi: int, armor: bool = False) -> bool:
         got, p, width = got + c.group(), c.end(), n if n == 64 else width or n
     return (len(got) >= 40 and not _HEX.issuperset(got) and any(x.isupper() for x in got)
             and any(x.islower() for x in got) and any(x.isdigit() or x in "+/" for x in got)
-            and (armor and _random(got) or got.count("/") * 12 <= len(got)
+            and (block and (_random(got) or _whole_blocks(text, lead, hi, block)) or got.count("/") * 12 <= len(got)
                  and (width >= 64 or len(got) == width or "+" in got or "/" in got or got.startswith(("M", _OPENSSH)))
                  and _starts_a_key(got))
             and (len(got) >= 64 or _after(text, p, hi)))
@@ -341,14 +348,41 @@ def _random(got: str) -> bool:
             and sum(x.isdigit() for x in got) * 24 >= n)
 
 
-def _lines_end(text: str, p: int, hi: int) -> int:
+def _encrypted(text: str, at: int, lead: int) -> int:
+    """The cipher block size of an encrypted PEM key whose armor runs from `at` (the end of its BEGIN line) to
+    `lead`: Proc-Type: 4,ENCRYPTED first, then DEK-Info with a known CBC cipher and an IV of one block in hex (no
+    base64 character after it); 0 for any other armor (codex HIGH round 11)."""
+    p = _skip(text, at, lead, _GAP_MAX)
+    m = None if p < 0 else _PROC_RE.match(text, p, lead)
+    p = -1 if m is None else _skip(text, m.end(), lead, _GAP_MAX)
+    d = None if p < 0 else _DEK_RE.match(text, p, lead)
+    if d is None:
+        return 0
+    n = 16 if _BLOCK16_RE.fullmatch(d.group(1)) else 8 if _BLOCK8_RE.fullmatch(d.group(1)) else 0
+    return n if len(d.group(2)) == 2 * n else 0
+
+
+def _whole_blocks(text: str, p: int, hi: int, block: int) -> bool:
+    """Whether the key lines at p (_lines_end) decode to whole blocks of the cipher: the body of an encrypted PEM
+    key, read once for its lead (_material_at). _material needs 40 characters: two blocks or more."""
+    end, q, n, last = _lines_end(text, p, hi), p, 0, ""
+    while True:
+        r = _line(text, q, end)
+        if r is None:
+            break
+        last, q, n = r.group(), r.end(), n + len(r.group())
+    size = n // 4 * 3 - (len(last) - len(last.rstrip("=")))
+    return n > 0 and n % 4 == 0 and size % block == 0   # no lines: a list that repeats a line (_lines_end)
+
+
+def _lines_end(text: str, p: int, hi: int, pgp: bool = False) -> int:
     """The end of the key lines of a key cut short, at p after its lead: lines of 64 or more, or of 8 or more before a
     line break, of one width (the first may be short before a line of 64; a shorter line is the last one, a longer one
     ends the key before it), then a last short line (before the end, or before a line break after key lines) and
     the checksum line of a PGP block. A line that came before in these lines (A, A or A, B, A, B) makes them a list
     of paths or ids: no key lines at all, as a key repeats no line. The same rules as _material, for every line; at
-    most _GAP_MAX separators between two lines. A line that ends in `=` padding is the last one: only the checksum
-    line of a PGP block may follow it."""
+    most _GAP_MAX separators between two lines. A line that ends in `=` padding is the last one. The checksum line
+    (and a short last line that starts with `=`) follows only in a PGP block (`pgp`, codex MEDIUM round 11)."""
     end, width, first_end, seen, padded = p, 0, 0, set(), False
     while True:
         r = _line(text, end, hi)
@@ -370,31 +404,32 @@ def _lines_end(text: str, p: int, hi: int) -> int:
             padded = True
             break
     if not padded:
-        end = _last_line(text, end, hi, width)
-    c = _line(text, end, hi, _CRC_RE)
+        end = _last_line(text, end, hi, width, pgp)
+    c = _line(text, end, hi, _CRC_RE) if pgp else None
     return c.end() if c is not None and (_ends(text, c.end(), hi) or _EOL_RE.match(text, c.end(), hi)) else end
 
 
-def _last_line(text: str, end: int, hi: int, width: int) -> int:
+def _last_line(text: str, end: int, hi: int, width: int, pgp: bool = False) -> int:
     """The end of a last short line after `end`: one with padding, or one before the end or before a line break
-    after key lines; else `end`."""
+    after key lines; else `end`. Only in a PGP block may it start with `=` (its checksum line)."""
     m = _line(text, end, hi, _PAD_RE)
     if m is not None:
         return m.end()
     m = _line(text, end, hi, _SHORT_RE)
-    if m is None or "=" in m.group()[1:] or _B64_RUN_RE.match(text, m.end(), hi) is not None:
+    if m is None or "=" in m.group()[1:] or _B64_RUN_RE.match(text, m.end(), hi) is not None \
+            or not pgp and m.group().startswith("="):
         return end
     return m.end() if _ends(text, m.end(), hi) or (width and _EOL_RE.match(text, m.end(), hi)) else end
 
 
 def _material_at(text: str, at: int, lead: int, hi: int, memo: dict) -> bool:
-    """_material at the lead of the header that ends at `at`, once per lead, armor and end: many headers share one
-    lead (armor lines between them), and the first run there is read once (codex H1 round 9)."""
-    armor = _ARMOR_RE.search(text, at, min(lead, at + 64)) is not None
-    key = ("m", lead, hi, armor)
+    """_material at the lead of the header that ends at `at`, once per lead, cipher block and end: many headers
+    share one lead (armor lines between them), and the first run there is read once (codex H1 round 9)."""
+    block = _encrypted(text, at, lead)
+    key = ("m", lead, hi, block)
     got = memo.get(key)
     if got is None:
-        got = memo[key] = _material(text, lead, hi, armor)
+        got = memo[key] = _material(text, lead, hi, block)
     return got
 
 
@@ -457,7 +492,7 @@ def _joined(rx, text: str, lo: int, hi: int):
             if nxt is not None:
                 end = max(nxt.end(), last[1]) if at_end else last[1]
             elif at_end:    # a key cut short after the match: its key lines, which the body rules no longer take
-                end = _lines_end(text, lead, hi)   # once per text: no match follows
+                end = _lines_end(text, lead, hi, "PGP" in h.group().upper())   # once per text: no match follows
             else:
                 end = last[1]
             if quote >= 0:
@@ -553,17 +588,76 @@ def adding():
         ADD.reset(token)
 
 
+# in this block pem_matches gives the matches of next as they are: the scan of next_kept
+_NEXT: contextvars.ContextVar = contextvars.ContextVar("maisecrets_pem_next", default=False)
+# id(text) -> (text, the context of its scan, the starts of its matches that end at a field end as a header alone)
+_BARE: dict = {}
+
+
 def pem_matches(text: str, base):
     """The private-key matches of next: `base`, the matches of core's own regex path, each as it is. In a record
     scan a match that runs past the field it starts in ends at that field end (_Judged), and so hides no finding of
-    a later field: its findings_by_leaf part is the same, and core judges it by the whole match (#252)."""
+    a later field: its findings_by_leaf part is the same, and core judges it by the whole match (#252). A match
+    whose part up to that end is a header alone (_bare) is noted for next_kept."""
+    if _NEXT.get():
+        yield from base
+        return
     rec = in_record(text)
     for m in base:
         if rec and m.end() > m.start():
             fe = field_end(text, m.start())
             if m.end() > fe:
+                if _bare(text, m.start(), fe):
+                    _note_bare(text, m.start())
                 m = _Judged(m, fe)
         yield m
+
+
+def _bare(text: str, a: int, fe: int) -> bool:
+    """Whether text[a:fe] holds only private BEGIN lines, their armor lines, separators and then no letter, digit,
+    `+` or `/` (a closing quote): no character of a key."""
+    memo: dict = {}
+    while a < fe:
+        h = _PRIVATE_RE.match(text, a, fe)
+        if h is None:
+            return _KEY_CHAR_RE.search(text, a, fe) is None
+        a = _skip(text, _lead_end(text, h.end(), fe, memo), fe)
+    return True
+
+
+def _note_bare(text: str, start: int) -> None:
+    got = _BARE.get(id(text))
+    if got is None or got[0] is not text:
+        if len(_BARE) > 8:
+            _BARE.clear()   # notes that no entry point read: a few texts are kept, not every one
+        got = _BARE[id(text)] = (text, contextvars.copy_context(), set())
+    got[2].add(start)
+
+
+def next_kept(text: str, hits: list, scan) -> list:
+    """`hits` without each private-key hit of a match that ends at its field end as a header alone where next gave
+    no private-key hit: a header alone in a field is a finding only where next found it (in layout json next
+    dropped such a match for a hit of another rule in a later string, codex MEDIUM round 11). `scan()`, run once in
+    the context of the scan, under the matches of next, gives the hits of next; past the deadline all stay."""
+    got = _BARE.pop(id(text), None)
+    if got is None or got[0] is not text:
+        return hits
+    bare = {m.start for m in hits if m.kind == "private-key" and m.start in got[2]}
+    if not bare:
+        return hits
+
+    def run():
+        token = _NEXT.set(True)
+        try:
+            return scan()
+        finally:
+            _NEXT.reset(token)
+    from .deadline import ScanIncomplete
+    try:
+        bare -= {m.start for m in got[1].run(run) if m.kind == "private-key"}
+    except ScanIncomplete:
+        return hits
+    return [m for m in hits if not (m.kind == "private-key" and m.start in bare)] if bare else hits
 
 
 def _check() -> None:

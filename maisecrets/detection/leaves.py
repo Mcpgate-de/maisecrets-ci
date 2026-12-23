@@ -33,6 +33,7 @@ from .deadline import ScanIncomplete
 from .prefilter import rules_for, with_response_rules
 from .lazy_regex import LazyRx
 from .normalise import one_gzip_pool, read_again
+from . import pem_matches as _pem
 from .pem_matches import json_leaves
 from .text_index import record_fields
 from .wordlists import words as _words
@@ -686,7 +687,7 @@ def _scan_segments(detector, segments: list, order, channel: str, kwargs: dict) 
         rules_cm = with_response_rules(text, order) if order else contextlib.nullcontext()
         try:
             with record_fields(text, starts, values), rules_cm:
-                found = detector.findings(text, channel=channel, **kwargs)
+                found = _next_kept(text, detector.findings(text, channel=channel, **kwargs), channel, kwargs)
         except ScanIncomplete as e:
             # past the deadline: the segments before, and this one's findings so far, placed in their strings; the
             # strings of the segments before are read whole
@@ -696,6 +697,13 @@ def _scan_segments(detector, segments: list, order, channel: str, kwargs: dict) 
         if counts:
             rec.add(chars_scanned=len(text))
     return out
+
+
+def _next_kept(text: str, found: list, channel: str, kwargs: dict) -> list:
+    """The findings of a record text without a header alone in a field that next did not find (#252)."""
+    from . import core
+    ch = "tool" if channel == "tool" else "prompt"
+    return _pem.next_kept(text, found, lambda: core._scan(text, channel=ch, path=kwargs.get("path") or ""))
 
 
 def _placed(found: list, placed: list) -> list:
@@ -829,7 +837,7 @@ def _scan_layout(detector, obj, channel: str, layout: str, lab, prep, rec, outer
         rec.add(chars_total=len(text))
     try:
         with json_leaves(text, [(x.start, x.end) for x in leaves]):   # a private key ends with its string (#252)
-            found = detector.findings(text, channel=channel, **kwargs)
+            found = _next_kept(text, detector.findings(text, channel=channel, **kwargs), channel, kwargs)
     except ScanIncomplete as e:
         # one scan: none read whole
         raise _timing.attach(ScanIncomplete(_json_placed(e.findings, leaves), e.reason, [])) from None

@@ -5,8 +5,8 @@ Synthetic values: every key body is seeded random bytes after the first bytes of
     python3 tests/pem_cases.py <checkout> > tests/pem_next_baseline.json
 
 writes the file from a checkout of the release before (origin/next 8d845f94 for #252). Each text is read with
-scan(), findings() (also with fields=), findings_with(), and findings_by_leaf() in the layouts lines and json, on
-both channels; each record with findings_by_leaf() in both layouts. A covered character is one inside a finding; a
+scan(), findings() (also with fields=: one field for the whole text, and one field per line), findings_with(), and
+findings_by_leaf() in the layouts lines and json, on both channels; each record with findings_by_leaf() in both layouts. A covered character is one inside a finding; a
 record gives one set per string, by its place in the walk of json_text."""
 from __future__ import annotations
 
@@ -126,11 +126,17 @@ def coverage(detector, leaves) -> dict:
     for cid, text in texts():
         got = out.setdefault("text " + cid, {})
         whole = [(0, len(text), ("notes",))]
+        per_line, at = [], 0   # one field per line: a key and a header in other fields
+        for j, line in enumerate(text.split("\n")):
+            if line:
+                per_line.append((at, at + len(line), (f"f{j}",)))
+            at += len(line) + 1
         obj = {"a": "x", "notes": text}
         for ch in ("tool", "prompt"):
             got[ch + " scan"] = _spans(detector.scan(text, channel=ch))
             got[ch] = _spans(detector.findings(text, channel=ch))
             got[ch + " fields"] = _spans(detector.findings(text, channel=ch, fields=whole))
+            got[ch + " fields per line"] = _spans(detector.findings(text, channel=ch, fields=per_line))
             got[ch + " with"] = _spans(detector.findings_with(text, ch).findings)
             for layout in ("lines", "json"):
                 got[ch + " leaf " + layout] = _by_string(

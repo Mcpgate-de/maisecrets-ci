@@ -1,8 +1,8 @@
 """A text or a record with private key blocks loses no masked character against the release before #252.
 
 pem_next_baseline.json holds, for each case of pem_cases.py, the characters that origin/next 8d845f94 masked at each
-entry point (scan(), findings() with and without fields=, findings_with(), findings_by_leaf() in the layouts lines
-and json), on both channels. This tree must mask each of them: it runs the regex path of next and only adds parts
+entry point (scan(), findings() without fields= and with one field or one field per line, findings_with(),
+findings_by_leaf() in the layouts lines and json), on both channels. This tree must mask each of them: it runs the regex path of next and only adds parts
 (pem_matches.py, late_rules.added). The file was written by the real release, not by a patched copy of this tree.
 Write it again only from a checkout of the release before:
 `python3 tests/pem_cases.py <checkout> > tests/pem_next_baseline.json`.
@@ -56,11 +56,21 @@ class NoCharacterLost(unittest.TestCase):
         self.assertEqual(lost, [])
 
     def test_the_file_holds_masked_characters_at_each_entry_point(self):
-        """Premise: the release before masked something at each entry point, so an empty file cannot pass."""
+        """Premise: the release before masked something at each entry point of a text and of a record, on each
+        channel, so an empty file cannot pass; and a field of a record or of fields= ends a match there."""
         before = load()
-        for entry in ("tool", "prompt", "tool scan", "tool fields", "tool with", "tool leaf lines", "tool leaf json"):
-            with self.subTest(entry=entry):
-                self.assertTrue(any(entries.get(entry) for entries in before.values()))
+        texts = [v for k, v in before.items() if k.startswith("text ")]
+        records = [v for k, v in before.items() if k.startswith("record ")]
+        for ch in ("tool", "prompt"):
+            for entry in ("", " scan", " fields", " fields per line", " with", " leaf lines", " leaf json"):
+                with self.subTest(entry=ch + entry):
+                    self.assertTrue(any(entries.get(ch + entry) for entries in texts))
+            with self.subTest(entry=ch + " record"):
+                self.assertTrue(any(entries.get(ch) for entries in records))
+        # one field per line: next masked spans over two or more fields, which this tree cuts at a field end
+        text = dict(pem_cases.texts())
+        self.assertTrue(any("\n" in text[k[5:]][a:b].strip() for k, e in before.items() if k.startswith("text ")
+                            for a, b in e["tool fields per line"]))
 
 
 if __name__ == "__main__":

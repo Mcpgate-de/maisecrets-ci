@@ -1488,7 +1488,7 @@ class Round10Tests(unittest.TestCase):
         self.assertEqual((len(body), body.count("=")), (128, 1))
         lines = f"{body[:64]}\n{body[64:]}"
         short = base64.b64encode(PKCS1 + random.Random(11).randbytes(66)).decode()
-        self.assertTrue(len(short) % 64 < 64 and short.endswith("="))
+        self.assertTrue(len(short) % 64 != 0 and short.endswith("="))   # a last line shorter than 64
         shapes = {"shorter": (lines, "BuildStatus"), "equal": (lines, "BuildStatusOfTheNightlyPipeline" * 2 + "Ok"),
                   "longer": (lines, "BuildStatusOfTheNightlyPipelineForTheMainBranchIsGreenAgainToday1234567"),
                   "short padded line": (f"{short[:64]}\n{short[64:]}", "Done")}
@@ -1712,6 +1712,162 @@ class Round10Tests(unittest.TestCase):
                                          leaf_covered(as_next(run)).get(("b",), set()))
         found = by_leaf({"a": CUT, "b": FULL})   # a whole match with key material in a later string
         self.assertEqual(clear(FULL, found.get(("b",), [])), [])
+
+
+def ec_encrypted(seed: int, cipher: str = "AES-256-CBC", iv_len: int = 32, size: int = 128,
+                 armor: str = "Proc-Type: 4,ENCRYPTED\n", width: int = 64) -> tuple:
+    """(an encrypted traditional EC key, its body): the armor of OpenSSL, `size` random bytes of ciphertext whose
+    first 64 base64 characters do not look like random bytes (PM._random) and start no key, as 22 of 10,000 real
+    ones do (codex HIGH round 11). The search over the seeds is deterministic."""
+    r = random.Random(seed)
+    while True:
+        raw = r.randbytes(size)
+        body = base64.b64encode(raw).decode()
+        if not PM._random(body[:64]) and not PM._starts_a_key(body) and PM._material(body + "\n", 0, len(body) + 1):
+            continue    # the other rules take it: no case for the block check
+        if not PM._random(body[:64]):
+            break
+    iv = "".join(r.choice("0123456789ABCDEF") for _ in range(iv_len))
+    lines = "\n".join(textwrap.wrap(body, width))
+    return (f"{DASHES}BEGIN EC PRIVATE KEY{DASHES}\n{armor}DEK-Info: {cipher},{iv}\n\n{lines}\n"
+            f"{DASHES}END EC PRIVATE KEY{DASHES}\n", lines)
+
+
+class Round11Tests(unittest.TestCase):
+    """Round 11 of the gates: an encrypted PEM key is read by its armor and its cipher blocks; Version: makes no
+    body random; the checksum line follows only in a PGP block; a header alone in a field is a finding only where
+    next found it."""
+
+    def no_more_than_next(self, text: str, what: str):
+        for channel in CHANNELS:
+            with self.subTest(what=what, channel=channel):
+                now = covered(D.findings(text, channel=channel))
+                was = covered(as_next(lambda: D.findings(text, channel=channel)))
+                self.assertEqual(sorted(now - was), [])
+
+    def test_an_encrypted_ec_key_whose_body_looks_ordinary_is_masked_after_a_cut_key(self):
+        """codex HIGH round 11: 22 of 10,000 encrypted EC keys failed the check for random bytes, and the body stayed
+        clear after a cut key in scan(), findings(), fields= and findings_with(). Whole blocks of the cipher in the
+        DEK-Info line now make it key material."""
+        k, lines = ec_encrypted(1101)
+        text = f"{CUT}\n{k}"
+        whole = [(0, len(text), ("notes",))]
+        for channel in CHANNELS:
+            with self.subTest(channel=channel):
+                self.assertEqual(key_clear(text, lines, D.findings(text, channel=channel)), 0)
+                self.assertEqual(key_clear(text, lines, core.scan(text, channel=channel)), 0)
+                self.assertEqual(key_clear(text, lines, D.findings(text, channel=channel, fields=whole)), 0)
+                self.assertEqual(key_clear(text, lines, D.findings_with(text, channel).findings), 0)
+        for cipher, iv, width in (("DES-EDE3-CBC", 16, 64), ("AES-128-CBC", 32, 64), ("CAMELLIA-256-CBC", 32, 64),
+                                  ("AES-256-CBC", 32, 76)):   # 76: the blocks are counted from the first line
+            k, lines = ec_encrypted(1102, cipher, iv, width=width)
+            with self.subTest(cipher=cipher, width=width):
+                self.assertEqual(key_clear(f"{CUT}\n{k}", lines, D.findings(f"{CUT}\n{k}", channel="tool")), 0)
+
+    def test_an_encrypted_body_needs_its_armor_and_whole_blocks(self):
+        """Without Proc-Type, with an unknown cipher, an IV of another length, or a body that is no whole number of
+        cipher blocks, the same ordinary looking body gets no more than next."""
+        cases = {"no Proc-Type": ec_encrypted(1103, armor=""), "Version": ec_encrypted(1103, armor="Version: 1\n"),
+                 "unknown cipher": ec_encrypted(1103, "AES-256-GCM"), "RC4 with 8 bytes": ec_encrypted(1103, "RC4", 16),
+                 "short IV": ec_encrypted(1103, iv_len=16),
+                 "long IV": ec_encrypted(1103, iv_len=40), "IV for DES": ec_encrypted(1103, "DES-EDE3-CBC", 32),
+                 "120 bytes": ec_encrypted(1103, size=120), "121 bytes": ec_encrypted(1103, size=121)}
+        k, lines = ec_encrypted(1103)
+        first, second = lines.split("\n")[:2]
+        cases["repeated line"] = (k.replace(lines, f"{first}\n{second}\n{first}"), "")
+        ids = "AlphaBRAVOCharlieDELTAEchoFOXTROTGolfHOTELIndiaJULIETKilo+LIMAMikeNOVEMBEROscar"   # no digit: not random
+        cases["ids under armor"] = (k.replace(lines, ids), "")
+        for name, (k, _lines) in cases.items():
+            self.no_more_than_next(f"{CUT}\n{k}", name)
+
+    def test_a_version_line_makes_no_digest_list_a_key_body(self):
+        """codex MEDIUM round 11: `Version: 1.0` after a private header let a list of sha512 digests pass as random
+        bytes (base [0, 142), round 10 [0, 245) for seed 7)."""
+        import hashlib
+        rcut = key(1, "RSA PRIVATE KEY")[:120]
+        for seed in range(40):
+            rng = random.Random(seed)
+            for name, fn in (("sha512", hashlib.sha512), ("sha384", hashlib.sha384)):
+                dig = "\n".join(base64.b64encode(fn(rng.randbytes(8)).digest()).decode() for _ in range(4))
+                for armor in ("Version: 1.0", "Version: GnuPG v2\nComment: release"):
+                    self.no_more_than_next(f"{rcut}\n{DASHES}BEGIN PRIVATE KEY{DASHES}\n{armor}\n\n{dig}\nthanks",
+                                           f"{name} {seed}")
+
+    def test_a_checksum_shaped_line_ends_no_pem_key(self):
+        """codex MEDIUM round 11: after the padded lines of a cut RSA key a line `=TRUE` was taken as a PGP checksum.
+        It stays clear after padded and after unpadded lines; in a PGP block the checksum line is still taken."""
+        padded = base64.b64encode(PKCS1 + random.Random(10).randbytes(88)).decode()
+        whole = base64.b64encode(PKCS1 + random.Random(10).randbytes(89)).decode()
+        short = base64.b64encode(PKCS1 + random.Random(12).randbytes(53)).decode()
+        self.assertEqual((padded.count("="), whole.count("="), len(whole), len(short)), (1, 0, 128, 80))
+        for name, body in (("padded", padded), ("whole lines", whole), ("short last line", short)):
+            for after in ("=TRUE", "=ab12", "=Ok1"):
+                lines = "\n".join(textwrap.wrap(body, 64))
+                text = f"{CUT}\n{DASHES}BEGIN RSA PRIVATE KEY{DASHES}\n{lines}\n{after}\nthanks"
+                at, end = text.index(lines), text.index("\n" + after) + 1
+                for channel in CHANNELS:
+                    with self.subTest(body=name, after=after, channel=channel):
+                        found = D.findings(text, channel=channel)
+                        self.assertEqual(clear(text, found, at, at + len(lines)), [])
+                        self.assertEqual(len(clear(text, found, end, end + len(after))), len(after))
+        crc = "=" + base64.b64encode(b"\x01\x02\x03").decode()
+        lines = "\n".join(textwrap.wrap(base64.b64encode(PGP_SECRET + random.Random(13).randbytes(90)).decode(), 64))
+        text = f"{CUT}\n{DASHES}BEGIN PGP PRIVATE KEY BLOCK{DASHES}\n\n{lines}\n{crc}\nthanks"
+        at = text.index(crc)
+        self.assertEqual(clear(text, D.findings(text, channel="tool"), at, at + len(crc)), [])
+
+    def test_a_header_alone_in_a_field_is_a_finding_only_where_next_found_it(self):
+        """codex MEDIUM round 11: in layout json a field that holds only a private header was masked (27
+        characters) where next masked nothing. Each field gets what next gave it, a later full key is masked, and
+        in layout lines a k8s Secret after the header keeps its own finding (the round 9 field bound)."""
+        head = f"{DASHES}BEGIN PRIVATE KEY{DASHES}"
+        k8s = ("apiVersion: v1", "kind: Secret", "data:", "  tls.key: " + b64_of("2d2d2d2d2d424547494e", 30, 3))
+        records = {"password": {"h": head, "p": REDIS, "k": FULL}, "key": {"h": head, "k": FULL},
+                   "word": {"h": f"{DASHES}BEGIN RSA PRIVATE KEY{DASHES}", "n": "hello", "k": FULL},
+                   "armor": {"h": encrypted(14).split("\n\n")[0], "p": REDIS, "k": FULL},
+                   "quoted": {"h": f'HEADER = "{head}"', "p": "password: " + PASSWORD, "k": FULL},
+                   "k8s": {"h": head, **{f"s{i}": v for i, v in enumerate(k8s)}, "e": END_ONLY.replace("OPENSSH ", "")}}
+        for name, obj in records.items():
+            for layout in ("lines", "json"):
+                for channel in CHANNELS:
+                    now = leaf_covered(L.findings_by_leaf(D, obj, channel=channel, layout=layout))
+                    was = leaf_covered(as_next(lambda: L.findings_by_leaf(D, obj, channel=channel, layout=layout)))
+                    for f, v in obj.items():
+                        with self.subTest(record=name, layout=layout, channel=channel, field=f):
+                            if v == FULL:
+                                self.assertEqual(key_clear(v, v, [core.Match("k", "SECRET", v, a, a + 1)
+                                                                  for a in now.get((f,), ())]), 0)
+                            elif f in ("h", "e"):
+                                self.assertEqual(now.get((f,), set()), was.get((f,), set()))
+                            else:
+                                self.assertLessEqual(was.get((f,), set()), now.get((f,), set()))
+        now = leaf_covered(L.findings_by_leaf(D, records["k8s"], channel="tool", layout="lines"))
+        self.assertTrue(now.get(("s3",)))
+
+    def test_a_header_alone_in_a_field_of_fields_or_findings_with_is_a_finding_only_where_next_found_it(self):
+        """fields= in findings() and findings_with() cuts no match at a field end: the header field gets what next
+        gave it, and no character that next masked is lost. Where no finding of another rule overlaps the match of
+        next, the later key is masked (with a password line between, next dropped that match for the password, and
+        that stays)."""
+        head = f"{DASHES}BEGIN PRIVATE KEY{DASHES}"
+        k = FULL.rstrip("\n")
+        for middle in (REDIS, "hello"):
+            text = f"{head}\n{middle}\n{FULL}"
+            fields, at = [], 0
+            for j, line in enumerate(text.split("\n")):
+                if line:
+                    fields.append((at, at + len(line), (f"f{j}",)))
+                at += len(line) + 1
+            for channel in CHANNELS:
+                for name, fn in (("findings", lambda: D.findings(text, channel=channel, fields=fields)),
+                                 ("findings_with", lambda: D.findings_with(text, channel, fields=fields).findings)):
+                    with self.subTest(middle=middle[:5], entry=name, channel=channel):
+                        now, was = fn(), as_next(fn)
+                        span = set(range(len(head)))
+                        self.assertEqual(covered(now) & span, covered(was) & span)
+                        self.assertLessEqual(covered(was), covered(now))
+                        if middle == "hello":
+                            self.assertEqual(key_clear(text, k, now), 0)
 
 
 class FieldBoundTests(unittest.TestCase):
