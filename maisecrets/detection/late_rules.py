@@ -149,8 +149,9 @@ def _last_hinted(text: str, channel: str) -> bool:
 
 
 def _named(text: str, auth) -> list:
-    """(start, end, name) of each field that last_field names and that holds 40 hex digits."""
-    return [f for f in auth or () if len(f) == 3 and _HEX40_RE.search(text, f[0], f[1])]
+    """(start, end, name) of each distinct field that last_field names and that holds 40 hex digits: identical
+    fields are one scan, as auth_fields does for an Authorization field."""
+    return [f for f in sorted({f for f in auth or () if len(f) == 3}) if _HEX40_RE.search(text, f[0], f[1])]
 
 
 def _field_hinted(text: str, a: int, b: int, channel: str) -> bool:

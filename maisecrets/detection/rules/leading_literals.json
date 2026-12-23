@@ -929,15 +929,6 @@ false
 "bce-v3/ALTAK-",
 false
 ],
-"495098e60c1909a05c9d58d8": [
-"",
-false,
-[
-"codeberg",
-"forgejo",
-"gitea"
-]
-],
 "497707b9e6f05d9c5fc39fcf": [
 "",
 false,
@@ -2077,6 +2068,15 @@ false,
 [
 "%40",
 "\\u0040"
+]
+],
+"b577469fcd3c34631865ee6e": [
+"",
+false,
+[
+"codeberg",
+"forgejo",
+"gitea"
 ]
 ],
 "b5aeaa72d8c689bddc43e4aa": [

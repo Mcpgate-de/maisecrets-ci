@@ -29,6 +29,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _isolate  # noqa: E402,F401  first: a temp vault home, never the real one
 
+import _forgejo_corpus  # noqa: E402
 from _timing import assert_linear  # noqa: E402
 from maisecrets import detect  # noqa: E402
 from maisecrets.detection import late_rules, leaves  # noqa: E402
@@ -101,9 +102,28 @@ class ClientSecretTests(unittest.TestCase):
                                  [good])
 
 
+class BaseSpanTests(unittest.TestCase):
+    """The comparison with the base itself (codex review of 6f8b7fad): tests/forgejo_base_spans.json holds the spans
+    that 8d845f94 masked in each composite text (tests/_forgejo_corpus.py); every one stays masked."""
+
+    def test_every_character_that_the_base_masked_stays_masked(self):
+        with open(ROOT / "tests" / "forgejo_base_spans.json", encoding="utf-8") as f:
+            base = json.load(f)
+        texts = _forgejo_corpus.texts()
+        self.assertEqual(len(base), 2 * len(texts), "the corpus changed: write the file again from 8d845f94")
+        head = _forgejo_corpus.spans(detect)
+        lost = {k: sorted({i for a, b in base[k] for i in range(a, b)} - {i for a, b in head[k] for i in range(a, b)})
+                for k in base}
+        lost = {k: v for k, v in lost.items() if v}
+        self.assertEqual(lost, {}, "characters that 8d845f94 masked went clear")
+        width = lambda d: sum(b - a for v in d.values() for a, b in v)   # noqa: E731
+        self.assertGreater(width(head), width(base), "the four rules add the new values")
+
+
 class AddOnlyTests(unittest.TestCase):
     """The Gitea rules only add: every hit of the scan without them stays, with its span, rule and type; the other
-    late rules (the DER body, auth-scheme-any-case) run in both."""
+    late rules (the DER body, auth-scheme-any-case) run in both. This is the merge step alone; BaseSpanTests
+    compares with the base."""
 
     def assert_adds(self, run):
         head = tuples(run())
@@ -266,6 +286,24 @@ class AccessTokenTests(unittest.TestCase):
             with self.subTest(key=key):
                 self.assertEqual(leaves.findings_by_leaf(detect.Detector(), {key: sha}, "tool"), [])
 
+    def test_identical_named_fields_are_one_scan(self):
+        """codex review of 6f8b7fad: 100 identical field descriptors scanned the value 100 times."""
+        from maisecrets.detection import core
+        tok = access_token(2607)
+        counts = {}
+        real = core._scan
+        for n in (1, 100):
+            calls = []
+
+            def counting(t, *a, **k):
+                calls.append(t)
+                return real(t, *a, **k)
+            with mock.patch.object(core, "_scan", counting):
+                got = detect.findings(tok, channel="tool", fields=((0, 40, ("env", "FORGEJO_PAT")),) * n)
+            self.assertEqual([m.value for m in got], [tok])
+            counts[n] = sum(1 for t in calls if t.startswith("FORGEJO_PAT="))
+        self.assertEqual(counts, {1: 1, 100: 1})
+
     def test_the_api_answer_as_an_object_of_findings_by_leaf_is_a_known_gap(self):
         """docs/KNOWN-GAPS.md: each field of a record is read alone, so "sha1" has no "token_last_eight" beside it.
         The JSON text of the same answer is masked (test_the_api_answer_that_creates_a_token_is_masked)."""
@@ -335,11 +373,30 @@ class AccessTokenTests(unittest.TestCase):
 
 class CommitIdTests(unittest.TestCase):
     def assert_clear(self, text: str, sha: str) -> None:
-        # no hit may touch the commit id: neither the whole value nor a part of it, nor a wider span over it
-        a = text.index(sha)
+        # no hit may touch the commit id, at any place it stands: neither the whole value nor a part of it, nor a
+        # wider span over it
+        at = {i for a in range(len(text)) if text.startswith(sha, a) for i in range(a, a + len(sha))}
+        self.assertTrue(at)
         for channel in CHANNELS:
             with self.subTest(channel=channel, text=text[:30]):
-                self.assertFalse(set(range(a, a + len(sha))) & chars(detect.scan(text, channel=channel)))
+                self.assertFalse(at & chars(detect.scan(text, channel=channel)))
+
+    def test_a_public_key_name_is_no_token_name_at_any_entry_point(self):
+        """codex review of 6f8b7fad: a word before key that names a public key, an id or a hash."""
+        sha = access_token(2606)
+        for name in ("FORGEJO_PUBLIC_KEY", "ForgejoPublicKey", "FORGEJO_PUB_KEY", "ForgejoPubKey",
+                     "FORGEJO_SSH_PUBLIC_KEY", "codeberg_pub_key"):
+            # ForgejoFingerprintKey and FORGEJO_SHA_TOKEN: generic label hits on 8d845f94 too
+            self.assert_clear(f"{name}={sha}\n", sha)
+            self.assert_clear(json.dumps({name: sha}), sha)
+            fields = ((0, 40, ("cfg", name)),)
+            for channel in CHANNELS:
+                with self.subTest(name=name, channel=channel):
+                    self.assertEqual(detect.findings(sha, channel=channel, fields=fields), [])
+                    self.assertEqual(detect.Detector().findings_with(sha, channel=channel, fields=fields).findings,
+                                     [])
+                    for layout in ("lines", "json"):
+                        self.assertEqual(leaves.findings_by_leaf(detect.Detector(), {name: sha}, channel, layout), [])
 
     def test_a_commit_id_stays_text(self):
         sha = access_token(2586)
