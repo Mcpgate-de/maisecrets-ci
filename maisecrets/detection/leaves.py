@@ -553,15 +553,28 @@ def _spread(out: list, every: list, source=None, deadline=None) -> list:
         if not hits and not loose:
             done.add(id(leaf))
             continue
-        index, size, at_run, path = _Taken(taken.get(id(leaf), ()), len(text)), len(text), None, {"": False}
-        for value in sorted(hits.union(loose), key=order.__getitem__):
+        size, at_run, index = len(text), None, None
+        # the places of its key run, not a search of the whole string per value; a run that stands in many places
+        # (values that share it: Shared7Run#1 …) is searched as before, so no value costs more than one search.
+        # Decided once per run and string (#245)
+        slow = {run for run in names if run in by_run and (count[run] <= _FEW or count[run] * _SPARSE <= size)}
+        ordered = sorted(hits.union(loose), key=order.__getitem__)
+        if not slow and weight == 1:
+            # a short string with no value at its key run: the loop of before, one search per value; the steps are
+            # counted per 512 values, not per value (a Linux CI host paid 2.1 times that loop, MR !969)
+            for i in range(0, len(ordered), 512):
+                tick(len(ordered[i:i + 512]))
+                for value in ordered[i:i + 512]:
+                    at = text.find(value)
+                    if at >= 0:
+                        index = index or _Taken(taken.get(id(leaf), ()), size)
+                        _place(added, leaf, key_of[value][0], value, text, index, _places(text, value, tick, at))
+            done.add(id(leaf))
+            continue
+        index = _Taken(taken.get(id(leaf), ()), size)
+        for value in ordered:
             m, key, k = key_of[value]
-            # the places of its key run, not a search of the whole string per value; a run that stands in many places
-            # (values that share it: Shared7Run#1 …) is searched as before, so no value costs more than one search.
-            # Decided once per run and string: values that share a run cost no more per value than a search (#245)
-            by_key = path.get(key)
-            if by_key is None:
-                by_key = path[key] = count[key] <= _FEW or count[key] * _SPARSE <= size
+            by_key = key in slow
             steps += 1 if by_key else weight   # a search that finds nothing counts too, by the length it reads
             if steps >= due:
                 due = steps + 512
@@ -579,11 +592,7 @@ def _spread(out: list, every: list, source=None, deadline=None) -> list:
                 if at < 0:
                     continue
                 places = _places(text, value, tick, at)
-            for at in places:
-                end = at + len(value)
-                if not (at and text[at - 1].isalnum()) and not (end < len(text) and text[end].isalnum()) \
-                        and index.take(at, end):
-                    added.append((leaf, dataclasses.replace(m, start=at, end=end, value=value)))
+            _place(added, leaf, m, value, text, index, places)
         done.add(id(leaf))
     return out + added
 
@@ -599,6 +608,15 @@ def _at_key(text: str, value: str, places: list, k: int, tick):
         tick()
         if p >= k and text.startswith(value, p - k):
             yield p - k
+
+
+def _place(added: list, leaf, m, value: str, text: str, index, places) -> None:
+    """Adds the finding of `value` at each of `places` where it stands as a whole word and overlaps nothing taken."""
+    for at in places:
+        end = at + len(value)
+        if not (at and text[at - 1].isalnum()) and not (end < len(text) and text[end].isalnum()) \
+                and index.take(at, end):
+            added.append((leaf, dataclasses.replace(m, start=at, end=end, value=value)))
 
 
 def _places(text: str, value: str, tick, at: int):

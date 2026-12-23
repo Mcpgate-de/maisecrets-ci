@@ -6,6 +6,7 @@ statement = "In a record scan (findings_by_leaf, layout lines) and in findings()
 kind = "invariant"
 runner = ["tests/test_field_start_is_a_line_start.py::GatewayShapes::test_a_record_scan_finds_each_shape_at_a_field_start_as_the_second_scan_does",
           "tests/test_field_start_is_a_line_start.py::GzipPool::test_records_with_a_different_gzip_run_each_inflate_each_run_once_from_one_pool",
+          "tests/test_field_start_is_a_line_start.py::FifthReview::test_a_spread_cut_inside_a_short_string_leaves_that_string_out_of_read",
           "tests/test_field_start_is_a_line_start.py::GzipPool::test_a_shape_in_a_gzip_run_at_a_field_start_is_found_with_one_inflate",
           "tests/test_field_start_is_a_line_start.py::GatewayShapes::test_a_scan_with_fields_finds_each_shape_at_its_span_as_with_a_line_break_after_the_label",
           "tests/test_field_start_is_a_line_start.py::GatewayShapes::test_a_name_above_a_bank_block_at_the_start_of_a_span_is_found",
@@ -265,11 +266,11 @@ replace = '''        if False:
 [[proof]]
 path = "a spread tests an overlap with one bisect"
 file = "maisecrets/detection/leaves.py"
-find = '''                        and index.take(at, end):
-                    added.append((leaf, dataclasses.replace(m, start=at, end=end, value=value)))'''
-replace = '''                        and not any(a < end and at < b for a, b in taken.get(id(leaf), ())):
-                    taken.setdefault(id(leaf), []).append((at, end))
-                    added.append((leaf, dataclasses.replace(m, start=at, end=end, value=value)))'''
+find = '''                and index.take(at, end):
+            added.append((leaf, dataclasses.replace(m, start=at, end=end, value=value)))'''
+replace = '''                and not any(a < end and at < b for a, b in getattr(index, "seen", ())):
+            index.seen = getattr(index, "seen", []) + [(at, end)]
+            added.append((leaf, dataclasses.replace(m, start=at, end=end, value=value)))'''
 
 [[proof]]
 path = "a wrapper takes no last step"
@@ -314,16 +315,17 @@ replace = '''        if steps >= due:
 [[proof]]
 path = "a spread cut inside a string leaves it out of read"
 file = "maisecrets/detection/leaves.py"
-find = '''                    added.append((leaf, dataclasses.replace(m, start=at, end=end, value=value)))
-        done.add(id(leaf))'''
-replace = '''                    added.append((leaf, dataclasses.replace(m, start=at, end=end, value=value)))
-                    done.add(id(leaf))'''
+find = '''        index = _Taken(taken.get(id(leaf), ()), size)
+        for value in ordered:'''
+replace = '''        index = _Taken(taken.get(id(leaf), ()), size)
+        done.add(id(leaf))
+        for value in ordered:'''
 
 [[proof]]
 path = "a spread value is tried only at its key run"
 file = "maisecrets/detection/leaves.py"
-find = '''                by_key = path[key] = count[key] <= _FEW or count[key] * _SPARSE <= size'''
-replace = '''                by_key = path[key] = False'''
+find = '''        slow = {run for run in names if run in by_run and (count[run] <= _FEW or count[run] * _SPARSE <= size)}'''
+replace = '''        slow = set()'''
 
 [[proof]]
 path = "the first read of a span ends with the span"
@@ -334,8 +336,8 @@ replace = '''                got = _alone(part, _on(part, on), channel, path, ta
 [[proof]]
 path = "a crowded key run is searched as before"
 file = "maisecrets/detection/leaves.py"
-find = '''                by_key = path[key] = count[key] <= _FEW or count[key] * _SPARSE <= size'''
-replace = '''                by_key = path[key] = True'''
+find = '''        slow = {run for run in names if run in by_run and (count[run] <= _FEW or count[run] * _SPARSE <= size)}'''
+replace = '''        slow = {run for run in names if run in by_run}'''
 
 [[proof]]
 path = "a place tried that does not hold the value counts towards the deadline"
@@ -394,3 +396,16 @@ path = "a string that starts with a base64 or hex run is read by the personal re
 file = "maisecrets/detection/field_lines.py"
 find = '''_BANK_WORD.search(part) or RUN_RE.match(part) else on[0]'''
 replace = '''_BANK_WORD.search(part) else on[0]'''
+
+[[proof]]
+path = "a short string with a value at its key run tries its places"
+file = "maisecrets/detection/leaves.py"
+find = '''        if not slow and weight == 1:'''
+replace = '''        if weight == 1:'''
+
+[[proof]]
+path = "a short string cut while it is searched is left out of read"
+file = "maisecrets/detection/leaves.py"
+find = '''            for i in range(0, len(ordered), 512):'''
+replace = '''            done.add(id(leaf))
+            for i in range(0, len(ordered), 512):'''

@@ -1137,6 +1137,38 @@ class FifthReview(unittest.TestCase):
                 self.assertEqual([x for x in got if x not in whole], [])
         self.assertGreater(cuts, 100, "premise: the clock cuts the call at many places")
 
+    def test_a_spread_cut_inside_a_short_string_leaves_that_string_out_of_read(self):
+        # a short string with a crowded run takes the loop of before (one search per value) and counts its steps per
+        # 512 values (MR !969): a cut between two such counts leaves the string out of read
+        import time
+        from unittest import mock
+        from maisecrets.detection import leaves
+        values = _shared_values(1500)
+        source = leaves.Leaf(("a",), " ".join(values), 0, 0, ())
+        every = [leaves.Leaf(("b",), " ".join(values[::8]), 0, 0, ())]   # 188 values from each 512 of them
+        out, at = [], 0
+        for v in values:
+            out.append((source, Match("label-redis-auth", "SECRET", v, at, at + len(v))))
+            at += len(v) + 1
+        self.assertEqual(len(leaves._spread(out, every, out)) - len(out), 188, "premise: each value of b is found")
+        clock, cuts = [0.0], 0
+
+        def tick():
+            clock[0] += 1.0
+            return clock[0]
+        for cut in range(1, 40):
+            clock[0] = 0.0
+            with mock.patch.object(time, "monotonic", tick):
+                try:
+                    leaves._spread(out, every, out, float(cut))
+                    break
+                except ScanIncomplete as e:
+                    found_b = sum(1 for leaf, _m in e.findings if leaf.path == ("b",))
+                    cuts += 0 < found_b < 188
+                    with self.subTest(cut=cut):
+                        self.assertTrue(found_b == 188 or ("b",) not in [x.path for x in e.read], found_b)
+        self.assertGreater(cuts, 0, "premise: a cut falls inside the string")
+
     def test_a_spread_cut_inside_a_string_leaves_that_string_out_of_read(self):
         # Codex MEDIUM: one string's places of a value ran without a check of the deadline. At each tick of a fake
         # clock, each string in read has the findings of the spread that ran to its end
@@ -1492,10 +1524,10 @@ class Cost(unittest.TestCase):
 
     def test_short_strings_with_a_crowded_run_cost_no_more_than_the_search_of_before(self):
         # Gate B round 7, LOW 2: 64 places of a shared run in a string of 448 characters took the path of the places:
-        # 12 times one str.find per value and string. A loose bound, best of three, against the loop of 075bdc37 (per
-        # string the values in their order, per value a search) in the same process. Against str.find alone the ratio
-        # was 1.3 on macOS and 3.3 on the Linux CI: a search of 448 characters costs less there than the Python around
-        # it. The exact guard is Work.test_short_strings_with_a_crowded_run_search_each_value_once
+        # 12 times one str.find per value and string. Against the loop of 075bdc37 in the same process (per string its
+        # runs and the values that hold them, then per value a search), best of three. MR !969 on the Linux CI: 2.1
+        # times a loop without the work per string; on a Linux host 1.06 times the spread of a7691acf after the fix.
+        # The exact guard is Work.test_short_strings_with_a_crowded_run_search_each_value_once
         import time
         from maisecrets.detection import leaves
         values = _shared_values(200)
@@ -1505,12 +1537,16 @@ class Cost(unittest.TestCase):
         for v in values:
             out.append((source, Match("label-redis-auth", "SECRET", v, at, at + len(v))))
             at += len(v) + 1
-        found, order, ratios = {v: m for _s, m in out for v in [m.value]}, {v: i for i, v in enumerate(values)}, []
+        found, order, ratios = {m.value: m for _s, m in out}, {v: i for i, v in enumerate(values)}, []
+        runs_of = {v: leaves._RUN.findall(v) for v in values}
+        by_run = {"Shared7Run": values}
         for _ in range(3):
             a = time.process_time()
             for leaf in every:
                 text = leaf.value
-                for v in sorted(set(values), key=order.__getitem__):
+                here = set(leaves._RUN.findall(text))
+                hits = {v for run in here for v in by_run.get(run, ()) if here.issuperset(runs_of[v])}
+                for v in sorted(hits, key=order.__getitem__):
                     _m, at = found[v], text.find(v)
                     while at >= 0:
                         at = text.find(v, at + 1)
@@ -1518,7 +1554,7 @@ class Cost(unittest.TestCase):
             self.assertEqual(len(leaves._spread(out, every, out)), len(out))
             c = time.process_time()
             ratios.append((c - b) / max(b - a, 0.005))
-        self.assertLess(min(ratios), 2.0, ratios)
+        self.assertLess(min(ratios), 1.5, ratios)
 
     def test_a_spread_value_many_times_in_a_string_costs_linear_time(self):
         # Codex round 4, H3: each place of a value was tested against every place taken before it in the string
