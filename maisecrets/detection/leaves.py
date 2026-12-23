@@ -764,7 +764,7 @@ def findings_by_leaf(detector, obj, channel: str = "tool", layout: str = "lines"
                 found, every, jtext = _scan_layout(detector, obj, channel, layout, lab, prep, rec, outer, kwargs)
         except ScanIncomplete as e:
             if e.read:   # a string is read whole only after its late step: none ran (#236)
-                e.read = [x for x in e.read if not _late.hinted(x.value, _late.auth_field(x.path), channel)
+                e.read = [x for x in e.read if not _late.leaf_hinted(x, channel)
                           and not (wait and wait(x))]
             raise
         try:
@@ -848,8 +848,8 @@ def _late_last(detector, found: list, every: list, channel: str, kwargs: dict, p
     run = getattr(detector, "_run", None) or (lambda fn, *a: fn(*a))
     for i, leaf in enumerate(every):
         # a string under an Authorization key reads as the value after that label (#243)
-        auth = [(0, len(leaf.value))] if _late.auth_field(leaf.path) else []
-        if not _late.hinted(leaf.value, bool(auth), channel):
+        auth = _late.field_spans(leaf.path, len(leaf.value))   # also a field named FORGEJO_PAT (#258)
+        if not _late.hinted(leaf.value, auth, channel):
             continue
         hits = mine.get(id(leaf), [])
         try:
@@ -858,7 +858,7 @@ def _late_last(detector, found: list, every: list, channel: str, kwargs: dict, p
                       where)
         except ScanIncomplete as e:
             read = every[:i] + [x for x in every[i + 1:]
-                                if not _late.hinted(x.value, _late.auth_field(x.path), channel)]
+                                if not _late.leaf_hinted(x, channel)]
             raise _timing.attach(ScanIncomplete(out, e.reason, read)) from None
         old = {id(m) for m in hits}
         out += [(leaf, m) for m in got if id(m) not in old]

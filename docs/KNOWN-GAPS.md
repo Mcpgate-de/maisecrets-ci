@@ -18,6 +18,12 @@ a to-do.
   clear beside an address where the row is not taken: a cell with a space in it after CR CR LF, a bar table in the
   next field, and a row behind spaces whose cell does not read as a password. A row whose name cell starts with `password:` can leave the part
   before the comma in the clear (as in 0.9.64).
+- **A Gitea or Forgejo access token without its name (#258).** A personal access token is 40 hex digits, the shape
+  of a git commit id, so it is masked only where its context names it: after a key name with forgejo, codeberg or
+  gitea (also the key of a structured field), after `Authorization: token`, in the line of `admin user
+  generate-access-token`, and in the JSON text of the API answer (`"sha1"` right before `"token_last_eight"`). The
+  bare value, and the API answer given to `findings_by_leaf` as an object (each field is read alone, so `sha1` has no
+  `token_last_eight` beside it), stay in the clear unless another rule finds the value.
 - **A scheme word in another case outside an Authorization header (#243).** `Bearer` and `Basic` mark the value
   after them anywhere (rule auth-scheme). `bearer`, `BASIC` and the other cases mark it only after an
   `Authorization:` or `Proxy-Authorization:` label (also quoted, in curl -H, as a JSON key or an assignment, or after

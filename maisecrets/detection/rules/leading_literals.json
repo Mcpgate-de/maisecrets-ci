@@ -645,6 +645,14 @@ false
 "gcntfy-",
 false
 ],
+"32d0d32edb6ffb7d2f76e4fd": [
+"",
+false,
+[
+"\"token_last_eight",
+"'token_last_eight"
+]
+],
 "32d494a0ea265f50b10b35d2": [
 "",
 false,
@@ -920,6 +928,15 @@ false
 "48aa64b1bb4a4bd77d433ea0": [
 "bce-v3/ALTAK-",
 false
+],
+"495098e60c1909a05c9d58d8": [
+"",
+false,
+[
+"codeberg",
+"forgejo",
+"gitea"
+]
 ],
 "497707b9e6f05d9c5fc39fcf": [
 "",
@@ -1793,14 +1810,6 @@ false,
 "://"
 ]
 ],
-"9c7ff6c1b6a7d46abbeee724": [
-"",
-false,
-[
-"\"token_last_eight",
-"'token_last_eight"
-]
-],
 "9c9858fc88fd662058251be1": [
 "access_token$production$",
 false
@@ -2028,15 +2037,6 @@ false
 "af36229b035784c4efc20d6f": [
 "dnkey-",
 false
-],
-"b0de31302d0d77dd733caf4f": [
-"",
-false,
-[
-"codeberg",
-"forgejo",
-"gitea"
-]
 ],
 "b129f880c92a1cccb09dc0ed": [
 "",

@@ -3,10 +3,11 @@
 Run: python3 -m unittest tests.test_forgejo_tokens -v
 An OAuth2 client secret is gto_ and 32 random bytes in lower-case base32 without padding. A personal access token is
 40 hex digits, the shape of a git commit id, so only its context finds it: the line of the admin command, the API
-answer that creates it, a key name with gitea, forgejo or codeberg, an Authorization header, a token label. The three
-Gitea rules are `late` (maisecrets/detection/late_rules.py): they only add where no other hit is, so a password or a
-URL credential around a value keeps its whole span (codex review of 80ea292c). A commit id in git output, a lockfile, a
-URL, CI output or a label that names a revision stays text.
+answer that creates it, a key name with gitea, forgejo or codeberg (also as the key of a structured field), an
+Authorization header, a token label. The four Gitea rules are `late: last` (maisecrets/detection/late_rules.py): they
+only add where no other hit is, after the other late rules too, so a password, a URL credential or an Authorization
+value around a value keeps its whole span (codex reviews of 80ea292c and a91112d6). A commit id in git output, a
+lockfile, a URL, CI output or a label that names a revision stays text.
 
 The values are made the way the servers make them (base32 and hex of random bytes, json.dumps of the answer), not
 from the rules' own patterns. Every value is built at run time.
@@ -30,7 +31,7 @@ import _isolate  # noqa: E402,F401  first: a temp vault home, never the real one
 
 from _timing import assert_linear  # noqa: E402
 from maisecrets import detect  # noqa: E402
-from maisecrets.detection import late_rules  # noqa: E402
+from maisecrets.detection import late_rules, leaves  # noqa: E402
 
 CHANNELS = ("tool", "prompt")
 LATE = ("gitea-oauth2-client-secret", "gitea-access-token-created", "gitea-access-token-api",
@@ -60,8 +61,8 @@ def values(text: str, channel: str) -> list:
     return [m.value for m in detect.scan(text, channel=channel)]
 
 
-def _no_late(text, hits, *_a, **_k):
-    return hits
+def _no_gitea(_text, _covered, _late):
+    return []   # late_rules.last_added without the four Gitea rules; the other late rules run as on 8d845f94
 
 
 class ClientSecretTests(unittest.TestCase):
@@ -101,11 +102,12 @@ class ClientSecretTests(unittest.TestCase):
 
 
 class AddOnlyTests(unittest.TestCase):
-    """The Gitea rules only add: every hit of the scan without the late step stays, with its span, rule and type."""
+    """The Gitea rules only add: every hit of the scan without them stays, with its span, rule and type; the other
+    late rules (the DER body, auth-scheme-any-case) run in both."""
 
     def assert_adds(self, run):
         head = tuples(run())
-        with mock.patch.object(late_rules, "added", _no_late):
+        with mock.patch.object(late_rules, "last_added", _no_gitea):
             base = tuples(run())
         self.assertEqual(collections.Counter(base) - collections.Counter(head), collections.Counter(),
                          "a hit of the base changed or went")
@@ -132,6 +134,26 @@ class AddOnlyTests(unittest.TestCase):
                         base, head = self.assert_adds(lambda: entry(text, channel=channel))
                         self.assertLessEqual(chars_of(base), chars_of(head))
 
+    def test_a_value_inside_an_authorization_value_keeps_the_late_hit_of_the_header(self):
+        """codex review of a91112d6: the secret split the late Authorization hit, and both 4-character rests went."""
+        sec, tok = client_secret(2596), access_token(2596)
+        for v in (sec, f"FORGEJO_PAT={tok}"):   # a value with no blank: an Authorization value ends at one
+            value = f"bEaReR abc.{v}.xyz"
+            fields = ((0, len(value), ("headers", "authorization")),)
+            runs = {"scan": lambda ch: detect.scan("Authorization: " + value, channel=ch),
+                    "findings": lambda ch: detect.findings("Authorization: " + value, channel=ch),
+                    "fields": lambda ch: detect.findings(value, channel=ch, fields=fields),
+                    "findings_with": lambda ch: detect.Detector().findings_with(value, channel=ch,
+                                                                                 fields=fields).findings,
+                    "by_leaf": lambda ch: [m for _l, m in leaves.findings_by_leaf(detect.Detector(),
+                                                                                  {"authorization": value}, ch)]}
+            for name, run in runs.items():
+                for channel in CHANNELS:
+                    with self.subTest(value=v[:12], entry=name, channel=channel):
+                        base, head = self.assert_adds(lambda: run(channel))
+                        self.assertTrue(base, "the late Authorization rule ran in the base")
+                        self.assertLessEqual(chars_of(base), chars_of(head))
+
     def test_a_password_that_holds_a_token_name_stays_masked_whole(self):
         """The composite differential of round 2: the label rule took the token, and the name before it went clear."""
         tok = access_token(2595)
@@ -150,6 +172,19 @@ class AddOnlyTests(unittest.TestCase):
                 base, head = self.assert_adds(lambda: detect.scan(text, channel="tool"))
                 self.assertEqual(base, [])
                 self.assertEqual(len(head), 1)
+
+
+class LastAddedTests(unittest.TestCase):
+    def test_a_gitea_hit_that_another_hit_covers_in_part_adds_its_rest(self):
+        sec = client_secret(2605)
+        text = f"x {sec} y"
+        a = text.index(sec)
+        late = [detect.Match("gitea-oauth2-client-secret", "SECRET", sec, a, a + len(sec))]
+        covered = [detect.Match("other", "SECRET", text[a:a + 10], a, a + 10)]
+        got = late_rules.last_added(text, covered, late)
+        self.assertEqual([(m.start, m.end, m.kind) for m in got],
+                         [(a + 10, a + len(sec), "gitea-oauth2-client-secret")])
+        self.assertEqual(late_rules.last_added(text, [], late)[0].value, sec)
 
 
 def chars_of(ts) -> set:
@@ -206,11 +241,88 @@ class AccessTokenTests(unittest.TestCase):
     def test_the_new_key_names_are_hits_of_the_label_rule(self):
         # names with "pat": no rule took them on 8d845f94 (FORGEJO_KEY and forgejo_access were generic label hits)
         tok = access_token(2584)
-        for key in ("FORGEJO_PAT", "GITEA_PAT", "CODEBERG_PAT", "forgejo-pat", "MY_FORGEJO_PAT"):
+        for key in ("FORGEJO_PAT", "GITEA_PAT", "CODEBERG_PAT", "forgejo-pat", "MY_FORGEJO_PAT", "forgejoPat",
+                    "codebergCiPat"):
             for text in (f"{key}={tok}\n", f"https://git.example.com/api/v1/user?{key}={tok}&page=2"):
                 with self.subTest(key=key, text=text[:12]):
                     self.assertIn(("gitea-access-token-label", tok),
                                   [(m.kind, m.value) for m in detect.scan(text, channel="tool")])
+
+    def test_a_structured_field_named_for_a_token_is_masked(self):
+        """codex review of a91112d6: the key of a field is the name; the late step saw the bare hex only."""
+        tok, sha = access_token(2597), access_token(2598)
+        for key in ("FORGEJO_PAT", "gitea_token", "forgejoToken", "CODEBERG_KEY"):
+            fields = ((0, 40, ("env", key)),)
+            for channel in CHANNELS:
+                with self.subTest(key=key, channel=channel):
+                    self.assertEqual([m.value for m in detect.findings(tok, channel=channel, fields=fields)], [tok])
+                    got = detect.Detector().findings_with(tok, channel=channel, fields=fields).findings
+                    self.assertEqual([m.value for m in got], [tok])
+                    for layout in ("lines", "json"):
+                        got = leaves.findings_by_leaf(detect.Detector(), {"cfg": {key: tok, "rev": sha}}, channel,
+                                                      layout)
+                        self.assertEqual([m.value for _l, m in got], [tok], layout)
+        for key in ("FORGEJO_SHA", "FORGEJO_COMPAT", "forgejo_pat_rev"):
+            with self.subTest(key=key):
+                self.assertEqual(leaves.findings_by_leaf(detect.Detector(), {key: sha}, "tool"), [])
+
+    def test_the_api_answer_as_an_object_of_findings_by_leaf_is_a_known_gap(self):
+        """docs/KNOWN-GAPS.md: each field of a record is read alone, so "sha1" has no "token_last_eight" beside it.
+        The JSON text of the same answer is masked (test_the_api_answer_that_creates_a_token_is_masked)."""
+        tok = access_token(2603)
+        answer = {"id": 7, "sha1": tok, "token_last_eight": tok[-8:]}
+        for layout in ("lines", "json"):
+            with self.subTest(layout=layout):
+                got = leaves.findings_by_leaf(detect.Detector(), answer, "tool", layout)
+                self.assertNotIn(tok, [m.value for _l, m in got], "the gap closed: change docs/KNOWN-GAPS.md")
+
+    def test_a_disguised_client_secret_is_found_in_the_tool_channel(self):
+        """codex review of a91112d6: a zero-width character hid the start from the hint, so the late step never ran."""
+        sec = client_secret(2599)
+        for mark in ("\u200b", "\u00ad", "\u2060"):
+            text = f"secret is {sec[:20]}{mark}{sec[20:]} ok"
+            with self.subTest(mark=repr(mark)):
+                a = text.index(sec[:20])
+                self.assertLessEqual(set(range(a, a + len(sec) + 1)), chars(detect.scan(text, channel="tool")))
+
+    def test_a_random_token_with_a_run_of_digits_is_masked_and_a_fixture_is_not(self):
+        """codex review of a91112d6: random_hex dropped a token with eight ascending digits inside."""
+        tok = access_token(2600)
+        for inner in ("01234567", "89abcdef", "fedcba98", "00000000"):
+            v = tok[:12] + inner + tok[20:]
+            with self.subTest(inner=inner):
+                self.assertIn(v, values(f"FORGEJO_PAT={v}\n", "tool"))
+        few = "".join(random.Random(2602).choice("0f3") for _ in range(40))   # three digits, no period, no step
+        for v in ("a" * 40, ("0123456789abcdef" * 3)[:40], "deadbeef" * 5, "ab" * 20, ("fedcba9876543210" * 3)[:40],
+                  few):
+            with self.subTest(fixture=v[:10]):
+                self.assertNotIn("gitea-access-token-label", [m.kind for m in detect.scan(f"FORGEJO_PAT={v}\n")])
+
+    def test_the_api_answer_in_json_in_json_in_json_is_masked(self):
+        tok = access_token(2604)
+        text = json.dumps({"a": json.dumps({"b": json.dumps({"sha1": tok, "token_last_eight": tok[-8:]})})})
+        self.assertIn(("gitea-access-token-api", tok), [(m.kind, m.value) for m in detect.scan(text, channel="tool")])
+
+    def test_each_form_of_the_name_and_its_value_is_masked(self):
+        """codex review of a91112d6: escaped quotes and a line break before the value were no hit."""
+        tok = access_token(2601)
+        plain = {"FORGEJO_PAT": tok}
+        forms = {
+            "json": json.dumps(plain), "json-in-json": json.dumps({"out": json.dumps(plain)}),
+            "json-in-json-indented": json.dumps({"out": json.dumps(plain, indent=2)}),
+            "yaml-indent": f"FORGEJO_PAT:\n      {tok}\n", "crlf": f"FORGEJO_PAT:\r\n  {tok}\r\n",
+            "tab": f"FORGEJO_PAT\t=\t{tok}\n", "quoted-name": f"'FORGEJO_PAT' => '{tok}',\n",
+            "escaped-in-a-string": json.dumps({"log": f"FORGEJO_PAT:\n  {tok}\n"}),
+            "json-in-json-in-json": json.dumps({"a": json.dumps({"b": json.dumps(plain)})}),
+            "end-of-text": f"FORGEJO_PAT={tok}", "escaped-line-break": json.dumps({"log": f"FORGEJO_PAT={tok}\n"}),
+            "full-stop": f"set FORGEJO_PAT: {tok}. Done", "make": f"FORGEJO_PAT ?= {tok}\n",
+            "go": f"FORGEJO_PAT := {tok}\n", "two-middle-words": f"FORGEJO_CI_RUNNER_PAT={tok}\n",
+            "url-query": f"https://git.example.com/?FORGEJO_PAT={tok}&page=2",
+        }
+        for label, text in forms.items():
+            with self.subTest(form=label):
+                self.assertIn(("gitea-access-token-label", tok),
+                              [(m.kind, m.value) for m in detect.scan(text, channel="tool")])
 
     def test_an_authorization_header_and_a_token_label_are_masked(self):
         tok = access_token(2585)
@@ -243,14 +355,19 @@ class CommitIdTests(unittest.TestCase):
             f"forgejo_version: {sha}\n", f"Merge branch 'token-refresh' into main\n{sha}\n",
         ):
             self.assert_clear(text, sha)
+        # Gitea writes the token in lower case: an upper-case value in the API shape is no token
+        self.assert_clear(f'"sha1":"{sha.upper()}","token_last_eight":"1"\n', sha.upper())
 
     def test_a_label_that_names_a_revision_is_no_token_label(self):
         """codex review of 80ea292c: the extended label took these words and masked the commit id."""
         sha = access_token(2587)
         for label in ("FORGEJO_ACCESSIBILITY_SHA", "CODEBERG_KEYBOARD_REV", "FORGEJO_PAT_COMMIT_SHA", "forgejo-pat-rev",
                       "forgejo_commit", "FORGEJO_REF", "codeberg_patch", "gitea_pat_sha", "notgitea_pat",
-                      "GITEA_PAT_HOME"):
-            # forgejo_token_sha, CODEBERG_KEY_DIGEST and FORGEJO_ACCESS_REV: generic label hits on 8d845f94 too
+                      "GITEA_PAT_HOME", "FORGEJO_MONKEY", "FORGEJO_COMPAT", "FORGEJO_COMMIT_COMPAT", "ForgejoCompat",
+                      "forgejo_turkey", "GITEA_SPAT", "GITEAX_PAT",
+                      "FORGEJO_PUBKEY", "FORGEJO_HOTKEY"):
+            # forgejo_token_sha, CODEBERG_KEY_DIGEST, FORGEJO_ACCESS_REV, codebergish_key and forgejo2_token: generic
+            # label hits on 8d845f94 too
             for text in (f"{label}={sha}\n", f'{label}: "{sha}"\n', f"https://example.com/?{label}={sha}&a=1"):
                 self.assert_clear(text, sha)
 
@@ -276,7 +393,9 @@ class ScanCostTests(unittest.TestCase):
                 assert_linear(self, lambda text: detect.scan(text, channel="tool"),
                               lambda n, g=gap: f'{{"sha1":"{tok}",' + g * n + '"x":1,"token_last_eight":"1"}', 8000)
                 assert_linear(self, lambda text: detect.scan(text, channel="tool"),
-                              lambda n, g=gap: '{"sha1"' + g * n + ': "x"}', 8000)
+                              lambda n, g=gap: '{"sha1"' + g * n + ': "x","token_last_eight":1}', 8000)
+                assert_linear(self, lambda text: detect.scan(text, channel="tool"),
+                              lambda n, g=gap: "FORGEJO_PAT" + g * n + "= x", 8000)
 
     def test_repeated_starts_of_the_label_rule_scan_in_linear_time(self):
         for unit in ("forgejo_", "forgejo_access_", "codeberg-key ", "gitea.x."):
