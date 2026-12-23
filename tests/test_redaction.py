@@ -88,6 +88,18 @@ class OneDiscoveryTests(_Base):
                     self.assertNotIn(PIECE, out)
                     self.assertNotIn(short, out)
 
+    def test_a_stored_value_inside_a_longer_one_never_cuts_its_end(self):
+        # the component ends where its longest place ends, not where its last place by start ends
+        short = "Qw5" + "Jd2Lx9Ff"
+        tail = "ending" + "part"
+        v = Vault()
+        v.put(short, "SECRET", "manual", session="S1")
+        v.put(f"{PIECE}/{short}/{tail}", "SECRET", "manual", session="S1")
+        text = f"{short}\n{PIECE}/{short}/{tail}\n"
+        for out in (self.bash(text), self.prompt(text)):
+            self.assertNotIn(tail, out)
+            self.assertNotIn(short, out)
+
     def test_the_order_the_values_were_stored_in_changes_nothing(self):
         short = "Hv6" + "Nc3Bx7Rp"
         outs = []
@@ -140,6 +152,15 @@ class OneDiscoveryTests(_Base):
         out = self.bash(f"again {token}{tail}\n")
         self.assertRegex(out, "\\Aagain (\u27e6SECRET_c\\d+\u27e7)+\n\\Z")
 
+    def test_a_value_a_rule_finds_is_not_hunted_inside_a_longer_word_alone(self):
+        # codex review of #260: the second search found the value as a substring; the release before found it only as
+        # a candidate of a token, and then at every place (a stored `bluebird` alone left `bluebirdhouse` as it was)
+        value = "Kx7Qp2" + "Zr9Lm4Wn"
+        out = self.bash(f"password: {value}\n{value}house and x{value}\n")
+        self.assertIn(f"\n{value}house and x{value}\n", out)
+        out = self.bash(f"password: {value}\n{value}house and {value} alone\n")
+        self.assertNotIn(value, out)
+
 
 class PlacesTests(unittest.TestCase):
     def test_a_short_value_next_to_a_rule_hit_is_found(self):
@@ -150,6 +171,16 @@ class PlacesTests(unittest.TestCase):
         found = redaction.places(text, None, [("Zq7", "<Z>")], hits=[hit])
         self.assertEqual([(p.start, p.end, p.ref) for p in found], [(0, 3, "<Z>")])
         self.assertEqual(redaction.places("aZq7b", None, [("Zq7", "<Z>")]), [])
+
+    def test_eight_and_nine_values_give_the_longest_value_at_each_place(self):
+        # codex review of #260: a find per value gave every value at a place, the tree only the longest
+        for count in (8, 9):
+            needles = ["alpha" + "bet"] + ["alpha"] + [f"w{i}" + "Kx9Lm" for i in range(count - 2)]
+            text = "alphabet alpha " + " ".join(needles[2:])
+            want = sorted((at, max((n for n in needles if text.startswith(n, at)), key=len))
+                          for at in range(len(text)) if any(text.startswith(n, at) for n in needles))
+            with self.subTest(count=count):
+                self.assertEqual(sorted(redaction.occurrences(text, needles)), want)
 
     def test_many_values_are_found_in_one_pass_as_a_find_per_value_finds_them(self):
         needles = [f"v{i:03d}" + "Kx9Lm" for i in range(40)] + ["v001Kx9LmLONGER"]

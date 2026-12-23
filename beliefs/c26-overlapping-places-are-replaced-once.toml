@@ -3,7 +3,7 @@ belief = "c26-overlapping-places-are-replaced-once"
 control = "C26"
 serves = ["M1.3"]
 statement = "The places of the rule hits and of the stored values that overlap make one component, replaced once from right to left: a shorter stored value never cuts a longer one that holds it, whatever the order of the candidates."
-runner = ["tests/test_redaction.py::OneDiscoveryTests::test_a_shorter_stored_value_never_cuts_a_longer_one", "tests/test_redaction.py::OneDiscoveryTests::test_the_order_the_values_were_stored_in_changes_nothing"]
+runner = ["tests/test_redaction.py::OneDiscoveryTests::test_a_shorter_stored_value_never_cuts_a_longer_one", "tests/test_redaction.py::OneDiscoveryTests::test_a_stored_value_inside_a_longer_one_never_cuts_its_end", "tests/test_redaction.py::OneDiscoveryTests::test_the_order_the_values_were_stored_in_changes_nothing"]
 
 [proof]
 file = "maisecrets/redaction.py"

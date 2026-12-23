@@ -60,26 +60,19 @@ def occurrences(text: str, needles) -> list:
     of a shared start at each place: quadratic in numbered labels, codex review of #260)."""
     needles = sorted({n for n in needles if n}, key=lambda n: (-len(n), n))
     out: list = []
-    if len(needles) <= 8:
+    rx = _tree_pattern(tuple(needles)) if len(needles) > 8 else None
+    if rx is None:
+        # a find per needle, the longest first: at a place where several start, the longest one only, as the tree
+        best: dict = {}
         for n in needles:
             at = text.find(n)
             while at >= 0:
-                out.append((at, n))
+                best.setdefault(at, n)
                 at = text.find(n, at + 1)
-        return out
-    rx = _tree_pattern(tuple(needles))
-    if rx is None:
-        return [(at, n) for n in needles for at in _finds(text, n)]
+        return sorted(best.items())
     for m in rx.finditer(text):
         out.append((m.start(), m.group(1)))
     return out
-
-
-def _finds(text: str, n: str):
-    at = text.find(n)
-    while at >= 0:
-        yield at
-        at = text.find(n, at + 1)
 
 
 _TREE_CACHE: dict = {}
@@ -204,6 +197,19 @@ def places(text: str, vault, resolved: list | None, prompt: bool = False, hits: 
     return found
 
 
+def _tokens(text: str) -> list:
+    """The tokens whose candidates the fingerprint search tries: a value with spaces or quotes survives no tokenizer;
+    the rest of a KEY=value line does."""
+    tokens = list(_TOKEN_SPLIT_RE.split(text))
+    for line in text.splitlines():
+        line = line.strip()
+        tokens.append(line)
+        for sep in ("=", ":"):
+            if sep in line:
+                tokens.append(line.split(sep, 1)[1].strip())
+    return tokens
+
+
 def _fingerprint_places(text: str, vault, prompt: bool, guard: _Guard) -> list:
     """The places of the live stored values found by the keyed fingerprint of each token (no value is read from the
     store): every place of each, not only the token it was found in."""
@@ -213,14 +219,7 @@ def _fingerprint_places(text: str, vault, prompt: bool, guard: _Guard) -> list:
     if not live:
         return []
     folds = vault.live_folds(prompt)
-    tokens = list(_TOKEN_SPLIT_RE.split(text))
-    # a value with spaces or quotes survives no tokenizer; the rest of a KEY=value line does
-    for line in text.splitlines():
-        line = line.strip()
-        tokens.append(line)
-        for sep in ("=", ":"):
-            if sep in line:
-                tokens.append(line.split(sep, 1)[1].strip())
+    tokens = _tokens(text)
     raws: dict = {}
     seen: set = set()
     from .vault import Entry
@@ -471,10 +470,10 @@ def _unions(text: str, mine: list, own: list) -> list:
     return out
 
 
-def _store(text: str, before: list, shown: list, inner: list, vault, session, tool: bool, found_in: str) -> dict:
-    """{id(match): entry} for the shown hits, in one put_many with one budget for the result: the shown values
-    first, then the values the release before stored, then each hit inside a shown one. Above the budget a value is
-    not stored (a shown one is masked as ⟦TYPE⟧ without a key)."""
+def _store(text: str, before: list, shown: list, inner: list, vault, session, tool: bool, found_in: str) -> tuple:
+    """({id(match): entry} for the shown hits, [(value, entry)] of each plain value stored), in one put_many with
+    one budget for the result: the shown values first, then the values the release before stored, then each hit
+    inside a shown one. Above the budget a value is not stored (a shown one is masked as ⟦TYPE⟧ without a key)."""
     rows: list = []
     index: dict = {}
     owner: dict = {}
@@ -505,6 +504,21 @@ def _again(text: str, pieces: list, kept: list, prompt: bool) -> list:
         return []
     taken = sorted((a, b) for a, b, _w in pieces)
     starts = [a for a, _b in taken]
+    # only a value that is a candidate of a token outside every component, as the fingerprint search of the release
+    # before found it on the text with the components replaced: a stored `bluebird` alone masks no part of
+    # `bluebirdhouse` (codex review of #260). Each component is one character here, which no tokenizer splits at
+    rest, at = [], 0
+    for a, b in taken:
+        rest += [text[at:a], "\0"]
+        at = max(at, b)
+    rest.append(text[at:])
+    cands: set = set()
+    for token in _tokens("".join(rest)):
+        if len(token) >= _EXACT_MIN_LEN:
+            cands.update(c for c in _candidates(token) if c in needles)
+    needles = {v: e for v, e in needles.items() if v in cands}
+    if not needles:
+        return []
     guard = _Guard(text)
 
     def free(a: int, b: int) -> bool:
