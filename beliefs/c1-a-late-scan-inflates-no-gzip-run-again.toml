@@ -1,0 +1,12 @@
+# c1-a-late-scan-inflates-no-gzip-run-again: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c1-a-late-scan-inflates-no-gzip-run-again"
+control = "C1"
+serves = ["M1.3"]
+statement = "The scan of the late rules (late_rules.added) reads the gzip output of the first scan from the pool, so a string with the late rules' hint inflates each gzip run once and pays the pool once, and a result that fits the pool once is not withheld because of the hint."
+runner = ["tests/test_tool_channel_normaliser.py::ResultGzipPoolTests::test_a_hinted_string_inflates_each_gzip_run_once_and_pays_the_pool_once",
+          "tests/test_tool_channel_normaliser.py::ResultGzipPoolTests::test_a_hinted_result_just_under_the_pool_is_not_withheld"]
+
+[proof]
+file = "maisecrets/detection/late_rules.py"
+find = '''        with _read_again():   # the first scan's gzip output'''
+replace = '''        with contextlib.nullcontext():   # the first scan's gzip output'''

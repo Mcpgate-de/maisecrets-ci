@@ -588,6 +588,69 @@ class ResultGzipPoolTests(unittest.TestCase):
                 self.assertNotIn(token, json.dumps(out))
                 self.assertNotIn(key[:40], json.dumps(out))
 
+    @staticmethod
+    def _hinted_runs(seed: int) -> tuple:
+        """A gzip blob and a gzip key whose base64 holds the late rules' hint (the header time, #249), and the token."""
+        token = "gh" + "p_" + "".join("abcdefghijklmnopqrstuvwxyz0123456789"[(i * seed) % 36] for i in range(36))
+        log = "".join(f"2026-11-29 10:{i % 60:02d}:00 INFO request served in 12 ms\n" for i in range(220))
+        key = base64.b64encode(gz((log + f"GITHUB_TOKEN={token}\n").encode(), 1797818816)).decode()
+        blob = base64.b64encode(gz(b"0" * 76000, 1797818816)).decode()
+        return blob, key, token
+
+    def test_a_hinted_string_inflates_each_gzip_run_once_and_pays_the_pool_once(self):
+        """#250: the late rules scan a hinted string again; that scan reads the gzip output of the first one from the
+        pool: no second inflate, no second charge."""
+        _blob, key, _token = self._hinted_runs(29)
+        blob = base64.b64encode(gz(b"0" * 30000, 1797818816)).decode()   # the text keeps budget for the key
+        text = "A=" + blob + "\nB=" + key
+        self.assertTrue(late_rules.hinted(text), "premise: the hinted path")
+        with normalise.one_gzip_pool(1_048_576):
+            normalise.normalise(text)
+            once = 1_048_576 - normalise._POOL.get()[0]
+        self.assertGreater(once, 0, "premise: the runs cost the pool")
+        inflated = []
+        real = normalise._inflate
+
+        def spy(*a):
+            got = real(*a)
+            inflated.append(got[1])
+            return got
+        with normalise.one_gzip_pool(1_048_576), mock.patch.object(normalise, "_inflate", spy):
+            found = detect.scan(text, channel="tool")
+            paid = 1_048_576 - normalise._POOL.get()[0]
+        self.assertEqual(len(inflated), 2, "each run is inflated once")
+        self.assertEqual(paid, once, "each run is charged to the pool once")
+        self.assertTrue(any(m.start >= text.index("B=") for m in found), "the key run is masked")
+
+    def test_a_hinted_result_just_under_the_pool_is_not_withheld(self):
+        """#250: a result whose gzip fits the pool once is read whole, also when its base64 holds the hint of the late
+        rules; before, their second scan paid each run again and the key was withheld (GZIP_HELD)."""
+        from maisecrets import hooks
+        blob, key, token = self._hinted_runs(31)
+        self.assertTrue(late_rules.hinted(blob) and late_rules.hinted(key), "premise: the hinted path")
+        n = 15
+        with normalise.one_gzip_pool(hooks.GZIP_POOL):
+            for s in [blob] * n + [key]:
+                normalise.normalise(s)
+            left, cuts = normalise._POOL.get()[0], normalise.pool_cuts()
+        self.assertEqual(cuts, n, "premise: each blob is cut by its own text's limit, not by the pool")
+        self.assertGreater(left, 0, "premise: the result fits the pool once")
+        self.assertLess(left, hooks.GZIP_POOL // 2, "premise: twice the charge is more than the pool")
+        inflated = []
+        real = normalise._inflate
+
+        def spy(*a):
+            got = real(*a)
+            inflated.append(got[1])
+            return got
+        with mock.patch.object(normalise, "_inflate", spy):
+            out = hooks.post_tool(self._payload([blob] * n + [key]))
+        self.assertEqual(len(inflated), n + 1, "each run is inflated once")
+        last = self._items(out)[-1]
+        self.assertNotEqual(last, hooks.GZIP_HELD, "the key string is read, not withheld")
+        self.assertNotEqual(last, key, "the key string is masked")
+        self.assertNotIn(token, json.dumps(out))
+
     def test_the_pool_closes_on_an_error_inside_it(self):
         """Gate A M1: the pool of a result ends with the hook call, also when a step inside it raises."""
         from maisecrets import hooks, remote_layer
