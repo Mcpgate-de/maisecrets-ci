@@ -2,21 +2,26 @@
 
 The vendored private-key regex ends a key body at the first KEY----- after it. After a key cut short (a BEGIN line,
 no END line) that is the BEGIN line of the next key: the match took that header, and the next key's body was never
-matched. pem_matches() cuts the regex's matches into pieces and adds to them: past a match that ends on a next key's
-BEGIN line with key material after it, the regex's match from that line, or that key's lines when the regex matches
-nothing there. The union of the pieces holds the union of the regex's matches. Key material is checked by _material:
-a name, a hash or prose after a header is none. In a record scan of findings_by_leaf each field is read alone, as a
-scan of that string alone reads it: a match never takes a later field, and so never hides a finding there. Whether
-a key cut short at its field end is masked depends on a KEY----- anywhere later in the record, as the regex on the
-whole record reads it: the spans are bounded by the field, that one decision is not. core.py
-stops this rule's token tail before a next BEGIN line (tail_end). Moved out of core.py (its size limit)."""
+matched. pem_matches() yields the regex's matches, exactly as core judges them without this module (its
+placeholder, drop and other checks, its token tail); in a record scan a match that runs past its field ends at that
+field end and is judged on the whole match (_Judged). In the last step of each entry point (late_rules.added, in
+findings_by_leaf for each string alone) the rule runs once more under adding(): pem_added() gives the pieces of
+key material (_joined: past a match that ends on a next key's BEGIN line with key material after it, that key), cut
+at the bounds of the regex's matches. core judges each part; late_rules keeps only what no finding covers. So the
+findings hold every character they held without this module (codex B1 round 9: a split of a match let a piece
+become a placeholder). Key material is checked by _material: a name, a hash, ids or prose after a header is none.
+Moved out of core.py (its size limit)."""
 from __future__ import annotations
 
+import base64
 import bisect
+import contextlib
+import contextvars
+import dataclasses
 import re
 
 from .lazy_regex import LazyRx as _LazyRx
-from .text_index import field_end, in_record
+from .text_index import field_end as _field_end, in_record as _in_record
 from .value_checks import looks_like_placeholder
 
 
@@ -74,7 +79,6 @@ class _Span:
 _BEGIN_RE = _LazyRx(r"(?i)-----BEGIN")
 # the shortest header: the regex may end one at its first PRIVATE KEY-----
 _PRIVATE_RE = _LazyRx(r"(?i)-----BEGIN[ A-Z0-9_-]{0,100}?PRIVATE KEY(?: BLOCK)?-----")
-_HEADER_MAX = 132   # -----BEGIN, 100 characters, PRIVATE KEY BLOCK-----
 # a line break: escaped, &#10;, URL-encoded, and as HTML <br>, <p> or <div> (the end of an armor value or a short line)
 _BREAK = r"\\+(?:[nrt]|u000[aAdD])|</?(?i:br|p|div)\s*/?>|&#(?:1[03]|x0?[aAdD]);|%0[aAdD]"
 # one separator: a line break, and between key lines also any short tag (</td><td>, <span>) and a `|`. White space
@@ -95,7 +99,7 @@ _VALUE_ENDS = {"lf": _LazyRx(r"[\n\r]"), "esc": _LazyRx(r"\\+(?:[nrt]|u000[aAdD]
                "pct": _LazyRx(r"%0[aAdD]|[\n\r]"), "pipe": _LazyRx(r" \| |[\n\r]"), "bar": _LazyRx(r"\||[\n\r]"),
                "": _LazyRx(rf"{_BREAK}| \| |\s")}   # no line break yet (a key joined with spaces): one word
 _HEX = frozenset("0123456789abcdefABCDEF")
-_DER_STARTS = ("M", "b3BlbnNzaC1rZXktdjE")   # base64 of a DER SEQUENCE (0x30), or of "openssh-key-v1"
+_OPENSSH = "b3BlbnNzaC1rZXktdjE"   # base64 of "openssh-key-v1"
 _B64_RUN_RE = _LazyRx(r"[A-Za-z0-9+/=]+")
 _CHUNK_RE = _LazyRx(r"[A-Za-z0-9+/=]{1,64}")
 _SHORT_RE = _LazyRx(r"=?[A-Za-z0-9+/]{1,7}={0,2}")   # a last short line, or the checksum line of a PGP block
@@ -104,14 +108,16 @@ _CRC_RE = _LazyRx(r"=[A-Za-z0-9+/]{4}(?![A-Za-z0-9+/=])")   # the checksum line 
 _GAP_MAX = 64       # separators between two key lines: a line break, an indent, tags; more ends the key
 # armor headers of an encrypted PEM key or a PGP block: its body is random bytes, not DER
 _ARMOR_RE = _LazyRx(r"(?:Proc-Type|DEK-Info|Version): ")
-_TAIL_RE = _LazyRx(r"(?i)KEY(?: BLOCK)?-----")
 _TAIL_MAX = 128     # the token tail of core.py (no GitLab prefix)
 
 
-def tail_end(text: str, end: int) -> int:
-    """Where the token tail of core.py stops after a private key: before a `-----BEGIN` (#252). It takes a token
-    glued to the END line, as on next, but never the BEGIN line of a next key, which the overlap step would then
-    drop. The window holds a whole `-----BEGIN` that starts inside the tail."""
+def tail_end(text: str, end: int, m) -> int:
+    """Where the token tail of core.py stops after a private-key match `m`: a match of next where next stops it, a
+    match cut at its field end at that end, and a part of pem_added() before a `-----BEGIN` (#252): the tail takes a
+    token glued to the END line, but never the BEGIN line of a next key, whose part the overlap step would then drop.
+    The window holds a whole `-----BEGIN` that starts inside the tail."""
+    if not isinstance(m, _Added):
+        return end if isinstance(m, _Judged) else len(text)
     m = _BEGIN_RE.search(text, end, end + _TAIL_MAX + 10)
     return len(text) if m is None else m.start()
 
@@ -229,8 +235,9 @@ def _material(text: str, p: int, hi: int, armor: bool = False) -> bool:
     line break (not a space or a `|`), all of one width but the first and the last, no line the same as the one
     before. Read whole lines until 64 characters or more (at most 127): at least 40, not all hex digits, with an
     upper and a lower case letter and a digit, `+` or `/`; a "/" in no more than one of 12 characters (a path has
-    more); two or more lines under 64 hold a "+" or "/" or start as DER or OpenSSH (ids do not); after armor headers
-    of an encrypted key (`armor`) these two do not apply when the characters look like random bytes (_random).
+    more); two or more lines under 64 hold a "+" or "/" or start as DER or OpenSSH (ids do not); the first bytes are
+    those of a key (_starts_a_key); after armor headers of an encrypted key (`armor`) these three do not apply when
+    the characters look like random bytes (_random). A line that ends in `=` padding is the last one.
     Under 64 characters, only the end, a `-----` line, a quote or a last short line may follow. A second line the
     same as the first is no key either. So a hash, a name, a path, ids, a table or prose after a header in a
     document is no key body (#252)."""
@@ -246,14 +253,38 @@ def _material(text: str, p: int, hi: int, armor: bool = False) -> bool:
         if n < 8 or (n < 64 and _EOL_RE.match(text, c.end(), hi) is None):
             break
         if width and (n != width and not _after(text, c.end(), hi) and not (n == 64 and len(got) == width)
-                      or got.endswith(c.group())):
-            break   # key lines have one width (the first may be short, the last is), and no line repeats the one before
+                      or got.endswith(c.group()) or got.endswith("=")):
+            break   # key lines have one width (the first may be short, the last is), no line repeats the one before,
+            # and padding ends the body: a list of digests (sha256 in base64, 44 characters each) is none
         got, p, width = got + c.group(), c.end(), n if n == 64 else width or n
     return (len(got) >= 40 and not _HEX.issuperset(got) and any(x.isupper() for x in got)
             and any(x.islower() for x in got) and any(x.isdigit() or x in "+/" for x in got)
             and (armor and _random(got) or got.count("/") * 12 <= len(got)
-                 and (width >= 64 or len(got) == width or "+" in got or "/" in got or got.startswith(_DER_STARTS)))
+                 and (width >= 64 or len(got) == width or "+" in got or "/" in got or got.startswith(("M", _OPENSSH)))
+                 and _starts_a_key(got))
             and (len(got) >= 64 or _after(text, p, hi)))
+
+
+def _starts_a_key(got: str) -> bool:
+    """The first bytes of a key body: a DER SEQUENCE (0x30, then a long length, or a short one and an INTEGER or a
+    SEQUENCE: PKCS#1, PKCS#8, SEC1, an encrypted PKCS#8), an OpenPGP packet (its first bit is set), or
+    "openssh-key-v1". Ids (ModuleConfig...),
+    base64 of text or JSON (a JWT), and bytes from 0 up are none (codex M1 round 9)."""
+    if got.startswith(_OPENSSH):
+        return True
+    try:
+        b = base64.b64decode(got[:8], validate=True)
+    except ValueError:
+        return False
+    if len(b) < 6:
+        return False
+    if b[0] & 0x80:
+        return True
+    if b[0] != 0x30:
+        return False
+    if b[1] < 0x80:
+        return b[1] >= 2 and b[2] in (0x02, 0x30)
+    return 0x81 <= b[1] <= 0x83   # a long length of 1 to 3 bytes
 
 
 def _random(got: str) -> bool:
@@ -284,8 +315,8 @@ def _lines_end(text: str, p: int, hi: int) -> int:
         if line in seen:
             return p
         if width and n != width and not (n == 64 and end == first_end):   # a short first line, then lines of 64
-            if n < width or _after(text, r.end(), hi):
-                end = r.end()   # the last line of a key is shorter
+            if n < width:
+                end = r.end()   # the last line of a key is shorter; a longer one ends the key before it
             break
         seen.add(line)
         end, width = r.end(), n if n == 64 else width or n
@@ -307,13 +338,24 @@ def _last_line(text: str, end: int, hi: int, width: int) -> int:
     return m.end() if _ends(text, m.end(), hi) or (width and _EOL_RE.match(text, m.end(), hi)) else end
 
 
-def _key_line(text: str, at: int, hi: int, memo: dict) -> bool:
-    """A key cut short after the BEGIN line that a match ends on: after its lead, one run of base64 characters, not
-    all hex digits, and then only the field end, a `-----` line or a quote. Words, log lines, paths, ids or a table
-    after that header are none: its body goes to the field end only when it is such a cut key; a key with key
-    material there is a piece of _joined already (round 6, #252)."""
-    m = _B64_RUN_RE.match(text, _lead_end(text, at, hi, memo), hi)
-    return m is not None and not _HEX.issuperset(m.group()) and _ends(text, m.end(), hi)
+def _material_at(text: str, at: int, lead: int, hi: int, memo: dict) -> bool:
+    """_material at the lead of the header that ends at `at`, once per lead, armor and end: many headers share one
+    lead (armor lines between them), and the first run there is read once (codex H1 round 9)."""
+    armor = _ARMOR_RE.search(text, at, min(lead, at + 64)) is not None
+    key = ("m", lead, hi, armor)
+    got = memo.get(key)
+    if got is None:
+        got = memo[key] = _material(text, lead, hi, armor)
+    return got
+
+
+def _lines_end_at(text: str, lead: int, hi: int, memo: dict) -> int:
+    """_lines_end, once per lead and end."""
+    key = ("l", lead, hi)
+    got = memo.get(key)
+    if got is None:
+        got = memo[key] = _lines_end(text, lead, hi)
+    return got
 
 
 def _split(text: str, pieces: list, quote: int, at: int, end: int) -> None:
@@ -333,12 +375,9 @@ def _joined(rx, text: str, lo: int, hi: int):
     to the end of the regex's match from there, or over that key's lines when the regex matches nothing there, so
     another finding before it (a password between the keys) keeps the next key masked. A BEGIN line inside a match
     starts a piece only after a `"` (its own JSON string, see _split). So a list of BEGIN lines stays one finding.
-    The union of the pieces holds the union of the regex's matches, and each match of the regex that is no piece
-    is a finding of its own too: a piece that a placeholder word drops (core) never takes a match of the regex with
-    it (codex round 8, #252). Each BEGIN line is tried once, and the leads share one memo (_lead_end): linear in the
-    text, beside the regex's own matches."""
+    The union of the pieces holds the union of the regex's matches. Each BEGIN line is tried once, and the leads
+    share one memo (_lead_end): linear in the text, beside the regex's own matches. Yields (start, end) pairs."""
     pieces: list = []
-    own: list = []      # the regex's matches of these pieces
     memo: dict = {}
     pos = lo
     quote, scanned = -1, lo     # the last `"` in the last piece, read up to `scanned`; -1: none
@@ -347,7 +386,6 @@ def _joined(rx, text: str, lo: int, hi: int):
             # a match from a BEGIN line inside a piece that the piece did not take over: it joins the piece, or after
             # a `"` it starts one there (its own JSON string)
             last = pieces[-1]
-            own.append((m.start(), m.end()))
             if m.end() <= last[1]:
                 continue
             q = text.rfind('"', max(scanned, last[0]), m.start())
@@ -358,8 +396,8 @@ def _joined(rx, text: str, lo: int, hi: int):
             else:
                 last[1] = m.end()
         else:
-            yield from _spans(text, pieces, own)
-            pieces, own = [[m.start(), m.end()]], [(m.start(), m.end())]
+            yield from ((a, e) for a, e in pieces if e > a)
+            pieces = [[m.start(), m.end()]]
             quote = -1
         while True:
             last = pieces[-1]
@@ -373,13 +411,13 @@ def _joined(rx, text: str, lo: int, hi: int):
             if not (at_end or quote >= 0):
                 continue
             lead = _lead_end(text, h.end(), hi, memo)
-            if not _material(text, lead, hi, _ARMOR_RE.search(text, h.end(), min(lead, h.end() + 64)) is not None):
+            if not _material_at(text, h.end(), lead, hi, memo):
                 continue
             nxt = rx.match(text, h.start(), hi)
             if nxt is not None:
                 end = max(nxt.end(), last[1]) if at_end else last[1]
             elif at_end:    # a key cut short after the match: its key lines, which the body rules no longer take
-                end = _lines_end(text, lead, hi)
+                end = _lines_end_at(text, lead, hi, memo)
             else:
                 end = last[1]
             if quote >= 0:
@@ -390,60 +428,158 @@ def _joined(rx, text: str, lo: int, hi: int):
             quote = -1
             if nxt is None:     # then none from a later BEGIN line either: [\s\S-] takes any text
                 break
-    yield from _spans(text, pieces, own)
+    yield from ((a, e) for a, e in pieces if e > a)
 
 
-def _spans(text: str, pieces: list, own: list):
-    """The pieces, then the rest of each match of the regex that is no piece: the match without the pieces inside
-    it, after the pieces that start at the same place. A piece that a placeholder word drops (core) then leaves the
-    match of the regex to its own finding (codex round 8, #252); a piece that stays takes the rest, as the overlap
-    goes to the first span."""
-    got = sorted({(a, e) for a, e in pieces if e > a})
-    out = [(a, 0, -e) for a, e in got]
-    starts, kept = [a for a, _ in got], set(got)
-    for a, e in own:    # the regex's matches do not overlap: each piece is read for one match at most
-        if (a, e) in kept:
-            continue
-        i = bisect.bisect_left(starts, a)
-        while i < len(got) and got[i][0] < e:
-            pa, pe = got[i]
-            if pe <= e:
-                if pa > a:
-                    out.append((a, 1, -pa))
-                a = max(a, pe)
-            i += 1
-        if e > a:
-            out.append((a, 1, -e))
-    for a, _, e in sorted(set(out)):
-        yield _Span(text, a, -e)
+class _Judged:
+    """A match of the regex as next reads it, ended at `end` (its field end in a record scan). Its group 0 stays
+    the whole match, so core judges it as next judges that match: a placeholder word in the cut never drops it."""
+    __slots__ = ("_m", "_end")
+
+    def __init__(self, m, end: int) -> None:
+        self._m, self._end = m, end
+
+    def group(self, i: int = 0):
+        return self._m.group(i)
+
+    def start(self, i: int = 0) -> int:
+        return self._m.start(i)
+
+    def end(self, i: int = 0) -> int:
+        return self._end if i == 0 else self._m.end(i)
 
 
-def pem_matches(regex, text: str):
-    """The private-key matches of the text (#252)."""
+class _Added:
+    """A part of a piece that pem_added() gives: text[start:end]."""
+    __slots__ = ("_text", "_start", "_end")
+
+    def __init__(self, text: str, start: int, end: int) -> None:
+        self._text, self._start, self._end = text, start, end
+
+    def group(self, i: int = 0):
+        return self._text[self._start:self._end] if i == 0 else None
+
+    def start(self, i: int = 0) -> int:
+        return self._start
+
+    def end(self, i: int = 0) -> int:
+        return self._end
+
+
+# the (start, end) of each string of the JSON text of findings_by_leaf in layout json (json_leaves)
+_JSON: contextvars.ContextVar = contextvars.ContextVar("maisecrets_pem_json", default=None)
+
+
+@contextlib.contextmanager
+def json_leaves(text: str, spans: list):
+    """In this block a scan of `text` reads each of these strings as a field of a record (#252)."""
+    token = _JSON.set((text, [a for a, _ in spans], [e for _, e in spans]))
+    try:
+        yield
+    finally:
+        _JSON.reset(token)
+
+
+def in_record(text: str) -> bool:
+    """Whether `text` is the text of a record scan: layout lines (text_index), or layout json (json_leaves)."""
+    j = _JSON.get()
+    return j is not None and j[0] is text or _in_record(text)
+
+
+def field_end(text: str, pos: int) -> int:
+    """The end of the field at `pos` of a record scan: in layout json the end of its string, else the start of the
+    next field (text_index.field_end)."""
+    j = _JSON.get()
+    if j is None or j[0] is not text:
+        return _field_end(text, pos)
+    starts, ends = j[1], j[2]
+    i = bisect.bisect_right(starts, pos) - 1
+    if i >= 0 and pos < ends[i]:
+        return ends[i]
+    return starts[i + 1] if i + 1 < len(starts) else len(text)
+
+
+# set in the late step of late_rules.added: the private-key rule then gives its added parts (pem_added)
+ADD: contextvars.ContextVar = contextvars.ContextVar("maisecrets_pem_add", default=False)
+
+
+@contextlib.contextmanager
+def adding():
+    """In this block the private-key rule gives the parts of pem_added(), not the matches of next."""
+    token = ADD.set(True)
+    try:
+        yield
+    finally:
+        ADD.reset(token)
+
+
+def pem_matches(text: str, base):
+    """The private-key matches of next: `base`, the matches of core's own regex path, each as it is. In a record
+    scan a match that runs past the field it starts in ends at that field end (_Judged), and so hides no finding of
+    a later field: its findings_by_leaf part is the same, and core judges it by the whole match (#252)."""
+    rec = in_record(text)
+    for m in base:
+        if rec and m.end() > m.start():
+            fe = field_end(text, m.start())
+            if m.end() > fe:
+                m = _Judged(m, fe)
+        yield m
+
+
+def pem_added(regex, text: str):
+    """The pieces of _joined, cut at each start and end of the regex's matches, so the judgement of core reads the
+    new part alone. late_rules.added keeps only the parts that no finding covers and that are not in a match of
+    the regex that a finding overlaps (taken_out, #252)."""
     rx = regex._for(text) if hasattr(regex, "_for") else regex
-    if not in_record(text):
-        yield from _joined(rx, text, 0, len(text))
-        return
-    tail = None
-    for tail in _TAIL_RE.finditer(text):
-        pass
-    last = tail.start() if tail is not None else -1   # the regex needs a KEY----- 64 characters after the header
-    pos = 0
-    memo: dict = {}   # the leads of the record, as in _joined (each lead stays in its field)
-    while True:
-        b = _BEGIN_RE.search(text, pos)
-        if b is None:
-            return
-        fe = field_end(text, b.start())
-        done = b.start()
-        for m in _joined(rx, text, b.start(), fe):
-            done = max(done, m.end())   # a regex match after its pieces ends before them
-            yield m
-        # a key cut short in its field, that the regex reads on into a later field (as on the whole text): up to the
-        # end of its field. Each later private-key header of the field fails too, so the first one is enough. It may
-        # be the BEGIN line the last match ends on (a body under 16 characters): then its body goes on from there
-        h = next((h for h in _PRIVATE_RE.finditer(text, max(b.start(), done - _HEADER_MAX), fe) if h.end() >= done),
-                 None)
-        if h is not None and last >= h.end() + 64 and (h.end() > done or _key_line(text, h.end(), fe, memo)):
-            yield _Span(text, max(h.start(), done), fe)
-        pos = fe
+    cuts = sorted({x for m in rx.finditer(text) for x in m.span()})
+    for a, e in _joined(rx, text, 0, len(text)):
+        i = bisect.bisect_right(cuts, a)
+        while a < e:
+            c = cuts[i] if i < len(cuts) and cuts[i] < e else e
+            yield _Added(text, a, c)
+            a, i = c, i + 1
+
+
+def taken_out(regex, text: str, hits: list, parts: list) -> list:
+    """`parts` without each part inside a match of the regex that a hit of another rule overlaps (`hits`): next took
+    that finding first and dropped the match, and that decision stays (a block of ids with an AWS key id between
+    BEGIN and END lines is no key). The BEGIN line of a key whose lines go on past the match stays (a key after a
+    key cut short and a password line). A match that a private-key finding overlaps (a key glued to the END line of
+    the one before) or that its own checks dropped still gives its later key."""
+    rx = regex._for(text) if hasattr(regex, "_for") else regex
+    hs, he = [], []   # the runs that the hits cover, in order
+    for a, b in sorted((m.start, m.end) for m in hits):
+        if hs and a <= he[-1]:
+            he[-1] = max(he[-1], b)
+        else:
+            hs.append(a)
+            he.append(b)
+    taken = []
+    for a, b in (m.span() for m in rx.finditer(text)):
+        i = bisect.bisect_right(he, a)
+        if i < len(hs) and hs[i] < b:
+            taken.append((a, b))
+    if not taken:
+        return parts
+    starts = [a for a, _ in taken]
+    goes_on = {p.start for p in parts}   # a part that ends where the next one starts: its key runs past the match
+    out = []
+    for p in parts:
+        j = bisect.bisect_right(starts, p.start) - 1
+        if not (j >= 0 and p.end <= taken[j][1]) or p.end == taken[j][1] and p.end in goes_on:
+            out.append(p)
+    return out
+
+
+def as_matcher(rule, matcher: str):
+    """The rule with matcher regex: core's own path of next for pem_matches."""
+    key = (id(rule), matcher)
+    got = _CLONES.get(key)
+    if got is None or got[0] is not rule:
+        if len(_CLONES) > 16:
+            _CLONES.clear()
+        got = _CLONES[key] = (rule, dataclasses.replace(rule, matcher=matcher))
+    return got[1]
+
+
+_CLONES: dict = {}

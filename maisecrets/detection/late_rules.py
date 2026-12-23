@@ -1,5 +1,6 @@
 """The rules marked `late` (#236): the ordinary steps of core._scan_steps skip them, and each public entry point adds
-the parts of their hits that no other hit covers as its last step, against its final findings: core.scan() after the
+the parts of their hits that no other hit covers as its last step, against its final findings (also the added parts
+of a private key, pem_matches.pem_added, #252): core.scan() after the
 titles, core.findings() after the fields and the check of the fixtures, leaves.findings_by_leaf() per string after the
 copies, the sentences and the spread. So no hit of another rule changes its span, rule or type. Detector.findings_with()
 sends the name service the text with filler at the key parts too (keys(), ask()), reads its answer against the
@@ -22,6 +23,8 @@ IN_SCAN = contextvars.ContextVar("maisecrets_in_scan", default=False)       # a 
 # authorizationStatus), in the tool channel also in the copy without disguises (normalise.py), as the ordinary rules
 # read it; a scheme word in the value of an Authorization field
 _DER_HINT_RE = _LazyRx(r"M[A-I][A-Za-z0-9+/]{58}|b3BlbnNzaC1rZXktdjE")
+PEM_ID = "private-key"   # its added parts (pem_matches.pem_added) come last too (#252)
+_PEM_HINT_RE = _LazyRx(r"(?i)-----BEGIN[ A-Z0-9_-]{0,100}PRIVATE KEY")
 # an escaped line break or tab of JSON text: an odd run of 1, 3 or 5 backslashes before n, r or t (as the rule)
 _AUTH_ESC = r"(?<=(?<!\\)\\[nrt])|(?<=(?<!\\)\\\\\\[nrt])|(?<=(?<!\\)\\\\\\\\\\[nrt])"
 _AUTH_HINT_RE = _LazyRx(r"(?:(?<![A-Za-z0-9_])|" + _AUTH_ESC + r")(?ai:authorization)(?![A-Za-z0-9_])")
@@ -150,7 +153,7 @@ def auth_fields(text: str, auth, channel: str) -> list:
 def hinted(text: str, auth: bool = False, channel: str = "prompt") -> bool:
     """Whether a late rule can fire in the text (a fast test before a scan); `auth`: the text is the value of an
     Authorization field."""
-    return bool(_DER_HINT_RE.search(text) or _auth_hinted(text, channel)
+    return bool(_DER_HINT_RE.search(text) or _PEM_HINT_RE.search(text) or _auth_hinted(text, channel)
                 or (auth and _field_hinted(text, 0, len(text), channel)))
 
 
@@ -200,21 +203,24 @@ def added(text: str, hits: list, enabled, rule_list, channel: str, path: str, au
     its hit (a whole span would change its kind), and a rest of 16 characters and more is added."""
     ch = "tool" if channel == "tool" else "prompt"
     der = bool(_DER_HINT_RE.search(text))
+    pem = bool(_PEM_HINT_RE.search(text))
     label = _auth_hinted(text, ch)
     values = auth_fields(text, auth, ch) if auth else []
-    if not (der or label or values):
+    if not (der or pem or label or values):
         return hits
     from . import core
+    from . import pem_matches as _pem
     if rule_list is not None:
         late_rules = [r for r in rule_list if r.id in LATE_IDS]
         other = [r for r in late_rules if r.id != AUTH_ID]
         mine = [r for r in late_rules if r.id == AUTH_ID]
-        other_on = mine_on = None
+        keys = [r for r in rule_list if r.id == PEM_ID]
+        other_on = mine_on = keys_on = None
     else:
-        on = {r.id for r in core.rules() if r.id in LATE_IDS and (enabled is None or r.id in enabled
-                                                                    or r.key in enabled)}
-        other_on, mine_on = on - {AUTH_ID}, on & {AUTH_ID}
-        other = mine = None
+        on = {r.id for r in core.rules() if r.id in LATE_IDS | {PEM_ID} and (enabled is None or r.id in enabled
+                                                                             or r.key in enabled)}
+        other_on, mine_on, keys_on = on - {AUTH_ID, PEM_ID}, on & {AUTH_ID}, on & {PEM_ID}
+        other = mine = keys = None
 
     def run(t: str, on, rl, stages=None) -> list:
         return core._scan(t, on, rule_list=rl or None, channel=ch, path=path or "", stages=stages)
@@ -232,6 +238,13 @@ def added(text: str, hits: list, enabled, rule_list, channel: str, path: str, au
                     found += [core.Match(m.kind, m.type, m.value, m.start + shift, m.end + shift)
                               for m in run(_AUTH_LABEL + text[x:y], mine_on, mine, plain)
                               if m.start >= len(_AUTH_LABEL)]
+        if pem and (keys or keys_on):
+            with _pem.adding():
+                added_keys = run(text, keys_on, keys)
+            rule = next(r for r in (keys or core.rules()) if r.id == PEM_ID)
+            added_keys = _pem.taken_out(rule.regex, text, [m for m in hits if m.kind != PEM_ID], added_keys)
+        else:
+            added_keys = []
     except core.ScanIncomplete:
         raise core.ScanIncomplete(list(hits)) from None
     finally:
@@ -241,6 +254,10 @@ def added(text: str, hits: list, enabled, rule_list, channel: str, path: str, au
     # rule's own minimum length: a full stop or `v1.` beside a token is no value to store
     new += [core.Match(m.kind, m.type, text[a:b], a, b) for m, a, b in pieces(text, list(hits) + new, _outer(found))
             if b - a >= _MIN_REST]
+    # the parts of a private key that the regex of next misses (a key after a key cut short): only where no hit is,
+    # so each hit keeps its span and every character next masks stays masked (#252)
+    new += [core.Match(m.kind, m.type, text[a:b], a, b)
+            for m, a, b in pieces(text, list(hits) + new, added_keys, False)]
     return sorted(list(hits) + new, key=lambda m: (m.start, m.end)) if new else hits
 
 
@@ -300,9 +317,9 @@ def last(text: str, hits: list, parts: list) -> list:
     return sorted(list(hits) + new, key=lambda m: (m.start, m.end)) if new else hits
 
 
-def pieces(text: str, hits: list, late: list) -> list:
+def pieces(text: str, hits: list, late: list, strip: bool = True) -> list:
     """(hit, start, end) for each part of a `late` hit that no hit of `hits` covers. White space and an escaped line
-    break at the ends of a part are no part of it."""
+    break at the ends of a part are no part of it (`strip`; the parts of a private key keep them, as its match)."""
     starts, ends = [], []
     for a, b in sorted((m.start, m.end) for m in hits):   # the covered runs: hits may overlap (export rows add)
         if starts and a <= ends[-1]:
@@ -321,11 +338,12 @@ def pieces(text: str, hits: list, late: list) -> list:
             i += 1
         if pos < m.end:
             parts.append((pos, m.end))
-        for a, b in parts:
+        for a, b in parts if strip else ():
             while a < b and (text[a].isspace() or text.startswith(("\\n", "\\r"), a)):
                 a += 1 if text[a].isspace() else 2
             while b > a and (text[b - 1].isspace() or text[b - 2:b] in ("\\n", "\\r")):
                 b -= 1 if text[b - 1].isspace() else 2
             if b > a:
                 out.append((m, a, b))
+        out += [] if strip else [(m, a, b) for a, b in parts]
     return out

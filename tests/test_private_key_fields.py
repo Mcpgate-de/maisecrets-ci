@@ -13,12 +13,15 @@ encrypted keys have random ciphertext, so no rule that reads the structure of a 
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
 import os
 import random
 import re
 import sys
+import textwrap
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -29,6 +32,8 @@ from _timing import assert_linear  # noqa: E402
 
 from maisecrets import detect  # noqa: E402
 from maisecrets.detection import Detector  # noqa: E402
+from maisecrets.detection import core  # noqa: E402
+from maisecrets.detection import late_rules  # noqa: E402
 from maisecrets.detection import leaves as L  # noqa: E402
 from maisecrets.detection import pem_matches as PM  # noqa: E402
 from maisecrets.detection.value_checks import looks_like_placeholder  # noqa: E402
@@ -59,7 +64,7 @@ def encrypted(seed: int, size: int = 1200) -> str:
 def pgp(seed: int, size: int = 600, comment: str = "a synthetic test key") -> str:
     """A PGP private key block with armor header lines (Version:, Comment:) before its body."""
     r = random.Random(seed)
-    body = base64.b64encode(bytes(r.randrange(256) for _ in range(size))).decode()
+    body = base64.b64encode(b"\x95" + bytes(r.randrange(256) for _ in range(size))).decode()   # a secret key packet
     lines = "\n".join(body[i:i + 64] for i in range(0, len(body), 64))
     crc = base64.b64encode(bytes(r.randrange(256) for _ in range(3))).decode()
     kind = "PGP PRIVATE KEY BLOCK"
@@ -523,8 +528,8 @@ class JoinedFormsTests(unittest.TestCase):
     CUT = key(44, "RSA PRIVATE KEY")[:90]
 
     def test_a_token_glued_to_the_end_line_is_masked_as_on_next(self):
-        """The token tail of core.py takes it, as on next; it stops before a `-----`, so a next key's BEGIN line
-        stays out of the finding (codex BLOCKER round 3)."""
+        """The token tail of core.py takes it, as on next. A next key glued to the END line: the tail of next's
+        match takes `-----BEGIN` of it, as on next, and the next key is masked whole (codex BLOCKER round 3)."""
         tok = "Xk9pQ2mZ7vB4" + "nR8tW1yLc3Hd"
         for k in (self.RSA, self.ENC, self.PK8):
             r = k.rstrip("\n")
@@ -539,7 +544,7 @@ class JoinedFormsTests(unittest.TestCase):
             text = r + nxt
             hits = [m for m in D.findings(text, channel="tool") if m.kind == "private-key"]
             with self.subTest(key=k[:30], next_key=True):
-                self.assertEqual(hits[0].end, len(r))
+                self.assertGreaterEqual(hits[0].end, len(r))
                 self.assertEqual(key_clear(text, nxt.rstrip("\n"), hits), 0)
 
     def test_a_placeholder_word_before_the_key_in_its_string_drops_no_key(self):
@@ -617,12 +622,16 @@ class JoinedFormsTests(unittest.TestCase):
 
     def test_two_keys_cut_short_in_two_json_strings_keep_their_lines(self):
         """codex HIGH round 3: the match of the first cut key ends on the BEGIN line of the second, and the regex
-        matches nothing from there. The second key's lines are a piece of their own in its JSON string. In layout
-        lines each field is read alone, and a key cut short alone stays as on next."""
+        matches nothing from there. In the JSON text the second key's lines are a piece of their own. In both
+        layouts of findings_by_leaf the added parts read each string alone (the late step), and a key cut short
+        alone stays as on next."""
         a = key(47, "RSA PRIVATE KEY")[:200]
         b = key(48, "RSA PRIVATE KEY")
         b = b[:b.index("\n", 300)]       # its BEGIN line and four full lines, no END line
-        self.assertEqual(clear(b, by_leaf({"a": a, "b": b}, layout="json").get(("b",), [])), [])
+        for layout in ("json", "lines"):
+            got = by_leaf({"a": a, "b": b}, layout=layout).get(("b",), [])
+            self.assertEqual(covered(got), covered(as_next(lambda: by_leaf({"a": a, "b": b}, layout=layout)
+                                                           .get(("b",), []))))
         text = json.dumps({"a": a, "b": b})
         self.assertEqual(key_clear(text, json.dumps(b)[1:-1], D.findings(text, channel="tool")), 0)
 
@@ -1206,6 +1215,173 @@ class Round8Tests(unittest.TestCase):
                 self.assertEqual(clear(value, found, value.rindex(head)), [])
 
 
+
+def as_next(fn):
+    """fn() with the private-key path of next: the regex alone, no cut at a field end, no added parts in the late
+    step, the token tail of next (the hooks of #252 in core.py, late_rules.py and leaves.py)."""
+    with mock.patch.object(PM, "pem_matches", lambda text, base: base), \
+            mock.patch.object(late_rules, "PEM_ID", "no-such-rule"), \
+            mock.patch.object(core, "_pem_tail_end", lambda text, end, m: len(text)), \
+            mock.patch.object(L, "json_leaves", lambda text, spans: contextlib.nullcontext()):
+        return fn()
+
+
+def covered(found) -> set:
+    out: set = set()
+    for m in found:
+        out.update(range(m.start, m.end))
+    return out
+
+
+def leaf_covered(found) -> dict:
+    out: dict = {}
+    for leaf, m in found:
+        out.setdefault(leaf.path if leaf else None, set()).update(range(m.start, m.end))
+    return out
+
+
+class Round9Tests(unittest.TestCase):
+    """Round 9 of the gates: next's matches stay as they are, and the matcher only adds (codex B1); the material check
+    reads a shared lead once (H1), needs the start of a key (M1), and a longer last line ends a key (M2)."""
+
+    WORDS = ("fake", "FAKE", "example", "sample", "dummy", "xxxx", "your_key", "test", "changeme", "placeholder")
+
+    def assert_superset(self, text: str, what: str = ""):
+        """Every character that next's findings cover is covered here: text, fields= with one field per line, and
+        each leaf of a record of the lines (layouts lines and json), on both channels."""
+        parts = text.split("\n")
+        fields, pos = [], 0
+        for i, v in enumerate(parts):
+            if v:
+                fields.append((pos, pos + len(v), (f"f{i}",)))
+            pos += len(v) + 1
+        obj = {f"f{i}": v for i, v in enumerate(parts)}
+        for channel in CHANNELS:
+            for form, run in (("text", lambda: D.findings(text, channel=channel)),
+                              ("fields", lambda: D.findings(text, channel=channel, fields=fields))):
+                with self.subTest(what=what, channel=channel, form=form):
+                    self.assertEqual(sorted(covered(as_next(run)) - covered(run())), [])
+            for layout in ("lines", "json"):
+                def run(lay=layout):
+                    return list(L.findings_by_leaf(D, obj, channel=channel, layout=lay))
+                was, now = leaf_covered(as_next(run)), leaf_covered(run())
+                with self.subTest(what=what, channel=channel, layout=layout):
+                    self.assertEqual({k: sorted(v - now.get(k, set())) for k, v in was.items()
+                                      if v - now.get(k, set())}, {})
+
+    def test_a_placeholder_word_at_the_end_of_a_cut_body_unmasks_nothing(self):
+        """codex B1 round 9: ciphertext that ends in "fake", then a full key. Next masks the first key with the whole
+        match; a cut at the next BEGIN line made the first piece a placeholder, and 968 characters went clear."""
+        body = base64.b64encode(random.Random(339).randbytes(1200)).decode()[:844]
+        self.assertTrue(body.lower().endswith("fake"))
+        enc = encrypted(1).split("\n\n")[0] + "\n\n" + "\n".join(textwrap.wrap(body, 64))
+        for text in (enc + "\n" + FULL, CUT + "fake" + FULL, CUT + "fake\n" + FULL, CUT + "\nfake\n" + FULL,
+                     enc + FULL, enc.replace("\n", "\r\n") + "\r\n" + FULL):
+            self.assert_superset(text, text[100:130])
+        text = enc + "\n" + FULL
+        found = D.findings(text, channel="tool")
+        self.assertEqual(clear(text, found, 0, len(enc)), [])
+
+    def test_random_texts_never_lose_a_character_that_next_masks(self):
+        """codex L1 round 9: keys, cut keys and placeholder words, also at the end of a base64 run with and without a
+        line break after it, mixed with separators and other values."""
+        r = random.Random(909)
+        b64 = base64.b64encode(r.randbytes(600)).decode()
+        toks = [CUT, FULL, SHORT, key(7, "EC PRIVATE KEY"), pgp(9), encrypted(3)[:500], END_ONLY, REDIS, "hello",
+                b64[:r.randrange(40, 300)], "\n", "\\n", " ", '"', "-----"]
+        for i in range(60):
+            parts = []
+            for _ in range(r.randint(2, 6)):
+                t = r.choice(toks)
+                if r.random() < 0.4:   # a placeholder word glued to the end of a run of base64
+                    t = t.rstrip("\n") + r.choice(self.WORDS) + r.choice(("", "\n", "\\n", '"'))
+                parts.append(t)
+            text = r.choice(("", "\n", " ")).join(parts)
+            if r.random() < 0.2:
+                text = json.dumps({"m": text})
+            self.assert_superset(text, f"text {i}")
+
+    def test_ids_blobs_digests_and_tokens_after_a_second_header_get_no_more_than_next(self):
+        """codex M1 and M2, Gate B L2 round 9: distinct ids that start with M, base64 of bytes 0 up, of text and of
+        JSON (a JWT), a list of digests, and a longer id at the end after one key line are no key body."""
+        head = FULL.splitlines()[0]
+        ids = "\n".join("ModuleConfigurationServerName00" + str(i) for i in range(3))
+        # its first byte has the high bit set (an OpenPGP start); lines under 64 with no + or / still need DER
+        low_ids = "\n".join("serverConfigurationModuleName00" + str(i) for i in range(3))
+        blob = base64.b64encode(bytes(range(96))).decode()
+        # digests whose first byte has its high bit set: the start of an OpenPGP packet, so padding must end them
+        digests = "\n".join(base64.b64encode(b"\xa5" + random.Random(i).randbytes(31)).decode() for i in range(4))
+        jwt = ".".join(base64.urlsafe_b64encode(x).decode().rstrip("=") for x in (
+            b'{"alg":"HS256","typ":"JWT"}', b'{"sub":"1234567890","name":"a test user","iat":1516239022}'))
+        prose = base64.b64encode(b"This is a plain text that someone encoded in base64 for a test, " * 2).decode()
+        prose = "\n".join(textwrap.wrap(prose, 64))
+        line = FULL.splitlines()[1]
+        longer = "ConfigurationFileLocationOfTheProductionServer2AndSomeMoreIdentifier9x"
+        # DER-like lines with a "+": of other widths, and one line again after another
+        widths = "MIIBAgEAMDAx+Name1\nMIIBAgEAMDAxCZ+longerName22\nMIIBAgEAMDAx+n3"
+        again = "MIIBAgEAMDAx+Zz1abcd\nMIIBAgEAMDAx+Name22a\nMIIBAgEAMDAx+Name22a"
+        for name, doc in (("ids", ids), ("lower-case ids", low_ids), ("bytes 0 up", blob), ("digests", digests),
+                          ("jwt", jwt), ("base64 text", prose), ("other widths", widths), ("a line again", again),
+                          ("a longer id at the end", f"{line}\n{longer}")):
+            text = f"{CUT}\n{head}\n{doc}"
+            for channel in CHANNELS:
+                with self.subTest(doc=name, channel=channel):
+                    now = covered(D.findings(text, channel=channel))
+                    was = covered(as_next(lambda: D.findings(text, channel=channel)))
+                    extra = sorted(now - was)
+                    if name == "a longer id at the end":   # its key line may be masked, the id not
+                        extra = [i for i in extra if i >= text.index(longer)]
+                    self.assertEqual(extra, [])
+
+    def test_an_ec_key_wrapped_short_after_a_cut_key_is_masked(self):
+        """codex M1 round 9: the start of a key is real DER now. A SEC1 key has a short length (0x30 0x77 0x02), so
+        `MHcC` stays a key start in lines under 64 with no `+` or `/`."""
+        r = random.Random(77)
+        body = next(b for b in (base64.b64encode(b"\x30\x77\x02\x01\x01\x04\x20" + r.randbytes(110)).decode()
+                                for _ in range(500)) if not set("+/") & set(b[:64]))
+        k = (f"{DASHES}BEGIN EC PRIVATE KEY{DASHES}\n" + "\n".join(textwrap.wrap(body, 16))
+             + f"\n{DASHES}END EC PRIVATE KEY{DASHES}")
+        text = CUT + "\n" + k
+        for channel in CHANNELS:
+            with self.subTest(channel=channel):
+                self.assertEqual(key_clear(text, k, D.findings(text, channel=channel)), 0)
+
+    def test_the_lines_of_a_cut_key_after_a_regex_match_are_judged_alone(self):
+        """Round 9, seed 65 of the placeholder fuzz: a key cut short, a word, a cut key with escaped line breaks, a
+        cut OpenSSH key, `your_key` and a full key. The regex match ends on the BEGIN line of the second key; the
+        piece of its lines is cut at that match end, so core judges the new lines alone and adds them."""
+        r = random.Random(65)
+
+        def b64(pre, n):
+            return base64.b64encode(pre + r.randbytes(n)).decode()
+        a = f"{DASHES}BEGIN PRIVATE KEY{DASHES}\n\n" + b64(b"\x30\x82\x04\xa4", 48)[:32]
+        body = b64(b"\x30\x82\x04\xa4", 300)
+        b = f"{DASHES}BEGIN RSA PRIVATE KEY{DASHES}" + "".join("\\n" + body[i:i + 70] for i in range(0, 280, 70))
+        c = f"{DASHES}BEGIN OPENSSH PRIVATE KEY{DASHES}\n\n" + b64(b"openssh-key-v1\x00", 48)[:60]
+        for word in ("normal", "notes"):
+            text = a + "\r\n" + word + "\r\n" + b + "\r\n" + c + "\r\nyour_key\r\n" + FULL
+            at = text.index(b) + b.index("\\n")
+            for channel in CHANNELS:
+                with self.subTest(word=word, channel=channel):
+                    self.assertEqual(clear(text, D.findings(text, channel=channel), at, at + 4 * 72), [])
+
+    def test_ids_between_begin_and_end_lines_that_another_rule_took_get_no_more_than_next(self):
+        """Gate B fp6 round 9: two headers, lines of ids with an AWS key id, an END line. The AWS rule takes its id
+        first, and next drops the regex match. The last step kept the rest of that match: 55 documents got about
+        1,000 characters more each. A match that a finding of another rule overlaps stays as next decides it."""
+        h = f"{DASHES}BEGIN RSA PRIVATE KEY{DASHES}"
+        ids = ["dQw4w9WgXcQ3Lp9ZkQ2bVx7Tn4Rm1Ys8Wq5Ed6Fg", "AKIAJ7Q2Z9XK4LMN8PQR AbCdEfGh12345678IjKlMnOp",
+               "prod2Eu1West1Bucket8Logs QaZ2WsX3EdC4RfV5TgB6"]
+        for sep in ("\n", "\r\n", " | "):
+            text = ("Notes:\n" + h + "\n" + h + sep + sep.join(ids * 2) + sep
+                    + f"\n{DASHES}END RSA PRIVATE KEY{DASHES}\n")
+            for channel in CHANNELS:
+                with self.subTest(sep=sep, channel=channel):
+                    now = covered(D.findings(text, channel=channel))
+                    was = covered(as_next(lambda: D.findings(text, channel=channel)))
+                    self.assertEqual(sorted(now - was), [])
+
+
 class FieldBoundTests(unittest.TestCase):
     """A private key's match ends with the field it starts in, in a record scan: it hides no finding of a later
     field."""
@@ -1261,7 +1437,7 @@ class CostTests(unittest.TestCase):
         # Gate B round 4: each armor value holds the next BEGIN line, so a lead without a bound reads all of them
         chain = f"Cx: {DASHES}BEGIN RSA PRIVATE KEY{DASHES}\nDx: " + "y" * 70 + "\n"
         r57 = random.Random(57)
-        line = base64.b64encode(bytes(r57.randrange(256) for _ in range(48))).decode()
+        line = base64.b64encode(b"\x30\x82" + bytes(r57.randrange(256) for _ in range(46))).decode()
         mixed = f"{DASHES}BEGIN RSA PRIVATE KEY{DASHES}\n{line}\n"   # key material: the matcher's extension path
         head = len(mixed.split("\n")[0])
         self.assertTrue(PM._material(mixed, PM._lead_end(mixed, head, len(mixed), {}), len(mixed)))
@@ -1271,6 +1447,11 @@ class CostTests(unittest.TestCase):
             with self.subTest(shape=name):
                 assert_linear(self, lambda t: detect.scan(t, enabled=rule, channel="tool"),
                               lambda n, u=unit: (u * (n // len(u) + 1))[:n], 400_000)
+        # codex H1 round 9: armor chains share one lead before one long run; the run is read once per lead
+        lead_unit = f"Cx: {FULL.splitlines()[0]}\nDx: " + "y" * 70 + "\n"
+        with self.subTest(shape="armor chain before a long run"):
+            assert_linear(self, lambda t: detect.scan(t, enabled=rule, channel="tool"),
+                          lambda n: lead_unit * (n // 231 + 1) + "Ma2b" * (30 * (n // 231 + 1)), 1_600_000)
         tail = f"{DASHES}BEGIN RSA PRIVATE KEY{DASHES}\n" + "QUJD" * 20 + "\n" + "word " * 100_000
         assert_linear(self, lambda t: detect.scan(t, enabled=rule, channel="tool"),
                       lambda n: tail[:n], 400_000)

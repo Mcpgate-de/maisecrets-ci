@@ -33,6 +33,7 @@ from .deadline import ScanIncomplete
 from .prefilter import rules_for, with_response_rules
 from .lazy_regex import LazyRx
 from .normalise import one_gzip_pool, read_again
+from .pem_matches import json_leaves
 from .text_index import record_fields
 from .wordlists import words as _words
 
@@ -827,7 +828,8 @@ def _scan_layout(detector, obj, channel: str, layout: str, lab, prep, rec, outer
     if outer:
         rec.add(chars_total=len(text))
     try:
-        found = detector.findings(text, channel=channel, **kwargs)
+        with json_leaves(text, [(x.start, x.end) for x in leaves]):   # a private key ends with its string (#252)
+            found = detector.findings(text, channel=channel, **kwargs)
     except ScanIncomplete as e:
         # one scan: none read whole
         raise _timing.attach(ScanIncomplete(_json_placed(e.findings, leaves), e.reason, [])) from None

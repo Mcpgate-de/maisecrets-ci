@@ -72,5 +72,7 @@ replace = '''        limit = len(text)'''
 [[proof]]
 path = "a private key's match runs over the later fields"
 file = "maisecrets/detection/pem_matches.py"
-find = '''    if not in_record(text):'''
-replace = '''    if True:'''
+find = '''    rec = in_record(text)
+    for m in base:'''
+replace = '''    rec = False
+    for m in base:'''

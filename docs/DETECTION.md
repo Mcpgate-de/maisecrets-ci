@@ -406,18 +406,27 @@ for leaf, m in findings_by_leaf(detector, response):     # layout "lines", the d
   key ends before a line longer than the others, after a shorter line, or after more than 64 characters of line
   breaks; then a last short line (before the end or a line break) and the checksum line of a PGP block. A line that
   comes again in these lines (A, A or A, B, A, B) makes them no key lines at all. So words, a table, a log line, a
-  path or a list of ids after a header is no key body. Each match of the private-key regex stays a finding of its
-  own beside the pieces: a placeholder word in a piece never unmasks a match of the regex. Before the
+  path or a list of ids after a header is no key body. The first bytes of the material are those of a key: a DER
+  SEQUENCE (`0x30`, then a long length, or a short length and an INTEGER or a SEQUENCE), an OpenPGP packet (high
+  bit set) or `openssh-key-v1`; a line that ends in `=` padding is the last one. So distinct ids, base64 of text,
+  JSON or counting bytes, and a list of digests are no key body. A longer line ends the key also at the end of the
+  text. The private-key regex runs first, exactly as before this change, with its own placeholder and other checks;
+  its findings come first. The pieces of key material come in the last step, with the `late` rules: a piece is
+  cut at the bounds of the regex's matches and judged by the same checks, and only its parts that no finding
+  covers are added. A piece that fails a check adds nothing. A regex match that a finding of another rule
+  overlaps stays as before; only the BEGIN line of a key whose lines go on past that match is added. So every
+  character that a finding masked before stays masked, in each channel, in a text, with `fields=` and in both layouts of `findings_by_leaf` (a test
+  compares each against the scan without this change). `findings_by_leaf` reads each string alone for this
+  step. In a record scan a regex match that runs past its field ends at that field end; it is judged on the
+  whole match, as before. Before the
   material, armor header lines (`Name: value`, such as `Proc-Type:`, `Version:`, `Comment:`) and line breaks are
   skipped. A line break is a real one, `\n` or `\r` escaped, `\u000a`, `&#10;`, `%0A`, ` | ` or `|`, and between
   key lines also a tag of 1 to 4 letters (`</td><td>`, `<span>`). An armor value ends at the next line break of
   the kind before its header (`<br>`, `<p>` and `<div>` for HTML, the same tag for another tag), so a `<b>`, a `|`
   or a `%` of another kind is text in it. A real line break ends a value of every kind. A value has at most 1,024
-  characters, the line break after it not counted; where no line break came yet, it is one word. In a record, the
-  body of a header that a match ends on goes to the field end only for a key cut short (one base64 run, then the
-  field end, a `-----` line or a quote); a key with key material there is found as a key of its own. A token glued
-  to the END line stays in the key's finding up to a next `-----BEGIN`. A key cut short alone in its field stays as
-  before, #252).
+  characters, the line break after it not counted; where no line break came yet, it is one word. A token glued
+  to the END line stays in the key's finding as before, a `-----BEGIN` glued to it included. A key cut short
+  alone in its field stays as before, #252).
   Some exclusions read past their field on purpose: record context that marks a value as no person's or as no
   secret. A scan of the field alone does not see that context and reports the value (#195, #198):
   - a Figma file, component or style key (22 to 24 letters and digits, or 40 hex) after `key` or `file_key` when a
