@@ -396,14 +396,30 @@ OWN_RULES: list[dict] = [
     {"id": "sonarqube-analysis-token", "type": "SECRET", "context": ("sonar", "sonarqube", "sonarcloud"),
      "require_context": True,
      "regex": r"sq[ap]_(?:(?<![A-Za-z0-9_]sq[ap]_)|(?<=\\[nrt]sq[ap]_))[0-9a-f]{40}(?![A-Za-z0-9_])"},
-    # #258: a Gitea or Forgejo access token is 40 hex digits, the shape of a git commit id, so only where the server
-    # names it: the line of `forgejo admin user generate-access-token`, and the API answer that creates a token
-    # ("sha1" right before "token_last_eight", in compact, indented or key-sorted JSON, also inside a JSON string)
-    {"id": "gitea-access-token-created", "type": "SECRET", "secret_group": 1,
-     "regex": r"Access token was successfully created: ([0-9a-f]{40})(?![0-9A-Za-z_])"},
-    {"id": "gitea-access-token-api", "type": "SECRET", "secret_group": 1,
-     "regex": r"\\?\"sha1\\?\":[ \t]?\\?\"([0-9a-f]{40})\\?\"(?=[ \t]*,[ \t]*(?:\\[nrt]|[\r\n])*[ \t]*"
-              r"\\?\"token_last_eight\\?\")"},
+    # #258, Gitea and Forgejo. `late`: each only adds where no hit is, so a password or URL credential around one keeps
+    # its whole span. An OAuth2 client secret: gto_ and 32 random bytes in lower-case base32 without padding
+    # (GenerateClientSecret, models/auth/oauth2.go), so the last character holds 1 bit and 4 zero bits (a or q). An
+    # access token is 40 hex digits, the shape of a git commit id, so only where the server names it: the line of
+    # `admin user generate-access-token`, and the API answer that creates a token ("sha1" right before the field
+    # "token_last_eight"; JSON or a Python print with ' quotes). The white space, also escaped inside a JSON string, is
+    # one run of disjoint alternatives
+    {"id": "gitea-oauth2-client-secret", "type": "SECRET", "late": True,
+     "regex": r"gto_(?:(?<![A-Za-z0-9_-]gto_)|(?<=\\[nrt]gto_))[a-z2-7]{51}[aq](?![A-Za-z0-9_-])"},
+    {"id": "gitea-access-token-created", "type": "SECRET", "secret_group": 1, "late": True,
+     "regex": r"(?:(?<![A-Za-z0-9_])|(?<=\\[nrt]))Access token was successfully created: ([0-9a-f]{40})"
+              r"(?![0-9A-Za-z_])"},
+    # a key name with forgejo, codeberg (its largest host) or gitea, up to two words, then token, key, secret, access or
+    # pat as the last word before the separator: FORGEJO_KEY, forgejo_access_token, GITEA_PAT. FORGEJO_ACCESSIBILITY_SHA
+    # and forgejo-pat-rev (a commit id) are no such name. The vendored gitea-access-token rule stays as upstream; this
+    # one is late, so a wider hit of a label rule keeps its span. Gitea writes the token in lower case
+    {"id": "gitea-access-token-label", "type": "SECRET", "secret_group": 1, "late": True, "validator": "random_hex",
+     "regex": r"(?i:(?<![a-z0-9])(?:forgejo|codeberg|gitea)(?:[_.-]?[a-z]{1,12}){0,2}[_.-]?(?:token|key|secret|access"
+              r"|pat))[\s'\"]{0,3}(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[`'\"\s=]{0,5}([a-f0-9]{40})"
+              r"(?:\\?['\"`]|[\s;&]|\\[nr]|$|(?<!['\"`])[.,:!?)](?=\s|$)(?!\s*['\"`]))"},
+    {"id": "gitea-access-token-api", "type": "SECRET", "secret_group": 1, "late": True,
+     "regex": r"\\?[\"']sha1\\?[\"'](?:[ \t\r\n]|\\[nrt])*:(?:[ \t\r\n]|\\[nrt])*\\?[\"']([0-9a-f]{40})\\?[\"']"
+              r"(?=(?:[ \t\r\n]|\\[nrt])*,(?:[ \t\r\n]|\\[nrt])*\\?[\"']token_last_eight\\?[\"']"
+              r"(?:[ \t\r\n]|\\[nrt])*:)"},
 ]
 
 

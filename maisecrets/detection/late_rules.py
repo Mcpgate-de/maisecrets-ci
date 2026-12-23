@@ -18,10 +18,12 @@ from .own_rules import OWN_RULES
 LATE_IDS = frozenset(d["id"] for d in OWN_RULES if d.get("late"))
 LATE_PASS = contextvars.ContextVar("maisecrets_late_pass", default=False)   # the late rules run, and only they
 IN_SCAN = contextvars.ContextVar("maisecrets_in_scan", default=False)       # a scan() or findings() holds the step
-# the starts of private-key-der-base64; the word authorization of auth-scheme-any-case (not preauthorization or
-# authorizationStatus), in the tool channel also in the copy without disguises (normalise.py), as the ordinary rules
-# read it; a scheme word in the value of an Authorization field
-_DER_HINT_RE = _LazyRx(r"M[A-I][A-Za-z0-9+/]{58}|b3BlbnNzaC1rZXktdjE")
+# the starts of private-key-der-base64 and of the Gitea rules of #258 (gto_, the admin line, the token_last_eight field
+# of the API answer, a name with forgejo, codeberg or gitea); the word authorization of auth-scheme-any-case (not
+# preauthorization or authorizationStatus), in the tool channel also in the copy without disguises (normalise.py), as
+# the ordinary rules read it; a scheme word in the value of an Authorization field
+_DER_HINT_RE = _LazyRx(r"M[A-I][A-Za-z0-9+/]{58}|b3BlbnNzaC1rZXktdjE|gto_[a-z2-7]{51}[aq]|successfully created: "
+                        r"[0-9a-f]{40}|token_last_eight|(?i:forgejo|codeberg|gitea)")
 # an escaped line break or tab of JSON text: an odd run of 1, 3 or 5 backslashes before n, r or t (as the rule)
 _AUTH_ESC = r"(?<=(?<!\\)\\[nrt])|(?<=(?<!\\)\\\\\\[nrt])|(?<=(?<!\\)\\\\\\\\\\[nrt])"
 _AUTH_HINT_RE = _LazyRx(r"(?:(?<![A-Za-z0-9_])|" + _AUTH_ESC + r")(?ai:authorization)(?![A-Za-z0-9_])")

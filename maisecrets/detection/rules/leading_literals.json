@@ -556,6 +556,13 @@ false
 "IGQVJ",
 false
 ],
+"2b5ef0ae1836d42183f2b98e": [
+"",
+false,
+[
+"access token was successfully created: "
+]
+],
 "2bf10c74840f20aa73819032": [
 "",
 false,
@@ -805,10 +812,6 @@ false,
 ],
 "3ef9c3d94c517da2c3449e40": [
 "ops_eyJ",
-false
-],
-"3f84c72f50077588a3d39dc7": [
-"Access token was successfully created: ",
 false
 ],
 "40cc45e8df88356a8cc254c7": [
@@ -1790,6 +1793,14 @@ false,
 "://"
 ]
 ],
+"9c7ff6c1b6a7d46abbeee724": [
+"",
+false,
+[
+"\"token_last_eight",
+"'token_last_eight"
+]
+],
 "9c9858fc88fd662058251be1": [
 "access_token$production$",
 false
@@ -2018,6 +2029,15 @@ false
 "dnkey-",
 false
 ],
+"b0de31302d0d77dd733caf4f": [
+"",
+false,
+[
+"codeberg",
+"forgejo",
+"gitea"
+]
+],
 "b129f880c92a1cccb09dc0ed": [
 "",
 false,
@@ -2209,13 +2229,6 @@ false
 "c2dd41f0f3b10cbfcf12200d": [
 "bkrt_",
 false
-],
-"c2de5ad2c9f187598a778553": [
-"",
-false,
-[
-"\"token_last_eight"
-]
 ],
 "c315491cef4275bc834327ec": [
 "isat_",
