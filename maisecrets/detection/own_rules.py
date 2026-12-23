@@ -68,7 +68,8 @@ _SENTENCE_VALUE = (r"(?:\*\*|[\"'`\u201e\u201c\u201a\u2018\u00ab\u00bb\u300c\u30
 _MAIL_END = r"(?!(?!_|-+(?![A-Za-z0-9])|\d{4,}(?![\dA-Za-z.])|[" + _CJK + r"])[\w-])"
 
 
-# a word before the last one that names no secret: a public key, its fingerprint, an id, a hash or a revision
+# a word before the last one that names no secret: a public key, its fingerprint, an id, a hash or a revision. A GPG
+# or signing key name (giteaGpgKey) is a hit of generic-api-key before this rule, as on 8d845f94
 _NOT_A_SECRET_WORD = "public|pub|fingerprint|fp|id|sha|sha1|sha256|digest|hash|rev|ref|commit"
 # a key name of a Gitea or Forgejo token (#258): the rule gitea-access-token-label, and a field of that name
 # (late_rules.last_field)
@@ -423,8 +424,8 @@ OWN_RULES: list[dict] = [
     # word: FORGEJO_KEY, forgejo_access_token and GITEA_PAT are names; FORGEJO_MONKEY, FORGEJO_COMPAT,
     # FORGEJO_ACCESSIBILITY_SHA and forgejo-pat-rev (a commit id) are not, nor a name with a word of
     # _NOT_A_SECRET_WORD before the last one (FORGEJO_PUBLIC_KEY, ForgejoPubKey). Quotes, escaped quotes and white space
-    # (also escaped, up to 5 backslashes: JSON in JSON in JSON) around the separator are one run of disjoint
-    # alternatives. Gitea writes the token in lower case
+    # (also escaped by 1 or 3 backslashes: JSON in JSON in JSON; a level more has 7, not read) around the separator are
+    # one run of disjoint alternatives. Gitea writes the token in lower case
     {"id": "gitea-access-token-label", "type": "SECRET", "secret_group": 1, "late": "last", "validator": "pat_hex",
      "regex": GITEA_NAME + r"(?:\\{0,5}[\"'`]|[ \t\r\n]|\\{1,5}[nrt]){0,6}(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)"
               r"(?:\\{0,5}[\"'`]|[ \t\r\n=]|\\{1,5}[nrt]){0,12}([a-f0-9]{40})"

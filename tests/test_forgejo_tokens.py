@@ -271,7 +271,8 @@ class AccessTokenTests(unittest.TestCase):
     def test_a_structured_field_named_for_a_token_is_masked(self):
         """codex review of a91112d6: the key of a field is the name; the late step saw the bare hex only."""
         tok, sha = access_token(2597), access_token(2598)
-        for key in ("FORGEJO_PAT", "gitea_token", "forgejoToken", "CODEBERG_KEY"):
+        for key in ("FORGEJO_PAT", "gitea_token", "forgejoToken", "CODEBERG_KEY", "MY_FORGEJO_PAT", "CI_GITEA_PAT",
+                    "RENOVATE_FORGEJO_PAT", "woodpecker_gitea_pat", "app.forgejo.pat", "x-gitea-pat"):
             fields = ((0, 40, ("env", key)),)
             for channel in CHANNELS:
                 with self.subTest(key=key, channel=channel):
@@ -282,9 +283,52 @@ class AccessTokenTests(unittest.TestCase):
                         got = leaves.findings_by_leaf(detect.Detector(), {"cfg": {key: tok, "rev": sha}}, channel,
                                                       layout)
                         self.assertEqual([m.value for _l, m in got], [tok], layout)
-        for key in ("FORGEJO_SHA", "FORGEJO_COMPAT", "forgejo_pat_rev"):
+        for key in ("FORGEJO_SHA", "FORGEJO_COMPAT", "forgejo_pat_rev", "notgitea_pat", "GITEAX_PAT", "MY_FORGEJO_SHA",
+                    "x_forgejo_pat_rev", "forgejomonkey_pat", "GITEAHOST_PAT"):
             with self.subTest(key=key):
                 self.assertEqual(leaves.findings_by_leaf(detect.Detector(), {key: sha}, "tool"), [])
+
+    def test_a_string_that_only_the_gitea_hint_names_is_read_at_each_entry_point(self):
+        """Gate B review of 6f8b7fad: no test failed without the Gitea hint in hinted()."""
+        sec, tok = client_secret(2608), access_token(2608)
+        line = f"Access token was successfully created: {tok}\n"
+        for obj, want in (({"x": sec}, sec), ([sec], sec), ({"stdout": line}, tok)):
+            for channel in CHANNELS:
+                for layout in ("lines", "json"):
+                    with self.subTest(obj=str(obj)[:12], channel=channel, layout=layout):
+                        got = leaves.findings_by_leaf(detect.Detector(), obj, channel, layout)
+                        self.assertIn(want, [m.value for _l, m in got])
+                text = sec if want == sec else line
+                with self.subTest(text=text[:12], channel=channel):
+                    self.assertIn(want, [m.value for m in detect.Detector().findings_with(text, channel=channel)
+                                         .findings])
+
+    def test_a_field_and_its_name_in_the_text_give_one_hit(self):
+        """Gate B review of 6f8b7fad: the label in the text and the named field find one value twice."""
+        tok = access_token(2609)
+        text = f"FORGEJO_PAT={tok}"
+        fields = ((12, 52, ("env", "FORGEJO_PAT")), (0, 52, ("env", "FORGEJO_PAT")))
+        for channel in CHANNELS:
+            with self.subTest(channel=channel):
+                self.assertEqual([m.value for m in detect.findings(text, channel=channel, fields=fields)], [tok])
+
+    def test_a_record_cut_by_the_deadline_reads_no_gitea_string(self):
+        """Gate B review of 6f8b7fad: a string whose late step did not run is not read whole, a Gitea one too."""
+        from maisecrets.detection import core
+        det = detect.Detector()
+        real, calls = det.findings, []
+
+        def second_cut(text, *a, **k):
+            calls.append(text)
+            if len(calls) == 2:
+                raise core.ScanIncomplete([])
+            return real(text, *a, **k)
+        # a token under a key that names it: only the field gives the hint, the value alone has none
+        obj = [{"FORGEJO_PAT": access_token(2610), "name": "plain words"}, {"text": "the second record"}]
+        with mock.patch.object(det, "findings", second_cut):
+            with self.assertRaises(core.ScanIncomplete) as got:
+                leaves.findings_by_leaf(det, obj, "tool")
+        self.assertEqual([leaf.path for leaf in got.exception.read], [(0, "name")])
 
     def test_identical_named_fields_are_one_scan(self):
         """codex review of 6f8b7fad: 100 identical field descriptors scanned the value 100 times."""
@@ -356,6 +400,7 @@ class AccessTokenTests(unittest.TestCase):
             "full-stop": f"set FORGEJO_PAT: {tok}. Done", "make": f"FORGEJO_PAT ?= {tok}\n",
             "go": f"FORGEJO_PAT := {tok}\n", "two-middle-words": f"FORGEJO_CI_RUNNER_PAT={tok}\n",
             "url-query": f"https://git.example.com/?FORGEJO_PAT={tok}&page=2",
+            "line-break-before-the-separator-in-json-in-json": json.dumps(json.dumps(f"FORGEJO_PAT\n= {tok}")),
         }
         for label, text in forms.items():
             with self.subTest(form=label):
@@ -385,7 +430,7 @@ class CommitIdTests(unittest.TestCase):
         """codex review of 6f8b7fad: a word before key that names a public key, an id or a hash."""
         sha = access_token(2606)
         for name in ("FORGEJO_PUBLIC_KEY", "ForgejoPublicKey", "FORGEJO_PUB_KEY", "ForgejoPubKey",
-                     "FORGEJO_SSH_PUBLIC_KEY", "codeberg_pub_key"):
+                     "FORGEJO_SSH_PUBLIC_KEY", "codeberg_pub_key", "forgejoPubKey", "MY_FORGEJO_PUBLIC_KEY"):
             # ForgejoFingerprintKey and FORGEJO_SHA_TOKEN: generic label hits on 8d845f94 too
             self.assert_clear(f"{name}={sha}\n", sha)
             self.assert_clear(json.dumps({name: sha}), sha)
@@ -415,6 +460,23 @@ class CommitIdTests(unittest.TestCase):
         # Gitea writes the token in lower case: an upper-case value in the API shape is no token
         self.assert_clear(f'"sha1":"{sha.upper()}","token_last_eight":"1"\n', sha.upper())
 
+    def test_a_gpg_or_signing_key_name_is_no_name_of_the_label_rule(self):
+        """Gate B review of 6f8b7fad. generic-api-key takes these key names on 8d845f94 too, so only the label rule
+        is checked."""
+        sha = access_token(2611)
+        for name in ("giteaGpgKey", "giteaSigningKey", "FORGEJO_SIGN_KEY", "FORGEJO_GPG_KEY"):
+            fields = ((0, 40, ("cfg", name)),)
+            for channel in CHANNELS:
+                with self.subTest(name=name, channel=channel):
+                    for text in (f"{name}={sha}\n", json.dumps({name: sha})):
+                        self.assertNotIn("gitea-access-token-label",
+                                         [m.kind for m in detect.scan(text, channel=channel)])
+                    kinds = [m.kind for m in detect.findings(sha, channel=channel, fields=fields)]
+                    for layout in ("lines", "json"):
+                        kinds += [m.kind for _l, m in leaves.findings_by_leaf(detect.Detector(), {name: sha}, channel,
+                                                                              layout)]
+                    self.assertNotIn("gitea-access-token-label", kinds)
+
     def test_a_label_that_names_a_revision_is_no_token_label(self):
         """codex review of 80ea292c: the extended label took these words and masked the commit id."""
         sha = access_token(2587)
@@ -422,7 +484,7 @@ class CommitIdTests(unittest.TestCase):
                       "forgejo_commit", "FORGEJO_REF", "codeberg_patch", "gitea_pat_sha", "notgitea_pat",
                       "GITEA_PAT_HOME", "FORGEJO_MONKEY", "FORGEJO_COMPAT", "FORGEJO_COMMIT_COMPAT", "ForgejoCompat",
                       "forgejo_turkey", "GITEA_SPAT", "GITEAX_PAT",
-                      "FORGEJO_PUBKEY", "FORGEJO_HOTKEY"):
+                      "FORGEJO_PUBKEY", "FORGEJO_HOTKEY", "forgejomonkey_pat", "GITEAHOST_PAT"):
             # forgejo_token_sha, CODEBERG_KEY_DIGEST, FORGEJO_ACCESS_REV, codebergish_key and forgejo2_token: generic
             # label hits on 8d845f94 too
             for text in (f"{label}={sha}\n", f'{label}: "{sha}"\n', f"https://example.com/?{label}={sha}&a=1"):

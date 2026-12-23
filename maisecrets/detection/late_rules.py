@@ -85,10 +85,11 @@ def auth_name(path) -> str:
 
 
 def last_field(path) -> str:
-    """The name of a field that names a Gitea or Forgejo token (FORGEJO_PAT, gitea_token): its last str part, whole,
-    or "". The value of such a field reads as the value after that name (#258), as an Authorization value does."""
+    """The name of a field that names a Gitea or Forgejo token (FORGEJO_PAT, MY_FORGEJO_PAT, app.forgejo.pat): its
+    last str part, when it ends in such a name, or "". The value of such a field reads as the value after that name
+    (#258), as an Authorization value does."""
     name = auth_name(path)
-    return name if name.isascii() and len(name) <= 64 and _GITEA_NAME_RE.match(name) else ""
+    return name if name.isascii() and len(name) <= 64 and _GITEA_NAME_RE.search(name) else ""
 
 
 def field_spans(path, n: int) -> list:
