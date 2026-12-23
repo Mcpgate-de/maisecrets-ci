@@ -36,7 +36,7 @@ replace = '''                    extra += []'''
 [[proof]]
 path = "the cleaned copy is scanned without the fields of the record"
 file = "maisecrets/detection/core.py"
-find = '''    fields = _copy_fields(text, starts)'''
+find = '''    fields = copy_fields(text, starts)'''
 replace = '''    fields = None'''
 
 [[proof]]
@@ -47,7 +47,7 @@ replace = '''    tags = list(_XML_OPEN_RE.finditer(text, max(0, at - 2000), at))
 
 [[proof]]
 path = "the windows of the cleaned copy lose the value starts"
-file = "maisecrets/detection/core.py"
+file = "maisecrets/detection/text_index.py"
 find = '''    held = values[bisect.bisect_left(values, wa):bisect.bisect_left(values, wb)]'''
 replace = '''    held = []'''
 
@@ -59,7 +59,7 @@ replace = '''    fs, fe = lo, hi'''
 
 [[proof]]
 path = "a window of the cleaned copy gets every value start"
-file = "maisecrets/detection/core.py"
+file = "maisecrets/detection/text_index.py"
 find = '''    held = values[bisect.bisect_left(values, wa):bisect.bisect_left(values, wb)]'''
 replace = '''    held = values'''
 
