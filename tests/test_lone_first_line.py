@@ -6,7 +6,8 @@ is also how an id, a word, a path or a hash looks. The step reads only the first
 record string) that holds a line break and text after it, and only a token that looks made up: 8 to 32 characters,
 small and capital letters, a digit and a sign other than - _ +, no code sign, no path or address, no id or name of
 parts, and the evidence of chance of a value without a label (detect.bare_value_is_a_credential). It runs last, after
-the scan of before, the step of #245, its spread and the name service, and adds a hit only where no finding lies. Synthetic values only; each is built from parts, so the repository scan reads no literal.
+the scan of before, the step of #245, its spread and the name service, and adds a hit only where no finding lies.
+Synthetic values only; the repository scan (scripts/scan_tree.py) finds none of them.
 
 Run: python3 -m unittest tests.test_lone_first_line -v
 """
