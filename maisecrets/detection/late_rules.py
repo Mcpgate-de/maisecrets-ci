@@ -31,6 +31,10 @@ _LAST_HINT_RE = _LazyRx(r"gto_[a-z2-7]{51}[aq]|successfully created: [0-9a-f]{40
                         r"|(?i:forgejo|codeberg|gitea)")
 _HEX40_RE = _LazyRx(r"[0-9a-f]{40}")
 _GITEA_NAME_RE = _LazyRx(GITEA_NAME + r"\Z")
+_GITEA_NAME_ANY_RE = _LazyRx(GITEA_NAME)
+# a word of a hash or a fingerprint, at a separator or a camel boundary on each side
+_HASH_WORD_RE = _LazyRx(r"(?:(?<![A-Za-z0-9])|(?<=[a-z0-9])(?=[A-Z]))(?i:hash|digest|checksum|fingerprint|fp|md5"
+                        r"|sha\d*)(?:(?![A-Za-z0-9])|(?=[A-Z][a-z]))")
 # an escaped line break or tab of JSON text: an odd run of 1, 3 or 5 backslashes before n, r or t (as the rule)
 _AUTH_ESC = r"(?<=(?<!\\)\\[nrt])|(?<=(?<!\\)\\\\\\[nrt])|(?<=(?<!\\)\\\\\\\\\\[nrt])"
 _AUTH_HINT_RE = _LazyRx(r"(?:(?<![A-Za-z0-9_])|" + _AUTH_ESC + r")(?ai:authorization)(?![A-Za-z0-9_])")
@@ -87,9 +91,10 @@ def auth_name(path) -> str:
 def last_field(path) -> str:
     """The name of a field that names a Gitea or Forgejo token (FORGEJO_PAT, MY_FORGEJO_PAT, app.forgejo.pat): its
     last str part, when it ends in such a name, or "". The value of such a field reads as the value after that name
-    (#258), as an Authorization value does."""
+    (#258), as an Authorization value does. A hash word before it names no token (SHA256_OF_FORGEJO_PAT)."""
     name = auth_name(path)
-    return name if name.isascii() and len(name) <= 64 and _GITEA_NAME_RE.search(name) else ""
+    m = _GITEA_NAME_RE.search(name) if name.isascii() and len(name) <= 64 else None
+    return name if m and not _HASH_WORD_RE.search(name, 0, m.start()) else ""
 
 
 def field_spans(path, n: int) -> list:
@@ -149,10 +154,36 @@ def _last_hinted(text: str, channel: str) -> bool:
     return n is not None and n.text is not text and bool(_LAST_HINT_RE.search(n.text))
 
 
-def _named(text: str, auth) -> list:
-    """(start, end, name) of each distinct field that last_field names and that holds 40 hex digits: identical
-    fields are one scan, as auth_fields does for an Authorization field."""
-    return [f for f in sorted({f for f in auth or () if len(f) == 3}) if _HEX40_RE.search(text, f[0], f[1])]
+def _named(text: str, auth, channel: str = "prompt") -> list:
+    """(start, end, name) of each distinct field that last_field names and that holds 40 hex digits, in the tool
+    channel also in its copy without disguises (a zero-width character inside the token), as the scan reads it:
+    identical fields are one scan, as auth_fields does for an Authorization field."""
+    return [f for f in sorted({f for f in auth or () if len(f) == 3})
+            if _HEX40_RE.search(text, f[0], f[1]) or _plain_hex(text[f[0]:f[1]], channel)]
+
+
+def _hashed_name(text: str, m) -> bool:
+    """Whether a hit of gitea-access-token-label follows a name with a hash word before the provider
+    (SHA256_OF_FORGEJO_PAT=<hex>), as last_field refuses such a field: the key run before the last name in the 120
+    characters before the value."""
+    if m.kind != "gitea-access-token-label":
+        return False
+    lo = max(0, m.start - 120)
+    names = list(_GITEA_NAME_ANY_RE.finditer(text, lo, m.start))
+    if not names:
+        return False
+    a = names[-1].start()
+    b = a
+    while b > lo and (text[b - 1].isalnum() or text[b - 1] in "_.-"):
+        b -= 1
+    return bool(_HASH_WORD_RE.search(text, b, a))
+
+
+def _plain_hex(field: str, channel: str) -> bool:
+    if channel != "tool" or not _DISGUISE_RE.search(field):
+        return False
+    n = _plain(field)
+    return n is not None and bool(_HEX40_RE.search(n.text))
 
 
 def _field_hinted(text: str, a: int, b: int, channel: str) -> bool:
@@ -202,7 +233,7 @@ def hinted(text: str, auth=False, channel: str = "prompt") -> bool:
     if isinstance(auth, bool):
         auth = [(0, len(text))] if auth else []
     return bool(_DER_HINT_RE.search(text) or _auth_hinted(text, channel) or _last_hinted(text, channel)
-                or auth_fields(text, auth, channel) or _named(text, auth))
+                or auth_fields(text, auth, channel) or _named(text, auth, channel))
 
 
 def leaf_hinted(leaf, channel: str) -> bool:
@@ -260,7 +291,7 @@ def added(text: str, hits: list, enabled, rule_list, channel: str, path: str, au
     label = _auth_hinted(text, ch)
     values = auth_fields(text, auth, ch) if auth else []
     gitea = _last_hinted(text, ch)
-    named = _named(text, auth)
+    named = _named(text, auth, ch)
     if not (der or label or values or gitea or named):
         return hits
     from . import core
@@ -295,7 +326,7 @@ def added(text: str, hits: list, enabled, rule_list, channel: str, path: str, au
         late = []
         if lasts or last_on:
             if gitea:
-                late = run(text, last_on, lasts)
+                late = [m for m in run(text, last_on, lasts) if not _hashed_name(text, m)]
             for a, b, name in named:   # the value after its field name, as the rule reads a name before it
                 head = name + "="
                 late += [core.Match(m.kind, m.type, m.value, m.start - len(head) + a, m.end - len(head) + a)

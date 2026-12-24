@@ -71,8 +71,8 @@ replace = '''            if b - a >= 1]'''
 [[proof]]
 path = "the late pass skips an Authorization field with no label in the text"
 file = "maisecrets/detection/late_rules.py"
-find = '''                or auth_fields(text, auth, channel) or _named(text, auth))'''
-replace = '''                or _named(text, auth))'''
+find = '''                or auth_fields(text, auth, channel) or _named(text, auth, channel))'''
+replace = '''                or _named(text, auth, channel))'''
 
 [[proof]]
 path = "a field named Authorization gives no label to the late scan"

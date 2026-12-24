@@ -23,7 +23,11 @@ a to-do.
   gitea (also the key of a structured field), after `Authorization: token`, in the line of `admin user
   generate-access-token`, and in the JSON text of the API answer (`"sha1"` right before `"token_last_eight"`). The
   bare value, and the API answer given to `findings_by_leaf` as an object (each field is read alone, so `sha1` has no
-  `token_last_eight` beside it), stay in the clear unless another rule finds the value.
+  `token_last_eight` beside it), stay in the clear unless another rule finds the value. The name must start at a
+  word edge: a camel prefix (`myForgejoPat`) gives no hit, as `MY_FORGEJO_PAT` does. A hash word before the provider
+  (`SHA256_OF_FORGEJO_PAT`) refuses the name. A name that ends in `key` is left to the generic rules
+  (`FORGEJO_KEY` is masked, `FORGEJO_PUBLIC_KEY` is not); before token, secret, access or pat no word is refused
+  (`FORGEJO_PUBLIC_PAT`, `FORGEJO_HASH_PAT`).
 - **A scheme word in another case outside an Authorization header (#243).** `Bearer` and `Basic` mark the value
   after them anywhere (rule auth-scheme). `bearer`, `BASIC` and the other cases mark it only after an
   `Authorization:` or `Proxy-Authorization:` label (also quoted, in curl -H, as a JSON key or an assignment, or after
