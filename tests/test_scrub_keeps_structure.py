@@ -477,7 +477,8 @@ class ScrubKeepsTheStructureTests(unittest.TestCase):
     def test_the_inline_pass_stops_between_two_lines_when_its_time_ends(self):
         from unittest import mock
         lines = [json.dumps({"type": "user", "message": {"content": f"{i} Read"}}) + "\n" for i in range(3)]
-        clock = iter([0.0, 0.0, 0.0] + [100.0] * 50)      # the deadline, the block, the first line; then late
+        # the deadline, the three checks before the file is read (#189), the block, the first line; then late
+        clock = iter([0.0] * 6 + [100.0] * 50)
         with tempfile.TemporaryDirectory() as d:
             path = Path(d, "t.jsonl")
             path.write_text("".join(lines), encoding="utf-8")
@@ -667,34 +668,61 @@ class ScrubKeepsTheStructureTests(unittest.TestCase):
             hooks._scrub_transcript(str(path), [TOOL], [])
             self.assertIn("a ****", path.read_text(encoding="utf-8"))
 
-    def test_the_inline_pass_ends_before_the_hook_watchdog_answers(self):
+    def test_the_inline_deadline_keeps_the_margin_only_when_a_watcher_reads_after_it(self):
         # #189: detection and the name service run before the scrub; its 3 s counted from the call could pass the
-        # watchdog, which then withheld a result that was masked already
-        from maisecrets import transcript_scrub as ts
+        # watchdog. A controlled clock: the watchdog answers at 103.5, the pass starts at 101.0
+        from maisecrets import vault
+        seen = []
+        path = "/nonexistent/t189.jsonl"
+        self.addCleanup(ts._HANDED.discard, path)
+        self.addCleanup(vault.hook_deadline, None)
+        with mock.patch.object(vault, "_monotonic", lambda: 100.0):
+            vault.hook_deadline(3.5)
+        with mock.patch.object(ts, "_scrub_pass", lambda *a, **k: seen.append(k["until"]) or 0), \
+                mock.patch("time.monotonic", lambda: 101.0):
+            hooks._scrub_transcript(path, [TOOL], [])
+            ts._HANDED.add(path)                     # this process started the watcher of the file
+            hooks._scrub_transcript(path, [TOOL], [])
+            vault.hook_deadline(None)
+            hooks._scrub_transcript(path, [TOOL], [])
+        self.assertEqual([103.5, 103.5 - vault.STORE_MARGIN, 101.0 + ts.INLINE_SECONDS], seen,
+                         "no watcher: up to the watchdog; a watcher: the margin before it; outside a hook: 3 s")
+
+    def test_a_watcher_that_did_not_start_leaves_the_record_to_the_inline_pass(self):
+        # Gate A of #189: less time left than the margin, and no watcher: the inline pass must still mask the record
         from maisecrets import vault
         rec = json.dumps({"type": "user", "message": {"content": "a Read"}}) + "\n"
         with tempfile.TemporaryDirectory() as d:
             path = Path(d, "t.jsonl")
             path.write_text(rec, encoding="utf-8")
-            seen = []
-            real = ts._scrub_pass
-            with mock.patch.object(ts, "_scrub_pass", lambda *a, **k: seen.append(k["until"]) or real(*a, **k)):
-                try:
-                    vault.hook_deadline(2.0)        # the watchdog answers in 2 s: less than the 3 s of the pass
-                    end = vault.hook_window()[0] + 2.0
-                    hooks._scrub_transcript(str(path), [TOOL], [])
-                    self.assertLessEqual(seen[-1], end - vault.STORE_MARGIN, "ends before the hook must answer")
-                    path.write_text(rec, encoding="utf-8")
-                    vault.hook_deadline(0.5)        # the time is spent: the watcher scrubs it, the hook does not
-                    hooks._scrub_transcript(str(path), [TOOL], [])
-                    self.assertEqual(rec, path.read_text(encoding="utf-8"))
-                finally:
-                    vault.hook_deadline(None)
-                import time
-                before = time.monotonic()
-                hooks._scrub_transcript(str(path), [TOOL], [])      # outside a hook: its own 3 s as before
-                self.assertGreaterEqual(seen[-1], before + ts.INLINE_SECONDS)
-                self.assertIn("a ****", path.read_text(encoding="utf-8"))
+            self.addCleanup(ts._HANDED.discard, str(path))
+            with mock.patch.object(ts.subprocess, "Popen", side_effect=OSError("no fork")):
+                self.assertIsNone(hooks._scrub_transcript_later(str(path), [TOOL], []), "premise: no watcher")
+            self.assertNotIn(str(path), ts._HANDED)
+            try:
+                vault.hook_deadline(vault.STORE_MARGIN * 0.8)
+                hooks._scrub_transcript(str(path), [TOOL], [])
+            finally:
+                vault.hook_deadline(None)
+            self.assertIn("a ****", path.read_text(encoding="utf-8"))
+
+    def test_a_spent_inline_budget_reads_nothing_and_the_real_watcher_masks_the_record(self):
+        from maisecrets import vault
+        rec = json.dumps({"type": "user", "message": {"content": "a Read"}}) + "\n"
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d, "t.jsonl")
+            path.write_text(rec, encoding="utf-8")
+            self.addCleanup(ts._HANDED.discard, str(path))
+            child = hooks._scrub_transcript_later(str(path), [TOOL], [], seconds=0.5)
+            self.assertIn(str(path), ts._HANDED, "premise: the watcher started")
+            try:
+                vault.hook_deadline(vault.STORE_MARGIN * 0.5)      # less than the margin: the inline pass is spent
+                with mock.patch.object(ts, "_scrub_forms", side_effect=AssertionError("read after the deadline")):
+                    self.assertFalse(hooks._scrub_transcript(str(path), [TOOL], []))
+            finally:
+                vault.hook_deadline(None)
+            child.wait(timeout=30)
+            self.assertIn("a ****", path.read_text(encoding="utf-8"), "the watcher masked it, no second inline call")
 
     def test_a_kept_name_spelled_with_an_escape_does_not_hide_the_value_in_the_content(self):
         raw = ('{"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "R\\u0065ad",'
