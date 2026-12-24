@@ -7,7 +7,8 @@ Synthetic values: every key body is seeded random bytes after the first bytes of
 writes the file from a checkout of the release before (origin/next 8d845f94 for #252). Each text is read with
 scan(), findings() (also with fields=: one field for the whole text, and one field per line), findings_with(), and
 findings_by_leaf() in the layouts lines and json, on both channels; each record with findings_by_leaf() in both
-layouts. A covered character is one inside a finding; a record gives one set per string, by its place in the walk
+layouts. The cases of exact() (round 12) must be masked exactly as the release before did, not only at
+least. A covered character is one inside a finding; a record gives one set per string, by its place in the walk
 of json_text."""
 from __future__ import annotations
 
@@ -101,6 +102,54 @@ def records() -> list:
     return out
 
 
+ARMOR = "Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0123456789ABCDEF0123456789ABCDEF\n\n"
+NO_KEY = {"certificate": "3082030b308201f3a003020102021 4", "RSA public key": "30820122300d06092a864886f70d0101010500",
+          "EC public key": "3059301306072a8648ce3d020106082a8648ce3d030107034200"}
+
+
+def _looks_random(b64: str) -> bool:   # the rule of pem_matches._random, so the case takes the cipher path
+    n = len(b64)
+    return (sum(x.isupper() for x in b64) * 6 >= n and sum(x.islower() for x in b64) * 6 >= n
+            and sum(x.isdigit() for x in b64) * 24 >= n)
+
+
+def _der_end(rng: random.Random, size: int) -> str:
+    """A 192-byte body behind encrypted armor that starts as a DER SEQUENCE (a SEQUENCE inside) of `size` bytes."""
+    while True:
+        raw = bytes([0x30, 0x81, size, 0x30]) + rng.randbytes(188)
+        b64 = base64.b64encode(raw).decode()
+        if _looks_random(b64[:64]):
+            return "\n".join(textwrap.wrap(b64, 64))
+
+
+def exact() -> list:
+    """(id, text after a cut key): blocks that this change must mask exactly as the release before did, after a key
+    cut short and encrypted armor (round 12 of the gates). Each is read in a text and in a later string of a record."""
+    rng = random.Random(2521)
+    cut = _key("RSA PRIVATE KEY", rng)[:120]
+    head = f"{D5}BEGIN RSA PRIVATE KEY{D5}\n{ARMOR}"
+    out = []
+    for name, start in NO_KEY.items():
+        raw = bytes.fromhex(start.replace(" ", ""))
+        at = 2 if raw[1] < 0x80 else 2 + (raw[1] & 0x7F)
+        size = raw[1] if raw[1] < 0x80 else int.from_bytes(raw[2:at], "big")
+        raw += rng.randbytes(at + size - len(raw))   # the whole structure, as in a file
+        for form, body in (("whole", raw), ("cut", raw[:len(raw) // 2])):
+            lines = "\n".join(textwrap.wrap(base64.b64encode(body).decode(), 64))
+            out.append((f"{name} {form}", cut, f"The {name}:\n{head}{lines}\nthanks"))
+    for i in range(2):
+        dig = "\n".join(base64.b64encode(hashlib.sha512(rng.randbytes(8)).digest()).decode() for _ in range(4))
+        out.append((f"sha512 {i}", cut, f"Checksums:\n{head}{dig}\nthanks"))
+    ids = ["".join(rng.choice("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789") for _ in range(20))
+           for _ in range(4)]
+    out.append(("ids A, B, B", cut, f"The ids:\n{head}" + "\n".join([ids[0], ids[1], ids[1], ids[2], ids[3]])
+                + "\n"))
+    short = f"{D5}BEGIN PRIVATE KEY{D5} MIIEvQIBADANBgkqhkiG9w0BAQ EFAASCBKcwggSjAgEAAoIBAQC7 {D5}END PRIVATE KEY{D5}"
+    out.append(("short example", cut, short))
+    out.append(("DER to the last line", cut, f"{head}{_der_end(rng, 141)}"))   # 3 + 141: 3 lines of 48 bytes
+    return out
+
+
 def _spans(found) -> list:
     cover = sorted({i for m in found for i in range(m.start, m.end)})
     out: list = []
@@ -141,6 +190,16 @@ def coverage(detector, leaves) -> dict:
             got[ch + " with"] = _spans(detector.findings_with(text, ch).findings)
             for layout in ("lines", "json"):
                 got[ch + " leaf " + layout] = _by_string(
+                    leaves.findings_by_leaf(detector, obj, channel=ch, layout=layout), obj, leaves.json_text)
+    for cid, cut, block in exact():
+        got = out.setdefault("exact " + cid, {})
+        text = cut + "\n" + block
+        obj = {"a": cut, "b": block}
+        for ch in ("tool", "prompt"):
+            got[ch] = _spans(detector.findings(text, channel=ch))
+            got[ch + " with"] = _spans(detector.findings_with(text, ch).findings)
+            for layout in ("lines", "json"):
+                got[ch + " record " + layout] = _by_string(
                     leaves.findings_by_leaf(detector, obj, channel=ch, layout=layout), obj, leaves.json_text)
     for cid, obj, layout in records():
         got = out.setdefault("record " + cid, {})

@@ -2007,7 +2007,8 @@ class Round12Tests(unittest.TestCase):
         r = random.Random(11)
         for name, raw in (("short DER length", b"\x30\x05" + r.randbytes(126)),
                           ("long DER length", b"\x30\x81\x81" + r.randbytes(301)),
-                          ("padded", r.randbytes(110))):
+                          ("padded partial body", r.randbytes(110)),
+                          ("padded whole blocks", r.randbytes(112))):
             body = base64.b64encode(raw).decode()
             lines = "\n".join(textwrap.wrap(body, 64))
             k = f"{DASHES}BEGIN EC PRIVATE KEY{DASHES}\n{ENCRYPTED_ARMOR}{lines}\n{DASHES}END EC PRIVATE KEY{DASHES}"
@@ -2093,6 +2094,86 @@ class Round12Tests(unittest.TestCase):
             with self.assertRaises(core.ScanIncomplete) as got:
                 late_rules.final(text, [], "tool", "")
             self.assertTrue([m for m in got.exception.findings if m.kind in late_rules.LATE_IDS], "premise")
+
+
+def random_body(r: random.Random, size: int, lead: bytes = b"") -> str:
+    """Base64 lines of 64 of `lead` and random bytes, `size` bytes in all, whose first 64 characters look random."""
+    while True:
+        b64 = base64.b64encode(lead + r.randbytes(size - len(lead))).decode()
+        if PM._random(b64[:64]):
+            return "\n".join(textwrap.wrap(b64, 64))
+
+
+class Round13Tests(unittest.TestCase):
+    """Round 12 of the gates: the padded-line check reads only the key lines; a DER start is no cipher text only with
+    a SEQUENCE or INTEGER inside; armor that holds another finding drops no key in a later string."""
+
+    def masked_after_cut(self, block: str, lines: str, what: str):
+        text = f"{CUT}\n{block}"
+        for channel in CHANNELS:
+            with self.subTest(what=what, channel=channel):
+                self.assertEqual(key_clear(text, lines, D.findings(text, channel=channel)), 0)
+                self.assertEqual(key_clear(text, lines, D.findings_with(text, channel).findings), 0)
+
+    def test_a_cut_encrypted_key_before_a_short_assignment_is_masked(self):
+        """Gate B M1 round 12: a cut encrypted RSA key of 6 lines (no padding) and then "n = 5": the padded-line
+        check read "=" after the key and a line of its length, so the key stayed clear (384 of 384 characters)."""
+        lines = random_body(random.Random(31), 288)   # 6 lines of 64, no padding
+        head = f"{DASHES}BEGIN RSA PRIVATE KEY{DASHES}\n{ENCRYPTED_ARMOR}"
+        for tail in ("", "\nn = 5", "\nid = 7\n", "\nretry = 3", "\nSize = 1234", "\nab= cd"):
+            self.masked_after_cut(head + lines + tail, lines, repr(tail))
+
+    def test_a_padded_last_line_and_an_id_of_its_length_after_it_is_masked(self):
+        """The line after a padded key line counts only if it ends in padding too: a cut key of whole blocks whose
+        last line is padded, then an id of the same length."""
+        r = random.Random(32)
+        lines = random_body(r, 112)   # 7 blocks of 16: lines of 64, 64 and 24 with "=="
+        last = lines.split("\n")[-1]
+        self.assertTrue(last.endswith("=="), "premise")
+        word = "".join(r.choice("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")
+                       for _ in range(len(last)))
+        head = f"{DASHES}BEGIN RSA PRIVATE KEY{DASHES}\n{ENCRYPTED_ARMOR}"
+        self.masked_after_cut(f"{head}{lines}\n{word}\n", lines, "padded, then an id")
+
+    def test_a_der_structure_that_ends_one_byte_before_the_last_line_is_cipher_text(self):
+        """Gate B L3 round 12: 3 + 140 bytes end before the 144 bytes of the lines before the last line, so the body
+        is cipher text; 3 + 141 end there (tests/pem_cases.py exact(), the frozen baseline: no more than next)."""
+        lines = random_body(random.Random(33), 192, bytes([0x30, 0x81, 140, 0x30]))
+        k = f"{DASHES}BEGIN EC PRIVATE KEY{DASHES}\n{ENCRYPTED_ARMOR}{lines}"
+        self.masked_after_cut(k, lines, "3 + 140 bytes")
+
+    def test_cipher_text_that_starts_as_der_with_another_inner_byte_is_masked(self):
+        """Gate B L1 round 12: a DER start blocks the cipher rule only with a SEQUENCE or an INTEGER inside (as in a
+        certificate, a public key or an RSA public key): about 13 of 10,000 cut keys were lost before."""
+        r = random.Random(34)
+        for name, lead in (("BIT STRING inside", bytes([0x30, 0x81, 0xFF, 0x03])),
+                           ("random byte inside", bytes([0x30, 0x82, 0x01, 0x30, 0x41]))):
+            lines = random_body(r, 320, lead)
+            k = f"{DASHES}BEGIN EC PRIVATE KEY{DASHES}\n{ENCRYPTED_ARMOR}{lines}"
+            self.masked_after_cut(k, lines, name)
+
+    def test_armor_that_holds_another_finding_drops_no_key_in_a_later_string(self):
+        """Gate B M2 round 12: an IV that the IBAN rule takes, or a Comment: line with an IBAN, a phone number or an
+        AWS key id: the leaf scan judged the key in the later string as taken by that finding, which core never
+        judged (it judged the match of the record from the cut key). The key outside the finding is masked."""
+        r = random.Random(5)
+        while True:   # an IV of 32 hex digits that the IBAN rule takes (2 of 2,664 real keys)
+            iv = "".join(r.choice("0123456789ABCDEF") for _ in range(32))
+            if any(m.kind == "iban" for m in D.findings("DEK-Info: AES-128-CBC," + iv, channel="tool")):
+                break
+        lines = random_body(random.Random(35), 128)
+        comments = {"an IBAN in the IV": "", "an IBAN": "Comment: acct DE89 3704 0044 0532 0130 00\n",
+                    "a phone number": "Comment: call +49 30 12345678\n",
+                    "an AWS key id": "Comment: id " + "AKIA" + "IOSFODNN7EXAMPLE" + "\n"}
+        for name, comment in comments.items():
+            v = iv if name == "an IBAN in the IV" else "0123456789ABCDEF0123456789ABCDEF"
+            k = (f"{DASHES}BEGIN EC PRIVATE KEY{DASHES}\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,{v}\n"
+                 f"{comment}\n{lines}\n{DASHES}END EC PRIVATE KEY{DASHES}")
+            self.masked_after_cut(k, lines, name)
+            for layout in ("lines", "json"):
+                with self.subTest(what=name, layout=layout):
+                    found = by_leaf({"a": CUT, "b": k}, layout=layout)
+                    self.assertEqual(key_clear(k, lines, found.get(("b",), [])), 0)
 
 
 if __name__ == "__main__":

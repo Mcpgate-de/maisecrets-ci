@@ -282,21 +282,21 @@ def _material(text: str, p: int, hi: int, block: int = 0) -> bool:
 
 
 def _cipher(text: str, got: str, p: int, hi: int) -> bool:
-    """Whether a body after encrypted armor (its lines at p, `got` its first characters) can be cipher text: no line
-    of the same length after a padded line (a list of digests, each in its own padding), and no DER SEQUENCE with a
-    canonical length that starts no key and runs into the last line (a certificate or a public key, whole or cut;
-    the last line may be a word after the body). Random bytes of an encrypted key start so in about 1 of 1,000
-    (an EC key) or less (Gate B M1 round 11). Read once per lead
-    (_material_at)."""
-    r = _line(text, p, hi)
+    """Whether a body after encrypted armor (its lines at p, `got` its first characters) can be cipher text: no padded
+    key line (_lines_end) with a padded line of the same length after it (a list of digests, each in its own
+    padding), and no DER SEQUENCE (a length of the supported subset: _der_length) whose first inner element is a
+    SEQUENCE or an INTEGER, that starts no key and runs into the last line (a certificate, a public key or an RSA
+    public key, whole or cut; the last line may be a word after the body). Gate B M1 rounds 11 and 12."""
+    end = _lines_end(text, p, hi)
+    r = _line(text, p, end)
     while r is not None and not r.group().endswith("="):
-        r = _line(text, r.end(), hi)
+        r = _line(text, r.end(), end)
     after = None if r is None else _line(text, r.end(), hi)
-    if after is not None and len(after.group()) == len(r.group()):
+    if after is not None and len(after.group()) == len(r.group()) and after.group().endswith("="):
         return False
     b = _head(got)
     at = _der_length(b, 1) if b[:1] == b"\x30" else None
-    if at is None or _starts_a_key(got):
+    if at is None or b[at:at + 1] not in (b"\x30", b"\x02") or _starts_a_key(got):
         return True
     size = int.from_bytes(b[2:at], "big") if b[1] & 0x80 else b[1]
     return at + size < _body_bytes(text, p, hi)[2]   # it ends before the last line: no DER document
@@ -354,8 +354,8 @@ def _pgp_secret(b: bytes) -> bool:
 
 
 def _der_length(b: bytes, i: int):
-    """The index after the DER length at b[i]: a short one, or a long one of 1 to 3 bytes in its shortest form;
-    None for any other."""
+    """The index after the DER length at b[i], for the supported DER length subset: the short form, or a long form of
+    1 to 3 bytes in its shortest form; None for any other (a 4-byte length, an indefinite or a padded one)."""
     if i >= len(b):
         return None
     if b[i] < 0x80:
@@ -763,7 +763,9 @@ def taken_out(regex, text: str, hits: list, parts: list, rule_id: str) -> list:
     key material for _material stays only where its body starts a key (_key_body: lines joined with spaces) or where
     a private-key hit starts before it and runs into it: there core dropped it for that hit (Gate B case 759).
     Elsewhere core judged it, or next did not read it alone (a k8s Secret between a BEGIN and an END line, Gate B L1
-    and FP document 851)."""
+    and FP document 851). A match that is one whole key with key material is never taken: its parts that no hit
+    covers stay. In a string of findings_by_leaf core judged the match of the record, which started in an earlier
+    string, not this one (an IBAN in an armor line or the IV: Gate B M2 round 12)."""
     rx = regex._for(text) if hasattr(regex, "_for") else regex
 
     def runs(of):   # the runs that the hits cover, in order
@@ -790,7 +792,8 @@ def taken_out(regex, text: str, hits: list, parts: list, rule_id: str) -> list:
              and not _key_body(text, a, b)}
     parts = [p for p in parts if p.start not in whole]
     hs, he = runs([m for m in hits if m.kind != rule_id])
-    taken = [(a, b) for a, b in spans if hit(hs, he, a, b)]
+    taken = [(a, b) for a, b in spans if hit(hs, he, a, b)
+             and not (_WHOLE_KEY_RE.fullmatch(text, a, b) and _keyed(text, a, b))]
     if not taken:
         return parts
     starts = [a for a, _ in taken]

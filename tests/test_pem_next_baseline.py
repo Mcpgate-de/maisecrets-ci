@@ -56,6 +56,18 @@ class NoCharacterLost(unittest.TestCase):
                         lost.append((case, entry, len(gone)))
         self.assertEqual(lost, [])
 
+    def test_the_exact_cases_are_masked_as_the_release_before_masked_them(self):
+        """codex M2 round 12: certificates, public keys, digests, ids and a short example after a cut key and
+        encrypted armor get no more and no less than the frozen release, at each entry point and in a record."""
+        before = load()
+        now = pem_cases.coverage(pem_cases.detector(det), leaves)
+        cases = [k for k in before if k.startswith("exact ")]
+        self.assertEqual(len(cases), len(pem_cases.exact()))
+        for case in cases:
+            for entry, spans in before[case].items():
+                with self.subTest(case=case, entry=entry):
+                    self.assertEqual(now[case][entry], spans)
+
     def test_the_file_holds_masked_characters_at_each_entry_point(self):
         """Premise: the release before masked something at each entry point of a text and of a record, on each
         channel, so an empty file cannot pass; and a field of a record or of fields= ends a match there."""

@@ -403,9 +403,11 @@ for leaf, m in findings_by_leaf(detector, response):     # layout "lines", the d
   `DEK-Info:` with a known CBC cipher and an IV of one cipher block in hex) three rules do not apply (the `/` rule,
   the rule for lines under 64 and the start check below) when the body decodes to whole blocks of that cipher, or,
   for a body cut short, when its characters look like random bytes: at least one sixth capital letters, one sixth
-  small letters and one 24th digits. Such a body is still no cipher text when a padded line has a line of the same
-  length after it (a list of digests), or when it starts as a DER SEQUENCE that starts no key and runs into its last
-  line (a certificate or a public key). Other armor lines (`Version:`, `Comment:`) change no rule: the body of a PGP
+  small letters and one 24th digits. Such a body is still no cipher text when a padded key line has a padded line of
+  the same length after it (a list of padded digests), or when it starts as a DER SEQUENCE (a length of the
+  supported DER length subset: the short form or a long form of 1 to 3 bytes) with a SEQUENCE or an INTEGER inside
+  that starts no key and runs into its last line (a certificate, a public key or an RSA public key). Other armor
+  lines (`Version:`, `Comment:`) change no rule: the body of a PGP
   block starts with its secret key packet. Under 64 characters, only the end, a `-----` line, a quote or a last
   short line may follow. The lines of a key cut short after its match then follow the same rules line by line: the
   key ends before a line longer than the others, after a shorter line, after a line that ends in `=` padding, or
@@ -413,17 +415,21 @@ for leaf, m in findings_by_leaf(detector, response):     # layout "lines", the d
   padding) and, only in a PGP block, the checksum line (`=` and 4 characters). A line that
   comes again in these lines (A, A or A, B, A, B) makes them no key lines at all. So words, a table, a log line, a
   path or a list of ids after a header is no key body. The first bytes of the material are those of a private key:
-  a DER SEQUENCE (`0x30`) with a length in its shortest form, then the version 0 or 1 (PKCS#1, PKCS#8, SEC1) or the
+  a DER SEQUENCE (`0x30`) with a length of the supported DER length subset in its shortest form, then the
+  version 0 or 1 (PKCS#1, PKCS#8, SEC1) or the
   SEQUENCE of a PKCS#5 or PKCS#12 encryption algorithm (an encrypted PKCS#8 key); an OpenPGP secret key or secret
   subkey packet (tag 5 or 7, old or new format, version 3 to 6, a known public key algorithm); or `openssh-key-v1`.
   A line that ends in `=` padding is the last one. So distinct ids, base64 of text, JSON or counting bytes, lists
   of digests (sha256, sha384, sha512), certificates and public keys are no key body. After the armor of an encrypted
-  PEM key, a list of sha384 digests of 64 characters each is whole cipher blocks of random bytes, so it is masked
-  (docs/KNOWN-GAPS.md). A longer line ends the key also at the end of the text. The private-key regex runs first, exactly as before this change, with its own placeholder and other checks;
+  PEM key, some digest lists are whole cipher blocks of random bytes, so they are masked (docs/KNOWN-GAPS.md). A
+  longer line ends the key also at the end of the text. The private-key regex runs first, exactly as before this
+  change, with its own placeholder and other checks;
   its findings come first. The pieces of key material come in the last step, with the `late` rules: a piece is
   cut at the bounds of the regex's matches and judged by the same checks, and only its parts that no finding
   covers are added. A piece that fails a check adds nothing. A regex match that a finding of another rule
-  overlaps stays as before; only the BEGIN line of a key whose lines go on past that match is added. A piece that is
+  overlaps stays as before; only the BEGIN line of a key whose lines go on past that match is added.
+  A match that is one whole key with key material keeps the parts that no finding covers, also where another rule
+  overlaps it: in a later string of a record, core judged the match of the record, not this one. A piece that is
   a whole regex match adds something only if it has key material after one of its BEGIN lines, or if it is one
   whole key (its BEGIN and END lines, no BEGIN between) whose body starts a key (lines joined with spaces) or that a
   private-key finding before it runs into: in the same text the

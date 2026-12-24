@@ -50,14 +50,20 @@ a to-do.
   - an EC key in PKCS#8 with explicit curve parameters, and a DH key with the ffdhe2048 prime. The run of `/` in
     the prime breaks the path rule.
   - a gpg export with lines of 33 characters, joined with spaces.
-  - an encrypted traditional PEM key whose cipher text starts as a DER SEQUENCE that runs into its last line
-    (about 1 of 1,000 EC keys), or that is cut short and does not look like random bytes.
+  - an encrypted traditional PEM key whose cipher text starts as a DER SEQUENCE with a SEQUENCE or an INTEGER
+    inside that runs into its last line. Measured on random cipher text: about 0.1 of 10,000 whole P-256 keys,
+    under 0.05 of 10,000 other whole keys, and 0.1 to 0.2 of 10,000 keys cut to two lines. An encrypted key cut
+    short whose body does not look like random bytes stays clear too.
+  - in findings_by_leaf (layouts lines and json), an encrypted key cut short in a later string, as in the release
+    before.
   - a full key after a lone BEGIN line and a password line, in a text or with fields=.
 
-  After the armor of an encrypted PEM key (`Proc-Type: 4,ENCRYPTED`, then `DEK-Info` with a known cipher and IV),
-  base64 lines of random bytes in whole cipher blocks are masked as cipher text. A list of sha384 digests of 64
-  characters each is such a body, so it is masked there. A certificate, a public key and a list of padded digests
-  are not.
+  The release before #252 masked no encrypted key after a cut key. After the armor of an encrypted PEM key
+  (`Proc-Type: 4,ENCRYPTED`, then `DEK-Info` with a known cipher and IV), base64 lines of random bytes in whole
+  cipher blocks are masked as cipher text. A list of digests can be such a body, so it is masked there: sha384 lists
+  of 64 characters each, lists that mix sha512 with sha384 or sha256, and sha512 lines with file names
+  (`cksum --base64 --untagged`). A certificate and a public key there stay clear in a text. In a later string of a
+  record, a whole block with its END line after encrypted armor is masked (also a certificate or a public key).
 - **Terminal escapes in a tool result (#213).** The text of a window title (OSC 0,
   1 or 2) is scanned on its own, up to 512 characters and the first 64 distinct
   titles of a text; a value found there is masked at its place in the title. The text of other terminal commands (a link target of OSC 8, OSC 7, 9, 777, 1337,
