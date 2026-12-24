@@ -316,6 +316,15 @@ def _word_value_ok(v: str, min_len: int = 8, prose_punct: bool = False) -> bool:
     return _ds_value_ok(v, min_len=min_len) and not core.isalpha()
 
 
+def _redis_conf_value_ok(v: str) -> bool:
+    """The last word of a redis.conf requirepass line (#237), escapes and signs in it: 6 characters or more, no whole
+    template or marker, and no word or --flag of prose (letters alone after a leading - and a sign of a sentence).
+    A ( ) | or ` in it is no code there: the line is a config line."""
+    core = v.lstrip("-").rstrip(".,;:!?)")
+    return (len(v) >= 6 and not core.isalpha() and bool(core) and not _MARKER_RE.fullmatch(v)
+            and _label_value_ok(v) and _ds_value_ok(re.sub(r"[()|`]", "", v[:256]), min_len=6))
+
+
 def _prose_value_ok(v: str) -> bool:
     """`my password is <value>`: no word of a sentence. A letter and a digit must be in it, and a capital or a
     symbol beyond - _ .: `incorrect`, `base64-encoded`, `hunter2`, `valid.\\n@param` (an escaped line break in
@@ -549,6 +558,7 @@ VALIDATORS = {
     "word_value": _word_value_ok,
     "flag_value": lambda v: _word_value_ok(v, prose_punct=True),
     "glued_value": lambda v: _word_value_ok(v, min_len=6),
+    "redis_conf_value": _redis_conf_value_ok,
     "prose_value": _prose_value_ok,
     # a "!" at the end belongs to the password ("My password is <value>! (don't judge)") only when the value is one
     # without it: "The password is Hunter2!" stays the example of a weak password
@@ -2953,7 +2963,8 @@ def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: 
                 if tail and not overlaps(end, tail.end()):
                     end = tail.end()
                     secret = text[start:end]
-            if (keyword and len(secret) > 1 and secret[-1] in _SENTENCE_STOP
+            last_word = "last-word" in filters   # redis.conf: the whole last word of the line is the value (#237)
+            if (keyword and not last_word and len(secret) > 1 and secret[-1] in _SENTENCE_STOP
                     and (end >= len(text) or text[end].isspace())):
                 # `password: <value>.` ends a sentence: the stop is no part of the value, or the store keeps a wrong
                 # password (field report, 2026-10-16). A value that ends with a dot is written in quotes. The checks
