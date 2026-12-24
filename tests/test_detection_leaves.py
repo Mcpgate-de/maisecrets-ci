@@ -514,17 +514,71 @@ class SpreadIndexTests(unittest.TestCase):
 
     def test_a_rare_short_run_that_many_strings_hold_costs_no_search_of_each(self):
         # Gate B of #227: a digit run unique among the values stands in almost every string of numbers; a value is
-        # searched only where all of its runs stand
-        from _timing import assert_linear
-        n = 6_000     # the rarest run alone: 1.7 s of CPU here, so the growth check fails, not the 7 s watchdog
+        # searched only where all of its runs stand. Counted with no clock (a time check failed on loaded CI runners):
+        # each read of a value in a string of numbers (find, startswith, in, index, rfind, count), and the reads of the
+        # spread's clock (one per string, and one per 512 steps of its work at most). 8 times the input: linear is 8
+        # times the reads, a search of each value in each string 64 times
+        import dataclasses
+        import time
+        from unittest import mock
+
+        class Counted(str):
+            reads = 0
+
+            def find(self, *a):
+                Counted.reads += 1
+                return str.find(self, *a)
+
+            def startswith(self, *a):
+                Counted.reads += 1
+                return str.startswith(self, *a)
+
+            def __contains__(self, other):
+                Counted.reads += 1
+                return str.__contains__(self, other)
+
+            def index(self, *a):
+                Counted.reads += 1
+                return str.index(self, *a)
+
+            def rfind(self, *a):
+                Counted.reads += 1
+                return str.rfind(self, *a)
+
+            def count(self, *a):
+                Counted.reads += 1
+                return str.count(self, *a)
+
+        @dataclasses.dataclass
+        class M:
+            start: int
+            end: int
+            type: str
+            value: str
+
+        def spread(values, notes):
+            own = [L.Leaf((i, "password"), v, 0, 0, ()) for i, v in enumerate(values)]
+            other = [L.Leaf((i, "note"), Counted(t), 0, 0, ()) for i, t in enumerate(notes)]
+            out, steps = [(leaf, M(0, len(leaf.value), "SECRET", leaf.value)) for leaf in own], [0]
+
+            def clock():
+                steps[0] += 1
+                return 0.0
+            Counted.reads = 0
+            with mock.patch.object(time, "monotonic", clock):
+                added = L._spread(out, own + other, out, 1e18)[len(out):]
+            return added, Counted.reads, steps[0]
 
         def make(k):
             return (["P" + str(i // 2) + "LongToken#" + str(i) + "!q" for i in range(k)],
                     [" ".join(str(j) for j in range(k))] * 20)
-        added, _other = self._found(*make(n))
-        self.assertEqual(added, [])
-        # CPU time of 8 times the input (#251): 1.5 s of wall time failed on a loaded runner
-        assert_linear(self, lambda case: self._found(*case), make, n)
+        values, notes = make(6_000)
+        added, reads, _steps = spread(values, notes[:19] + [notes[19] + " " + values[7]])
+        self.assertEqual(([m.value for _l, m in added], reads > 0), ([values[7]], True), "premise: reads are counted")
+        small, big = spread(*make(750)), spread(values, notes)
+        self.assertEqual((small[0], big[0]), ([], []))
+        self.assertEqual((small[1], big[1]), (0, 0), "a value was read in a string that does not hold all its runs")
+        self.assertLess(big[2], 10 * small[2], (small[2], big[2]))
 
 if __name__ == "__main__":
     unittest.main()
