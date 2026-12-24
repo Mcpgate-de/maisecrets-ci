@@ -497,7 +497,11 @@ and while it prepares the scan (since 0.9.42, #152): before the JSON text, after
 the response. A deadline that has passed at the call stops there, with no findings, before any text is built; in layout
 `lines` this holds also for an object with no string, which returned `[]` before. The step of the personal data
 checks it at each hit of each of its regular expressions too, and a cut step frees no number of a company (since the
-next release, #203). How far past the deadline a scan can run is the time of the step that is running then; a regular
+next release, #203). The last step (the late rules) makes no copy of a text without its disguise characters past the
+deadline (since the next release, #258), in `findings()`, `findings_with()` and `findings_by_leaf()` alike, also in
+the hints before it and in the strings that a cut scan reports as read: in the tool channel, a text with a character that the copy takes out or
+changes (any non-ASCII character, `&` or ESC) then stops with ScanIncomplete, also when the copy would hold no word
+that starts a late rule (`Grüße aus München`, `a=1&b=2`). How far past the deadline a scan can run is the time of the step that is running then; a regular
 expression of one rule always runs over the whole text. Measured on the reference host (`bench/`, a quiet Zen 5 core)
 on synthetic tool results of 1, 2 and 4 MiB (code, a password export, a password table over the whole text, prose,
 one run of characters without a space, a table of names, addresses and passwords), deadlines of 0.5 s and 2 s, the

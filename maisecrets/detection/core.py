@@ -73,7 +73,7 @@ from .prefilter import lacks_required as _lacks_required, response_rules as _res
 from . import prefilter as _prefilter
 from .prefilter import prefix_line  # noqa: F401  detect.prefix_line
 from .vendored_patches import (BETTERLEAKS_PATCHES, BETTERLEAKS_GLOBAL_FILTER_PATCHES, _VENDORED_END,  # noqa: F401
-                               _SENTENCE_END, _patched, _patched_global_filter)
+                               _SENTENCE_END, _patched, _patched_global_filter, _with_kept, KEPT_FROM)
 # The value checks, the own rules and the text index live in modules of their own, so that each file stays readable.
 # The core imports each of their names: `core.<name>` stays the same object. A patch must go to the module that
 # defines it.
@@ -115,8 +115,9 @@ from .value_checks import (  # noqa: F401
     _LIT_TF, _LIT_BOUND, _BACKSLASH_ESCAPE_RE, _ESCAPED_CHAR, _unquote, _read_quoted, _SECRET_TAIL_RE, _WEAK_TAIL_RE,
     _WEAK_NEG_WORDS, _OTP_WORDS, _OTP_SEED_RE, _alphabet_size, _norm_entropy, _REGEX_LIKE_RE, _looks_like_regex,
     _pw_words_of, _COMMON_PAIRS, _common_pairs, reads_as_word, english_words, _Literal, LITERAL_RULES, _LITERAL_IDS,
-    _env_key_ok, _laravel_key_ok, _config_key_value_ok, _random_hex, _RESERVED_MAIL_DOMAINS, _RESERVED_MAIL_TLDS,
-    _reserved_domain, _SERVICE_MAILBOXES, _SYSTEM_USERS, PLACEHOLDER_VALUES, PLACEHOLDER_PARTS, _TEMPLATE_NAME,
+    _env_key_ok, _laravel_key_ok, _config_key_value_ok, _random_hex, _pat_hex, _RESERVED_MAIL_DOMAINS,
+    _RESERVED_MAIL_TLDS, _reserved_domain, _SERVICE_MAILBOXES, _SYSTEM_USERS, PLACEHOLDER_VALUES, PLACEHOLDER_PARTS,
+    _TEMPLATE_NAME,
     _PARTS, _PLACEHOLDER_PART_RE, looks_like_placeholder, _ssh_algorithm_name, _mail_shaped_id,
 )
 from .encoded_mail import (  # noqa: F401
@@ -541,6 +542,7 @@ def _literal_matches(rule_id: str, text: str, channel: str = "prompt"):
 
 VALIDATORS = {
     "random_hex": _random_hex,
+    "pat_hex": _pat_hex,
     "ds_value": _ds_value_ok,
     "apikey_value": _apikey_value_ok,
     "word_value": _word_value_ok,
@@ -665,7 +667,7 @@ def _load_betterleaks() -> list[Rule]:
         # 379 filters are 45 different texts: each text is read once. A filter is a pure function of its text, so the
         # rules with the same text share it (the parse of every filter was two thirds of rules(), 2026-10-16)
         read: dict = {}
-        for r in cfg.get("rules", []):
+        for r in _with_kept(cfg.get("rules", [])):
             if "regex" not in r or r.get("skipReport"):
                 continue
             r = _patched(r)
@@ -1267,6 +1269,8 @@ def _upstream_rules() -> dict:
         for r in cfg[key]:
             if "id" in r:
                 out[(source, r["id"])] = Upstream(source, v, r["id"], canonical_sha256(r), lic)
+        for r in (_with_kept(cfg[key])[len(cfg[key]):] if source == "betterleaks" else ()):   # removed upstream
+            out[(source, r["id"])] = Upstream(source, KEPT_FROM, r["id"], canonical_sha256(r), lic)
     return out
 
 
