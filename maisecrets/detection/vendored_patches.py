@@ -8,6 +8,18 @@ BETTERLEAKS_KEPT holds the rules that upstream removed and that the detector kee
 from __future__ import annotations
 
 
+# betterleaks v2 adds rules that an own rule already has (own_rules.py, rules/prefixes.txt): the vendored id and the own
+# rule's id. Each own rule finds every value of the vendored one (a stricter edge, or the vendored rule is one of its
+# forms), so the vendored copy is left out, as for nuget-api-key. jina: the own rule wants a digit, so a name of 60
+# letters stays text; discord: the own rule masks the whole URL, the vendored one only the token after the id (#248)
+BETTERLEAKS_COVERED_BY_OWN = {
+    "cal-api-key": "cal-api-key", "daytona-api-key": "daytona-api-key", "discord-webhook-url": "discord-webhook-url",
+    "e2b-api-key": "e2b-api-key", "firecrawl-api-key": "firecrawl-api-key", "jina-ai-api-key": "jina-api-key",
+    "labelbox-api-key": "labelbox-api-key", "labelbox-recursion-api-key": "labelbox-recursion-api-key",
+    "mapbox-secret-token": "mapbox-secret-token", "tailscale-key": "tailscale-key",
+}
+
+
 # Corrections to vendored betterleaks rules. scripts/sync_betterleaks.py overwrites rules/betterleaks.json, so they
 # live here and apply when the rules load. Each names the upstream regex it expects ("expect"); after a re-sync that
 # changes that regex, tests/test_rules_from_the_catalogs.py goes red, and the correction is checked against the new
@@ -95,14 +107,8 @@ BETTERLEAKS_PATCHES = {
                           '[A-Za-z0-9]+"\\\\s*\\\\}$\')\n'),
         "filter": 'entropy(finding["secret"]) < 4\n',
         "reason": "the upstream filter is a program; its entropy test in the subset rule_filter reads (#248)"},
-    # betterleaks v2 adds rules with the id of an own rule (own_rules.py, rules/prefixes.txt). Each own rule finds every
-    # value of the vendored one (a stricter edge, or the vendored rule is one of its forms), so the vendored copy is
-    # left out, as for nuget-api-key. jina: the own rule wants a digit, so a name of 60 letters stays text; discord:
-    # the own rule masks the whole URL, the vendored one only the token after the id (#248)
-    **{rule_id: {"skip": "the own rule of the same id covers it (betterleaks v2, #248)"}
-       for rule_id in ("cal-api-key", "daytona-api-key", "discord-webhook-url", "e2b-api-key", "firecrawl-api-key",
-                       "jina-ai-api-key", "labelbox-api-key", "labelbox-recursion-api-key", "mapbox-secret-token",
-                       "tailscale-key")},
+    **{rule_id: {"skip": f"the own rule {own} covers it (betterleaks v2, #248)"}
+       for rule_id, own in BETTERLEAKS_COVERED_BY_OWN.items()},
     # a run of host characters before no word boundary: the host [\w.-]+ and the database name [\w-]+ after it split
     # the run in every way (`mongodb://user:pw@aa` and 8,000 hyphens: 3.9 s, #246). A host name has at most 253
     # characters (RFC 1035) and a MongoDB database name at most 64
@@ -121,7 +127,8 @@ BETTERLEAKS_PATCHES = {
 }
 
 
-# Rules that betterleaks v2 removed, kept as v1.10.1 wrote them (MIT), so that no value they found is lost (#248). A
+# Rules that betterleaks v2 removed, kept as v1.10.1 wrote them (MIT), so that no value they found is lost (#248). Each
+# is the whole upstream record, so its registry digest is the one of v1.10.1. A
 # client id, an SDK key of a client or a mobile app, and a public or publishable key are no secret to their service;
 # upstream dropped them for that. The detector masked them before v2, and the catalog examples of the coverage gate
 # need them. An upstream rule of the same id replaces the kept one; tests/test_vendored_sentence_end.py goes red then.
@@ -129,24 +136,65 @@ BETTERLEAKS_PATCHES = {
 # values under the same label (v2 adds a second label form)
 KEPT_FROM = "v1.10.1"   # the upstream version of each kept rule
 BETTERLEAKS_KEPT = (
-    {"id": "adobe-client-id",
-     "regex": "(?i)(?:adobe)(?:[ \\t\\w.-]{0,20})[\\s'\"]{0,3}(?:=|>|:{1,3}=|\\|\\||:|=>|\\?=|,)[\\x60'\"\\s=]{0,5}"
-              "([a-f0-9]{32})(?:\\\\?['\"\\x60]|[\\s;]|\\\\[nr]|$)",
-     "keywords": ["adobe"],
-     "filter": 'filter.entropy(finding["secret"]) < 3.0 || filter.tokenRatio(finding["secret"]) >= 2.5\n'},
-    {"id": "devcycle-client-sdk-key", "regex": "\\b(dvc_client_[A-Za-z0-9]{8,32})", "keywords": ["dvc_client_"],
-     "filter": 'entropy(finding["secret"]) < 3.0\n'},
-    {"id": "devcycle-mobile-sdk-key", "regex": "\\b(dvc_mobile_[A-Za-z0-9]{8,32})", "keywords": ["dvc_mobile_"],
-     "filter": 'entropy(finding["secret"]) < 3.0\n'},
-    {"id": "flutterwave-public-key", "regex": "FLWPUBK_TEST-(?i)[a-h0-9]{32}-X", "keywords": ["flwpubk_test"],
-     "filter": 'entropy(finding["secret"]) <= 2.0\n'},
-    {"id": "lob-pub-api-key",
-     "regex": "(?i)(?:lob)(?:[ \\t\\w.-]{0,20})[\\s'\"]{0,3}(?:=|>|:{1,3}=|\\|\\||:|=>|\\?=|,)[\\x60'\"\\s=]{0,5}"
-              "((test|live)_pub_[a-f0-9]{31})(?:\\\\?['\"\\x60]|[\\s;]|\\\\[nr]|$)",
-     "keywords": ["test_pub_", "live_pub_"]},
-    {"id": "posthog-project-api-key",
-     "regex": "(?i)\\b(phc_[a-zA-Z0-9_\\-]{41,44})(?:\\\\?['\"\\x60]|[\\s;]|\\\\[nr]|$)", "keywords": ["phc_"],
-     "filter": 'entropy(finding["secret"]) <= 3.0\n'},
+    {'confidence': 'high',
+     'description': 'Detected a pattern that resembles an Adobe OAuth Web Client ID, posing a risk of compromised A'
+                    'dobe integrations and data breaches.',
+     'filter': 'filter.entropy(finding["secret"]) < 3.0 || filter.tokenRatio(finding["secret"]) >= 2.5\n',
+     'id': 'adobe-client-id',
+     'keywords': ['adobe'],
+     'regex': '(?i)(?:adobe)(?:[ \\t\\w.-]{0,20})[\\s\'"]{0,3}(?:=|>|:{1,3}=|\\|\\||:|=>|\\?=|,)[\\x60\'"\\s=]{0,5}(['
+              'a-f0-9]{32})(?:\\\\?[\'"\\x60]|[\\s;]|\\\\[nr]|$)'},
+    {'confidence': 'high',
+     'description': 'DevCycle client SDK key.',
+     'filter': 'entropy(finding["secret"]) < 3.0\n',
+     'id': 'devcycle-client-sdk-key',
+     'keywords': ['dvc_client_'],
+     'regex': '\\b(dvc_client_[A-Za-z0-9]{8,32})',
+     'validate': 'let r = http.post("https://bucketing-api.devcycle.com/v1/variables", {\n'
+                 '    "Authorization": "Bearer " + finding["secret"],\n'
+                 '    "Content-Type": "application/json"\n'
+                 '  }, "{\\"user_id\\":\\"betterleaks-validation-user\\"}"); r.status == 200 ? {\n'
+                 '    "result": "valid"\n'
+                 '  } : r.status == 401 ? {\n'
+                 '    "result": "invalid",\n'
+                 '    "reason": "Unauthorized"\n'
+                 '  } : validate.unknown(r)\n'},
+    {'confidence': 'high',
+     'description': 'DevCycle mobile SDK key.',
+     'filter': 'entropy(finding["secret"]) < 3.0\n',
+     'id': 'devcycle-mobile-sdk-key',
+     'keywords': ['dvc_mobile_'],
+     'regex': '\\b(dvc_mobile_[A-Za-z0-9]{8,32})',
+     'validate': 'let r = http.post("https://bucketing-api.devcycle.com/v1/variables", {\n'
+                 '    "Authorization": "Bearer " + finding["secret"],\n'
+                 '    "Content-Type": "application/json"\n'
+                 '  }, "{\\"user_id\\":\\"betterleaks-validation-user\\"}"); r.status == 200 ? {\n'
+                 '    "result": "valid"\n'
+                 '  } : r.status == 401 ? {\n'
+                 '    "result": "invalid",\n'
+                 '    "reason": "Unauthorized"\n'
+                 '  } : validate.unknown(r)\n'},
+    {'confidence': 'high',
+     'description': 'Detected a Flutterwave Public Key, potentially exposing public cryptographic operations and in'
+                    'tegrations.',
+     'filter': 'entropy(finding["secret"]) <= 2.0\n',
+     'id': 'flutterwave-public-key',
+     'keywords': ['flwpubk_test'],
+     'regex': 'FLWPUBK_TEST-(?i)[a-h0-9]{32}-X'},
+    {'confidence': 'medium',
+     'description': 'Detected a Lob Publishable API Key, posing a risk of exposing mail and print service integrati'
+                    'ons.',
+     'id': 'lob-pub-api-key',
+     'keywords': ['test_pub_', 'live_pub_'],
+     'regex': '(?i)(?:lob)(?:[ \\t\\w.-]{0,20})[\\s\'"]{0,3}(?:=|>|:{1,3}=|\\|\\||:|=>|\\?=|,)[\\x60\'"\\s=]{0,5}((te'
+              'st|live)_pub_[a-f0-9]{31})(?:\\\\?[\'"\\x60]|[\\s;]|\\\\[nr]|$)'},
+    {'confidence': 'high',
+     'description': 'Detected a PostHog Project API Key, a public write-only token used to send events to a PostHog'
+                    ' project.',
+     'filter': 'entropy(finding["secret"]) <= 3.0\n',
+     'id': 'posthog-project-api-key',
+     'keywords': ['phc_'],
+     'regex': '(?i)\\b(phc_[a-zA-Z0-9_\\-]{41,44})(?:\\\\?[\'"\\x60]|[\\s;]|\\\\[nr]|$)'},
 )
 
 

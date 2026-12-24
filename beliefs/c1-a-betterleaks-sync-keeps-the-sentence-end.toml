@@ -2,7 +2,7 @@
 belief = "c1-a-betterleaks-sync-keeps-the-sentence-end"
 control = "C1"
 serves = ["M1.3"]
-statement = "Each vendored betterleaks rule that ends with an end form of betterleaks after v1.10.1 (891f99f: 219 rules with \")\", 148 token rules with \"&@#,|]}<\") gets the sentence end of 0.7.11 in place of that end, its body unchanged but for a correction of BETTERLEAKS_PATCHES (359 rules; nuget-api-key and the seven rules of betterleaks v2 that an own rule of the same id covers are left out). Of these, 32 are skipReport rules that never load, so 327 reach the detector: a token before . : ! ? stays a hit after the next sync, and a bare comma or pipe after it does not end it."
+statement = "Each vendored betterleaks rule that ends with an end form of betterleaks after v1.10.1 (891f99f: 219 rules with \")\", 148 token rules with \"&@#,|]}<\") gets the sentence end of 0.7.11 in place of that end, its body unchanged but for a correction of BETTERLEAKS_PATCHES (359 rules; nuget-api-key and the seven rules of betterleaks v2 that an own rule covers (BETTERLEAKS_COVERED_BY_OWN) are left out). Of these, 32 are skipReport rules that never load, so 327 reach the detector: a token before . : ! ? stays a hit after the next sync, and a bare comma or pipe after it does not end it."
 runner = ["tests/test_vendored_sentence_end.py::UpstreamEndFormTests::test_every_rule_of_891f99f_with_a_new_end_form_gets_the_sentence_end"]
 
 [proof]

@@ -24,7 +24,8 @@ import _isolate  # noqa: E402,F401  first: a temp vault home, never the real one
 from _timing import assert_linear  # noqa: E402
 
 from maisecrets import detect  # noqa: E402
-from maisecrets.detection.vendored_patches import BETTERLEAKS_KEPT  # noqa: E402
+from maisecrets.detection.vendored_patches import BETTERLEAKS_COVERED_BY_OWN, BETTERLEAKS_KEPT  # noqa: E402
+from maisecrets.detection.rulespec import canonical_sha256  # noqa: E402
 
 J = "".join
 D = string.digits
@@ -723,6 +724,42 @@ class BetterleaksPatchTests(unittest.TestCase):
         # the specs name the version the kept rule comes from
         specs = {s.key: s for s, _r in detect.rule_specs()}
         self.assertEqual(specs["betterleaks:adobe-client-id"].upstream.version, detect.KEPT_FROM)
+
+    def test_a_kept_rule_is_the_whole_upstream_record_of_its_version(self):
+        # the registry digest covers the whole upstream record; each digest is of the v1.10.1 record in
+        # rules/betterleaks.json before the v2 sync (8d845f94)
+        ids = ("adobe-client-id", "devcycle-client-sdk-key", "devcycle-mobile-sdk-key", "flutterwave-public-key",
+               "lob-pub-api-key", "posthog-project-api-key")
+        digests = (
+            "0af07b04da3a1ec1" + "3c53400825290256" + "38a28480f7852086" + "5df31b65dcb04880",
+            "9de7e53c2ba8cde0" + "e2fc9a1fb9b36810" + "60559cfdee128ede" + "5f51727d7254b047",
+            "167707a1ee15a20d" + "d97b358fec541613" + "0413f5c71da2b316" + "efa52f08506e0f18",
+            "1683574b710e246a" + "0452add41646e803" + "56fcb2a368fdba37" + "d5e602d8d355afe8",
+            "34caadc610e98fdf" + "2cf458be19509016" + "212cb76feac126a4" + "2b62079bd06439cd",
+            "d660f515cf9fb696" + "2030c6f6cb90b803" + "6ee5968f5329740d" + "223fba6510780b66",
+        )
+        v1101 = dict(zip(ids, digests))
+        self.assertEqual(detect.KEPT_FROM, "v1.10.1")
+        self.assertEqual({k["id"] for k in BETTERLEAKS_KEPT}, set(v1101))
+        specs = {s.key: s for s, _r in detect.rule_specs()}
+        for kept in BETTERLEAKS_KEPT:
+            with self.subTest(rule=kept["id"]):
+                self.assertEqual(canonical_sha256(kept), v1101[kept["id"]])
+                self.assertEqual(specs[f"betterleaks:{kept['id']}"].upstream.sha256, v1101[kept["id"]])
+
+    def test_a_vendored_rule_left_out_for_an_own_rule_names_one_that_exists(self):
+        # betterleaks v2 rules that an own rule covers stay out; the own rule must exist (jina: another id, #248)
+        own = {s.key.split(":", 1)[1] for s, _r in detect.rule_specs()
+               if s.key.split(":", 1)[0] in ("own-secret", "prefixes")}
+        vendored = {r["id"] for r in detect.betterleaks_config()["rules"]}
+        loaded = {r.id for r in detect._load_betterleaks()}
+        self.assertEqual(BETTERLEAKS_COVERED_BY_OWN["jina-ai-api-key"], "jina-api-key")
+        for rule_id, own_id in BETTERLEAKS_COVERED_BY_OWN.items():
+            with self.subTest(rule=rule_id):
+                self.assertIn(rule_id, vendored)
+                self.assertNotIn(rule_id, loaded)
+                self.assertIn(own_id, own)
+                self.assertIn(own_id, detect.BETTERLEAKS_PATCHES[rule_id]["skip"])
 
     def test_a_value_group_of_v2_is_the_masked_group(self):
         # betterleaks v2 renamed secretGroup to valueGroup; without it the first group was the value, here the word
