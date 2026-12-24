@@ -50,6 +50,7 @@ from .shell_commands import (  # noqa: F401
     only_mentions, data_hint, runs_maisecrets_code,
 )
 from .tool_output import (  # noqa: F401
+    escape_lone_surrogates,
     _TOKEN_SPLIT_RE, _FINE_SPLIT_RE, _EXACT_MIN_LEN, _candidates, _HEX_RE, _B64_RE, _decoded, _derived_forms,
     _resolved_values, _inserted_values, _exact_redact, _raw_form, _TAGS_RE,
     _FLAG_TAGS, _VS_RE, _cjk, _selector_kept, strip_hidden, _HIDDEN_BYTES_RE, _escaped_backslash,
@@ -379,6 +380,7 @@ def rewrite_prompt(payload: dict) -> dict:
     the prompt as it is, and the settings hook, which runs after the mod on what the mod passes on,
     decides it as without the mod: a clean prompt, an @file mention, a subagent report, a setting
     that turns the rewrite off. The answer carries placeholders, never a value."""
+    payload = escape_lone_surrogates(payload)     # half a surrogate pair has no UTF-8 form (#268)
     if payload.get("fill_check") is True:
         return _pc().fill_check(payload)     # a command the mod puts into the box: its values masked, nothing run
     if payload.get("origin") == "scheduled-trigger":
@@ -533,6 +535,7 @@ def _name_ttl(cfg: dict) -> int:
 
 
 def user_prompt(payload: dict) -> dict:
+    payload = escape_lone_surrogates(payload)     # half a surrogate pair has no UTF-8 form (#268)
     typed_form = payload
     payload = _pc().with_canonical(payload)     # the entry forms read as the colon form (prompt_commands.canonical)
     groups = check_value.parse_all(payload.get("prompt"))
@@ -2344,6 +2347,7 @@ def held_forms(texts: list) -> list:
 
 
 def post_tool(payload: dict) -> dict:
+    payload = escape_lone_surrogates(payload)     # half a surrogate pair has no UTF-8 form (#268)
     from . import remote_layer as _rl, second_net as _sn, tool_withhold as _tw
     _rl.NER_DOWN["v"] = False
     _rl.NER_DOWN["unchecked"] = False
@@ -2766,6 +2770,7 @@ def post_tool_failure(payload: dict) -> dict:
     printed reaches the model as it is. What is left to do: store each value, so a later output, file or command
     that repeats it is redacted exactly; clean the transcript on disk; tell the model not to use the values and the
     person what happened. Measured over one user's transcripts: 14 such outputs with a hit in 105,241 Bash calls."""
+    payload = escape_lone_surrogates(payload)     # half a surrogate pair has no UTF-8 form (#268)
     from .deposit import post_tool_failure as deposit_line
     error = payload.get("error")
     if not isinstance(error, str) or not error or client_of(payload) == "codex":
