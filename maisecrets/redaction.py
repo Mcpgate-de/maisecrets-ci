@@ -199,12 +199,9 @@ def places(text: str, vault, resolved: list | None, prompt: bool = False, hits: 
     return found
 
 
-_JSON_BODY = re.compile(r'"((?:[^"\\\n]|\\.)*)"')
-
-
 def _tokens(text: str) -> list:
     """The tokens whose candidates the fingerprint search tries: a value with spaces or quotes survives no tokenizer;
-    the rest of a KEY=value line does, and so does the body of a JSON string with an escaped quote in it."""
+    the rest of a KEY=value line does."""
     tokens = list(_TOKEN_SPLIT_RE.split(text))
     for line in text.splitlines():
         line = line.strip()
@@ -212,8 +209,6 @@ def _tokens(text: str) -> list:
         for sep in ("=", ":"):
             if sep in line:
                 tokens.append(line.split(sep, 1)[1].strip())
-        if '\\"' in line:
-            tokens += [b for b in _JSON_BODY.findall(line) if '\\"' in b]
     return tokens
 
 
@@ -223,6 +218,30 @@ def _short(s: str, folds) -> bool:
     return len(s) < _EXACT_MIN_LEN and not (folds and " " in s and len(s.casefold()) >= _EXACT_MIN_LEN)
 
 
+_HEX = set("0123456789abcdefABCDEF")
+
+
+def _percent_decoded(token: str) -> tuple:
+    """(the bytes of `token` with each %XX decoded, in either case, and the start in the token of each byte, plus the
+    end of the token): a value is then found in it with one find, and its place in the token read back."""
+    out = bytearray()
+    at: list = []
+    i = 0
+    while i < len(token):
+        c = token[i]
+        if c == "%" and i + 2 < len(token) and token[i + 1] in _HEX and token[i + 2] in _HEX:
+            out.append(int(token[i + 1:i + 3], 16))
+            at.append(i)
+            i += 3
+            continue
+        for b in c.encode("utf-8", "surrogatepass"):
+            out.append(b)
+            at.append(i)
+        i += 1
+    at.append(len(token))
+    return bytes(out), at
+
+
 class _Encodings:
     """The encoded copies in one token, worked out once for the token and not once per candidate: a token of many
     pieces made the search quadratic (codex review of #260, round 5)."""
@@ -230,18 +249,14 @@ class _Encodings:
     def __init__(self, token: str) -> None:
         self.token = token
         self.by_value: dict | None = None
-        self.plain: set = set()
+        self.decoded: tuple = (b"", [0])
 
     def _build(self) -> None:
-        from urllib.parse import unquote
         token = self.token
         pieces = [token, token.rstrip(".,;:)")] + ([token.split("=", 1)[1]] if "=" in token else [])
         pieces += _FINE_SPLIT_RE.split(token)
-        self.plain = set(pieces)
         self.by_value = {}
-        for p in sorted(self.plain, key=len):      # the shortest piece that encodes a value
-            if "%" in p:
-                self.by_value.setdefault(unquote(p), p)
+        for p in sorted(set(pieces), key=len):      # the shortest JSON-escaped piece
             if "\\" in p:
                 try:
                     self.by_value.setdefault(json.loads('"' + p + '"'), p)
@@ -249,17 +264,29 @@ class _Encodings:
                     pass
         for d in _decoded(token):
             self.by_value.setdefault(d, token.rstrip(".,;:)"))
+        if "%" in token:
+            self.decoded = _percent_decoded(token)
 
-    def form(self, cand: str) -> str | None:
-        """The piece of the token that is an encoded copy of `cand`: URL-encoded or JSON-escaped (shortest first), or
-        the whole token as base64 or hex. None when the token holds `cand` only as it is; the whole token when `cand`
-        is a decoded candidate and no piece is found, so that no encoded copy stays in the text."""
+    def forms(self, cand: str) -> list:
+        """The pieces of the token that are an encoded copy of `cand`: each percent-encoded one (Gate B of #260, round
+        4: `?u=<v>&next=%2Fp%2F<v encoded>`), the JSON-escaped one, or the whole token as base64 or hex. Never the
+        whole token: a line is a token too, and a copy that no piece showed masked the whole line (Gate B, round 4)."""
         if self.by_value is None:
             self._build()
+        out = []
+        data, at = self.decoded
+        if data:
+            want = cand.encode("utf-8", "surrogatepass")
+            i = data.find(want)
+            while i >= 0:
+                a = at[i]
+                b = at[i + len(want)]
+                out.append(self.token[a:b])      # the plain value too: it stands in the text, and is masked anyway
+                i = data.find(want, i + len(want))
         enc = self.by_value.get(cand)
         if enc is not None and enc != cand:
-            return enc
-        return None if cand in self.plain or cand in self.token else self.token
+            out.append(enc)
+        return out
 
 
 def _fingerprint_places(text: str, vault, prompt: bool, guard: _Guard) -> list:
@@ -295,8 +322,7 @@ def _fingerprint_places(text: str, vault, prompt: bool, guard: _Guard) -> list:
             # stands in the same token or elsewhere (Gate B of #260, rounds 2 and 3); the plain value is searched
             # where it stands
             ref = Entry.from_meta(vault._index["entries"][key]).ref
-            enc = encodings.form(cand)
-            if enc is not None:
+            for enc in encodings.forms(cand):
                 raws.setdefault(enc, (key, ref))
             if cand not in present:          # one scan of the text per candidate, not one per token
                 present[cand] = cand in text
@@ -336,8 +362,9 @@ def _dropped(text: str, m, inside: list) -> bool:
 
 
 def _over_budget(m) -> bool:
-    """Whether the store left the shown hit `m` without a key for the budget of the result: a term, an imported value
-    and a name a service gave that is never stored get no key for another reason (Vault._reserve_many)."""
+    """Whether the note of a failed call counts the shown hit `m` that the store left without a key. Not a term and
+    not an imported value: the budget applies to them too, but their list finds a repeat again, not only its format.
+    Not a name a service gave that is never stored: the store never keeps it (Vault._reserve_many)."""
     from .detection.remote import is_never_stored_name
     return not (term_files.is_term_kind(m.kind) or value_files.is_import_kind(m.kind)
                 or (m.type == "NAME" and m.kind.startswith("remote:") and is_never_stored_name(m.value)))
@@ -640,8 +667,7 @@ def _again(text: str, pieces: list, kept: list, prompt: bool) -> list:
             if v is None:
                 continue
             # the encoded copy and the plain value, as above
-            enc = encodings.form(cand)
-            if enc is not None:
+            for enc in encodings.forms(cand):
                 raws.setdefault(enc, needles[v])
             if cand not in present:
                 present[cand] = cand in rest_text

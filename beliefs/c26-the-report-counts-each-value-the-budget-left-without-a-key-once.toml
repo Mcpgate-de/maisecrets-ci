@@ -2,7 +2,7 @@
 belief = "c26-the-report-counts-each-value-the-budget-left-without-a-key-once"
 control = "C26"
 serves = ["M1.3"]
-statement = "The report of a failed call names how many shown values the budget of the result left without a key, each value once, as the store counts it: a value shown at two places or found by two rules is one value, and a hit inside a shown value, a term, an imported value and a name a service gave that is never stored are not counted. When every shown value has a key, the report says nothing about the budget."
+statement = "The report of a failed call names how many shown values the budget of the result left without a key, each value once, as the store counts it: a value shown at two places or found by two rules is one value, and a hit inside a shown value, a term, an imported value (their list finds a repeat again) and a name a service gave that is never stored are not counted, nor anything without a store. When every shown value has a key, the report says nothing about the budget."
 kind = "invariant"
 runner = ["tests/test_redaction.py::OneStoreWriteTests::test_the_report_counts_each_value_the_budget_left_without_a_key_once",
           "tests/test_redaction.py::OneStoreWriteTests::test_a_hit_inside_a_shown_value_is_not_counted_above_the_budget"]
@@ -36,3 +36,21 @@ path = "the hits inside a shown value counted"
 file = "maisecrets/redaction.py"
 find = "    unkeyed: set = set()\n"
 replace = "    unkeyed: set = {m.value for m in inner}\n"
+
+[[proof]]
+path = "a value counted without a store"
+file = "maisecrets/redaction.py"
+find = "            elif vault is not None and _over_budget(what):"
+replace = "            elif _over_budget(what):"
+
+[[proof]]
+path = "a term counted"
+file = "maisecrets/redaction.py"
+find = "    return not (term_files.is_term_kind(m.kind) or value_files.is_import_kind(m.kind)\n"
+replace = "    return not (value_files.is_import_kind(m.kind)\n"
+
+[[proof]]
+path = "an imported value counted"
+file = "maisecrets/redaction.py"
+find = "    return not (term_files.is_term_kind(m.kind) or value_files.is_import_kind(m.kind)\n"
+replace = "    return not (term_files.is_term_kind(m.kind)\n"

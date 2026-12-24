@@ -14,9 +14,9 @@ text as it came:
 3. It searches the text once more for the values that step 2 stored, outside every component: in the candidates of
    each token, as they stand and as a base64, hex, URL-encoded or JSON-escaped copy (the release before found them
    again by their fingerprint in the same candidates). Step 1 finds a stored value the same way, and an encoded
-   copy is found by its encoded piece also when the plain value stands in the text too, in the same token or
-   elsewhere. The body of a JSON string with an escaped quote is a candidate too. Each candidate is looked for in
-   the text once, not once per token.
+   copy is found by its encoded piece also when the plain value stands in the text too; a URL-encoded copy also in
+   the same token and with each character encoded, a base64 or hex copy only as a token of its own. Each candidate
+   is looked for in the text once, and the encoded copies of a token are worked out once.
 4. It replaces each component and each place of step 3 once, from right to left, and builds the output once.
 
 ## Use it as a library

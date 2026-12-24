@@ -366,14 +366,25 @@ class OneDiscoveryTests(_Base):
                 self.assertNotIn(value, out)
                 self.assertIn("&echo=", out)
 
-    def test_a_value_with_a_quote_in_a_json_string_is_masked(self):
-        # Gate B of #260, round 3: the tokens split at the quote, and no candidate unescaped the string body
-        value = "Rv5" + '"' + "Kp8Lw2Qz"
-        body = value.replace('"', '\\"')
-        Vault().put(value, "SECRET", "manual", session="S2")
-        out = self.bash(f'{{"note": "{body}", "n": 1}}\n')
-        self.assertNotIn(body, out)
-        self.assertIn('"n": 1', out)
+    def test_a_fully_percent_encoded_copy_in_a_url_is_masked_and_the_line_kept(self):
+        # Gate B of #260, round 4: `next=%2Fp%2F<v with every character encoded>` is no piece that decodes to the value
+        # alone. With the plain value in the token the copy stayed in clear; without it the whole line was masked
+        value = "Hq7" + "Kp" + "!" + "Wz3Lm9"
+        raw = value.encode()
+        forms = {"upper": "".join("%%%02X" % b for b in raw), "lower": "".join("%%%02x" % b for b in raw),
+                 "mixed": "".join(("%%%02X" if i % 2 else "%%%02x") % b for i, b in enumerate(raw))}
+        for case, enc in forms.items():
+            for plain in (True, False):
+                with self.subTest(case=case, plain=plain):
+                    self.clean()
+                    Vault().put(value, "SECRET", "manual", session="S2")
+                    url = f"https://h.example/a?{'u=' + value + '&' if plain else ''}next=%2Fp%2F{enc}"
+                    out = self.bash(f"get {url} now\n")
+                    self.assertNotIn(enc, out)
+                    self.assertNotIn(value, out)
+                    self.assertTrue(out.startswith("get https://h.example/a?"), out)
+                    self.assertIn("next=%2Fp%2F\u27e6SECRET_c", out)
+                    self.assertTrue(out.endswith(" now\n"), out)
 
     def test_a_resolved_value_a_longer_value_hides_takes_the_display_away(self):
         # Gate B M1 of #260, round 3: the display check took only the places found, and the longer IBAN at the same
@@ -417,6 +428,13 @@ class OneDiscoveryTests(_Base):
         Vault().put("Zq9 " + "x7\u00df", "SECRET", "manual", session="S2")
         self.assertIn("Zq9 x7\u00df", self.bash("x\nZq9 x7\u00df\n"))
 
+    SHAPES = ("lines", "token", "query", "encoded query", "pairs", "path list")
+
+    @staticmethod
+    def size(shape: str) -> int:
+        # one line of 1024 copies: a quadratic search takes seconds per call there, and the run ends in time
+        return 4096 if shape == "lines" else 1024
+
     def copies(self, shape: str):
         """A value stored before, and a maker of an output with n copies of it: one URL-encoded copy on each wide line
         (`lines`), or plain and URL-encoded copies in turn in one token (`token`)."""
@@ -427,8 +445,14 @@ class OneDiscoveryTests(_Base):
         line = f"GET https://h.example/?t={enc}&z=1\n"
 
         def make(n):
-            if shape == "token":
-                return "/".join(value if i % 2 else enc for i in range(n)) + "\n"
+            # one long line of many copies (Gate B of #260, round 4: 99 KB of a PATH-like list took 23.8 s)
+            one = {"token": lambda: "/".join(value if i % 2 else enc for i in range(n)),
+                   "query": lambda: "x?" + "&".join(f"a{i}={value}" for i in range(n)),
+                   "encoded query": lambda: "x?" + "&".join(f"a{i}={enc}" for i in range(n)),
+                   "pairs": lambda: ",".join(f"k{i}:{value}" for i in range(n)),
+                   "path list": lambda: ":".join(f"/opt/{value}/b{i}" for i in range(n))}
+            if shape in one:
+                return one[shape]() + "\n"
             # wide lines: a scan of the whole text per line is far above the work of the line itself
             return "".join(f"{i:06d}{' ' * 240}{line}" for i in range(n))
         return value, enc, make
@@ -436,7 +460,7 @@ class OneDiscoveryTests(_Base):
     def test_many_encoded_copies_are_found_in_linear_time(self):
         # Gate B H1 of #260, round 3: each token with the value scanned the whole text for the plain value again;
         # codex round 5: in one token each copy worked out the encoded forms of the whole token again
-        for shape in ("lines", "token"):
+        for shape in self.SHAPES:
             with self.subTest(shape=shape):
                 self.clean()
                 value, enc, make = self.copies(shape)
@@ -446,11 +470,11 @@ class OneDiscoveryTests(_Base):
                 self.assertEqual(sorted(text[p.start:p.end] for p in found),
                                  sorted([enc] * text.count(enc) + [value] * text.replace(enc, "").count(value)))
                 self.assertEqual(len(found), 64)
-                assert_linear(self, lambda text: redaction.places(text, vault, [], hits=[]), make, 4096)
+                assert_linear(self, lambda text: redaction.places(text, vault, [], hits=[]), make, self.size(shape))
 
     def test_the_second_search_finds_many_encoded_copies_in_linear_time(self):
         # the same in the second search: the rule hit stores the value, and only the second search finds its copies
-        for shape in ("lines", "token"):
+        for shape in self.SHAPES:
             with self.subTest(shape=shape):
                 self.clean()
                 value, enc, make = self.copies(shape)
@@ -465,7 +489,7 @@ class OneDiscoveryTests(_Base):
                     self.assertNotIn(enc, out)
                     self.assertNotIn(value, out)
                     self.assertEqual(out.count("\u27e6SECRET_c"), 65)    # the hit and each copy
-                    assert_linear(self, run, make, 4096)
+                    assert_linear(self, run, make, self.size(shape))
 
 class PlacesTests(unittest.TestCase):
     def test_a_short_value_next_to_a_rule_hit_is_found(self):
@@ -584,6 +608,20 @@ class OneStoreWriteTests(_Base):
         with mock.patch.object(Vault, "put_many", lambda vault, items, *a, **k: [None] * len(items)):
             redaction.redact(text, two, Vault(), "S1", [], tool=True, hit=hit)
         self.assertEqual(hit.get("unkeyed", 0), 1)
+        # a term and an imported value above the budget are found again by their list: not counted (Gate B round 4)
+        for kind, typ in (("term:e1", "NAME"), ("import:i1:v1", "SECRET")):
+            with self.subTest(kind=kind):
+                hit = {"n": 0}
+                text = f"by {first} now\n"
+                with mock.patch.object(Vault, "put_many", lambda vault, items, *a, **k: [None] * len(items)):
+                    redaction.redact(text, [detect.Match(kind, typ, first, 3, 3 + len(first))], Vault(), "S1", [],
+                                     tool=True, hit=hit)
+                self.assertEqual(hit.get("unkeyed", 0), 0)
+        # without a store nothing is stored, and nothing is above a budget
+        hit = {"n": 0}
+        redaction.redact(text, [detect.Match("password", "SECRET", first, 3, 3 + len(first))], None, "S1", [],
+                         tool=True, hit=hit)
+        self.assertEqual(hit.get("unkeyed", 0), 0)
 
     def test_a_hit_inside_a_shown_value_is_not_counted_above_the_budget(self):
         # Gate B M6 of #260, round 3: the hits inside a shown value get their own entries after it; the count is of
