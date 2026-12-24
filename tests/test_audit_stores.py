@@ -393,14 +393,38 @@ class SpreadTests(unittest.TestCase):
         files = [("claude", Path(f"/p/{g}/{n}.jsonl")) for g, k in (("a", 3), ("b", 1), ("c", 2)) for n in range(k)]
         self.assertEqual([f"{p.parent.name}{p.stem}" for _c, p in at.spread(files)],
                          ["a0", "b0", "c0", "a1", "c1", "a2"])
-        many = [("claude:filehistory", Path(f"/c/file-history/s{i}/f")) for i in range(50_000)]
-        many += [("claude:filehistory", Path(f"/c/file-history/big/f{i}")) for i in range(10_000)]
-        t0 = time.monotonic()
-        out = at.spread(many)
-        took = time.monotonic() - t0
+        # many folders of one file and one large folder: a round over the folders left takes a few steps per file;
+        # folders x the largest folder takes 4e6. A step clock (the lines run in audit_transcripts), not wall time: a
+        # slow Windows runner read 2.11 s for the linear order (GitHub run 51653839984)
+        many = [("claude:filehistory", Path(f"/c/file-history/s{i}/f")) for i in range(2_000)]
+        many += [("claude:filehistory", Path(f"/c/file-history/big/f{i}")) for i in range(2_000)]
+        budget = 40 * len(many)
+        steps = [0]
+        source = at.spread.__code__.co_filename
+
+        class OverBudget(Exception):
+            pass
+
+        def tracer(frame, event, _arg):
+            if frame.f_code.co_filename != source:
+                return None
+            if event == "line":
+                steps[0] += 1
+                if steps[0] > budget:
+                    raise OverBudget
+            return tracer
+
+        old = sys.gettrace()
+        sys.settrace(tracer)
+        try:
+            out = at.spread(many)
+        except OverBudget:
+            out = None
+        finally:
+            sys.settrace(old)
+        self.assertIsNotNone(out, f"spread ran more than {budget} lines for {len(many)} files")
         self.assertEqual(len(out), len(many))
-        # folders x the largest folder: 5e8 steps, about half a minute; a round over the folders left: well under 2 s
-        self.assertLess(took, 2.0)
+        self.assertGreater(steps[0], len(many), "the step clock counts the lines of spread")
 
 
 def _pem(seed: int) -> str:
