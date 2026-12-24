@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import shutil
 import sys
@@ -58,6 +59,14 @@ def shown(answer: dict) -> str:
     return json.dumps(out if out is not None else answer, ensure_ascii=False)
 
 
+def stdout(test: unittest.TestCase, answer: dict) -> str:
+    """The replaced stdout as the model gets it; fails when the hook left the result unchanged or refused it."""
+    out = answer.get("hookSpecificOutput", {}).get("updatedToolOutput")
+    test.assertIsInstance(out, dict, "the hook replaced the output")
+    test.assertIsInstance(out.get("stdout"), str)
+    return out["stdout"]
+
+
 class HookTests(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):  # noqa: N802 - unittest hook
@@ -68,7 +77,7 @@ class HookTests(unittest.TestCase):
         reset()
         _hygiene.patch(self, hooks, "_clipboard", lambda text: True)
         _hygiene.patch(self, hooks, "_scrub_transcript_later", lambda *a, **kw: None)
-        Vault().put(STORED, "SECRET", "manual", session="s-other")     # one live value: the exact match runs
+        self.ref = Vault().put(STORED, "SECRET", "manual", session="s-other").ref   # one live value: the exact match
 
     def bash(self, stdout: str) -> dict:
         hooks._live_cache.clear()
@@ -107,22 +116,20 @@ class HookTests(unittest.TestCase):
                         self.assertIn("abcdefgh" + esc, out)
 
     def test_a_stored_value_next_to_the_escape_is_masked(self):
-        out = shown(self.bash("k=abcdefgh" + HIGH + " v=" + STORED + "\n"))
-        self.assertNotIn(FAILED, out)
-        self.assertNotIn(STORED, out)
+        out = stdout(self, self.bash("k=abcdefgh" + HIGH + " v=" + STORED + "\n"))
+        self.assertEqual(out, "k=abcdefgh" + HIGH + " v=" + self.ref + "\n")
 
     def test_a_stored_value_written_with_a_whole_pair_still_decodes_and_is_masked(self):
         value = "Pq8Wm3" + chr(0x1F600) + "Zr4Lt7Vn"
-        Vault().put(value, "SECRET", "manual", session="s-other")
+        ref = Vault().put(value, "SECRET", "manual", session="s-other").ref
         written = json.dumps(value)[1:-1]
         self.assertIn(PAIR, written)
-        out = shown(self.bash("v=" + written + "\n"))
-        self.assertNotIn(FAILED, out)
-        self.assertNotIn(written, out)
+        out = stdout(self, self.bash("v=" + written + "\n"))
+        self.assertEqual(out, "v=" + ref + "\n")
 
     def test_a_lone_surrogate_character_beside_a_secret_does_not_withhold_the_result(self):
-        out = shown(self.bash("x=abcdefgh" + LONE + " token " + TOKEN))
-        self.assertNotIn(FAILED, out)
+        out = stdout(self, self.bash("x=abcdefgh" + LONE + " token " + TOKEN))
+        self.assertTrue(out.startswith("x=abcdefgh" + LONE + " token \u27e6SECRET_"), "masked in place")
         self.assertNotIn(TOKEN, out)
 
     def test_a_prompt_with_the_escape_is_checked(self):
@@ -172,9 +179,10 @@ class DetectionTests(unittest.TestCase):
 
     def test_the_rule_filters_hash_a_lone_surrogate(self):
         v = "Ab3dEf" + LONE + "gh9Kq"
-        self.assertEqual(rule_filter.entropy(v), rule_filter.entropy(v))
-        self.assertGreater(rule_filter.entropy(v), 0)
-        self.assertEqual(rule_filter.entropy("Ab3dEf"), rule_filter.entropy("Ab3dEf"))
+        # 11 ASCII bytes and the 3 bytes of the surrogate, all different: 14 bytes, each once
+        self.assertAlmostEqual(rule_filter.entropy(v), math.log2(14), places=9)
+        self.assertAlmostEqual(rule_filter.entropy("Ab3dEf"), math.log2(6), places=9)
+        self.assertEqual(rule_filter.entropy("aaaa"), 0.0)
         digest = hashlib.sha256(v.encode("utf-8", "surrogatepass")).hexdigest()
         f = rule_filter.compile_filter('equalsAnySha256(finding["secret"], ["' + digest + '"])')
         self.assertTrue(f({"secret": v, "match": v, "line": "", "path": ""}))
