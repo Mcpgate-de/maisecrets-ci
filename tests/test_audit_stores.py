@@ -736,10 +736,10 @@ class CodexRound2Tests(unittest.TestCase):
         self.assertIn("Not read: 2 link(s)", report.read_text(encoding="utf-8"))
 
     def test_a_folder_that_cannot_be_listed_is_named_with_the_report_in_the_summary(self):
-        if os.name == "nt":
-            self.skipTest("Windows: chmod sets only the read-only flag, a folder of mode 000 can still be listed")
-        if os.geteuid() == 0:
-            self.skipTest("root lists a folder of mode 000")
+        # The reason text is on the CI list of allowed skips (scripts/no_unexpected_skips.py); the GitHub macOS
+        # runner runs this test.
+        if os.name == "nt" or os.geteuid() == 0:
+            self.skipTest("root and Windows ignore the mode bits: a folder of mode 000 can still be listed")
         claude = self.base / "claude"
         _put(claude / "projects" / "-p" / f"{UUID}.jsonl",
              json.dumps({"type": "user", "message": {"content": "hello"}}) + "\n")
