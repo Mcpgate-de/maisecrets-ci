@@ -205,12 +205,19 @@ def _entity(m) -> str:
 
 class Budget:
     """What one text may still spend on decoding: candidates and decoded bytes. No clock: the copy must be the same
-    on a busy machine."""
-    __slots__ = ("candidates", "decoded")
+    on a busy machine. gz: a gzip run that is inflated (depth > 1) took bytes, its own and its output (#263).
+    missed: the index of the first run of the text (cur, counted at the top) in which a run of text was refused or not
+    looked at, or None (noted only where it can lead to a cut, _notes_missed). nogz: the same text read without the
+    gzip runs it would inflate (_first_missed_without_gzip)."""
+    __slots__ = ("candidates", "decoded", "gz", "missed", "nogz", "cur")
 
-    def __init__(self) -> None:
+    def __init__(self, nogz: bool = False) -> None:
         self.candidates = MAX_CANDIDATES
         self.decoded = MAX_DECODED
+        self.gz = False
+        self.missed = None
+        self.nogz = nogz
+        self.cur = 0
 
     def spent(self) -> bool:
         return self.candidates <= 0 or self.decoded <= 0
@@ -225,6 +232,14 @@ class Budget:
     def give_back(self, n_bytes: int) -> None:
         self.candidates += 1
         self.decoded += n_bytes
+
+    def take_gzip(self, n_bytes: int) -> bool:
+        """take() for the output of an inflate: its bytes, no candidate. The run took one already, with its base64 or
+        hex bytes; a second one made a few small gzip runs use up the candidates of a later run of text (#263)."""
+        if n_bytes > self.decoded:
+            return False
+        self.decoded -= n_bytes
+        return True
 
 
 def _bytes(run: str):
@@ -258,7 +273,9 @@ def _text(raw: bytes):
 def one_gzip_pool(size: int = MAX_DECODED):
     """The texts normalised inside share one pool of `size` bytes for the gzip output above GZIP_OWN per encoded
     character. Nested: the outer pool holds. pool_cuts() counts the gzip runs read only in part: an inflate a limit
-    ended or never let start, or bytes after the first member (#214)."""
+    ended or never let start, or bytes after the first member (#214). The decode stage of a text (not a record scan)
+    counts one more for a run of text that its gzip pushed out (#263, _stage). The field budgets of a record scan
+    (findings_by_leaf) do not: no caller withholds on its cuts (#116)."""
     if _POOL.get() is not None:
         yield
         return
@@ -352,12 +369,12 @@ def _gunzip(raw: bytes, budget: Budget, own: int):
     if pool is not None and pool[3] and raw in pool[2]:
         out = pool[2][raw]   # a prefix of an inflate is the inflate to that cap
         out = None if out is None or budget.candidates <= 0 else out[:max(0, budget.decoded)]
-        return out if out is not None and budget.take(len(out)) else None
+        return out if out is not None and budget.take_gzip(len(out)) else None
     cap = budget.decoded if pool is None else min(budget.decoded, own + pool[0])
     if budget.candidates <= 0 or cap <= 0:
         if pool is not None:
             pool[1] += 1   # a gzip run no limit lets inflate is a text read in part too (Gate B of #214)
-        return None   # no candidate left: the take after the inflate would refuse its output
+        return None   # no candidate left after its own: not inflated, as before take_gzip (#263)
     out, n, done, more = _inflate_once(raw, cap, pool)
     if pool is not None:   # the work, also of a broken stream (its trailer fails after the inflate)
         pool[0] -= max(0, n - own)
@@ -367,7 +384,7 @@ def _gunzip(raw: bytes, budget: Budget, own: int):
             pool[1] += 1   # a further gzip member (cat a.gz b.gz) is not read: the text is read in part (#214)
         if raw not in pool[2] or len(out or b"") > len(pool[2][raw] or b""):
             pool[2][raw] = out
-    if out is None or not budget.take(len(out)):
+    if out is None or not budget.take_gzip(len(out)):
         return None
     return out
 
@@ -384,22 +401,72 @@ def _cut() -> None:
         pool[1] += 1
 
 
+def _notes_missed(budget: Budget) -> bool:
+    """Whether a run of text that the budget refuses or does not look at is noted (#263). Read without gzip: always.
+    Otherwise only inside a pool, after a gzip run was inflated, and while a candidate is left: past 64 runs a text is
+    read in part, gzip or not (docs/KNOWN-GAPS.md), and no run after the last candidate is decoded for it."""
+    if budget.missed is not None:
+        return False
+    return budget.nogz or (budget.candidates > 0 and budget.gz and _POOL.get() is not None)
+
+
+def _note_missed(raw: bytes, budget: Budget) -> None:
+    """A run the budget refused: missed if its bytes are text. Gzip bytes are no text (0x8b starts no UTF-8
+    character)."""
+    if _notes_missed(budget) and _text(raw) is not None:
+        budget.missed = budget.cur
+
+
+def _note_missed_after(text: str, pos: int, budget: Budget, index=None) -> None:
+    """The runs at or after pos, which a spent budget does not look at: missed at the first one of text. index: the
+    index of the first of them among the runs of the text (the top), else they lie inside the run budget.cur. A run
+    over MAX_RUN is never decoded, with or without gzip; a gzip run there is a cut of its own (#214)."""
+    if not _notes_missed(budget):
+        return
+    for k, m in enumerate(RUN_RE.finditer(text, pos)):
+        raw = _bytes(m.group(0)) if len(m.group(0)) <= MAX_RUN else None
+        if raw is not None and _text(raw) is not None:
+            budget.missed = budget.cur if index is None else index + k
+            return
+
+
+def _first_missed_without_gzip(runs):
+    """The index of the first run of runs (the runs of one text, in order) in which a run of text is missed when the
+    gzip runs that would be inflated take nothing (no bytes, no candidate), or None. The caller compares it with the
+    first run missed with gzip (#263, Gate B rounds 2 and 3)."""
+    budget = Budget(nogz=True)
+    for i, run in enumerate(runs):
+        budget.cur = i
+        decode_run(run, MAX_DEPTH, budget)
+        if budget.missed is not None:
+            return budget.missed
+    return None
+
+
 def decode_run(run: str, depth: int = MAX_DEPTH, budget=None):
     """The text a base64 or hex run encodes, with runs inside it decoded too while depth lasts; None: no text. Inside a
-    pool, a gzip run that a bound keeps from being read in full is a cut (#214): too long, or no budget. Gzip inside a
-    decoded run stays unread and is no cut: a Helm release secret (base64 of base64 gzip) would be withheld whole
-    (Gate B round 3)."""
+    pool, a gzip run that a bound keeps from being read in full is a cut (#214): too long, or no budget. A run of text
+    that the budget refuses is noted as missed (Budget.missed); the caller of the text decides whether it is a cut
+    (#263, _first_missed_without_gzip). Gzip inside a decoded run stays unread and is no cut: a Helm release secret
+    (base64 of base64 gzip) would be withheld whole (Gate B round 3); its bytes are no gzip bytes of the budget (gz)."""
     budget = budget or Budget()
     if depth <= 0 or len(run) > MAX_RUN:
-        if _is_gzip_run(run):
+        if _is_gzip_run(run) and not budget.nogz:
             _cut()
         return None
     raw = _bytes(run)
+    if raw is not None and budget.nogz and depth > 1 and raw[:2] == b"\x1f\x8b":
+        return None   # read without gzip: a gzip run that would be inflated takes nothing
     if raw is None or not budget.take(len(raw)):
         if raw is not None and raw[:2] == b"\x1f\x8b":
-            _cut()
+            if not budget.nogz:
+                _cut()
+        elif raw is not None:
+            _note_missed(raw, budget)
         return None
     if depth > 1:
+        if raw[:2] == b"\x1f\x8b":
+            budget.gz = True
         inner = _gunzip(raw, budget, GZIP_OWN * len(run))
         if inner is not None:
             return _text(inner)
@@ -421,6 +488,7 @@ def _decode_text(text: str, depth: int, budget: Budget) -> str:
     pos = 0
     for m in RUN_RE.finditer(text):
         if budget.spent():
+            _note_missed_after(text, m.start(), budget)
             break
         got = decode_run(m.group(0), depth, budget)
         if got is not None:
@@ -448,17 +516,29 @@ def _stage(name: str, text: str, field_of=None):
     if name == "decode":
         if field_of is None:
             budget = Budget()
-            looked = [0]
+            looked = [0, 0]   # the end of the last run looked at, the runs looked at
 
             def one(m):
                 looked[0] = m.end()
+                budget.cur = looked[1]
+                looked[1] += 1
                 return decode_run(m.group(0), MAX_DEPTH, budget) or m.group(0)
             out = _sub(text, RUN_RE, one, budget.spent)
-            if budget.spent() and any(_is_gzip_run(m.group(0)) for m in RUN_RE.finditer(text, looked[0])):
-                _cut()                        # a gzip run after the spent budget is not read (Gate B of #214)
+            if budget.spent():
+                if any(_is_gzip_run(m.group(0)) for m in RUN_RE.finditer(text, looked[0])):
+                    _cut()                    # a gzip run after the spent budget is not read (Gate B of #214)
+                    return out
+                _note_missed_after(text, looked[0], budget, looked[1])
+            if budget.missed is not None:
+                # a run of text missed with gzip: a cut if the read without gzip misses none, or misses its first run
+                # of text later than the run after it; the run right before that edge stays unread (KNOWN-GAPS, #263)
+                edge = _first_missed_without_gzip(m.group(0) for m in RUN_RE.finditer(text))
+                if edge is None or budget.missed < edge - 1:
+                    _cut()
             return out
         # a record scan: each field spends its own budget, as a scan of the field alone would (gateway review,
         # 2026-11-03: 70 hashes in one record kept a base64 secret in a later field from being decoded)
+        # no #263 cut here: the result hook scans each string alone (docs/KNOWN-GAPS.md, #116)
         budgets: dict = {}
 
         def repl(m):
