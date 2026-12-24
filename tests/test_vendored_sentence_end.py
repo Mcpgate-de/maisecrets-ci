@@ -76,7 +76,17 @@ class SentenceEndTests(unittest.TestCase):
 UPSTREAM_PAREN_END = r"""(?:\\?['"\x60]|[\s;)]|\\[nr]|$)"""
 UPSTREAM_TOKEN_END = r"""(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])"""
 DATA = ROOT / "tests" / "data"
-ENDS_TO_REVIEW = ("mapbox-api-token", "tailscale-api-key" + ".1")
+# betterleaks v2 ends these loaded rules with no form of the assignment terminator. Each starts with a literal of its
+# own, so a "," or "|" after the token is no list of code: the end stays upstream's (#248)
+REVIEWED_ENDS = {
+    "mapbox-api-token": r"(?:$|[^A-Za-z0-9_-])",
+    "tailscale-api-key" + ".1": r"\b",
+}
+# the rules with a new end form at 891f99f that a BETTERLEAKS_PATCHES entry leaves out, in the fixture's order
+SKIPPED_891F99F = ["cal-api-key", "daytona-api-key", "e2b-api-key", "firecrawl-api-key", "jina-ai-api-key",
+                   "labelbox-api-key", "labelbox-recursion-api-key", "nuget-api-key"]
+# loaded rules with an end of their own that names a line break (\\[nr]), each unchanged by v2 or not loaded
+OWN_ENDS = {"generic-api-key", "generic-credential-uri", "mongodb-connection-string", "perplexity-api-key"}
 
 
 def _rules_891f99f() -> list[dict]:
@@ -152,11 +162,17 @@ class UpstreamEndFormTests(unittest.TestCase):
                 skipped.append(x["id"])
                 continue
             end = UPSTREAM_TOKEN_END if x["regex"].endswith(UPSTREAM_TOKEN_END) else UPSTREAM_PAREN_END
+            body = x["regex"][:-len(end)]
+            fix = detect.BETTERLEAKS_PATCHES.get(x["id"], {}).get("replace")
+            if fix:                     # a correction of the body (wakatime, coveralls) applies here too
+                body = body.replace(*fix)
+            body = body.replace(detect._UNBOUNDED_RUN, detect._BOUNDED_RUN)   # the label run of v2, bounded
             with self.subTest(rule=x["id"]):
                 # the body stays as upstream wrote it; only the end changes
-                self.assertEqual(p["regex"], x["regex"][:-len(end)] + detect._SENTENCE_END)
+                self.assertEqual(p["regex"], body + detect._SENTENCE_END)
                 patched += 1
-        self.assertEqual(skipped, ["nuget-api-key"])   # left out by its BETTERLEAKS_PATCHES entry
+        # left out by their BETTERLEAKS_PATCHES entries: an own rule of the same id covers each (betterleaks v2)
+        self.assertEqual(skipped, SKIPPED_891F99F)
         self.assertEqual(patched + len(skipped), 367)
 
     def test_the_rules_with_a_new_end_form_that_reach_the_detector(self):
@@ -166,7 +182,7 @@ class UpstreamEndFormTests(unittest.TestCase):
         reported = [x for x in new_form if not x.get("skipReport")]
         self.assertEqual((len(new_form) - len(reported), len(reported)), (32, 335))
         loaded = [p for p in map(detect._patched, reported) if p is not None]
-        self.assertEqual(len(loaded), 334)
+        self.assertEqual(len(loaded), 335 - len(SKIPPED_891F99F))
         self.assertTrue(all(p["regex"].endswith(detect._SENTENCE_END) for p in loaded))
 
     def test_a_new_end_form_inside_a_regex_is_left_alone(self):
@@ -176,26 +192,41 @@ class UpstreamEndFormTests(unittest.TestCase):
                 rx = by_id[rule_id]["regex"]
                 self.assertIn(UPSTREAM_PAREN_END, rx)   # inside, not at the end
                 self.assertFalse(rx.endswith(UPSTREAM_ENDS))
-                self.assertEqual(detect._patched(by_id[rule_id])["regex"], rx)
+                self.assertEqual(detect._patched(by_id[rule_id])["regex"],
+                                 rx.replace(detect._UNBOUNDED_RUN, detect._BOUNDED_RUN))
 
-    def test_a_rule_whose_upstream_end_changed_to_another_form_waits_for_review(self):
-        # these rules load now with the sentence end; at 891f99f they end otherwise (mapbox: any non-token character,
-        # so also "," and "|"; the tailscale key: a word boundary), which _patched() does not map. This goes red on the
-        # sync MR: check each new end against the sentence end, then map it or keep upstream's, and drop it here
+    def test_a_vendored_rule_with_an_assignment_end_loads_with_the_sentence_end(self):
+        # a rule whose end names a line break (\\[nr]) ends an assignment; it must load with the sentence end. A new
+        # upstream form of that end goes red here: map it in _patched(), or name the rule in OWN_ENDS with a reason
+        rules = detect._with_kept(detect.betterleaks_config()["rules"])
+        other = set()
+        for raw in rules:
+            if "regex" not in raw or raw.get("skipReport"):
+                continue
+            p = detect._patched(raw)
+            if p is not None and "\\\\[nr]" in p["regex"][-70:] and not p["regex"].endswith(detect._SENTENCE_END):
+                other.add(p["id"])
+        self.assertEqual(other, OWN_ENDS)
+
+    def test_a_reviewed_upstream_end_ends_a_token_at_punctuation(self):
         vendored = {r["id"]: r for r in detect.betterleaks_config()["rules"]}
-        loaded = {r.id for r in detect._load_betterleaks()}
-        for rule_id in ENDS_TO_REVIEW:
+        loaded = {r.id: r for r in detect._load_betterleaks()}
+        r = random.Random(248)
+        b64u = ALNUM + "_-"
+        toks = {
+            "mapbox-api-token": ("p" + "k.eyJ1Ijoi" + "".join(r.choice(b64u) for _ in range(40)) + "."
+                                 + "".join(r.choice(b64u) for _ in range(21)) + "Q"),
+            "tailscale-api-key" + ".1": ("tskey" + "-api-k" + "".join(r.choice(ALNUM) for _ in range(10)) + "CNTRL-"
+                                         + "".join(r.choice(ALNUM) for _ in range(32))),
+        }
+        for rule_id, end in REVIEWED_ENDS.items():
             with self.subTest(rule=rule_id):
+                self.assertTrue(vendored[rule_id]["regex"].endswith(end))
                 self.assertIn(rule_id, loaded)
-                self.assertTrue(vendored[rule_id]["regex"].endswith(detect._VENDORED_END),
-                                f"{rule_id}: changed upstream end, needs review at sync (#248)")
-        # the list is exactly the loaded rules of v1.10.1 whose end at 891f99f is no form _patched() maps
-        new = {x["id"]: x for x in _rules_891f99f()}
-        changed = {i for i, r in vendored.items() if r.get("regex", "").endswith(detect._VENDORED_END)
-                   and i in new and not new[i]["regex"].endswith(UPSTREAM_ENDS)}
-        self.assertEqual(changed - loaded, {"generic-api-key"})   # left out today, so its end does not matter
-        self.assertEqual(changed & loaded, set(ENDS_TO_REVIEW))
-
+                for after in (".", ",", ")", "!", "", " thanks"):
+                    m = loaded[rule_id].regex.search(f"my key is {toks[rule_id]}{after}")
+                    self.assertEqual(m.group(1), toks[rule_id], after)
+        self.assertIn(("mapbox-api-token", toks["mapbox-api-token"]), hits(f"the token is {toks['mapbox-api-token']}."))
 
 if __name__ == "__main__":
     unittest.main()

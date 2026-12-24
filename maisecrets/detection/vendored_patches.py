@@ -3,6 +3,7 @@
 scripts/sync_betterleaks.py overwrites rules/betterleaks.json, so the corrections live here. Each regex or filter
 correction names the upstream text it expects; rules/patched_upstream.txt keeps the digest of each corrected upstream
 rule, and tests/test_registry.py goes red after a sync that changes one. Moved out of core.py (its size limit, 0.9.7).
+BETTERLEAKS_KEPT holds the rules that upstream removed and that the detector keeps (betterleaks v2, #248).
 """
 from __future__ import annotations
 
@@ -33,10 +34,12 @@ BETTERLEAKS_PATCHES = {
                  r"(?:/[0-9A-Za-z_-]{20,})?(?![0-9A-Za-z_-])",
         "reason": "the ids were capturing groups, so a hit masked 17 of 204 characters; the whole URL is the "
                   "credential (0.6.39, #11)"},
+    # "replace": (upstream text, corrected text), applied when the upstream text is in the regex exactly once. The
+    # digest in rules/patched_upstream.txt names the whole upstream rule, so a sync that changes it goes red there
     "wakatime-api-key.2": {
-        "expect": r"""(?i)\b(waka_[a-z0-9]{36,64})(?:\\?['"\x60]|[\s;]|\\[nr]|$)""",
-        "regex": r"""(?i)\b(waka_(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[a-z0-9]{36,64}))"""
-                 r"""(?:\\?['"\x60]|[\s;]|\\[nr]|$)"""},
+        "replace": (r"(waka_[a-z0-9]{36,64})",
+                    r"(waka_(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[a-z0-9]{36,64}))"),
+        "reason": "the key is waka_ and a UUID; the upstream regex took no hyphen (0.6.20)"},
     # its own terminator refused "." and ":", so "the client secret is <value>." was no hit at all (13 catalog
     # examples, 0.7.13); a full stop or colon before a space or the end of the text now ends the value, as for the
     # 336 rules with the gitleaks terminator (_SENTENCE_END)
@@ -50,12 +53,12 @@ BETTERLEAKS_PATCHES = {
     # the subset: the label part of the match ("box_client_id = …"); a word joined before "box" (CLIENT_BOX_ID) is not
     # seen, as before v1.10.0 (0.9.7)
     "box-api-access-token": {
-        "expect_filter": ("let prefix = filter.findMatch(finding[\"fragment_raw\"]"
+        "expect_filter": ("let prefix = findMatch(finding[\"fragment_raw\"]"
                           "[finding[\"match_line_start_idx\"]:finding[\"match_start_idx\"]], "
                           "\"[\\\\w.-]*$\");\n"
-                          "let identifier = prefix + filter.findMatch(finding[\"match\"], \"^[\\\\w .-]+\");\n"
+                          "let identifier = prefix + findMatch(finding[\"match\"], \"^[\\\\w .-]+\");\n"
                           "lower(identifier) contains \"client\" || entropy(finding[\"secret\"]) < 3.5"
-                          " || filter.tokenRatio(finding[\"secret\"]) >= 2.5\n\n"),
+                          " || tokenRatio(finding[\"secret\"]) >= 2.5\n"),
         "filter": 'entropy(finding["secret"]) < 3.5 || filter.tokenRatio(finding["secret"]) >= 2.5'
                   ' || matchesAny(finding["match"], ["(?i)^[\\\\w .-]*client"])\n',
         "reason": "the upstream filter is a program; the same label test in the subset rule_filter reads (0.9.7)"},
@@ -63,25 +66,43 @@ BETTERLEAKS_PATCHES = {
     # after oy2, so the vendored copy is left out. Of 20,000 random keys in the upstream shape the own rule found all
     # but 6, each without a digit (the own rule wants one); NuGet issues the key in lower case (0.9.7)
     "nuget-api-key": {"skip": "the own rule nuget-api-key covers it (0.9.7)"},
-    # betterleaks main after v1.10.1 (format watch, 2026-11-21): a Coveralls personal token has 36 or 37 characters
-    # (#506); the vendored rule took 37 only. Not the upstream text: three or more short parts joined by "-" (a UUID
-    # such as COVERALLS_SERVICE_JOB_ID, a name such as a branch) are an id or a name; upstream's tokens have no "-"
+    # a Coveralls personal token has 36 or 37 characters (#506; upstream since v2). Not the upstream text: three or
+    # more short parts joined by "-" (a UUID such as COVERALLS_SERVICE_JOB_ID, a name such as a branch) are an id or a
+    # name; upstream's tokens have no "-"
     "coveralls-personal-api-token": {
-        "expect": r"""(?i)(?:coveralls)(?:[ \t\w.-]{0,20})[\s'"]{0,3}(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)"""
-                  r"""[\x60'"\s=]{0,5}([A-Za-z0-9-]{37})(?:\\?['"\x60]|[\s;]|\\[nr]|$)""",
-        "regex": r"""(?i)(?:coveralls)(?:[ \t\w.-]{0,20})[\s'"]{0,3}(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)"""
-                 r"""[\x60'"\s=]{0,5}((?![A-Za-z0-9]{1,12}(?:-[A-Za-z0-9]{1,12}){2,}(?![A-Za-z0-9-]))"""
-                 r"""[A-Za-z0-9-]{36,37})(?:\\?['"\x60]|[\s;]|\\[nr]|$)"""},
-    # betterleaks main after v1.10.1 (format watch, 2026-11-21): the label may join "influx" and "token" with "_"
-    # (INFLUX_TOKEN, influxdb_api_key, #504); the vendored rule wanted a word boundary on both sides of each word.
-    # Not the upstream text: the value has 88 to 256 characters (a token has 88) and starts with no "=". The
-    # unbounded value backtracked over each "influx" in a long run of value characters: 4 KB took 5 to 7 s
+        "replace": (r"([A-Za-z0-9-]{36,37})",
+                    r"((?![A-Za-z0-9]{1,12}(?:-[A-Za-z0-9]{1,12}){2,}(?![A-Za-z0-9-]))[A-Za-z0-9-]{36,37})"),
+        "reason": "three or more short parts joined by - are an id or a name, not a token (#506)"},
+    # the label may join "influx" and "token" with "_" (INFLUX_TOKEN, #504; upstream since v2). Not the upstream text:
+    # the value has 88 to 256 characters (a token has 88) and starts with no "=". The unbounded value backtracked over
+    # each "influx" in a long run of value characters: 4 KB took 5 to 7 s
     "influxdb-api-token": {
-        "expect": r"""(?i)(?:\binflux(?:db)?\b(?:.|[\n\r]){0,64}?\b(?:token|api[_-]?key)\b(?:.|[\n\r]){0,32}?)"""
-                  r"""[=:"'\s]{1,8}([A-Za-z0-9+/=_-]{88,})(?:\\?['"\x60]|[\s;]|\\[nr]|$)""",
-        "regex": r"""(?i)(?:\binflux(?:db)?(?:.|[\n\r]){0,64}?(?:\b|_)(?:token|api[_-]?key)\b(?:.|[\n\r]){0,32}?)"""
-                 r"""[=:"'\s]{1,8}([A-Za-z0-9+/_-][A-Za-z0-9+/=_-]{87,255})(?![A-Za-z0-9+/=_-])"""
-                 r"""(?:\\?['"\x60]|[\s;]|\\[nr]|$)"""},
+        "replace": (r"([A-Za-z0-9+/=_-]{88,})",
+                    r"([A-Za-z0-9+/_-][A-Za-z0-9+/=_-]{87,255})(?![A-Za-z0-9+/=_-])"),
+        "reason": "the unbounded value backtracked over each influx in a long run: 4 KB took 5 to 7 s (#504)"},
+    # betterleaks v2 (#248): a Mapbox public token is pk.eyJ1Ijoi (the base64 of `{"u":"`), with no label. The filter
+    # decodes the payload (let, split, fromBase64), which rule_filter does not read, so the rule was left out; its
+    # entropy test alone stays. The end stays upstream's (any character that is no token character): the literal
+    # start makes a "," or "|" after the token no list of code
+    "mapbox-api-token": {
+        "expect_filter": ('let parts = split(finding["secret"], ".");\n'
+                          'let payload = len(parts) == 3 ? parts[1] : "";\n'
+                          'let padding = (4 - len(payload) % 4) % 4;\n'
+                          'entropy(finding["secret"]) < 4 || len(payload) % 4 == 1 ||\n'
+                          ' !(fromBase64(replace(replace(payload, "-", "+"), "_", "/")'
+                          ' + repeat("=", padding)) matches\n'
+                          '   \'^\\\\{"u":"[^"\\\\\\\\\\\\x00-\\\\x1f]+"\\\\s*,\\\\s*"a"\\\\s*:\\\\s*"'
+                          '[A-Za-z0-9]+"\\\\s*\\\\}$\')\n'),
+        "filter": 'entropy(finding["secret"]) < 4\n',
+        "reason": "the upstream filter is a program; its entropy test in the subset rule_filter reads (#248)"},
+    # betterleaks v2 adds rules with the id of an own rule (own_rules.py, rules/prefixes.txt). Each own rule finds every
+    # value of the vendored one (a stricter edge, or the vendored rule is one of its forms), so the vendored copy is
+    # left out, as for nuget-api-key. jina: the own rule wants a digit, so a name of 60 letters stays text; discord:
+    # the own rule masks the whole URL, the vendored one only the token after the id (#248)
+    **{rule_id: {"skip": "the own rule of the same id covers it (betterleaks v2, #248)"}
+       for rule_id in ("cal-api-key", "daytona-api-key", "discord-webhook-url", "e2b-api-key", "firecrawl-api-key",
+                       "jina-ai-api-key", "labelbox-api-key", "labelbox-recursion-api-key", "mapbox-secret-token",
+                       "tailscale-key")},
     # a run of host characters before no word boundary: the host [\w.-]+ and the database name [\w-]+ after it split
     # the run in every way (`mongodb://user:pw@aa` and 8,000 hyphens: 3.9 s, #246). A host name has at most 253
     # characters (RFC 1035) and a MongoDB database name at most 64
@@ -100,6 +121,41 @@ BETTERLEAKS_PATCHES = {
 }
 
 
+# Rules that betterleaks v2 removed, kept as v1.10.1 wrote them (MIT), so that no value they found is lost (#248). A
+# client id, an SDK key of a client or a mobile app, and a public or publishable key are no secret to their service;
+# upstream dropped them for that. The detector masked them before v2, and the catalog examples of the coverage gate
+# need them. An upstream rule of the same id replaces the kept one; tests/test_vendored_sentence_end.py goes red then.
+# bittrex-secret-key and cloudflare-api-key are not here: bittrex-access-key and cloudflare-api-key.1 find their
+# values under the same label (v2 adds a second label form)
+KEPT_FROM = "v1.10.1"   # the upstream version of each kept rule
+BETTERLEAKS_KEPT = (
+    {"id": "adobe-client-id",
+     "regex": "(?i)(?:adobe)(?:[ \\t\\w.-]{0,20})[\\s'\"]{0,3}(?:=|>|:{1,3}=|\\|\\||:|=>|\\?=|,)[\\x60'\"\\s=]{0,5}"
+              "([a-f0-9]{32})(?:\\\\?['\"\\x60]|[\\s;]|\\\\[nr]|$)",
+     "keywords": ["adobe"],
+     "filter": 'filter.entropy(finding["secret"]) < 3.0 || filter.tokenRatio(finding["secret"]) >= 2.5\n'},
+    {"id": "devcycle-client-sdk-key", "regex": "\\b(dvc_client_[A-Za-z0-9]{8,32})", "keywords": ["dvc_client_"],
+     "filter": 'entropy(finding["secret"]) < 3.0\n'},
+    {"id": "devcycle-mobile-sdk-key", "regex": "\\b(dvc_mobile_[A-Za-z0-9]{8,32})", "keywords": ["dvc_mobile_"],
+     "filter": 'entropy(finding["secret"]) < 3.0\n'},
+    {"id": "flutterwave-public-key", "regex": "FLWPUBK_TEST-(?i)[a-h0-9]{32}-X", "keywords": ["flwpubk_test"],
+     "filter": 'entropy(finding["secret"]) <= 2.0\n'},
+    {"id": "lob-pub-api-key",
+     "regex": "(?i)(?:lob)(?:[ \\t\\w.-]{0,20})[\\s'\"]{0,3}(?:=|>|:{1,3}=|\\|\\||:|=>|\\?=|,)[\\x60'\"\\s=]{0,5}"
+              "((test|live)_pub_[a-f0-9]{31})(?:\\\\?['\"\\x60]|[\\s;]|\\\\[nr]|$)",
+     "keywords": ["test_pub_", "live_pub_"]},
+    {"id": "posthog-project-api-key",
+     "regex": "(?i)\\b(phc_[a-zA-Z0-9_\\-]{41,44})(?:\\\\?['\"\\x60]|[\\s;]|\\\\[nr]|$)", "keywords": ["phc_"],
+     "filter": 'entropy(finding["secret"]) <= 3.0\n'},
+)
+
+
+def _with_kept(rules: list) -> list:
+    """The vendored rules and, after them, each rule of BETTERLEAKS_KEPT whose id upstream no longer has."""
+    ids = {r.get("id") for r in rules}
+    return list(rules) + [dict(r) for r in BETTERLEAKS_KEPT if r["id"] not in ids]
+
+
 # The terminator that 336 vendored rules end with takes a quote, a space, ";" or a line end, which is right for an
 # assignment and wrong for a sentence: "the key is <token>." or "(<token>)" lost the whole hit. The terminator now
 # also takes sentence punctuation before a space or the end of the text; a dot before a letter (a host name) is still
@@ -116,16 +172,20 @@ _UPSTREAM_ENDS = (
     r"""(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])""",
 )
 _SENTENCE_END = r"""(?:\\?['"\x60]|[\s;]|\\[nr]|$|(?<!['"\x60])[.,:!?)](?=\s|$)(?!\s*['"\x60]))"""
+# betterleaks v2 gives 128 keyword rules a second label form: the key of a client or config block of the provider
+# (`coveralls:` then `  token: …`, `new CoverallsClient({ token: … })`). After the provider's name it takes the rest of
+# the line up to an opening bracket, unbounded, so each name on one long line read to the line's end: 250 KB of names
+# with no bracket took 8 s, four times the text 11 times the time. 256 characters is longer than any call name; the
+# run is outside the value group, so no value changes (#248)
+_UNBOUNDED_RUN = r"[^\n(){}\[\];,]*"
+_BOUNDED_RUN = r"[^\n(){}\[\];,]{0,256}"
 
 
-# Corrections to the global filter of the vendored rules, as (upstream text, corrected text). The global filter drops
-# a finding whose value is the word true, false or null; upstream writes `(?i)^true|false|null$` without a group,
-# which reads "starts with true, or holds false, or ends with null". A bare provider token with "false" inside or
-# "null" at its end was no hit (#138; betterleaks v1.10.1 and main, and gitleaks, carry the same text). A sync that
-# changes the upstream text turns tests/test_rules_from_the_catalogs.py red
-BETTERLEAKS_GLOBAL_FILTER_PATCHES = (
-    ("`(?i)^true|false|null$`", "`(?i)^(?:true|false|null)$`"),
-)
+# Corrections to the global filter of the vendored rules, as (upstream text, corrected text). None now: the one of #138
+# (`(?i)^true|false|null$` without a group, so a bare token with "false" inside or "null" at its end was no hit) is
+# upstream's own text since betterleaks v2, `(?i)^(?:true|false|null)$`. tests/test_rules_from_the_catalogs.py goes red
+# when a sync brings the old text back
+BETTERLEAKS_GLOBAL_FILTER_PATCHES: tuple = ()
 
 
 def _patched_global_filter(text: str) -> str:
@@ -137,11 +197,16 @@ def _patched_global_filter(text: str) -> str:
 
 def _patched(r: dict):
     """The rule with its BETTERLEAKS_PATCHES entry applied, then the sentence terminator, or None for a rule that is
-    left out. A regex or filter correction applies only to the text it expects."""
+    left out. A regex or filter correction applies only to the text it expects; the run after a provider's name in the
+    label form of v2 is bounded (_BOUNDED_RUN). betterleaks v2 names the group of the
+    value valueGroup (secretGroup before); without it the first group that matched is the value, which for
+    sonar-api-token is the word `token` of its label (#248)."""
     patch = BETTERLEAKS_PATCHES.get(r.get("id"))
     if patch and patch.get("skip"):
         return None
     r = dict(r)
+    if "valueGroup" in r and "secretGroup" not in r:
+        r["secretGroup"] = r["valueGroup"]
     if patch and patch.get("filter") and r.get("filter") == patch["expect_filter"]:
         r["filter"] = patch["filter"]
     if patch and patch.get("add_keywords"):
@@ -149,6 +214,10 @@ def _patched(r: dict):
                                                         if k not in (r.get("keywords") or [])]
     if patch and patch.get("regex") and r.get("regex") == patch["expect"]:
         r["regex"] = patch["regex"]
+    if patch and patch.get("replace") and r.get("regex", "").count(patch["replace"][0]) == 1:
+        r["regex"] = r["regex"].replace(*patch["replace"])
+    if _UNBOUNDED_RUN in r.get("regex", ""):
+        r["regex"] = r["regex"].replace(_UNBOUNDED_RUN, _BOUNDED_RUN)
     for end in _UPSTREAM_ENDS:
         if r.get("regex", "").endswith(end):
             r["regex"] = r["regex"][:-len(end)] + _SENTENCE_END

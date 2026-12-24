@@ -24,6 +24,7 @@ import _isolate  # noqa: E402,F401  first: a temp vault home, never the real one
 from _timing import assert_linear  # noqa: E402
 
 from maisecrets import detect  # noqa: E402
+from maisecrets.detection.vendored_patches import BETTERLEAKS_KEPT  # noqa: E402
 
 J = "".join
 D = string.digits
@@ -255,7 +256,9 @@ class TokenFormatTests(unittest.TestCase):
     def test_each_rule_starts_with_its_literal(self):
         """The regex starts with the literal prefix (the boundary is a lookbehind after it), so the regex engine
         skips a text without the prefix."""
-        rx = {r.id: r.regex.pattern for r in detect.rules()}
+        rx = {}
+        for r in detect.rules():    # the own rule: it runs first; a vendored rule of the same id has its keywords
+            rx.setdefault(r.id, r.regex.pattern)
         for rule_id in TOKENS:
             with self.subTest(rule=rule_id):
                 self.assertRegex(rx[rule_id], r"^(?:\(\?:)?[A-Za-z0-9]")
@@ -625,6 +628,11 @@ class BetterleaksPatchTests(unittest.TestCase):
                 for kw in patch.get("add_keywords", ()):
                     self.assertNotIn(kw, vendored[rule_id].get("keywords") or [])
                     self.assertIn(kw, loaded[rule_id].keywords)
+                if "replace" in patch:
+                    old, new = patch["replace"]
+                    self.assertEqual(vendored[rule_id]["regex"].count(old), 1)
+                    self.assertNotIn(new, vendored[rule_id]["regex"])
+                    self.assertIn(detect._re2_to_python(new), loaded[rule_id].regex.pattern)
                 if "regex" in patch:
                     self.assertEqual(vendored[rule_id]["regex"], patch["expect"])
                     want = patch["regex"]   # then the sentence terminator, as for every vendored rule
@@ -679,10 +687,11 @@ class BetterleaksPatchTests(unittest.TestCase):
     def test_the_global_filter_drops_only_the_whole_words_true_false_null(self):
         from maisecrets.detection import rule_filter
         cfg = detect.betterleaks_config()
-        # the upstream text the correction expects; a sync that changes it turns this red: check the correction
-        # against the new filter, and drop it if upstream added the group
-        for expect, _ in detect.BETTERLEAKS_GLOBAL_FILTER_PATCHES:
-            self.assertEqual(cfg["filter"].count(expect), 1)
+        # upstream added the group in v2, so no correction is left (#138, #248); a sync that brings the old text back
+        # turns this red
+        self.assertEqual(detect.BETTERLEAKS_GLOBAL_FILTER_PATCHES, ())
+        self.assertEqual(cfg["filter"].count("`(?i)^(?:true|false|null)$`"), 1)
+        self.assertNotIn("`(?i)^true|false|null$`", cfg["filter"])
         drop = rule_filter.compile_filter(detect._patched_global_filter(cfg["filter"]))
         for word in ("true", "false", "null", "TRUE", "False", "Null"):
             with self.subTest(dropped=word):
@@ -690,6 +699,39 @@ class BetterleaksPatchTests(unittest.TestCase):
         for kept in ("trueQ7rT2vX9kM4n", "Q7rT2vfalseX9kM4n", "Q7rT2vX9kM4nnull", "truefalse", "FALSE_or_not"):
             with self.subTest(kept=kept):
                 self.assertFalse(drop({"secret": kept, "match": kept, "path": "", "line": kept}))
+
+    def test_a_rule_that_upstream_removed_is_kept_and_finds_its_value(self):
+        # betterleaks v2 removed these rules (a client id, SDK keys of a client or an app, public keys); the detector
+        # keeps them, so no value it masked before is lost (#248). When upstream brings one back, drop it here
+        vendored = {r["id"] for r in detect.betterleaks_config()["rules"]}
+        loaded = {r.id: r for r in detect._load_betterleaks()}
+        r = random.Random(248)
+        values = {
+            "adobe-client-id": ("adobe_client_id = ", rd(r, 32, HEXL)),
+            "devcycle-client-sdk-key": ("", J(["dvc", "_client_"]) + rd(r, 24, AN)),
+            "devcycle-mobile-sdk-key": ("", J(["dvc", "_mobile_"]) + rd(r, 24, AN)),
+            "flutterwave-public-key": ("", J(["FLWPUBK", "_TEST-"]) + rd(r, 32, "abcdefh0123456789") + "-X"),
+            "lob-pub-api-key": ("lob_key = ", J(["live", "_pub_"]) + rd(r, 31, HEXL)),
+            "posthog-project-api-key": ("", J(["ph", "c_"]) + rd(r, 43, AN)),
+        }
+        self.assertEqual(set(values), {k["id"] for k in BETTERLEAKS_KEPT})
+        for rule_id, (label, value) in values.items():
+            with self.subTest(rule=rule_id):
+                self.assertNotIn(rule_id, vendored)
+                self.assertIn(rule_id, loaded)
+                self.assertIn(value, [v for k, _t, v in found(f"{label}{value}\n", "tool") if k == rule_id])
+        # the specs name the version the kept rule comes from
+        specs = {s.key: s for s, _r in detect.rule_specs()}
+        self.assertEqual(specs["betterleaks:adobe-client-id"].upstream.version, detect.KEPT_FROM)
+
+    def test_a_value_group_of_v2_is_the_masked_group(self):
+        # betterleaks v2 renamed secretGroup to valueGroup; without it the first group was the value, here the word
+        # "token" of the label (#248)
+        r = random.Random(249)
+        tok = rd(r, 40, L + D)
+        sonar = next(x for x in detect._load_betterleaks() if x.id == "sonar-api-token")
+        self.assertEqual(sonar.secret_group, 2)
+        self.assertEqual(sonar.regex.search(f"sonar_token = {tok}\n").group(sonar.secret_group), tok)
 
     def test_a_coveralls_personal_token_of_36_or_37_characters_is_found(self):
         # betterleaks main after v1.10.1: 36 or 37 characters; the vendored rule took 37 only
@@ -713,6 +755,22 @@ class BetterleaksPatchTests(unittest.TestCase):
                      "coveralls: kubernetes-deployment-config-v2-mains"):
             with self.subTest(miss=text[:24]):
                 self.assertNotIn(rule, [k for k, _t, _v in found(text, "tool")])
+
+    def test_a_long_line_of_provider_names_takes_linear_time(self):
+        # betterleaks v2: the label form of a client block read the rest of the line after each provider name, so a
+        # long line of names was quadratic (250 KB: 8 s, #248). The run is bounded now
+        words = ("airtable", "coveralls", "plaid", "linear", "sentry")
+        assert_linear(self, lambda text: found(text, "tool"),
+                      lambda n: " ".join(words[i % 5] + "_" + "x" * 200 for i in range(n)), 400, hang=7.0, wall=20.0)
+        # the client block itself is still a label: a token after `token:` in a block of the provider (in a whole scan a
+        # keyword rule of detect-secrets takes these values first)
+        rule = next(x for x in detect._load_betterleaks() if x.id == "coveralls-personal-api-token")
+        r = random.Random(250)
+        tok = rd(r, 37, AN)
+        for text in ("coveralls:\n  client:\n    region: eu\n  token: " + tok + "\n",
+                     "Coveralls.configure({\n  token: '" + tok + "'\n})\n"):
+            with self.subTest(text=text[:12]):
+                self.assertEqual(rule.regex.search(text).group(1), tok)
 
     def test_the_own_coveralls_rule_takes_36_or_37_characters_and_no_uuid(self):
         rx = {x.id: x.regex for x in detect.rules()}["provider-coveralls-personal-api-token"]
