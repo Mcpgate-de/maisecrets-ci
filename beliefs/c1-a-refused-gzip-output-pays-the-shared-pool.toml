@@ -13,7 +13,7 @@ find = '''    if raw[:2] != b"\x1f\x8b":
     if pool is not None and pool[3] and raw in pool[2]:
         out = pool[2][raw]   # a prefix of an inflate is the inflate to that cap
         out = None if out is None or budget.candidates <= 0 else out[:max(0, budget.decoded)]
-        return out if out is not None and budget.take(len(out)) else None
+        return out if out is not None and budget.take_gzip(len(out)) else None
     cap = budget.decoded if pool is None else min(budget.decoded, own + pool[0])
     if budget.candidates <= 0 or cap <= 0:
         if pool is not None:
@@ -28,7 +28,7 @@ find = '''    if raw[:2] != b"\x1f\x8b":
             pool[1] += 1   # a further gzip member (cat a.gz b.gz) is not read: the text is read in part (#214)
         if raw not in pool[2] or len(out or b"") > len(pool[2][raw] or b""):
             pool[2][raw] = out
-    if out is None or not budget.take(len(out)):
+    if out is None or not budget.take_gzip(len(out)):
         return None
     return out'''
 replace = '''    if raw[:2] != b"\x1f\x8b":
@@ -37,14 +37,14 @@ replace = '''    if raw[:2] != b"\x1f\x8b":
     if pool is not None and pool[3] and raw in pool[2]:
         out = pool[2][raw]   # a prefix of an inflate is the inflate to that cap
         out = None if out is None or budget.candidates <= 0 else out[:max(0, budget.decoded)]
-        return out if out is not None and budget.take(len(out)) else None
+        return out if out is not None and budget.take_gzip(len(out)) else None
     cap = budget.decoded if pool is None else min(budget.decoded, own + pool[0])
     if cap <= 0:
         if pool is not None:
             pool[1] += 1
         return None
     out, n, done, more = _inflate_once(raw, cap, pool)
-    if out is None or not budget.take(len(out)):
+    if out is None or not budget.take_gzip(len(out)):
         return None
     if pool is not None:
         pool[0] -= max(0, n - own)

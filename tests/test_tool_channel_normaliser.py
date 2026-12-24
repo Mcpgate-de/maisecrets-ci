@@ -925,6 +925,128 @@ class ResultGzipPoolTests(unittest.TestCase):
         self.assertEqual(hooks.post_tool(self._payload([small, "x"])), {})
 
 
+class GzipPushesOutARunTests(unittest.TestCase):
+    """#263: gzip output takes a part of its text's decode budget. A plain base64 run of text after it that the rest of
+    the budget refuses never reached the copy, and no cut said so: the result hook showed the string, and a key in the
+    run reached the model unread. Inside a pool such a run is now a cut, so the hook withholds the string. A run that
+    the budget refuses without gzip output in the text stays as before (no cut), and so does a run of bytes that are
+    no text (it joins no copy either way)."""
+
+    @staticmethod
+    def _filler(n: int, seed: int = 7) -> str:
+        r = random.Random(seed)
+        return "".join(r.choice("0123456789abcdef") for _ in range(n))
+
+    @staticmethod
+    def _blob(n: int = 60000) -> str:
+        return base64.b64encode(gz(b"0" * n)).decode()
+
+    @staticmethod
+    def _item(out: dict, items: list) -> str:
+        """The string as the client shows it: no updated output shows the result as the tool gave it."""
+        return out.get("hookSpecificOutput", {}).get("updatedToolOutput", {"items": items})["items"][0]
+
+    def _cuts(self, text: str) -> int:
+        with normalise.one_gzip_pool(1_048_576):
+            normalise.normalise(text, ("decode",))
+            return normalise.pool_cuts()
+
+    def test_a_key_body_in_a_run_after_gzip_is_withheld(self):
+        """The case of the issue: a hinted string, a gzip run of 60,000 bytes, then a base64 run of text with a DER key
+        body (no PEM header) in it."""
+        from maisecrets import hooks
+        from test_private_key_body import synthetic
+        body = base64.b64encode(synthetic(random.Random(263))["rsa-pkcs8"]).decode()
+        run = base64.b64encode((self._filler(4000) + "\n" + body + "\n").encode()).decode()
+        r = random.Random(2631)
+        hint = "M" + "I" + "".join(r.choice(string.ascii_letters) for _ in range(58))
+        text = "note " + hint + " end\nA=" + self._blob() + "\nB=" + run + "\n"
+        self.assertTrue(late_rules.hinted(text), "premise: the late rules scan the string again")
+        self.assertGreater(len(base64.b64decode(run)) + 60000, normalise.MAX_DECODED, "premise: the budget refuses B")
+        items = [text]
+        out = hooks.post_tool(ResultGzipPoolTests._payload(items))
+        self.assertEqual(self._item(out, items), hooks.GZIP_HELD)
+        self.assertNotIn(run[:40], json.dumps(out))
+
+    def test_a_token_in_a_run_after_gzip_is_withheld(self):
+        """No hint: the ordinary scan alone. The token reaches no rule in the run's base64."""
+        from maisecrets import hooks
+        run = base64.b64encode((self._filler(6000) + "\nGITHUB_TOKEN=" + TOKEN + "\n").encode()).decode()
+        text = "A=" + self._blob() + "\nB=" + run + "\n"
+        items = [text]
+        out = hooks.post_tool(ResultGzipPoolTests._payload(items))
+        self.assertEqual(self._item(out, items), hooks.GZIP_HELD)
+        self.assertNotIn(TOKEN, json.dumps(out))
+        self.assertNotIn(run[:40], json.dumps(out))
+
+    def test_a_run_the_budget_takes_after_gzip_is_no_cut(self):
+        run = b64(self._filler(2000) + "\nGITHUB_TOKEN=" + TOKEN + "\n")
+        self.assertEqual(self._cuts("A=" + self._blob() + "\nB=" + run + "\n"), 0, "B fits into the rest")
+        self.assertEqual(self._cuts("A=" + self._blob() + "\nB=" + b64(self._filler(6000)) + "\n"), 1)
+
+    def test_bytes_that_are_no_text_after_gzip_are_no_cut(self):
+        """A key in DER bytes alone is base64 in the text, where the key rule reads it: no copy needs it."""
+        noise = base64.b64encode(bytes(random.Random(5).getrandbits(8) for _ in range(6000))).decode()
+        self.assertEqual(self._cuts("A=" + self._blob() + "\nB=" + noise + "\n"), 0)
+
+    def test_runs_past_the_budget_without_gzip_are_no_cut(self):
+        """Ordinary data: plain runs that spend the budget (bytes or candidates) without gzip withhold nothing."""
+        many = "\n".join("K%d=%s" % (i, b64("line %d of a config file, no value in it" % i)) for i in range(80))
+        self.assertGreater(80, normalise.MAX_CANDIDATES, "premise: more runs than candidates")
+        self.assertEqual(self._cuts(many), 0)
+        big = "\n".join("K%d=%s" % (i, b64(self._filler(9000, i))) for i in range(9))
+        self.assertGreater(9 * 9000, normalise.MAX_DECODED, "premise: more bytes than the budget")
+        self.assertEqual(self._cuts(big), 0)
+
+    def test_a_run_after_gzip_spent_the_candidates_is_a_cut(self):
+        """Small gzip runs spend the candidates (each takes two: its base64 bytes and its output); the decode stage no
+        longer looks at a run after that (#214), and a run of text there is a cut."""
+        small = [base64.b64encode(gz(b"small gzip part %d of a list\n" % i)).decode() for i in range(32)]
+        lines = "\n".join("G%d=%s" % (i, s) for i, s in enumerate(small))
+        self.assertEqual(self._cuts(lines + "\n"), 0, "premise: every gzip run is read in full")
+        self.assertEqual(self._cuts(lines + "\nB=" + b64("GITHUB_TOKEN=" + TOKEN) + "\n"), 1)
+
+    def test_a_run_inside_a_decoded_run_after_gzip_is_a_cut(self):
+        """A run of text inside a decoded run that the gzip output keeps out of the copy is a cut too."""
+        small = [base64.b64encode(gz(b"small gzip part %d of a list\n" % i)).decode() for i in range(31)]
+        lines = "\n".join("G%d=%s" % (i, s) for i, s in enumerate(small))
+        inner = "x=" + b64("first plain line of text") + " y=" + b64("GITHUB_TOKEN=" + TOKEN)
+        self.assertEqual(self._cuts(lines + "\nB=" + b64("nothing inside") + "\n"), 0, "premise: B is read")
+        self.assertEqual(self._cuts(lines + "\nB=" + b64(inner) + "\n"), 1)
+
+    def test_a_run_decoded_before_the_budget_ran_out_is_no_cut(self):
+        """Only the runs after the spent budget count: the run that took the last candidate is in the copy."""
+        small = [base64.b64encode(gz(b"small gzip part %d of a list\n" % i)).decode() for i in range(31)]
+        lines = "\n".join("G%d=%s" % (i, s) for i, s in enumerate(small))
+        noise = base64.b64encode(bytes(random.Random(6).getrandbits(8) for _ in range(30))).decode()
+        inner = "x=" + b64("first plain line of text") + " y=" + noise
+        self.assertEqual(self._cuts(lines + "\nB=" + b64(inner) + "\n"), 0)
+
+    def test_a_read_again_counts_the_run_as_its_first_read(self):
+        """The last step of a record scan reads a string again from the pool (#245): its gzip output takes the budget
+        as in the first read, so the run it pushes out is a cut there too."""
+        text = "A=" + self._blob() + "\nB=" + b64(self._filler(6000)) + "\n"
+        with normalise.one_gzip_pool(1_048_576):
+            normalise.normalise(text, ("decode",))
+            self.assertEqual(normalise.pool_cuts(), 1)
+            with normalise.read_again():
+                normalise.normalise(text, ("decode",))
+            self.assertEqual(normalise.pool_cuts(), 2)
+
+    def test_a_spent_budget_without_gzip_decodes_no_run_after_it(self):
+        """The check after a spent budget costs nothing where no gzip output took a part of it."""
+        many = "\n".join("K%d=%s" % (i, b64("line %d of a config file, no value in it" % i)) for i in range(200))
+        calls = []
+        real = normalise._bytes
+
+        def spy(run):
+            calls.append(run)
+            return real(run)
+        with mock.patch.object(normalise, "_bytes", spy), normalise.one_gzip_pool(1_048_576):
+            normalise.normalise(many, ("decode",))
+        self.assertEqual(len(calls), normalise.MAX_CANDIDATES, "each run up to the spent budget, once")
+
+
 class NormaliseTests(unittest.TestCase):
     def test_a_run_starts_after_one_equals_that_follows_a_name(self):
         """#113: KEY=<run> and KEY:=<run> start a run. The padding at a run's end, a run after "==", a run after an

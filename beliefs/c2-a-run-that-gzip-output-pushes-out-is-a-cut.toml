@@ -1,0 +1,54 @@
+# c2-a-run-that-gzip-output-pushes-out-is-a-cut: an invariant belief. Each mutation must turn at least one owning test red, and each owning test must be red under at least one mutation.
+belief = "c2-a-run-that-gzip-output-pushes-out-is-a-cut"
+kind = "invariant"
+control = "C2"
+serves = ["M1.2"]
+statement = "Inside a gzip pool, a base64 or hex run of text that its text's decode budget refuses only because gzip output of that text took a part of the budget is a cut, also where the spent budget no longer looks at it and inside a decoded run; so the result hook withholds the string, and a key in such a run never reaches the model unread (#263). A run of bytes that are no text, and a run refused without gzip output in the text, are no cut."
+runner = ["tests/test_tool_channel_normaliser.py::GzipPushesOutARunTests::test_a_key_body_in_a_run_after_gzip_is_withheld",
+          "tests/test_tool_channel_normaliser.py::GzipPushesOutARunTests::test_a_token_in_a_run_after_gzip_is_withheld",
+          "tests/test_tool_channel_normaliser.py::GzipPushesOutARunTests::test_a_run_the_budget_takes_after_gzip_is_no_cut",
+          "tests/test_tool_channel_normaliser.py::GzipPushesOutARunTests::test_a_run_after_gzip_spent_the_candidates_is_a_cut",
+          "tests/test_tool_channel_normaliser.py::GzipPushesOutARunTests::test_a_run_inside_a_decoded_run_after_gzip_is_a_cut",
+          "tests/test_tool_channel_normaliser.py::GzipPushesOutARunTests::test_bytes_that_are_no_text_after_gzip_are_no_cut",
+          "tests/test_tool_channel_normaliser.py::GzipPushesOutARunTests::test_a_run_decoded_before_the_budget_ran_out_is_no_cut",
+          "tests/test_tool_channel_normaliser.py::GzipPushesOutARunTests::test_a_read_again_counts_the_run_as_its_first_read"]
+
+[[proof]]
+path = "a run that the budget refuses is a cut only when it is gzip"
+file = "maisecrets/detection/normalise.py"
+find = '''        if raw is not None and (raw[:2] == b"\x1f\x8b" or _pushed_out(raw, budget)):'''
+replace = '''        if raw is not None and raw[:2] == b"\x1f\x8b":'''
+
+[[proof]]
+path = "a run after the spent budget is a cut only when it is gzip"
+file = "maisecrets/detection/normalise.py"
+find = '''            if budget.spent() and (any(_is_gzip_run(m.group(0)) for m in RUN_RE.finditer(text, looked[0]))
+                                   or _pushed_out_after(text, looked[0], budget)):'''
+replace = '''            if budget.spent() and any(_is_gzip_run(m.group(0)) for m in RUN_RE.finditer(text, looked[0])):'''
+
+[[proof]]
+path = "a run inside a decoded run after the spent budget is no cut"
+file = "maisecrets/detection/normalise.py"
+find = '''            if _pushed_out_after(text, looked, budget):
+                _cut()'''
+replace = '''            if False:
+                _cut()'''
+
+[[proof]]
+path = "bytes that are no text count as a run pushed out"
+file = "maisecrets/detection/normalise.py"
+find = '''    return budget.pushed_out(len(raw)) and _text(raw) is not None'''
+replace = '''    return budget.pushed_out(len(raw))'''
+
+[[proof]]
+path = "a run decoded before the budget ran out counts as pushed out"
+file = "maisecrets/detection/normalise.py"
+find = '''        looked = m.end()
+        got = decode_run(m.group(0), depth, budget)'''
+replace = '''        got = decode_run(m.group(0), depth, budget)'''
+
+[[proof]]
+path = "the gzip output that a read again takes is not counted as gzip output"
+file = "maisecrets/detection/normalise.py"
+find = '''        return out if out is not None and budget.take_gzip(len(out)) else None'''
+replace = '''        return out if out is not None and budget.take(len(out)) else None'''

@@ -236,7 +236,9 @@ a to-do.
   left), or with bytes after its first gzip member (#214), is withheld with a
   note. So is a gzip run that is not read in full for another reason: over
   16,384 characters, after 64 other runs or a spent budget, or cut into lines
-  (wrapped base64); a stray byte after the member counts too. Not covered, as
+  (wrapped base64); a stray byte after the member counts too. So is a string
+  with a plain base64 or hex run of text that the string's 64 KB refuses only
+  because its gzip output took a part of them (#263). Not covered, as
   before: gzip inside a decoded run or inside gzip output is not inflated a
   second time (a Helm release secret is base64 of base64 gzip), a text over
   1 MB is not decoded, a zlib stream without the gzip header is not inflated,
