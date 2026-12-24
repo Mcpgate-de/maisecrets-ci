@@ -1372,6 +1372,8 @@ def _pat_hex(v: str) -> bool:
     whole length, not a short unit repeated (aaaa..., deadbeef...). A random token passes; an inner run of eight
     ascending digits is no reason to drop it. A value of few digits is a fixture for the label checks already."""
     h = v.lower()
+    if h.strip("0123456789abcdef"):   # not hex: no token of this rule (the rule takes [a-f0-9]{40} only)
+        return False
     d = {(int(b, 16) - int(a, 16)) % 16 for a, b in zip(h, h[1:])}
     return len(d) > 1 and not any(h == (h[:k] * (len(h) // k + 1))[:len(h)] for k in range(1, 9))
 
