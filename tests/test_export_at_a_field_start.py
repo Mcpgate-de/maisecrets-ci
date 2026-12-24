@@ -49,6 +49,18 @@ class FieldsTests(unittest.TestCase):
                 self.assertEqual(sorted((m.start, m.end) for m in ms if m.type == "SECRET"), want,
                                  "each password once, at its place, and no other secret")
 
+    def test_a_table_with_carriage_returns_only_behind_a_label_with_fields(self):
+        # old Mac tools end a line with CR alone; the span pass took a table only with a line feed in it
+        d = Detector()
+        tab = "service\tpassword\n" + "\n".join(f"svc{i}\t{r[2]}" for i, r in enumerate(ROWS))
+        for name, body in (("bar table", TABLE), ("tab table", tab), ("export", EXPORT)):
+            with self.subTest(name):
+                body = body.replace("\n", "\r")
+                self.assertEqual(found(d.findings(body, "tool"), body), SECRETS, "premise: alone every cell is found")
+                text = "notes: " + body
+                ms = d.findings(text, "tool", fields=[(7, len(text), ("notes",))])
+                self.assertEqual(found(ms, text), SECRETS)
+
 
 class RecordTests(unittest.TestCase):
     def test_an_export_and_a_table_as_the_string_of_a_record(self):

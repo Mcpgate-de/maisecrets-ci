@@ -18,6 +18,10 @@ a to-do.
   clear beside an address where the row is not taken: a cell with a space in it after CR CR LF, a bar table in the
   next field, and a row behind spaces whose cell does not read as a password. A row whose name cell starts with `password:` can leave the part
   before the comma in the clear (as in 0.9.64).
+- **A password export or table in other spellings of a line (#208).** An export or a bar or tab table is found at
+  the start of a text, after a line end (LF, CRLF or CR alone), at the start of a field and behind an indent. It is
+  not found when its lines end with U+2028 or U+2029, a literal `\n` or an HTML `<br>`, inside a JSON-encoded
+  string, or in base64 or gzip (reported in #208; measured for U+2028, U+2029, `\n`, `<br>` and JSON, 2026-12-24).
 - **The middle of three `password=` values on one line.** In a line of three `password=<value>` pairs (each value of 30
   characters) the keyword rules read the first and the last value, not the middle one, also when no token is in it. A token inside the middle
   value keeps its own hit, and the rest of that value stays in the clear (#262 adds only what such a value would get).
