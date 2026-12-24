@@ -239,12 +239,16 @@ a to-do.
   (wrapped base64); a stray byte after the member counts too. A gzip run that
   takes the 64th run of its text is not inflated and is withheld, also when
   bytes of the 64 KB remain: this is intentional, its output has no run left.
-  So is a string with a plain base64 or hex run of text that the string's
-  64 KB refuses only because its gzip took a part of them: the gzip run's own
-  bytes and its output (#263). The output takes bytes of the 64 KB but no run
-  of the 64: its gzip run took one, as any run does. A string without gzip
-  output whose runs of text pass 64 KB or 64 runs is not withheld: the runs
-  past that bound reach the model as base64 or hex, unread. Not covered, as
+  So is a string whose 64 KB refuses a plain base64 or hex run of text only
+  because of its gzip (#263): the gzip runs that are inflated take a part of
+  the 64 KB (their own bytes and their output), and without them all runs of
+  text of the string fit. The output takes bytes but no run of the 64. The
+  gzip run takes one and keeps it; a run of bytes that are no text gives its
+  run back (#113). A run after the 64th run is not read, with or without
+  gzip, and is no reason to withhold. Gzip inside a decoded run is not
+  inflated and counts as ordinary bytes. A string whose runs of text pass
+  64 KB or 64 runs also without its gzip is not withheld: the runs past that
+  bound reach the model as base64 or hex, unread. Not covered, as
   before: gzip inside a decoded run or inside gzip output is not inflated a
   second time (a Helm release secret is base64 of base64 gzip), a text over
   1 MB is not decoded, a zlib stream without the gzip header is not inflated,

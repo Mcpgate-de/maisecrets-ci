@@ -2,7 +2,7 @@
 belief = "c1-a-gzip-run-that-takes-the-last-candidate-is-not-inflated"
 control = "C1"
 serves = ["M1.3"]
-statement = "A gzip run that takes the last candidate of its text is not inflated: it is a cut, and zlib does no work for it, so 63 text runs before a gzip run in each record do not open a way past the shared gzip pool. Since #263 the output of an inflate takes bytes only, no candidate."
+statement = "A gzip run that takes the last candidate of its text is not inflated: zlib does no work for it, and it stays a cut, as before #263. Since #263 the output of an inflate takes bytes only, no candidate, so this check alone keeps such a run from being inflated with no candidate left."
 runner = ["tests/test_tool_channel_normaliser.py::RecordGzipPoolTests::test_a_gzip_run_that_takes_the_last_candidate_is_not_inflated"]
 
 [proof]
