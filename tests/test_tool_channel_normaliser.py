@@ -1151,7 +1151,9 @@ class GzipPushesOutARunTests(unittest.TestCase):
         prose = "\n".join("F%d=%s" % (i, b64(self._prose(9000, i))) for i in range(8))
         tiny = "\n".join("T%d=%s" % (i, b64(self._prose(40, i))) for i in range(70))
         big = "\n".join("F%d=%s" % (i, b64(self._prose(12000, 90 + i))) for i in range(6))
-        url = base64.urlsafe_b64encode((self._prose(6000, 779) + "\n" + key).encode()).decode().rstrip("=")
+        raw = (self._prose(6000, 779) + "\n" + "???>>>" * 4 + "\n" + key).encode()
+        url = base64.urlsafe_b64encode(raw + b" " * (len(raw) % 3 == 0)).decode()
+        self.assertTrue("-" in url and "_" in url and url.endswith("="), "premise: the url-safe alphabet and padding")
         nested = b64("x=" + b64(self._prose(6000)) + " y=" + b64(key))
         cases = {"72 KB of prose": "A=" + gz60 + "\nB=" + k + "\n" + prose + "\n",
                  "prose before the key": "A=" + gz60 + "\nP=" + b64(self._prose(3000)) + "\nB=" + k + "\n" + prose,
@@ -1175,6 +1177,17 @@ class GzipPushesOutARunTests(unittest.TestCase):
         runs = ["P%d=%s" % (i, b64(self._prose(12000, 20 + i))) for i in range(6)]
         self.assertEqual(self._cuts("A=" + out + "\n" + "\n".join(runs) + "\n"), 0, "missed at 5, edge at 6")
         self.assertEqual(self._cuts("A=" + self._blob() + "\n" + "\n".join(runs) + "\n"), 1, "missed at 1, edge at 6")
+
+    def test_a_run_of_bytes_that_are_no_text_counts_toward_the_distance_to_the_edge(self):
+        """The distance to the edge counts runs, also runs of bytes that are no text (fail closed): 600 random bytes
+        between the last two runs of text move the edge of the read without gzip from 6 to 7, so the run missed at 5
+        is a cut."""
+        out = base64.b64encode(gz(self._prose(10000, 5).encode())).decode()
+        runs = ["P%d=%s" % (i, b64(self._prose(12000, 20 + i))) for i in range(6)]
+        noise = "N=" + base64.b64encode(random.Random(3).randbytes(600)).decode()
+        self.assertEqual(self._cuts("A=" + out + "\n" + "\n".join(runs) + "\n"), 0, "missed at 5, edge at 6")
+        spaced = runs[:5] + [noise] + runs[5:]
+        self.assertEqual(self._cuts("A=" + out + "\n" + "\n".join(spaced) + "\n"), 1, "missed at 5, edge at 7")
 
     def test_the_look_after_a_spent_budget_counts_the_runs_it_passes(self):
         """The first run of text after a spent budget is missed at its own place, not at the first run after the spend:
@@ -1217,7 +1230,8 @@ class GzipPushesOutARunTests(unittest.TestCase):
         blob = self._blob()
         text = ("A=" + blob + "\nB=" + b64(self._words(self._rest_after(blob))) + "\nC=" +
                 base64.b64encode(gz(b"small gzip part of a list\n")).decode() + "\nD=" + b64(self._prose(3000)) + "\n")
-        self.assertEqual(self._cuts(text), 1)
+        with mock.patch.object(normalise, "_first_missed_without_gzip", side_effect=AssertionError("read again")):
+            self.assertEqual(self._cuts(text), 1)
 
     def test_a_run_of_max_run_after_the_exact_rest_is_a_cut(self):
         """A run of exactly MAX_RUN characters is decoded: after the spent budget it is looked at, and pushed out."""

@@ -245,6 +245,7 @@ a to-do.
   that are inflated, and compares the first run that each read misses. If
   the second read misses no run, or its first missed run comes more than one
   run after the first missed run of the first read, the string is withheld.
+  The distance counts every run, also a run of bytes that are no text.
   In the first read, a gzip run that is inflated takes its own bytes and its
   output from the 64 KB. The output takes no run of the 64; the gzip run
   takes one and keeps it, while a run of bytes that are no text gives its
