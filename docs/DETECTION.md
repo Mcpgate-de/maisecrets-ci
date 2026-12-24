@@ -750,6 +750,25 @@ other texts can copy only a `credential` one (#169). A response carries it as `p
 change to them goes into the changelog under "API" without a deprecation until a minor release makes them stable.
 `tests/test_remote_detector.py` holds the points above against a fake service of each format.
 
+## A token inside a longer credential (since the next release, #262)
+
+A token rule runs before the password and URL rules and takes its span first. In `password=abc.<token>.xyz` or
+`https://user:<token>!xyz@host` the wider password hit then overlapped it and was dropped, so `abc.` and `.xyz` stayed
+in the clear. Each entry point (`scan`, `findings`, with or without `fields=`, `findings_with`, `findings_by_leaf` in
+both layouts) now adds, as its last step, the parts of the wider value that no finding covers
+(`maisecrets/detection/enclosing.py`):
+
+- **When:** a SECRET hit of a shape rule that touches another value character (not a blank, a quote, a bracket,
+  `= :` before it or `& @ \` after it).
+- **How:** the text around it (up to 200 characters on each side, inside its line; for findings_by_leaf the string
+  after its key) is scanned once more with the token replaced by a neutral value of its length. A SECRET hit there
+  that holds the token and more is the wider hit; each of its parts that no finding covers is a finding of its rule.
+- **What it never does:** change the span, rule or type of a finding, or add a part of a value that the allow list
+  names, an address around a token, or anything past the deadline.
+
+`tests/test_token_inside_a_password.py` checks every prefix family of `rules/prefixes.txt` in composite passwords, URL
+credentials and quoted values: the masked characters are a superset of those of the same text with a neutral value.
+
 ## The old names
 
 `maisecrets.detect` and `maisecrets.checksums`, `lazy_regex`, `normalise`, `regions`, `registry`, `rulespec`,

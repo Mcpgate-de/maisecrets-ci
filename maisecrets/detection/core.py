@@ -65,6 +65,7 @@ from .deadline import ScanIncomplete  # noqa: F401  the library's name: maisecre
 from . import registry as _registry
 from . import fields as _fields
 from . import late_rules as _late
+from . import enclosing as _enclosing
 from .late_rules import LATE_IDS as _LATE_IDS, LATE_PASS as _LATE_PASS, IN_SCAN as _IN_SCAN
 from . import regions as _regions
 from .label_number import LabelNumbers as _LabelNumbers
@@ -1706,6 +1707,7 @@ class Detector(_LabelNumbers):
         from .many import findings_many
         return findings_many(self, texts, channel, workers=workers, deadline=deadline)
 
+    @_enclosing.for_findings_with
     def findings_with(self, text: str, channel: str = "prompt", path: str = "", *, fields=None, remote=None,
                       deadline: float | None = None):
         """findings(), then a remote detector (remote.RemoteDetector) for what the rules left: a Result with the
@@ -2483,6 +2485,7 @@ def _containers_are_no_label(rule_list) -> bool:
     return not (rs and _runs_after_personal(rs[-1]))
 
 
+@_enclosing.for_scan   # last: the rest of a password around a token (#262)
 def scan(text: str, enabled: set[str] | None = None, channel: str = "prompt", path: str = "",
          rule_list: list[Rule] | None = None, *, fields=None) -> list[Match]:
     """Return non-overlapping matches, leftmost first; the first rule to claim a span wins. channel "tool" (a tool
@@ -3288,6 +3291,7 @@ def user_rule(id: str, type: str, pattern: str, keywords=(), secret_group: int =
 re2_to_python = _re2_to_python   # a pattern in RE2 syntax, as Python's re reads it
 
 
+@_enclosing.for_findings
 def findings(text: str, channel: str = "prompt", path: str = "", *, fields=None, deadline=None) -> list[Match]:
     """The hits of scan() without the fixtures of a pasted test (is_fixture). The scan runs in the channel of the
     caller; is_fixture runs after it, and its own check of a value scans in the prompt channel, as before.

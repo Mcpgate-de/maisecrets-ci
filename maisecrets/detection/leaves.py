@@ -26,6 +26,7 @@ import json
 import re
 import time
 
+from . import enclosing as _enclosing
 from . import normalise as _norm
 from . import timing as _timing
 from . import late_rules as _late
@@ -719,6 +720,7 @@ def _placed(found: list, placed: list) -> list:
     return out
 
 
+@_enclosing.for_leaves   # last: the rest of a password around a token (#262)
 def findings_by_leaf(detector, obj, channel: str = "tool", layout: str = "lines", *, numbers: bool = False,
                      label=None, **kwargs) -> list:
     """The findings of the object's strings, as `(leaf, match)`: `match.start`, `match.end` and `match.value` are
