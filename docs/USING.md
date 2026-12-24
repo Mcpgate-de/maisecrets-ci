@@ -107,13 +107,21 @@ values that already leaked. The model loads it when a task fits; in Claude Code 
   hooks along.
 - **Check what the agents already received.** `audit_transcripts.py` reads the local Claude Code
   and Codex sessions and lists the secrets it finds in a prompt, a tool result or a model answer,
-  so it reached Anthropic or OpenAI: by type, rule, dates and sessions, never by value. It reads the
+  so it reached Anthropic or OpenAI: by type, rule, dates and sessions, never by value. The archived sessions of
+  Codex are transcripts too. It also reads the other stores where a client keeps such a value as text (the prompt
+  history, the paste cache, the file history, the debug logs, the blocked calls of the auto mode, the saved tool
+  output and the shell snapshots of Claude Code; the prompt history and the log of Codex) and counts the values per
+  store; a value only there is a copy on this computer, shown with its files and dates but no provider, and it never
+  changes where a value went or its class. It does not read the plans and todos of Claude Code or SQLite databases.
+  It never follows a link, and it names each link and each file or folder it could not open, also next to "no secret
+  found". It reads the
   last 30 days by default (`--all` for all), tells the size and an estimate first (`--estimate` stops
   there), and shows its progress. The default fast scan runs the rules only near a line with a rule's
   prefix or label, so it can miss a value whose label stands more than three lines away; `--full`
-  reads each record as one text with every rule, as before, and finds those too. On request
-  it replaces the values in the local files (`--scrub`, then `--scrub --yes`), which does not
-  take back what the provider received.
+  reads each record as one text, as before, and each part of about 0.5 MB of a text store whole, with every rule,
+  and finds those too. On request
+  it replaces the values in the local transcript files (`--scrub`, then `--scrub --yes`), which does not
+  take back what the provider received; the other stores it only counts.
 - **Check the saved approvals.** `audit_approvals.py` reads what the agents keep outside the
   repository: the user and project settings and the `allowedTools` of Claude Code, and the
   `rules/*.rules` and `config.toml` of Codex (it honours `CLAUDE_CONFIG_DIR` and `CODEX_HOME`).
