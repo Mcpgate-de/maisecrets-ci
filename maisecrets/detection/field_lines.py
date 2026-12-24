@@ -465,7 +465,7 @@ def lone_added(text: str, hits: list, fields, channel: str, also=(), deadline=No
         v = text[x:y]
         if v not in values and _lone_token(v):
             m = core.Match(KIND, "SECRET", v, x, y, 1.0, None)
-            if not _fixture(m, text, path, budget):
+            if not _fixture(m, text, path, budget, lambda: core._deadline.passed(deadline) and cut()):
                 found.append(m)
     return _lone_merge(text, hits, also, found)
 
@@ -532,23 +532,27 @@ _NOT_SPACE = re.compile(r"\S")
 _SPACE = re.compile(r"\s")
 
 
-def _fixture(m, text: str, path: str, budget=None) -> bool:
+def _fixture(m, text: str, path: str, budget=None, late=None) -> bool:
     """core.is_fixture for a hit of this step, which has no label rule: in test code it is a fixture. A value that a
     shape rule finds is a hit of the scan already, so the step never adds it. In a text the scan did not index,
-    in_test_code gets only the lines it reads (40 above the hit, from its field start), until these windows hold
-    `budget` characters (lone_added: an eighth of the text, so that many hits cost at most that eighth more): then it
-    indexes the whole text once. That index of a record string of 20 MB took 0.9 s."""
+    in_test_code gets only the lines it reads (40 above the hit, from its field start, to the line break after its
+    token, CR or LF as in _Index), until these windows hold `budget` characters (lone_added: an eighth of the text, so
+    that many hits cost at most that eighth more): then it indexes the whole text once. That index of a record string
+    of 20 MB took 0.9 s. Before an index of a text over one piece of _Index, late() checks the deadline."""
     from . import text_index as ti
     start = m.start
-    if budget and budget[0] > 0 and getattr(ti._TEXT_INDEX, "text", None) is not text:
-        a = text.rfind("\n", 0, start) + 1
-        for _ in range(ti._TEST_LOOKBACK_LINES):
-            if not a:
-                break
-            a = text.rfind("\n", 0, a - 1) + 1
-        a, e = max(a, ti.field_start(text, start)), text.find("\n", start)
-        text, start = text[a:len(text) if e < 0 else e + 1], start - a
-        budget[0] -= len(text)
+    if getattr(ti._TEXT_INDEX, "text", None) is not text:
+        if budget and budget[0] > 0:
+            a = text.rfind("\n", 0, start) + 1
+            for _ in range(ti._TEST_LOOKBACK_LINES):
+                if not a:
+                    break
+                a = text.rfind("\n", 0, a - 1) + 1
+            a, e = max(a, ti.field_start(text, start)), _BREAK_RE.search(text, start)
+            text, start = text[a:len(text) if e is None else e.end()], start - a
+            budget[0] -= len(text)
+        if late is not None and len(text) > _Index.STEP:
+            late()
     return ti.in_test_code(text, start, path)
 
 

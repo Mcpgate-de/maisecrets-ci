@@ -511,6 +511,8 @@ def _spread(out: list, every: list, source=None, deadline=None, exact: bool = Fa
         if leaf is not None:
             taken.setdefault(id(leaf), []).append((m.start, m.end))
     from .field_lines import _Taken   # one bisect per overlap test: a value 4,000 times in a string is linear (#245)
+    if exact:
+        return _spread_exact(out, every, values, taken, keeps, deadline)
     # a value that stands as a whole word holds each of its runs of letters and digits as a whole run of the string
     # ([^\W_] is str.isalnum): each string is searched only for the values whose rarest run it holds, not for all of
     # them. The rarest, not the longest: values that share their longest run (Shared7Run#1, Shared7Run#2 …) would
@@ -606,6 +608,60 @@ def _spread(out: list, every: list, source=None, deadline=None, exact: bool = Fa
 # 12 µs: so only a key run with at most _FEW places, or one place in _SPARSE characters, is tried at its places (2,000
 # strings of 448 characters with 64 places each: 4.2 s with 64, 0.40 s with 8, 0.35 s with one search per value)
 _FEW, _SPARSE = 8, 2048
+
+
+def _spread_exact(out: list, every: list, values: dict, taken: dict, keeps, deadline) -> list:
+    """_spread(exact=True), #240: a value stands at a whole word, so its first run of letters and digits stands there as
+    a whole run, at its offset in the value. A string is read at the places of the first runs it holds, and each value
+    of that run and shape is looked up there, not searched for: values that share their runs and differ only in their
+    signs cost one lookup per place, not one search per string each (codex, 2026-12-24: 2,000 strings took 1.79 s).
+    A run with few values, or one that stands in many places, is searched value by value, as _spread does."""
+    from .field_lines import _Taken
+    by_order = list(values)
+    order = {value: i for i, value in enumerate(by_order)}
+    shapes: dict = {}   # first run -> {(its offset in the value, the value's length): {value}}
+    for value in values:   # each value has a letter and a digit (field_lines._lone_token), so a first run
+        r = _RUN.search(value)
+        shapes.setdefault(r.group(), {}).setdefault((r.start(), len(value)), set()).add(value)
+    of_run = {run: [v for vs in sh.values() for v in vs] for run, sh in shapes.items()}
+    added, done, steps, due = [], set(), 0, 512
+
+    def late() -> None:   # read: the strings searched to their end, as in _spread (#245)
+        if deadline is not None and deadline <= time.monotonic():
+            raise ScanIncomplete(out + added, "deadline", [x for x in every if id(x) in done or keeps(x)])
+
+    def tick(weight: int = 1) -> None:   # the clock once per 512 steps: the places and the values tried
+        nonlocal steps, due
+        steps += weight
+        if steps >= due:
+            due, _ = steps + 512, late()
+    for leaf in every:
+        if keeps(leaf):
+            continue
+        late()
+        tick(1 + len(leaf.value) // 4096)
+        text, found = leaf.value, []
+        for run in shapes.keys() & set(_RUN.findall(text)):
+            vs, size = of_run[run], len(text)
+            if len(vs) <= _FEW or text.count(run) > len(vs) * (1 + size // 1024):
+                for value in vs:   # one search per value
+                    tick(1 + size // 4096)
+                    found += [(order[value], at) for at in _places(text, value, tick, text.find(value))]
+                continue
+            p = text.find(run)
+            while p >= 0:   # at each place of the run as a whole run: a lookup per shape
+                tick(len(shapes[run]))
+                if not (p and text[p - 1].isalnum()) and not text[p + len(run):p + len(run) + 1].isalnum():
+                    for (k, n), group in shapes[run].items():
+                        if p >= k and text[p - k:p - k + n] in group:
+                            found.append((order[text[p - k:p - k + n]], p - k))
+                p = text.find(run, p + 1)
+        if found:   # the order of _spread: value by value, each at its places from the left
+            index = _Taken(taken.get(id(leaf), ()), len(text))
+            for i, at in sorted(found):
+                _place(added, leaf, values[by_order[i]], by_order[i], text, index, (at,))
+        done.add(id(leaf))
+    return out + added
 
 
 def _at_key(text: str, value: str, places: list, k: int, tick):
