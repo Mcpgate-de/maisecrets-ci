@@ -7,6 +7,7 @@ statement = "The output of a gzip run takes bytes of its text's decode budget, n
 runner = ["tests/test_tool_channel_normaliser.py::GzipPushesOutARunTests::test_a_key_body_in_a_run_after_gzip_is_withheld",
           "tests/test_tool_channel_normaliser.py::GzipPushesOutARunTests::test_a_token_in_a_run_after_gzip_is_withheld",
           "tests/test_tool_channel_normaliser.py::GzipPushesOutARunTests::test_a_run_the_budget_takes_after_gzip_is_no_cut",
+          "tests/test_tool_channel_normaliser.py::GzipPushesOutARunTests::test_runs_after_the_last_candidate_are_not_decoded",
           "tests/test_tool_channel_normaliser.py::GzipPushesOutARunTests::test_a_read_again_counts_the_run_as_its_first_read",
           "tests/test_tool_channel_normaliser.py::GzipPushesOutARunTests::test_small_gzip_runs_leave_a_later_run_its_candidate",
           "tests/test_tool_channel_normaliser.py::GzipPushesOutARunTests::test_a_run_after_gzip_and_the_exact_rest_is_a_cut",
@@ -100,3 +101,9 @@ path = "each refused run is read for text and cut after the first"
 file = "maisecrets/detection/normalise.py"
 find = '''    if budget.held or _POOL.get() is None or not budget.pushed_out(len(raw)) or _text(raw) is None:'''
 replace = '''    if _POOL.get() is None or not budget.pushed_out(len(raw)) or _text(raw) is None:'''
+
+[[proof]]
+path = "the look decodes the runs after the last candidate"
+file = "maisecrets/detection/normalise.py"
+find = '''    if budget.held or budget.candidates <= 0 or _POOL.get() is None or not budget.gz:'''
+replace = '''    if budget.held or _POOL.get() is None or not budget.gz:'''

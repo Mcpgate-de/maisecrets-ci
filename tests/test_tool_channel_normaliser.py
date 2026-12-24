@@ -292,14 +292,13 @@ class RecordGzipPoolTests(unittest.TestCase):
                 self.assertEqual(calls, 100)
                 self.assertLessEqual(total, 65_536 + 4 * sum(len(r[key]) for r in obj), "the stated bound, in numbers")
 
-    def test_a_run_whose_output_is_refused_does_not_inflate(self):
-        """63 text runs take the candidates of a record; the gzip run then takes the last for its bytes, and the take
-        of its output would refuse it. The inflate must not run, or each record inflates without paying the pool. The
-        count is zlib's own output, not the charge the code reports. Each record has a run of its own: zlib's memo
-        unpacks equal runs once (#250)."""
+    def test_a_gzip_run_that_takes_the_last_candidate_is_not_inflated(self):
+        """63 text runs take the candidates of a record; the gzip run then takes the last for its bytes. It must not be
+        inflated (it is a cut), or each record inflates with no candidate left. The count is zlib's own output, not the
+        charge the code reports. Each record has a run of its own: zlib's memo unpacks equal runs once (#250)."""
         texts = " ".join([b64("abcdefghijklmnopqr")] * (normalise.MAX_CANDIDATES - 1))
         bombs = [base64.b64encode(gz(b"a" * 70000 + str(i).encode())).decode() for i in range(100)]
-        cases = {"refused": [{"f": texts + " " + bomb} for bomb in bombs],
+        cases = {"last": [{"f": texts + " " + bomb} for bomb in bombs],
                  "plain": [{"f": bomb} for bomb in bombs]}
         real = normalise.zlib.decompressobj
         for name, obj in cases.items():
@@ -320,7 +319,7 @@ class RecordGzipPoolTests(unittest.TestCase):
                 leaves.findings_by_leaf(self.detector, obj, channel="tool")
                 if name == "plain":
                     self.assertGreater(sum(made), 60_000, "premise: the counter sees the inflate")
-                else:   # its output would take no candidate since #263; the run is still a cut, as before
+                else:
                     self.assertEqual(sum(made), 0, "a gzip run that takes the last candidate is not inflated")
                 self.assertLessEqual(sum(made), 65_536 + 4 * sum(len(r["f"]) for r in obj))
 
@@ -1111,6 +1110,14 @@ class GzipPushesOutARunTests(unittest.TestCase):
         blob = base64.b64encode(gz(b"small gzip part of a list\n")).decode()
         text = "A=" + blob + "\n" + small + "\nB=" + b64("GITHUB_TOKEN=" + TOKEN) + "\n"
         self.assertEqual(self._cuts(text), 0)
+        # a record scan gives a field's runs to decode_run with no spent check: the run after 64 is refused there
+        budget = normalise.Budget()
+        with normalise.one_gzip_pool(1_048_576):
+            for m in normalise.RUN_RE.finditer(text):
+                normalise.decode_run(m.group(0), budget=budget)
+            self.assertEqual(budget.candidates, 0, "premise: B came after the last candidate")
+            self.assertGreater(budget.gz, 0, "premise: gzip took bytes")
+            self.assertEqual(normalise.pool_cuts(), 0)
 
     def test_one_cut_per_text_however_many_runs_are_pushed_out(self):
         """One cut withholds the string: after the first run pushed out, later refused runs are not read for text."""
@@ -1185,6 +1192,24 @@ class GzipPushesOutARunTests(unittest.TestCase):
                 self.assertEqual(len(calls), want)
                 self.assertEqual(len(set(calls)), want, "no run twice")
                 self.assertEqual(cuts, cut)
+
+    def test_runs_after_the_last_candidate_are_not_decoded(self):
+        """Cost (codex round 2): a gzip run and 63 runs of text take the 64 candidates. No later run can be pushed out
+        (no candidate is left), so the check decodes none of the 200 after them: 64 calls, no cut. Until the fix 264."""
+        plain = ["K%d=%s" % (i, b64("line %d of a config file, no value in it" % i))
+                 for i in range(normalise.MAX_CANDIDATES - 1 + 200)]
+        text = self._small_gzip_lines(1) + "\n" + "\n".join(plain) + "\n"
+        calls = []
+        real = normalise._bytes
+
+        def spy(run):
+            calls.append(run)
+            return real(run)
+        with mock.patch.object(normalise, "_bytes", spy), normalise.one_gzip_pool(1_048_576):
+            normalise.normalise(text, ("decode",))
+            cuts = normalise.pool_cuts()
+        self.assertEqual(len(calls), normalise.MAX_CANDIDATES)
+        self.assertEqual(cuts, 0)
 
     def test_no_check_outside_a_pool(self):
         """Outside a pool a cut counts nowhere: the refused run is not read for text."""

@@ -281,7 +281,8 @@ def _text(raw: bytes):
 def one_gzip_pool(size: int = MAX_DECODED):
     """The texts normalised inside share one pool of `size` bytes for the gzip output above GZIP_OWN per encoded
     character. Nested: the outer pool holds. pool_cuts() counts the gzip runs read only in part: an inflate a limit
-    ended or never let start, or bytes after the first member (#214)."""
+    ended or never let start, or bytes after the first member (#214). It counts a plain run of text too that a text's
+    budget refused only because gzip took bytes of it, the run's own decoded bytes and its output (#263)."""
     if _POOL.get() is not None:
         yield
         return
@@ -420,8 +421,9 @@ def _pushed_out(raw: bytes, budget: Budget) -> bool:
 def _pushed_out_after(text: str, pos: int, budget: Budget) -> bool:
     """Inside a pool, after gzip: whether a run at or after pos, which the spent budget no longer looks at, is
     _pushed_out. Each run is decoded once, and the first such run ends the look. A run over MAX_RUN is never decoded,
-    with or without gzip; a gzip run there is a cut of its own (#214)."""
-    if budget.held or _POOL.get() is None or not budget.gz:
+    with or without gzip; a gzip run there is a cut of its own (#214). With no candidate left no run is pushed out
+    (Budget.pushed_out), so no run is decoded: a gzip run there is found by its name alone (_is_gzip_run)."""
+    if budget.held or budget.candidates <= 0 or _POOL.get() is None or not budget.gz:
         return False
     for m in RUN_RE.finditer(text, pos):
         raw = _bytes(m.group(0)) if len(m.group(0)) <= MAX_RUN else None
@@ -433,9 +435,10 @@ def _pushed_out_after(text: str, pos: int, budget: Budget) -> bool:
 def decode_run(run: str, depth: int = MAX_DEPTH, budget=None):
     """The text a base64 or hex run encodes, with runs inside it decoded too while depth lasts; None: no text. Inside a
     pool, a gzip run that a bound keeps from being read in full is a cut (#214): too long, or no budget. So is a run of
-    text that the budget refuses only because gzip output of the text took its part (#263): a key in it would reach
-    the model unread. Gzip inside a decoded run stays unread and is no cut: a Helm release secret (base64 of base64
-    gzip) would be withheld whole (Gate B round 3)."""
+    text that the budget refuses only because gzip took its part, with the decoded bytes of the gzip runs and their
+    output (#263): plain text kept out of the copy, where a key would reach the model unread. Gzip inside a decoded
+    run stays unread and is no cut: a Helm release secret (base64 of base64 gzip) would be withheld whole (Gate B
+    round 3)."""
     budget = budget or Budget()
     if depth <= 0 or len(run) > MAX_RUN:
         if _is_gzip_run(run):
