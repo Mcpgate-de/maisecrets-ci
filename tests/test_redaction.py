@@ -664,6 +664,41 @@ class OneDiscoveryTests(_Base):
             self.assertFalse([t for t in toks[:65] if t in out])
             assert_linear(self, unions, chained, n)
 
+
+class JoinedValueTests(_Base):
+    """A stored value with a character that the tokenizer splits at (#266)."""
+
+    def test_a_long_path_of_joined_parts_is_read_in_linear_time(self):
+        # #266: each part of a path is one more candidate, never a join of several parts
+        value = "Hx7Kp" + "@" + "Wq3Zm9Rt"
+        vault = Vault()
+        vault.put(value, "SECRET", "manual", session="S2")
+
+        def make(n):
+            return "/".join(f"p{i}:{value}" if i % 2 else value for i in range(n)) + "\n"
+        found = redaction.places(make(64), vault, [], hits=[])
+        self.assertEqual(len(found), 64)
+        assert_linear(self, lambda text: redaction.places(text, vault, [], hits=[]), make, 4096)
+
+    def test_a_stored_value_with_a_separator_in_a_slash_path_is_masked(self):
+        # #266: the fine split cut the value at its own `@`, `:` or `+`, so a value joined into a path was no candidate
+        for value in ("Hx7Kp" + "@" + "Wq3Zm9Rt", "Hx7Kp" + ":" + "Wq3Zm9Rt", "Hx7Kp" + "+" + "Wq3Zm9Rt"):
+            texts = (f"ls /srv/{value}/logs\n", f"GET https://h.example/u/{value}/x?z=1\n", f"cd {value}/sub\n",
+                     f"open /data/{value}\n", f"GET /cb?u={value}&z=1\n", f"GET /cb#{value}\n")
+            for text, how in ((t, h) for t in texts for h in ("stored", "found", "prompt")):
+                with self.subTest(value=value, text=text, how=how):
+                    tail = text[text.index(value) + len(value):]
+                    self.clean()
+                    if how != "found":
+                        Vault().put(value, "SECRET", "manual", session="S2")
+                    else:
+                        text = f"password: {value}\n{text}"
+                    out = self.prompt(text) if how == "prompt" else self.bash(text)
+                    self.assertNotIn("Wq3Zm9Rt", out)
+                    self.assertNotIn("Hx7Kp", out)
+                    self.assertTrue(out.endswith("\u27e7" + tail), out)
+
+
 class PlacesTests(unittest.TestCase):
     def setUp(self):
         # occurrences() walks from 9 needles; the tests of the choice set _ONE_WAY back

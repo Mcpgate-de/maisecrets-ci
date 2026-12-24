@@ -21,6 +21,7 @@ _FINE_SPLIT_RE = _LazyRx(r"[/?&#=:@,;+|\\]")
 _LONE_RE = _LazyRx("[\ud800-\udfff]")
 # from the first backslash of a run only: a try at each backslash of a long run was quadratic (Gate B, #268)
 _ESCAPE_SPLIT_RE = _LazyRx(r"(?<!\\)\\+(?:u[0-9A-Fa-f]{4}|[nrtbf\"/])")
+_PATH_SPLIT_RE = _LazyRx(r"[/?&#]")    # the parts of a path or a query: a value keeps its own `@`, `:` or `+` (#266)
 _EXACT_MIN_LEN = 8
 _RESOLVED_MIN_LEN = 4      # a value this session resolved is masked as it is from this length on
 
@@ -84,6 +85,7 @@ def _some_candidates(token: str):
     for piece in _FINE_SPLIT_RE.split(token):
         if len(piece) >= _EXACT_MIN_LEN and piece != token:
             yield piece
+    yield from _path_parts(token)
     if "%" in token:
         from urllib.parse import unquote
         dec = unquote(token)
@@ -92,6 +94,7 @@ def _some_candidates(token: str):
             for piece in _FINE_SPLIT_RE.split(dec):
                 if len(piece) >= _EXACT_MIN_LEN and piece != dec:
                     yield piece
+            yield from _path_parts(dec)
             # a value with an encoded separator (`?t=pa%40ss…`) splits apart once decoded
             for piece in _FINE_SPLIT_RE.split(token):
                 if "%" in piece and unquote(piece) != piece:
@@ -107,6 +110,16 @@ def _some_candidates(token: str):
             if len(piece) >= _EXACT_MIN_LEN and piece != token:
                 yield piece
     yield from _decoded(token)
+
+
+def _path_parts(token: str):
+    """Each part of a path or a query in `token` that holds a character of the fine split, and the part after its
+    first `=`: the fine split cut `/srv/<user@host>/logs` at the value's own `@` (#266)."""
+    for piece in _PATH_SPLIT_RE.split(token):
+        if len(piece) >= _EXACT_MIN_LEN and piece != token and _FINE_SPLIT_RE.search(piece):
+            yield piece
+            if "=" in piece:
+                yield piece.split("=", 1)[1]
 
 
 _HEX_RE = _LazyRx(r"(?:[0-9a-fA-F]{2}){6,}")
