@@ -106,6 +106,9 @@ def betterleaks_patches(table: dict, upstream: dict) -> dict:
             recs.append(Patch("betterleaks:" + rule_id, "regex", "replace", patch["regex"],
                               patch.get("reason") or _BETTERLEAKS_REASONS["regex"],
                               upstream.get("betterleaks:" + rule_id, "")))
+        if patch.get("replace"):
+            recs.append(Patch("betterleaks:" + rule_id, "regex", "replace", patch["replace"][1], patch["reason"],
+                              upstream.get("betterleaks:" + rule_id, "")))
         if patch.get("filter"):
             recs.append(Patch("betterleaks:" + rule_id, "filter", "replace", patch["filter"].strip(), patch["reason"],
                               upstream.get("betterleaks:" + rule_id, "")))

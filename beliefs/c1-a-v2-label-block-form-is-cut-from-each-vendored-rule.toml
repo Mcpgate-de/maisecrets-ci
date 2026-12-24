@@ -1,0 +1,13 @@
+# c1-a-v2-label-block-form-is-cut-from-each-vendored-rule: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c1-a-v2-label-block-form-is-cut-from-each-vendored-rule"
+control = "C1"
+serves = ["M1.3"]
+statement = "No loaded vendored betterleaks rule keeps the block or name label forms of betterleaks v2 (a client call, a TOML section, a YAML block; name then value). Python's backtracking re paid for them at each position of a text: a log or a config file took 75 to 90 % longer, a YAML line with many # took 42 s, and a [ after each provider name was quadratic. 127 rules of v2 have the forms, and each loads with only its label."
+runner = ["tests/test_vendored_sentence_end.py::UpstreamEndFormTests::test_every_loaded_vendored_rule_has_the_reviewed_end_and_no_block_label"]
+
+[proof]
+file = "maisecrets/detection/vendored_patches.py"
+find = '''    if _LABEL_FORMS in rx:
+'''
+replace = '''    if False:
+'''
