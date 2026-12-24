@@ -2120,7 +2120,9 @@ class Round13Tests(unittest.TestCase):
         check read "=" after the key and a line of its length, so the key stayed clear (384 of 384 characters)."""
         lines = random_body(random.Random(31), 288)   # 6 lines of 64, no padding
         head = f"{DASHES}BEGIN RSA PRIVATE KEY{DASHES}\n{ENCRYPTED_ARMOR}"
-        for tail in ("", "\nn = 5", "\nid = 7\n", "\nretry = 3", "\nSize = 1234", "\nab= cd"):
+        # the last: a short last key line, then two padded lines of one length after the key (not key lines)
+        for tail in ("", "\nn = 5", "\nid = 7\n", "\nretry = 3", "\nSize = 1234", "\nab= cd",
+                     "\nQUJD\nQUJDRA==\nQUJDRA=="):
             self.masked_after_cut(head + lines + tail, lines, repr(tail))
 
     def test_a_padded_last_line_and_an_id_of_its_length_after_it_is_masked(self):
