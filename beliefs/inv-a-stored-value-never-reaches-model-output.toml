@@ -14,6 +14,7 @@ runner = [
   "tests/test_invariant_model_output.py::SessionStartTextTests::test_the_session_start_answer_carries_no_stored_value",
   "tests/test_invariant_model_output.py::PopulationTests::test_every_output_field_the_hooks_can_write_is_classified",
   "tests/test_invariant_model_output.py::PopulationTests::test_the_matrix_reaches_every_text_field_the_hooks_write",
+  "tests/test_redaction.py::OneDiscoveryTests::test_a_stored_value_after_a_resolved_value_with_the_first_separator_is_masked"
 ]
 
 [[proof]]
@@ -87,3 +88,11 @@ path = "another session's value, encoded as hex or base64 by a command"
 file = "maisecrets/tool_output.py"
 find = "    yield from _decoded(token)\n"
 replace = "    yield from ()\n"
+
+[[proof]]
+path = "another session's value after a resolved value that holds the first separator of the line"
+file = "maisecrets/redaction.py"
+find = '''    tokens = list(dict.fromkeys(_tokens(text) + (_tokens(shown) if shown != text else [])))
+'''
+replace = '''    tokens = _tokens(text)
+'''
