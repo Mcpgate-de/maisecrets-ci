@@ -6,6 +6,14 @@ Claude Code keeps every session in ~/.claude/projects/**/*.jsonl, Codex in
 sent to the provider (Anthropic or OpenAI). Deleting the local file does not take it back:
 the finding means "rotate it".
 
+It also reads the other stores where a typed or tool value stays as text (#267; STORES): in the Claude Code
+folder (CLAUDE_CONFIG_DIR or ~/.claude) history.jsonl, paste-cache/, file-history/, debug/, shell-snapshots/, and
+in projects/ each auto-mode-classifier-error.txt and tool-results/ file; in the Codex folder (CODEX_HOME or
+~/.codex) history.jsonl and log/. A value found only there is a local record: it shows that the copy stays on this
+computer, not that it was sent. The report counts the values per store. A prompt history record counts by its own
+date, any other file by its time of change. Not read here: the settings and approvals (audit_approvals.py) and the
+SQLite databases of the clients.
+
 Nothing this script prints is a value, a line of a transcript or a hash of a value. A finding
 is a per-run id (S1, S2 ...; the same value keeps its id across sessions), a type, the rule,
 how sure the match is, where in the session it sat, and the sessions it appears in.
@@ -71,14 +79,77 @@ BUSY_LOAD = 1.0             # a 1-minute load above the cores at the start: othe
 #                             lags: a pool that just ran, an --estimate, adds to it for a minute)
 
 
+# the stores besides the transcripts (#267): key -> (label, how it is read). A file's client is then "claude:<key>"
+# or "codex:<key>" (split_client). "jsonl": a JSON record per line, scanned as a record; "text": plain text, scanned in
+# parts cut at blank lines with the borders between them (record_hits)
+STORES = {
+    "": ("session transcript", "jsonl"),
+    "history": ("prompt history", "jsonl"),
+    "paste": ("paste cache", "text"),
+    "filehistory": ("file history", "text"),
+    "debug": ("debug log", "text"),
+    "blocked": ("blocked call (auto mode)", "text"),
+    "toolout": ("saved tool output", "text"),
+    "snapshot": ("shell snapshot", "text"),
+}
+
+
+def split_client(client: str) -> tuple[str, str]:
+    """("claude" or "codex", the store key; "" for a session transcript)."""
+    base, _, store = client.partition(":")
+    return base, store
+
+
+def _files(root: Path, pattern: str, cutoff: float, keep=None):
+    """The regular files under root that match (and that `keep` takes, asked before any stat), changed since cutoff. A
+    link is not followed: debug/latest links to a log that is read anyway, and a link could point out of the client's
+    folder."""
+    if not root.is_dir() or root.is_symlink():
+        return
+    for f in root.rglob(pattern):
+        if keep is not None and not keep(f):
+            continue
+        try:
+            if not f.is_symlink() and f.is_file() and f.stat().st_mtime >= cutoff:
+                yield f
+        except OSError:
+            continue
+
+
+def _one(f: Path, cutoff: float) -> list:
+    try:
+        return [f] if f.is_file() and not f.is_symlink() and f.stat().st_mtime >= cutoff else []
+    except OSError:
+        return []
+
+
+def store_files(claude_dir: Path | None, codex_dir: Path | None, cutoff: float) -> list[tuple[str, Path]]:
+    """(client:store, file) of every store besides the transcripts, as Claude Code and Codex write them."""
+    out = []
+    if claude_dir is not None:
+        out += [("claude:history", f) for f in _one(claude_dir / "history.jsonl", cutoff)]
+        for key, folder in (("paste", "paste-cache"), ("filehistory", "file-history"), ("debug", "debug"),
+                            ("snapshot", "shell-snapshots")):
+            out += [(f"claude:{key}", f) for f in _files(claude_dir / folder, "*", cutoff)]
+        # one walk of projects/ for both: <session>/auto-mode-classifier-error.txt and <session>/tool-results/*
+        for f in _files(claude_dir / "projects", "*", cutoff,
+                        lambda f: f.name == "auto-mode-classifier-error.txt" or f.parent.name == "tool-results"):
+            out.append(("claude:blocked" if f.name == "auto-mode-classifier-error.txt" else "claude:toolout", f))
+    if codex_dir is not None:
+        out += [("codex:history", f) for f in _one(codex_dir / "history.jsonl", cutoff)]
+        out += [("codex:debug", f) for f in _files(codex_dir / "log", "*", cutoff)]
+    return out
+
+
 def sources(claude: bool, codex: bool, days: int) -> list[tuple[str, Path]]:
     home = Path.home()
     roots = []
-    if claude:
-        base = Path(os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude") / "projects"
-        roots.append(("claude", base))
-    if codex:
-        roots.append(("codex", Path(os.environ.get("CODEX_HOME") or home / ".codex") / "sessions"))
+    claude_dir = Path(os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude") if claude else None
+    codex_dir = Path(os.environ.get("CODEX_HOME") or home / ".codex") if codex else None
+    if claude_dir is not None:
+        roots.append(("claude", claude_dir / "projects"))
+    if codex_dir is not None:
+        roots.append(("codex", codex_dir / "sessions"))
     cutoff = time.time() - days * 86400 if days else 0
     out = []
     for client, root in roots:
@@ -90,6 +161,7 @@ def sources(claude: bool, codex: bool, days: int) -> list[tuple[str, Path]]:
                     out.append((client, f))
             except OSError:
                 continue
+    out += store_files(claude_dir, codex_dir, cutoff)
     return spread(out)
 
 
@@ -109,7 +181,11 @@ def spread(files: list) -> list:
 
 def kind_of(client: str, rec: dict) -> str:
     """Where in the session a record sits: prompt, tool result, model output, or local record
-    (hook attachments, metadata: not proven to have reached the provider)."""
+    (hook attachments, metadata, and every record of a store besides the transcripts: not proven to have reached the
+    provider)."""
+    client, store = split_client(client)
+    if store:
+        return "local record"
     if client == "claude":
         t = rec.get("type")
         if t == "user":
@@ -393,6 +469,9 @@ def worker_jsonl(job: tuple) -> tuple:
             lines = _read_range(tag[0], lines[1], lines[2])
         except OSError:
             return tag, rows, {"unread": 1}
+    store = split_client(client)[1]
+    if STORES.get(store, ("", "jsonl"))[1] == "text":
+        return tag, _text_rows(detect, enabled, "".join(lines), notes), notes
     for i, line in enumerate(lines):
         mark = len(rows)
         try:
@@ -403,7 +482,7 @@ def worker_jsonl(job: tuple) -> tuple:
             if isinstance(rec, dict):
                 segs = units(rec, notes)
                 kind = kind_of(client, rec)
-                stamp = str(rec.get("timestamp") or "")[:10]
+                stamp = _stamp(rec, store)
             else:
                 # a cut or damaged line is still scanned: skipping it hid its value (review, 2026-09-27)
                 segs, kind, stamp = [(line, "\n", False)], "local record", ""
@@ -416,6 +495,42 @@ def worker_jsonl(job: tuple) -> tuple:
             del rows[mark:]
             notes["unread"] = notes.get("unread", 0) + 1
     return tag, rows, notes
+
+
+def _stamp(rec: dict, store: str) -> str:
+    """The date of a record, YYYY-MM-DD. A prompt history record has a number: Claude Code writes `timestamp` in
+    milliseconds, Codex `ts` in seconds."""
+    if store == "history":
+        n = rec.get("timestamp", rec.get("ts"))
+        if isinstance(n, (int, float)) and not isinstance(n, bool) and n > 0:
+            try:
+                return time.strftime("%Y-%m-%d", time.gmtime(n / 1000 if n > 1e11 else n))
+            except (OverflowError, OSError, ValueError):
+                return ""
+        return ""
+    return str(rec.get("timestamp") or "")[:10]
+
+
+def _text_rows(detect, enabled, text: str, notes: dict) -> list:
+    """The rows of a part of a plain text store: its text cut at blank lines (_cut), each part and each border scanned
+    as a tool result (record_hits); --full scans the part whole. A file with a NUL byte is binary (an image in the file
+    history) and is not read; main counts each such file once."""
+    if "\x00" in text:
+        notes["binary"] = notes.get("binary", 0) + 1
+        return []
+    if not text:
+        return []
+    try:
+        if _mode() == "full":
+            segs = [(text, "\n", False)]
+        else:
+            bodies = _cut(text)
+            segs = [(b, "\n\n" if j + 1 < len(bodies) else "\n", False) for j, b in enumerate(bodies)]
+        return [(0, "local record", "", typ, rule, value, inner, test)
+                for typ, rule, value, inner, test in record_hits(detect, segs, enabled, "tool")]
+    except Exception:   # a part that breaks a step must not end the audit
+        notes["unread"] = notes.get("unread", 0) + 1
+        return []
 
 
 class _LineTooLong(Exception):
@@ -572,7 +687,10 @@ class Progress:
         self.lock = threading.Lock()
         self.rate = 0.0
         self.estimated = False
-        self.say(f"Scanning {self.files} transcript file(s), {self.total / 1e6:,.0f} MB, with {workers} process(es).")
+        other = sum(1 for c, _f in files if split_client(c)[1])
+        also = f" and {other} other file(s) of the clients" if other else ""
+        self.say(f"Scanning {self.files - other} transcript file(s){also}, {self.total / 1e6:,.0f} MB, with {workers} "
+                 "process(es).")
         busy = busy_load()
         if busy:
             self.say(f"Other work on this computer slows the scan (load {busy[0]:.0f} on {busy[1]} cores).")
@@ -742,12 +860,30 @@ def session_label(client: str, path: Path) -> str:
     name can hold a token). Only a file name that is a session id in the client's own form counts; any other file
     is "session N", a number of this run that maps back to nothing (a hash of the path would let a guess at a token
     in the folder name be tested)."""
+    client, store = split_client(client)
     name = "Claude" if client == "claude" else "Codex"
+    if store:
+        # a store file: the store, and the session id when the client names the file or its folder by it
+        # (file-history/<id>/, debug/<id>.txt, projects/<project>/<id>/tool-results/); else a number of this run
+        label = f"{name} {STORES[store][0]}"
+        if store == "history":
+            return label
+        for part in (path.stem, path.parent.name, path.parent.parent.name):
+            if re.fullmatch(_UUID, part):
+                return f"{label} {part[:8]}"
+        n = _UNNAMED.setdefault(str(path), len(_UNNAMED) + 1)
+        return f"{label} {n}"
     m = _SESSION_ID_RE.fullmatch(path.stem)
     if m:
         return f"{name} {m.group(1)[:8]}"
     n = _UNNAMED.setdefault(str(path), len(_UNNAMED) + 1)
     return f"{name} session {n}"
+
+
+def store_label(client: str) -> str:
+    """"Claude prompt history", "Codex session transcript" ...: the store of a file, as the report names it."""
+    client, store = split_client(client)
+    return f"{'Claude' if client == 'claude' else 'Codex'} {STORES[store][0]}"
 
 
 def classify(kind: str, inner: str | None) -> tuple[str, str]:
@@ -907,11 +1043,13 @@ def _providers(clients) -> str:
 
 
 def summary(per_id: dict, n_files: int, days: int, report: str, store_note: str, table: dict,
-            clients_scanned) -> list[str]:
-    """The lines the skill shows as they are: the verdict, at most ROWS_MAX real tokens, one line on the rest."""
+            clients_scanned, n_other: int = 0) -> list[str]:
+    """The lines the skill shows as they are: the verdict, at most ROWS_MAX real tokens, a line on the copies in the
+    other stores, one line on the rest."""
     period = f"last {days} days" if days else "all sessions"
     if not per_id:
-        return [f"AI history, {period}: no secret found in {n_files} session file(s)."]
+        other = f" and {n_other} other file(s) of the clients" if n_other else ""
+        return [f"AI history, {period}: no secret found in {n_files} session file(s){other}."]
     real = [(sid, e) for sid, e in per_id.items() if e["class"] == REAL and SENT & set(e["kinds"])]
     real.sort(key=lambda kv: kv[1]["last"] or "", reverse=True)
     real.sort(key=lambda kv: len(kv[1]["sessions"]), reverse=True)   # most sessions first, then the latest
@@ -933,6 +1071,17 @@ def summary(per_id: dict, n_files: int, days: int, report: str, store_note: str,
         top = ", ".join(f"{label} {n}" for label, n in in_tests.most_common(3))
         lines.append(f"Also check: {sum(in_tests.values()):,} provider-format token(s) seen only in test files "
                      f"({top}). The report lists them.")
+    elsewhere = Counter()
+    n_elsewhere = 0
+    for e in per_id.values():
+        stores = {s for s in e.get("stores", ()) if not s.endswith(" session transcript")}
+        if stores and e["class"] != TEST:
+            n_elsewhere += 1
+            elsewhere.update(s.split(" ", 1)[1] for s in stores)
+    if n_elsewhere:
+        top = ", ".join(f"{label} {n}" for label, n in sorted(elsewhere.items(), key=lambda kv: (-kv[1], kv[0])))
+        lines.append(f"Also kept on this computer: {n_elsewhere:,} value(s) outside the transcripts ({top}). The "
+                     "report lists them.")
     rest = Counter()
     for _sid, e in per_id.items():
         if e["why"] == TEST_PATH_WHY and SENT & set(e["kinds"]):
@@ -954,6 +1103,28 @@ def summary(per_id: dict, n_files: int, days: int, report: str, store_note: str,
         shown += f" (your maisecrets store was {store_note})"
     lines.append(shown)
     return lines
+
+
+def by_store(per_id: dict) -> list[str]:
+    """The distinct values per store, with their classes: where a copy of each value stays on this computer."""
+    count: dict = defaultdict(Counter)
+    for e in per_id.values():
+        for label in e.get("stores", ()):
+            count[label][e["class"]] += 1
+    order = {label: n for n, label in enumerate(STORES[k][0] for k in STORES)}
+    lines = ["BY STORE (distinct values per store; a value outside the session transcripts is a local copy):"]
+    for label in sorted(count, key=lambda x: (x.split(" ", 1)[0], order.get(x.split(" ", 1)[1], 99))):
+        c = count[label]
+        parts = ", ".join(f"{cls} {c[cls]}" for cls in (REAL, UNKNOWN, TEST) if c[cls])
+        lines.append(f"  {label}: {sum(c.values())} ({parts})")
+    return lines
+
+
+def _mtime_day(path: str) -> str:
+    try:
+        return time.strftime("%Y-%m-%d", time.gmtime(os.stat(path).st_mtime))
+    except (OSError, OverflowError, ValueError):
+        return ""
 
 
 def details(per_id: dict) -> list[str]:
@@ -1014,7 +1185,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--all", action="store_true", help="all sessions, of any age")
     ap.add_argument("--out", help="write the full report to this file (default: a new file in the temp folder); "
                                   "stdout gets only the summary")
-    ap.add_argument("--scrub", action="store_true", help="list the local files that hold a found value")
+    ap.add_argument("--scrub", action="store_true", help="list the local transcript files that hold a found value")
     ap.add_argument("--yes", action="store_true", help="with --scrub: replace the values in those files")
     ap.add_argument("--workers", type=int, default=0,
                     help=f"processes that scan (default: the cores minus one, here {default_workers()})")
@@ -1048,7 +1219,12 @@ def main(argv: list[str]) -> int:
     ids: dict[str, str] = {}
     per_id: dict[str, dict] = {}
     per_file: dict[str, set] = defaultdict(set)
-    client_of = {str(f): c for c, f in files}
+    other_files: set = set()      # the files of the other stores that hold a found value: --scrub leaves them
+    binary: set = set()
+    tag_of = {str(f): c for c, f in files}
+    client_of = {t: split_client(c)[0] for t, c in tag_of.items()}
+    store_of = {t: split_client(c)[1] for t, c in tag_of.items()}
+    from_day = time.strftime("%Y-%m-%d", time.gmtime(time.time() - args.days * 86400)) if args.days else ""
     workers = max(1, args.workers) if args.workers else default_workers()
     progress = Progress(files, workers)
     if args.estimate:
@@ -1056,22 +1232,33 @@ def main(argv: list[str]) -> int:
     order = {str(f): n for n, (_c, f) in enumerate(files)}
     notes: Counter = Counter()
     for (tag, _start), rows, job_notes, _nbytes in run(files, enabled, workers, progress):
-        notes.update(job_notes)
+        if job_notes.get("binary"):
+            binary.add(tag)
+        notes.update({k: v for k, v in job_notes.items() if k != "binary"})
         progress.tick(order.get(tag, 0))
+        store = store_of.get(tag, "")
         for _i, kind, stamp, mtype, rule, value, inner, in_test in rows:
             if not args.pii and mtype != "SECRET":
                 continue
+            if store == "history" and from_day and stamp and stamp < from_day:
+                continue   # a prompt history record counts by its own date: the file holds every prompt
+            if store and store != "history":
+                stamp = _mtime_day(tag)
             sid = ids.setdefault(value, f"S{len(ids) + 1}")
-            per_file[tag].add(value)
+            if store:
+                other_files.add(tag)
+            else:
+                per_file[tag].add(value)
             name, sure = classify(rule, inner)
             e = per_id.setdefault(sid, {"type": mtype, "rule": name, "sure": sure, "len": len(value),
                                         "sessions": set(), "kinds": Counter(), "first": stamp, "last": stamp,
-                                        "clients": set(), "test_all": True})
+                                        "clients": set(), "test_all": True, "stores": Counter()})
             if strength(name, sure) > strength(e["rule"], e["sure"]):
                 # the strongest finding of the value counts, in any order: a provider format beats a label rule,
                 # and a label rule beats a keyword guess
                 e["rule"], e["sure"] = name, sure
-            e["sessions"].add(session_label(client_of[tag], Path(tag)))
+            e["sessions"].add(session_label(tag_of[tag], Path(tag)))
+            e["stores"][store_label(tag_of[tag])] += 1
             e["kinds"][kind] += 1
             e["clients"].add(client_of[tag])
             e["test_all"] = e["test_all"] and bool(in_test)
@@ -1080,17 +1267,28 @@ def main(argv: list[str]) -> int:
                 e["last"] = max(e["last"] or stamp, stamp)
     progress.end()
     if args.scrub:
+        if other_files:
+            print(f"{len(other_files)} file(s) of other stores hold a found value; --scrub does not change them. "
+                  "The report of a scan without --scrub counts them per store.")
         return scrub(per_file, ids, args.yes)
     held, store_note = store_matches(list(ids)) if ids else (set(), "not needed")
     for value, sid in ids.items():
         per_id[sid]["class"], per_id[sid]["why"] = verdict_of(per_id[sid], value, value in held)
     report = Path(args.out) if args.out else default_report_path()
     table = load_rotation()
-    head = summary(per_id, len(files), args.days, shown_path(args.out, report), store_note, table,
-                   {c for c, _f in files})
-    lines = head + ["", f"Scanned {len(files)} transcript file(s)."]
+    transcripts = sum(1 for c, _f in files if not split_client(c)[1])
+    head = summary(per_id, transcripts, args.days, shown_path(args.out, report), store_note, table,
+                   {split_client(c)[0] for c, _f in files}, len(files) - transcripts)
+    lines = head + ["", f"Scanned {transcripts} transcript file(s)."]
+    read = Counter(store_label(c) for c, _f in files if split_client(c)[1])
+    if read:
+        lines.append("Also read: " + ", ".join(f"{label} {n}" for label, n in sorted(read.items())) + " file(s).")
+    lines.append("Not read here: the settings and saved approvals (audit_approvals.py reads them), and the SQLite "
+                 "databases of the clients.")
     if notes["unread"]:
         lines.append(f"Not scanned: {notes['unread']} record(s) that could not be read.")
+    if binary:
+        lines.append(f"Not scanned: {len(binary)} binary file(s).")
     lines.append(f"Your maisecrets store: {store_note}.")
     sent = {k: v for k, v in per_id.items() if SENT & set(v["kinds"])}
     local = {k: v for k, v in per_id.items() if k not in sent}
@@ -1110,7 +1308,7 @@ def main(argv: list[str]) -> int:
                          f"to {prov:<16} {e['first']}..{e['last']} in {len(e['sessions'])} session(s) "
                          f"[{where}] ({e['why']}): {shown}")
     if per_id:
-        lines += [""] + details(per_id)
+        lines += [""] + by_store(per_id) + [""] + details(per_id)
         lines.append("REAL: rotate it (references/rotation.md). TEST: a test value. UNKNOWN: not sure either way; a "
                      "keyword guess can be noise, and a provider format in test code can still be real.")
     lines.append("Values are not shown. The same id means the same value. Deleting or scrubbing a local "
