@@ -20,6 +20,7 @@ import json
 import os
 import random
 import sys
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -64,6 +65,24 @@ def values(text: str, channel: str) -> list:
 
 def _no_gitea(_text, _covered, _late):
     return []   # late_rules.last_added without the four Gitea rules; the other late rules run as on 8d845f94
+
+
+class StepClock:
+    """time.monotonic() for a deadline that passes at one step of the scan, not by wall time: the real clock until
+    a test calls expire(), then an hour later. `until` lies half an hour ahead, so a slow runner does not reach it."""
+
+    def __init__(self):
+        self.real, self.late = time.monotonic, False
+        self.until = self.real() + 1800
+
+    def __call__(self) -> float:
+        return self.real() + (3600 if self.late else 0)
+
+    def expire(self) -> None:
+        self.late = True
+
+    def patch(self):
+        return mock.patch("time.monotonic", self)
 
 
 class ClientSecretTests(unittest.TestCase):
@@ -340,7 +359,6 @@ class AccessTokenTests(unittest.TestCase):
     def test_a_named_field_makes_no_copy_past_the_deadline(self):
         """codex review of 7b08284a: an expired deadline and a long field of disguise characters returned normally after
         the copy (130 ms)."""
-        import time
         v = "a\u200b" * 50_000
         auth = [(0, len(v), "MY_FORGEJO_PAT")]
         with mock.patch.object(late_rules, "_plain", side_effect=AssertionError("a copy past the deadline")):
@@ -382,26 +400,25 @@ class AccessTokenTests(unittest.TestCase):
     def test_findings_by_leaf_past_the_deadline_makes_no_copy_and_stops(self):
         """codex review of 741f03fb: the hints of findings_by_leaf ran outside the deadline of the late step; past it,
         text with a non-ASCII character, & or ESC was copied twice and the call returned as complete. The deadline
-        passes between the scan of the layout and the late step here."""
-        import time
+        passes between the scan of the layout and the late step here, by a step clock (StepClock), not by wall time:
+        a slow runner cut the scan of the layout itself (CI of !977 and !978)."""
         for layout in ("json", "lines"):
             for text in ("Grüße aus München", "a=1&b=2", "\x1b[1mbold"):
-                det = detect.Detector()
-                real, until, after = det.findings, time.monotonic() + 0.2, []
+                det, clock, after = detect.Detector(), StepClock(), []
+                real, until = det.findings, clock.until
 
                 def slow(t, *a, **k):
                     got = real(t, *a, **k)
-                    while time.monotonic() <= until:
-                        time.sleep(0.01)
+                    clock.expire()
                     return got
                 plain = late_rules._plain
 
                 def counted(x):
-                    after.append(time.monotonic() > until)
+                    after.append(clock.late)
                     return plain(x)
                 obj = {"note": text, "mail": "jane.roe@mailbox.org"}
                 with self.subTest(layout=layout, text=text), mock.patch.object(det, "findings", slow), \
-                        mock.patch.object(late_rules, "_plain", counted):
+                        mock.patch.object(late_rules, "_plain", counted), clock.patch():
                     with self.assertRaises(late_rules._deadline.ScanIncomplete) as got:
                         leaves.findings_by_leaf(det, obj, "tool", layout, deadline=until)
                     self.assertEqual([m.kind for _l, m in got.exception.findings], ["email"])
@@ -409,21 +426,22 @@ class AccessTokenTests(unittest.TestCase):
                     self.assertFalse(any(after))
 
     def test_findings_with_past_the_deadline_makes_no_copy_and_stops(self):
-        """Gate B review of 741f03fb: findings_with checked the hint of its key step outside the deadline."""
-        import time
-        real_keys, until, after = late_rules.keys, time.monotonic() + 0.2, []
+        """Gate B review of 741f03fb: findings_with checked the hint of its key step outside the deadline. The deadline
+        passes when the key step starts (StepClock)."""
+        real_keys, clock, after = late_rules.keys, StepClock(), []
+        until = clock.until
 
         def late_keys(*a, **k):
-            while time.monotonic() <= until:
-                time.sleep(0.01)
+            clock.expire()
             return real_keys(*a, **k)
         plain = late_rules._plain
 
         def counted(x):
-            after.append(time.monotonic() > until)
+            after.append(clock.late)
             return plain(x)
         text = "Grüße aus München, mail jane.roe@mailbox.org"
-        with mock.patch.object(late_rules, "keys", late_keys), mock.patch.object(late_rules, "_plain", counted):
+        with mock.patch.object(late_rules, "keys", late_keys), mock.patch.object(late_rules, "_plain", counted), \
+                clock.patch():
             with self.assertRaises(late_rules._deadline.ScanIncomplete) as got:
                 detect.Detector().findings_with(text, "tool", deadline=until)
         self.assertEqual([m.kind for m in got.exception.findings], ["email"])
@@ -432,7 +450,6 @@ class AccessTokenTests(unittest.TestCase):
     def test_a_disguised_authorization_word_past_the_deadline_stops_the_auth_rule_alone(self):
         """Gate B review of 741f03fb: with only the auth rule on, a disguised authorization word past the deadline
         stops the scan; the hint does not read it as absent."""
-        import time
         text = "Authori\u200bzation: bearer " + "Zk3" + "Qp9" + "Lm2Xv7Rt5Wn8Yb4Hc6Jd"
         token = late_rules._deadline.set_for(time.monotonic() - 1)
         try:
@@ -443,23 +460,23 @@ class AccessTokenTests(unittest.TestCase):
 
     def test_a_cut_layout_scan_past_the_deadline_reads_its_strings_with_no_copy(self):
         """codex review of 741f03fb: the read of a cut layout scan (ScanIncomplete.read) checked each string's hint
-        outside the deadline, with a copy of a string with a non-ASCII character."""
-        import time
-        real_scan = leaves._scan_layout
-        until, after = time.monotonic() + 0.2, []
+        outside the deadline, with a copy of a string with a non-ASCII character. The deadline passes when the scan of
+        the layout ends (StepClock)."""
+        real_scan, clock, after = leaves._scan_layout, StepClock(), []
+        until = clock.until
 
         def cut(*a, **k):
             found, every, _jtext = real_scan(*a, **k)
-            while time.monotonic() <= until:
-                time.sleep(0.01)
+            clock.expire()
             raise late_rules._deadline.ScanIncomplete(found, "deadline", list(every))
         plain = late_rules._plain
 
         def counted(x):
-            after.append(time.monotonic() > until)
+            after.append(clock.late)
             return plain(x)
         obj = {"note": "Grüße aus München", "mail": "jane.roe@mailbox.org"}
-        with mock.patch.object(leaves, "_scan_layout", cut), mock.patch.object(late_rules, "_plain", counted):
+        with mock.patch.object(leaves, "_scan_layout", cut), mock.patch.object(late_rules, "_plain", counted), \
+                clock.patch():
             with self.assertRaises(late_rules._deadline.ScanIncomplete) as got:
                 leaves.findings_by_leaf(detect.Detector(), obj, "tool", "json", deadline=until)
         self.assertEqual([x.path for x in got.exception.read], [("mail",)])   # the note may hold a late hit
