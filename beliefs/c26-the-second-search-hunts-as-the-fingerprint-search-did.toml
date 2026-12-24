@@ -42,10 +42,16 @@ find = "        admit += [p.key for p in outer if p.key and p.ref in refs]\n    
 replace = "        add(text[a:b])\n"
 
 [[proof]]
-path = "the plain value taken from the whole text"
+path = "the values searched in the whole text"
 file = "maisecrets/redaction.py"
-find = "                present[cand] = cand in rest_text\n"
-replace = "                present[cand] = cand in text\n"
+find = "    for at, v in occurrences(rest_text, needles):\n        i = bisect.bisect_right(seg_rest, at) - 1\n        found.append((seg_text[i] + at - seg_rest[i], v))\n"
+replace = "    for at, v in occurrences(text, needles):\n        found.append((at, v))\n"
+
+[[proof]]
+path = "a place in the rest taken as a place in the text"
+file = "maisecrets/redaction.py"
+find = "        found.append((seg_text[i] + at - seg_rest[i], v))\n"
+replace = "        found.append((at, v))\n"
 
 [[proof]]
 path = "the length before the case fold"

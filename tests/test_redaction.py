@@ -369,20 +369,23 @@ class OneDiscoveryTests(_Base):
     def test_a_fully_percent_encoded_copy_in_a_url_is_masked_and_the_line_kept(self):
         # Gate B of #260, round 4: `next=%2Fp%2F<v with every character encoded>` is no piece that decodes to the value
         # alone. With the plain value in the token the copy stayed in clear; without it the whole line was masked
-        value = "Hq7" + "Kp" + "!" + "Wz3Lm9"
-        raw = value.encode()
-        forms = {"upper": "".join("%%%02X" % b for b in raw), "lower": "".join("%%%02x" % b for b in raw),
-                 "mixed": "".join(("%%%02X" if i % 2 else "%%%02x") % b for i, b in enumerate(raw))}
-        for case, enc in forms.items():
-            for plain in (True, False):
-                with self.subTest(case=case, plain=plain):
+        # Gate B of #260, round 5: a value outside ASCII (UTF-8 bytes, also a character left as it is between encoded
+        # ones), and an invalid escape (`%ZZ`, `%4G`) in the same token
+        for value in ("Hq7" + "Kp" + "!" + "Wz3Lm9", "Hq7" + "Kp\u00e9" + "Wz3Lm9", "Hq7" + "Kp\U0001f511" + "Wz3Lm9"):
+            raw = value.encode()
+            forms = {"upper": "".join("%%%02X" % b for b in raw), "lower": "".join("%%%02x" % b for b in raw),
+                     "mixed": "".join(("%%%02X" if i % 2 else "%%%02x") % b for i, b in enumerate(raw))}
+            if not value.isascii():
+                forms["ascii only"] = "".join(c if ord(c) > 127 else "%%%02X" % ord(c) for c in value)
+            for (case, enc), plain in ((f, p) for f in forms.items() for p in (True, False)):
+                with self.subTest(value=value, case=case, plain=plain):
                     self.clean()
                     Vault().put(value, "SECRET", "manual", session="S2")
-                    url = f"https://h.example/a?{'u=' + value + '&' if plain else ''}next=%2Fp%2F{enc}"
+                    url = f"https://h.example/a?z=%ZZ&y=%4G&{'u=' + value + '&' if plain else ''}next=%2Fp%2F{enc}"
                     out = self.bash(f"get {url} now\n")
                     self.assertNotIn(enc, out)
                     self.assertNotIn(value, out)
-                    self.assertTrue(out.startswith("get https://h.example/a?"), out)
+                    self.assertTrue(out.startswith("get https://h.example/a?z=%ZZ&y=%4G&"), out)
                     self.assertIn("next=%2Fp%2F\u27e6SECRET_c", out)
                     self.assertTrue(out.endswith(" now\n"), out)
 
@@ -491,6 +494,75 @@ class OneDiscoveryTests(_Base):
                     self.assertEqual(out.count("\u27e6SECRET_c"), 65)    # the hit and each copy
                     assert_linear(self, run, make, self.size(shape))
 
+    def test_many_distinct_values_are_found_in_linear_time_in_each_search(self):
+        # codex review of #260, round 6: a scan of the whole text per distinct value, and a pattern of all resolved
+        # forms, grew with the number of values times the text. Each value once in plain and once URL-encoded
+        import random
+        from urllib.parse import quote
+        from maisecrets import detect as rules
+        r = random.Random(7)
+        abc = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        n = 2048
+        values = ["".join(r.choice(abc) for _ in range(6)) + "!" + "".join(r.choice(abc) for _ in range(7))
+                  + f"{i:04d}" for i in range(n)]
+
+        def text_of(k):
+            # wide lines: a scan of the whole text per value is far above the work of the value itself
+            return "".join(f"row {v}{' ' * 1024}url https://h.example/?t={quote(v, safe='')}\n" for v in values[:k])
+
+        def store():
+            vault = Vault()
+            vault.cfg = {**vault.cfg, "max_new_entries_per_result": 10 * n}     # every value, not the first 100
+            return vault
+        with self.subTest(search="stored values"):
+            self.clean()
+            vault = store()
+            self.assertNotIn(None, vault.put_many([(v, "SECRET", "manual") for v in values], session="S2"))
+            found = redaction.places(text_of(64), vault, [], hits=[])
+            self.assertEqual(len(found), 128)
+            assert_linear(self, lambda t: redaction.places(t, vault, [], hits=[]), text_of, n)
+        with self.subTest(search="values the result stores"):
+            self.clean()
+
+            def made(k):
+                head = "".join(f"password: {v}\n" for v in values[:k])
+                hits, at = [], 0
+                for v in values[:k]:
+                    at += len("password: ")
+                    hits.append(rules.Match("password", "SECRET", v, at, at + len(v)))
+                    at += len(v) + 1
+                return head + text_of(k), hits
+
+            vault = store()
+
+            def run(made_k):
+                return redaction.redact(made_k[0], made_k[1], vault, "S1", [], tool=True)[0]
+            with mock.patch.object(Vault, "live_fingerprints", lambda self, prompt=False: {}):
+                out = run(made(64))
+                self.assertFalse([v for v in values[:64] if v in out or quote(v, safe="") in out])
+                assert_linear(self, run, made, n)
+        with self.subTest(search="the unions of a long chain"):
+            self.clean()
+            # a hit per token, and a value this session resolved across each two neighbours: one component of the
+            # whole line, cut into the unions of the release before
+            toks = ["ghp_" + "".join(r.choice(abc) for _ in range(36)) for _ in range(n + 1)]
+            vault = store()
+            for e in vault.put_many([(toks[i][-6:] + " " + toks[i + 1][4:12], "SECRET", "manual") for i in range(n)],
+                                    session="S1"):
+                vault._record(e.key, "S1", "Bash", "test")
+            vault._save_index()
+            resolved = hooks._resolved_values(vault, "S1")
+
+            def chained(k):
+                line = " ".join(toks[:k + 1])
+                return line, [m for m in rules.scan(line) if m.value.startswith("ghp_")]
+
+            def unions(made_k):
+                return redaction.redact(made_k[0], made_k[1], vault, "S1", resolved, tool=True)[0]
+            out = unions(chained(64))
+            self.assertFalse([t for t in toks[:65] if t in out])
+            assert_linear(self, unions, chained, n)
+
 class PlacesTests(unittest.TestCase):
     def test_a_short_value_next_to_a_rule_hit_is_found(self):
         # the release before replaced the hit first; its placeholder ended in a bracket, which bounds the short value
@@ -508,15 +580,21 @@ class PlacesTests(unittest.TestCase):
             text = "alphabet alpha " + " ".join(needles[2:])
             want = sorted((at, max((n for n in needles if text.startswith(n, at)), key=len))
                           for at in range(len(text)) if any(text.startswith(n, at) for n in needles))
-            with self.subTest(count=count):
-                self.assertEqual(sorted(redaction.occurrences(text, needles)), want)
+            for way, limit in self.WAYS:
+                with self.subTest(count=count, way=way), mock.patch.object(redaction, "_TREE_MAX", limit):
+                    self.assertEqual(sorted(redaction.occurrences(text, needles)), want)
+
+    # the two ways for many values: the tree pattern, and the table of starts above _TREE_MAX needle characters
+    WAYS = (("tree", 10 ** 9), ("starts", 0))
 
     def test_many_values_are_found_in_one_pass_as_a_find_per_value_finds_them(self):
-        needles = [f"v{i:03d}" + "Kx9Lm" for i in range(40)] + ["v001Kx9LmLONGER"]
-        text = " ".join(needles[::-1]) + " v001Kx9Lm v001Kx9LmLONGER"
+        needles = [f"v{i:03d}" + "Kx9Lm" for i in range(40)] + ["v001Kx9LmLONGER", "v00", "v001Kx9LmLONG"]
+        text = " ".join(needles[::-1]) + " v001Kx9Lm v001Kx9LmLONGER v001Kx9LmLON v00"     # the last place too
         want = sorted((at, n) for at in range(len(text)) for n in [max(
             (n for n in needles if text.startswith(n, at)), key=len, default=None)] if n)
-        self.assertEqual(sorted(redaction.occurrences(text, needles)), want)
+        for way, limit in self.WAYS:
+            with self.subTest(way=way), mock.patch.object(redaction, "_TREE_MAX", limit):
+                self.assertEqual(sorted(redaction.occurrences(text, needles)), want)
 
     def test_many_values_with_a_shared_start_are_found_in_linear_time(self):
         # codex review of #260: numbered labels shared their first characters, and an index of the first characters
@@ -524,7 +602,16 @@ class PlacesTests(unittest.TestCase):
         def make(n):
             needles = [f"item-label-{i:06d}-Kx" for i in range(n)]
             return needles, " ".join(needles)
-        assert_linear(self, lambda x: redaction.occurrences(x[1], x[0]), make, 4096)
+        for way, limit in self.WAYS:
+            with self.subTest(way=way), mock.patch.object(redaction, "_TREE_MAX", limit):
+                assert_linear(self, lambda x: redaction.occurrences(x[1], x[0]), make, 4096)
+
+    def test_many_distinct_values_of_many_lengths_are_found_in_linear_time(self):
+        # codex review of #260, round 6: the pattern of 4,000 resolved values took 1.8 s to build in each hook
+        rows = [f"Kv{i:05d}" + "Qx7Lm2Wp"[: 1 + i % 8] + "Zr9" * (i % 5) for i in range(8000)]
+        self.assertEqual(len(redaction.occurrences(" ".join(rows), rows)), len(rows))
+        assert_linear(self, lambda x: redaction.occurrences(x[1], x[0]),
+                      lambda n: (rows[:n], " ".join(rows[:n])), 8000)
 
 
 class OneStoreWriteTests(_Base):
@@ -604,7 +691,7 @@ class OneStoreWriteTests(_Base):
         text = f"password: {first}\napi_key: {first}\n"
         a, b = text.index(first), text.rindex(first)
         two = [detect.Match("password", "SECRET", first, a, a + len(first)),
-               detect.Match("api-key-label", "SECRET", first, b, b + len(first))]
+               detect.Match("iban-label", "IBAN", first, b, b + len(first))]      # two kinds and two types
         with mock.patch.object(Vault, "put_many", lambda vault, items, *a, **k: [None] * len(items)):
             redaction.redact(text, two, Vault(), "S1", [], tool=True, hit=hit)
         self.assertEqual(hit.get("unkeyed", 0), 1)

@@ -1,0 +1,33 @@
+# c26-many-values-are-found-in-one-pass-as-a-find-per-value-finds-them: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c26-many-values-are-found-in-one-pass-as-a-find-per-value-finds-them"
+control = "C26"
+serves = ["M1.3"]
+statement = "The search of many values at once finds, at each place of the text, the longest value that starts there, as a find per value does, also at the last place, in the pattern of their characters and in the table of their starts that replaces the pattern above 20,000 characters of values; both ways take linear time, also for many distinct values of many lengths."
+kind = "invariant"
+runner = ["tests/test_redaction.py::PlacesTests::test_eight_and_nine_values_give_the_longest_value_at_each_place",
+          "tests/test_redaction.py::PlacesTests::test_many_values_are_found_in_one_pass_as_a_find_per_value_finds_them",
+          "tests/test_redaction.py::PlacesTests::test_many_distinct_values_of_many_lengths_are_found_in_linear_time"]
+
+[[proof]]
+path = "the table of starts takes the shortest value at a place"
+file = "maisecrets/redaction.py"
+find = "    lengths = {k: sorted(v, reverse=True) for k, v in starts.items()}\n"
+replace = "    lengths = {k: sorted(v) for k, v in starts.items()}\n"
+
+[[proof]]
+path = "the table of starts takes every value at a place"
+file = "maisecrets/redaction.py"
+find = "                    out.append((p, text[p:p + n]))\n                    break\n"
+replace = "                    out.append((p, text[p:p + n]))\n"
+
+[[proof]]
+path = "the table of starts skips the last place"
+file = "maisecrets/redaction.py"
+find = "    for p in range(len(text) - m + 1):\n"
+replace = "    for p in range(len(text) - m):\n"
+
+[[proof]]
+path = "the table of starts copies the rest of the text at each place"
+file = "maisecrets/redaction.py"
+find = "        ls = get(text[p:p + m])\n"
+replace = "        ls = get(text[p:][:m])\n"

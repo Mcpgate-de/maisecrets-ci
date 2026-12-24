@@ -62,7 +62,11 @@ def occurrences(text: str, needles) -> list:
     of a shared start at each place: quadratic in numbered labels, codex review of #260)."""
     needles = sorted({n for n in needles if n}, key=lambda n: (-len(n), n))
     out: list = []
+    if len(needles) > 8 and sum(map(len, needles)) > _TREE_MAX:
+        return _by_start(text, needles)
     rx = _tree_pattern(tuple(needles)) if len(needles) > 8 else None
+    if rx is None and len(needles) > 8:
+        return _by_start(text, needles)
     if rx is None:
         # a find per needle, the longest first: at a place where several start, the longest one only, as the tree
         best: dict = {}
@@ -78,6 +82,30 @@ def occurrences(text: str, needles) -> list:
 
 
 _TREE_CACHE: dict = {}
+_TREE_MAX = 20000      # needle characters: above, the pattern took longer to build than to use (1.8 s for 4,000 values)
+
+
+def _by_start(text: str, needles: list) -> list:
+    """occurrences() for many needles without a pattern: the first characters of each place looked up in a table of
+    the needles' starts, then the lengths of the needles with that start, the longest first. One lookup per place,
+    and one per length of a needle that starts there (codex review of #260, round 6: the pattern of 4,000 resolved values
+    took 1.8 s to build in each hook)."""
+    want = set(needles)
+    m = min(8, min(map(len, want)))
+    starts: dict = {}
+    for n in want:
+        starts.setdefault(n[:m], set()).add(len(n))
+    lengths = {k: sorted(v, reverse=True) for k, v in starts.items()}
+    get = lengths.get
+    out: list = []
+    for p in range(len(text) - m + 1):
+        ls = get(text[p:p + m])
+        if ls:
+            for n in ls:
+                if text[p:p + n] in want:
+                    out.append((p, text[p:p + n]))
+                    break
+    return out
 
 
 def _tree_pattern(needles: tuple):
@@ -301,7 +329,6 @@ def _fingerprint_places(text: str, vault, prompt: bool, guard: _Guard) -> list:
     tokens = _tokens(text)
     raws: dict = {}
     seen: dict = {}            # candidate -> key: one fingerprint per candidate
-    present: dict = {}         # candidate -> whether it stands in the text as it is
     from .vault import Entry
     for token in tokens:
         if _short(token, folds):
@@ -324,10 +351,9 @@ def _fingerprint_places(text: str, vault, prompt: bool, guard: _Guard) -> list:
             ref = Entry.from_meta(vault._index["entries"][key]).ref
             for enc in encodings.forms(cand):
                 raws.setdefault(enc, (key, ref))
-            if cand not in present:          # one scan of the text per candidate, not one per token
-                present[cand] = cand in text
-            if present[cand]:
-                raws.setdefault(cand, (key, ref))
+            # the plain value where it stands; one that is absent from the text is found nowhere, at no scan of its
+            # own (codex review of #260, round 6: a scan per distinct value was quadratic in their number)
+            raws.setdefault(cand, (key, ref))
     out = []
     for at, raw in occurrences(text, raws):
         if not guard.hits(at, at + len(raw)):
@@ -647,17 +673,23 @@ def _again(text: str, pieces: list, kept: list, prompt: bool) -> list:
     # the fingerprint search of the release before, on the text with the components replaced: each candidate of a
     # token outside every component (also base64, hex, URL-encoded or JSON-escaped, Gate B of #260) that is a value
     # stored here, and the raw form it has in the text. A stored `bluebird` alone masks no part of `bluebirdhouse`
-    # (codex review of #260). Each component is one character here, which no tokenizer splits at
-    rest, at = [], 0
+    # (codex review of #260). Each component is one character here, which no tokenizer splits at and no value holds
+    rest, at, n = [], 0, 0
+    seg_rest, seg_text = [], []            # where each part outside the components starts, in rest_text and in text
     for a, b in taken:
-        rest += [text[at:a], "\0"]
+        seg_rest.append(n)
+        seg_text.append(at)
+        part = text[at:a]
+        rest += [part, "\0"]
+        n += len(part) + 1
         at = max(at, b)
+    seg_rest.append(n)
+    seg_text.append(at)
     rest.append(text[at:])
     rest_text = "".join(rest)
     # a stored name of two words is found in another case too (Vault.fold_of)
     folds = {v.casefold(): v for v, e in needles.items() if e.type == "NAME" and len(v.split()) >= 2}
     raws: dict = {}
-    present: dict = {}
     for token in _tokens(rest_text):
         if _short(token, folds):
             continue
@@ -669,10 +701,7 @@ def _again(text: str, pieces: list, kept: list, prompt: bool) -> list:
             # the encoded copy and the plain value, as above
             for enc in encodings.forms(cand):
                 raws.setdefault(enc, needles[v])
-            if cand not in present:
-                present[cand] = cand in rest_text
-            if present[cand]:
-                raws.setdefault(cand, needles[v])
+            raws.setdefault(cand, needles[v])
     needles = raws
     if not needles:
         return []
@@ -685,7 +714,13 @@ def _again(text: str, pieces: list, kept: list, prompt: bool) -> list:
         return i + 1 >= len(taken) or taken[i + 1][0] >= b
 
     out: list = []
-    for at, v in sorted(occurrences(text, needles), key=lambda x: (x[0], -len(x[1]))):
+    # searched in rest_text, so a longer value across a component does not hide a shorter one at the same place, and
+    # a value absent outside the components costs no scan of its own (codex review of #260, round 6)
+    found = []
+    for at, v in occurrences(rest_text, needles):
+        i = bisect.bisect_right(seg_rest, at) - 1
+        found.append((seg_text[i] + at - seg_rest[i], v))
+    for at, v in sorted(found, key=lambda x: (x[0], -len(x[1]))):
         end = at + len(v)
         if not free(at, end) or guard.hits(at, end):
             continue

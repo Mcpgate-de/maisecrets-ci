@@ -20,6 +20,12 @@ find = "                unkeyed.add(what.value)"
 replace = "                unkeyed.add((what.value, what.kind))"
 
 [[proof]]
+path = "one value of two types counted twice"
+file = "maisecrets/redaction.py"
+find = "                unkeyed.add(what.value)"
+replace = "                unkeyed.add((what.value, what.type))"
+
+[[proof]]
 path = "a name that is never stored counted"
 file = "maisecrets/redaction.py"
 find = "\n                or (m.type == \"NAME\" and m.kind.startswith(\"remote:\") and is_never_stored_name(m.value)))"
