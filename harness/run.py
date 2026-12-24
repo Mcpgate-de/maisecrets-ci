@@ -447,6 +447,28 @@ SCENARIOS = {
         "with_mod": {"expect_requests": 1, "expect_blocked": False, "expect_placeholders": ["\u27e6SECRET_c1\u27e7"],
                      "expect_hook_prompt": "\u27e6SECRET_c1\u27e7"},
     },
+    # #63: the prompt of an SDK or a pipe (`claude -p --input-format stream-json`): a plain one is sent, one with a
+    # value is blocked, and the hook answers in time (on 2.1.325 it said "did not answer in time" for each)
+    "stream_json_prompt_plain": {
+        "prompt": "", "stdin_content": [{"type": "text", "text": "What is the capital of France?"}],
+        "turns": [{"text": "Paris"}],
+        "expect_requests": 1,
+    },
+    "stream_json_prompt_secret": {
+        "prompt": "", "stdin_content": [{"type": "text", "text": f"Please check the token {MARK} in CI"}],
+        "turns": [{"text": "checked"}],
+        "expect_requests": 0,
+        "expect_blocked": True,
+        "with_mod": {"expect_requests": 1, "expect_blocked": False, "expect_placeholders": ["\u27e6SECRET_c1\u27e7"]},
+    },
+    "stream_json_prompt_secret_no_mod": {
+        "plugin_copy": True,
+        "no_mod": True,
+        "prompt": "", "stdin_content": [{"type": "text", "text": f"Please check the token {MARK} in CI"}],
+        "turns": [{"text": "checked"}],
+        "expect_requests": 0,
+        "expect_blocked": True,
+    },
     # #44: a token in the arguments of a slash command. Claude Code throws away a prompt.submit change of a slash
     # command's line, so the mod's rewrite does not count there; the value must still never reach the model
     "slash_command_secret": {

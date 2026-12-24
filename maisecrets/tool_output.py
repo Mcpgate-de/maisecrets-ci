@@ -18,11 +18,59 @@ from .vault import Vault
 
 _TOKEN_SPLIT_RE = _LazyRx(r"[\s\"'`<>()\[\]{},;]+")
 _FINE_SPLIT_RE = _LazyRx(r"[/?&#=:@,;+|\\]")
+# half of a surrogate pair: a character that has no UTF-8 form (#268)
+_LONE_RE = _LazyRx("[\ud800-\udfff]")
+# from the first backslash of a run only: a try at each backslash of a long run was quadratic (Gate B, #268)
+_ESCAPE_SPLIT_RE = _LazyRx(r"(?<!\\)\\+(?:u[0-9A-Fa-f]{4}|[nrtbf\"/])")
 _EXACT_MIN_LEN = 8
 _RESOLVED_MIN_LEN = 4      # a value this session resolved is masked as it is from this length on
 
 
+class EscapedKeyCollision(ValueError):
+    """Two keys of one object are the same once half a pair is written as its escape text: one field would go
+    unchecked, so the hook fails closed (#268)."""
+
+
+def escape_lone_surrogates(node: Any) -> Any:
+    """node with each half of a surrogate pair in its strings and keys written as its JSON escape text, the same object
+    when it holds none. Such a character has no UTF-8 form: a fingerprint, the store and a pending prompt raised on
+    it, and the hook withheld the whole result (#268). The escape text is ASCII, and the scan reads it as text.
+    Raises EscapedKeyCollision when a key so written equals another key of the same object."""
+    if isinstance(node, str):
+        return _LONE_RE.sub(lambda m: f"\\u{ord(m[0]):04x}", node) if _LONE_RE.search(node) else node
+    if isinstance(node, list):
+        new = [escape_lone_surrogates(v) for v in node]
+        return new if any(a is not b for a, b in zip(new, node)) else node
+    if isinstance(node, dict):
+        pairs = [(escape_lone_surrogates(k), escape_lone_surrogates(v)) for k, v in node.items()]
+        if len({k for k, _ in pairs}) < len(pairs):
+            raise EscapedKeyCollision("two keys are the same once half a surrogate pair is escaped")
+        return dict(pairs) if any(a is not k or b is not v for (a, b), (k, v) in zip(pairs, node.items())) else node
+    return node
+
+
+def _between_escapes(token: str):
+    """The pieces of a token between its JSON escapes: an escape before or after a value (`\\n`, a pair, half a pair)
+    left it in one piece with the escape, and the decoded copy joined it to the character (#268)."""
+    for piece in _ESCAPE_SPLIT_RE.split(token):
+        for p in (piece, *_FINE_SPLIT_RE.split(piece)):
+            yield p
+            if p.rstrip(".,;:)") != p:
+                yield p.rstrip(".,;:)")     # the same strip as the token's (_some_candidates)
+
+
 def _candidates(token: str):
+    """_some_candidates, without a piece that has no UTF-8 form: a JSON escape of half a surrogate pair, decoded, is a
+    lone surrogate, and its fingerprint stopped the whole result (#268). No stored value has one."""
+    for cand in _some_candidates(token):
+        try:
+            cand.encode("utf-8")
+        except UnicodeEncodeError:
+            continue
+        yield cand
+
+
+def _some_candidates(token: str):
     """The token and the pieces a value usually sits in: after KEY=, inside user:pass@host, in
     a URL path or query, without trailing punctuation, JSON-unescaped and URL-decoded. A base64
     value keeps its '=' padding because the split at '=' is a second candidate, not a
@@ -56,6 +104,9 @@ def _candidates(token: str):
             dec = None
         if dec and dec != token:
             yield dec
+        for piece in _between_escapes(token):
+            if len(piece) >= _EXACT_MIN_LEN and piece != token:
+                yield piece
     yield from _decoded(token)
 
 
@@ -373,6 +424,7 @@ def _exact_redact(text: str, vault: Vault, session: str | None, hit: dict, entri
         for sep in ("=", ":"):
             if sep in line:
                 tokens.append(line.split(sep, 1)[1].strip())
+    matches: list = []
     for token in tokens:
         if len(token) < _EXACT_MIN_LEN:
             continue
@@ -383,20 +435,22 @@ def _exact_redact(text: str, vault: Vault, session: str | None, hit: dict, entri
             key = live.get(vault.fingerprint(cand))
             if key is None and folds and " " in cand:
                 key = folds.get(vault.fold_fingerprint(cand))    # a stored name of two words, in another case
-            if key is None:
-                continue
-            from .vault import Entry
-            e = Entry.from_meta(vault._index["entries"][key])
-            # a URL-decoded or JSON-unescaped candidate is not in the text; its encoded form is
-            raw = cand if cand in out else _raw_form(token, cand)
-            out, n = _replace_outside_references(out, raw, e.ref)
-            if not n:
-                continue
-            found.append(key)
-            hit["n"] += n
-            entries.append(e)
-            if values is not None and raw not in values:
-                values.append(raw)
+            if key is not None:
+                # a URL-decoded or JSON-unescaped candidate is not in the text; its encoded form is
+                matches.append((cand if cand in out else _raw_form(token, cand), key))
+    # the longest first over all tokens: a shorter stored value found first cut a longer one that holds it, and the
+    # rest of the longer one stayed in clear (Gate B, #268)
+    for raw, key in sorted(matches, key=lambda m: -len(m[0])):
+        from .vault import Entry
+        e = Entry.from_meta(vault._index["entries"][key])
+        out, n = _replace_outside_references(out, raw, e.ref)
+        if not n:
+            continue
+        found.append(key)
+        hit["n"] += n
+        entries.append(e)
+        if values is not None and raw not in values:
+            values.append(raw)
     vault.admit_many(found, session)
     return out
 
