@@ -2178,5 +2178,40 @@ class Round13Tests(unittest.TestCase):
                     self.assertEqual(key_clear(k, lines, found.get(("b",), [])), 0)
 
 
+class Round14Tests(unittest.TestCase):
+    """The final confirm on 2671efae (codex H1): the late key pass checks the deadline between the key bodies."""
+
+    def test_a_deadline_that_passes_while_the_key_bodies_are_read_stops_the_scan(self):
+        """150 full keys after a cut key: pem_added (in the regex run) and taken_out (after it) read every body with
+        _keyed after their last checkpoint, so the scan ran on past its deadline and returned normally. A step clock
+        (no wall time): the deadline passes at the first _keyed call of the step; the scan must stop at the next match,
+        keep the hits before the cut and raise ScanIncomplete."""
+        from maisecrets.detection import deadline
+        body = random_body(random.Random(41), 128)
+        k = f"{DASHES}BEGIN EC PRIVATE KEY{DASHES}\n{body}\n{DASHES}END EC PRIVATE KEY{DASHES}"
+        text = CUT + "\n" + "\n".join([k] * 150)
+        real_keyed, real_passed, real_taken = PM._keyed, deadline.passed, PM.taken_out
+        for step in ("pem_added", "taken_out"):
+            calls, inside = [], [step == "pem_added"]
+
+            def keyed(*a):
+                if inside[0]:
+                    calls.append(1)
+                return real_keyed(*a)
+
+            def taken_out(*a):
+                inside[0] = True
+                return real_taken(*a)
+
+            def passed(d=None):   # the step clock: past the deadline once the step read its first body
+                return bool(calls) or real_passed(d)
+            with self.subTest(step=step), mock.patch.object(PM, "_keyed", keyed), \
+                    mock.patch.object(PM, "taken_out", taken_out), mock.patch.object(deadline, "passed", passed):
+                with self.assertRaises(deadline.ScanIncomplete) as got:
+                    D.findings(text, channel="tool", deadline=10 ** 9)
+                self.assertEqual(len(calls), 1, "the bodies after the deadline were read")
+                self.assertTrue(any(m.kind == "private-key" for m in got.exception.findings), "the hits stay")
+
+
 if __name__ == "__main__":
     unittest.main()

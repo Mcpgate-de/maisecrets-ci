@@ -715,6 +715,7 @@ def pem_added(regex, text: str):
     cuts = sorted({x for s in whole for x in s})
     _check()
     for a, e in _joined(rx, text, 0, len(text)):
+        _check()   # _keyed reads each body: the deadline between the pieces (codex final confirm H1)
         if (a, e) in whole and not _keyed(text, a, e) and not _WHOLE_KEY_RE.fullmatch(text, a, e):
             continue   # a whole match with no key material in it: core judged it, or next did not read it alone
         i = bisect.bisect_right(cuts, a)
@@ -788,12 +789,19 @@ def taken_out(regex, text: str, hits: list, parts: list, rule_id: str) -> list:
     def dropped(a):   # a private-key hit starts before the match and runs into it: core dropped the match for it
         i = bisect.bisect_right(ks, a) - 1
         return i >= 0 and ks[i] < a < ke[i]
-    whole = {a for a, b in spans if not dropped(a) and _WHOLE_KEY_RE.fullmatch(text, a, b) and not _keyed(text, a, b)
-             and not _key_body(text, a, b)}
+    whole, keyed = set(), set()
+    for a, b in spans:   # _keyed reads each body: the deadline between the matches (codex final confirm H1)
+        _check()
+        if not _WHOLE_KEY_RE.fullmatch(text, a, b):
+            continue
+        if _keyed(text, a, b):
+            keyed.add(a)
+        elif not dropped(a) and not _key_body(text, a, b):
+            whole.add(a)
+    _check()
     parts = [p for p in parts if p.start not in whole]
     hs, he = runs([m for m in hits if m.kind != rule_id])
-    taken = [(a, b) for a, b in spans if hit(hs, he, a, b)
-             and not (_WHOLE_KEY_RE.fullmatch(text, a, b) and _keyed(text, a, b))]
+    taken = [(a, b) for a, b in spans if hit(hs, he, a, b) and a not in keyed]
     if not taken:
         return parts
     starts = [a for a, _ in taken]
