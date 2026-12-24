@@ -20,7 +20,7 @@ text as it came:
    are looked for in one walk over the text through a tree of their characters, and the encoded copies of a token
    are worked out once. At each place the longest candidate that touches no trusted reference and crosses no
    component wins. A find per candidate, as the release before searched, is the floor. From 9 candidates there
-   are three ways. If the estimate of the finds is below 1 ms, the finds run alone. Else each way runs alone for twice
+   are three ways. If the estimate of the finds is below 1 ms, the finds run alone for 1 ms first. Each way runs alone for twice
    its estimate (a heuristic, scaled by a speed measure taken once per process), the lowest first; if none has ended,
    the ways take turns, the finds for twice the CPU time of each other, the time doubled at each turn, and
    the first that ends gives the result: the finds; a walk through a tree of the candidates' characters (a place costs the

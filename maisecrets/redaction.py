@@ -77,9 +77,10 @@ def occurrences(text: str, needles, limit=None) -> list:
     follow more than one link per character. Each way has an estimate (_NS_*, empirical): one scan of the text per
     needle for the finds; the places of the starts and the tree for the walk (both lower bounds); the nodes and one
     reading for the automaton. They are heuristics, measured on one machine and scaled by a speed measure taken once
-    per process (_slowness). If the finds' estimate is below 1 ms, the finds run alone. Else each way runs alone for
-    twice its estimate (and 1 ms), the lowest estimate first; if none has ended, the ways take turns, the finds for
-    twice the CPU time of each other, the time doubled at each turn, and the first one that ends gives the result.
+    per process (_slowness). If the finds' estimate is below 1 ms, the finds run alone for 1 ms first. Each way runs
+    alone for twice its estimate (and 1 ms), the lowest estimate first; if none has ended, the ways take turns, the
+    finds for twice the CPU time of each other, the time doubled at each turn, and the first one that ends gives the
+    result.
     Where an estimate holds, the search costs what that way costs. Where a text makes the estimates wrong (a prefix
     of each needle at each place for the walk, a long partial match or many places for the finds, a chain cut by a
     limit for the automaton), it costs at most 12 times the fastest way (4 for the weights, 3 for the doubling),
@@ -94,14 +95,20 @@ def occurrences(text: str, needles, limit=None) -> list:
         return _by_finds(text, needles, limit)
     slow = _slowness()
     finds = len(needles) * len(text) * _NS_FIND * slow
+    finds_run = _finds_steps(text, needles, limit)
     if finds < _FINDS_ALONE and not _ONE_WAY:   # no other way pays its start (Gate B of #260, round 9)
-        return _by_finds(text, needles, limit)
+        end = _clock() + 0.001 * slow           # but the estimate is a lower bound: a run of one character with 64
+        try:                                    # needles took 1.7 s by the finds and 29 ms in turns (MR !980)
+            while _clock() < end:
+                next(finds_run)
+        except StopIteration as done:
+            return done.value
     chars = sum(map(len, needles))
     m = min(8, min(map(len, needles)))
     starts = len({n[:m] for n in needles})
     per_char = _NS_PATTERN * starts if starts <= _FEW_STARTS else _NS_LOOKUP
     # (run, weight in the turns, estimate in ns: a lower bound for the walk and the finds)
-    runs = {"finds": (_finds_steps(text, needles, limit), 2, finds),
+    runs = {"finds": (finds_run, 2, finds),
             "walk": (_walk_steps(text, needles, limit), 1, (len(text) * per_char + chars * _NS_TREE) * slow)}
     if chars <= len(text) + 65536:
         lex = sorted(needles)       # the nodes of the automaton: each needle less its common start with the one before
@@ -115,7 +122,7 @@ def occurrences(text: str, needles, limit=None) -> list:
 
 
 _ONE_WAY = None  # tests: "walk", "finds" or "automaton" alone
-_FINDS_ALONE = 1e6  # ns: below this estimate the finds run alone
+_FINDS_ALONE = 1e6  # ns: below this estimate the finds run alone for 1 ms first
 
 # Empirical estimates in nanoseconds (CPython 3.15 on the reference machine): a find per character of the text per
 # needle; the places of the starts per character of the text, by a pattern per distinct start or by a lookup; the
@@ -141,16 +148,30 @@ def _common(a: str, b: str) -> int:
 
 
 _SLOW = None
+_TIMER = None
 _REFERENCE = 0.0005     # s for _work() on the reference machine (best of 5)
+
+
+def _timer():
+    """The CPU clock, or the wall clock where the CPU clock moves in steps of 1 ms or more (Windows: 15.6 ms; the
+    GitHub Windows runner of MR !980 measured each way alone and each turn in such steps)."""
+    global _TIMER
+    if _TIMER is None:
+        a = b = time.process_time()
+        while b == a:
+            b = time.process_time()
+        _TIMER = time.process_time if b - a < 0.001 else time.perf_counter
+    return _TIMER
 
 
 def _work() -> float:
     """CPU time of a fixed piece of work: dictionary steps, slices and finds, as the ways do."""
-    t = time.process_time()
+    clock = _timer()
+    t = clock()
     text, seen = "ab" * 512, {}
     for i in range(4096):
         seen[text[i & 511:(i & 511) + 3]] = text.find("ba", i & 1023)
-    return time.process_time() - t
+    return clock() - t
 
 
 def _slowness() -> float:
@@ -163,8 +184,8 @@ def _slowness() -> float:
 
 
 def _clock() -> float:
-    """The CPU time the turns count (tests: a count of steps)."""
-    return time.process_time()
+    """The time the turns count (tests: a count of steps)."""
+    return _timer()()
 
 
 def _first_to_end(runs: list):

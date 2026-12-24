@@ -570,7 +570,7 @@ class OneDiscoveryTests(_Base):
         from maisecrets import detect as rules
         r = random.Random(7)
         abc = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-        n = 2048
+        n = 1024    # the GitHub Windows runner (MR !980) took 3.6 s for 2,048 rows, over the cap of 3 s
         values = ["".join(r.choice(abc) for _ in range(6)) + "!" + "".join(r.choice(abc) for _ in range(7))
                   + f"{i:04d}" for i in range(n)]
 
@@ -779,12 +779,19 @@ class PlacesTests(unittest.TestCase):
             assert_linear(self, lambda x: redaction.occurrences(x, needles), lambda n: "q" * n, 131072)
 
     def cpu(self, run):
+        # the CPU time of one call: the best of 3 batches of at least 0.1 s each, so a clock that moves in steps of
+        # 15.6 ms (Windows, MR !980: a find per value read 0.0 s) still gives the time to a few percent
         import time
         best = 1e9
         for _ in range(3):
-            t = time.process_time()
-            run()
-            best = min(best, time.process_time() - t)
+            t, calls = time.process_time(), 0
+            while True:
+                run()
+                calls += 1
+                spent = time.process_time() - t
+                if spent >= 0.1:
+                    break
+            best = min(best, spent / calls)
         return best
 
     def test_no_way_costs_much_more_than_a_find_per_value(self):
@@ -874,6 +881,23 @@ class PlacesTests(unittest.TestCase):
         with mock.patch.object(redaction, "_ONE_WAY", None), \
                 mock.patch.object(redaction, "_first_to_end", lambda runs: self.fail("the turns")):
             self.assertEqual(redaction.occurrences(text, needles), [(8 * i, "v042Kx9") for i in range(25)])
+
+    def test_the_finds_alone_give_way_after_1_ms(self):
+        # MR !980 (Windows): the estimate of the finds is a lower bound; 64 needles on a run of one character were
+        # below 1 ms by it and took 1.7 s by the finds, 17 ms in turns. A clock that moves 0.1 ms at each reading
+        needles = ["q" * i for i in range(64, 0, -1)]
+        text = "q" * 4096
+        clock, turns = [0.0], []
+        real = redaction._first_to_end
+
+        def tick():
+            clock[0] += 0.0001
+            return clock[0]
+        with mock.patch.object(redaction, "_ONE_WAY", None), mock.patch.object(redaction, "_SLOW", 1.0), \
+                mock.patch.object(redaction, "_clock", tick), \
+                mock.patch.object(redaction, "_first_to_end", lambda runs: turns.append(1) or real(runs)):
+            self.assertEqual(redaction.occurrences(text, needles), redaction._by_finds(text, needles))
+        self.assertEqual(turns, [1])
 
     def test_no_automaton_for_more_needle_characters_than_the_text(self):
         # codex review of #260, round 9: long needles gave an automaton far larger than the text
