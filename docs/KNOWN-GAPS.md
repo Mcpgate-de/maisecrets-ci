@@ -287,10 +287,14 @@ a to-do.
   run of text out of the check: a text reads its runs of text as the same
   text without gzip does, and a key in such a run is masked. Gzip inside a
   decoded run is not inflated and counts as ordinary bytes of the text.
-  A string whose
-  runs of text pass 64 KB or 64 runs is not withheld: the runs past that
-  bound reach the model as base64 or hex, unread. Not covered, as
-  before: gzip inside a decoded run or inside gzip output is not inflated a
+  A broken gzip stream (a bad CRC or length, a bad block) is withheld:
+  `gzip -dc` prints its data before the error. In a text with a gzip run, a
+  run of text past 64 KB or 64 runs of text is withheld too. A string with no
+  gzip run whose runs of text pass that bound is not withheld: the runs past
+  it reach the model as base64 or hex, unread. Not covered, as
+  before: gzip whose output is not text (a .tar.gz, output with about 20 %
+  binary bytes) joins no copy, and its text parts reach the model in gzip
+  form; gzip inside a decoded run or inside gzip output is not inflated a
   second time (a Helm release secret is base64 of base64 gzip), a text over
   1 MB is not decoded, a zlib stream without the gzip header is not inflated,
   and a run glued to other run characters is no run; their bytes reach the

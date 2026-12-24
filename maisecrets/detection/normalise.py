@@ -64,8 +64,9 @@ _EMPHASIS_RE = re.compile(r"(?<![*\w])\*\*([^\W\d_][^*\n:]{0,48}?)(?:(:)\*\*(?=[
 MIN_B64 = 24
 MIN_HEX = 32
 MAX_RUN = 16_384            # encoded characters
-MAX_DECODED = 65_536        # bytes per text, over every run and depth: the copy scan reads at most this much more
-MAX_CANDIDATES = 64         # runs per text
+MAX_DECODED = 65_536        # bytes per budget and text, over every run and depth; a text has two budgets (text, gzip),
+                            # so the copy scan reads at most 131,072 bytes more (#264)
+MAX_CANDIDATES = 64         # runs per budget and text
 MAX_TEXT = 1_000_000        # characters: a larger text is not decoded (its offset map alone would cost more)
 MAX_DEPTH = 2
 # a record scan decodes each record with its own Budget, so a gzip run in base64 expanded to MAX_DECODED in each record:
@@ -210,9 +211,10 @@ class Budget:
     gz_decoded, for its bytes and its output (#264): gzip output never takes what a run of text would get, so the
     runs of text are read as in the same text without gzip. Before, a run that gzip pushed out was a cut (#263), and
     a run after a larger refused one or past 64 runs reached the model unread."""
-    __slots__ = ("candidates", "decoded", "gz_candidates", "gz_decoded")
+    __slots__ = ("candidates", "decoded", "gz_candidates", "gz_decoded", "gz_text")
 
     def __init__(self) -> None:
+        self.gz_text = False   # the text holds a gzip run, in a pool: a run of text it refuses is a cut (Gate B, #264)
         self.candidates = MAX_CANDIDATES
         self.decoded = MAX_DECODED
         self.gz_candidates = MAX_CANDIDATES
@@ -376,6 +378,8 @@ def _gunzip(raw: bytes, budget: Budget, own: int):
     pool = _POOL.get()
     if pool is not None and pool[3] and raw in pool[2]:
         out = pool[2][raw]   # a prefix of an inflate is the inflate to that cap
+        if out is None:
+            pool[1] += 1     # a broken stream, as below
         out = None if out is None or budget.gz_candidates <= 0 else out[:max(0, budget.gz_decoded)]
         return out if out is not None and budget.take_gzip(len(out)) else None
     cap = budget.gz_decoded if pool is None else min(budget.gz_decoded, own + pool[0])
@@ -390,6 +394,8 @@ def _gunzip(raw: bytes, budget: Budget, own: int):
             pool[1] += 1   # the stream did not end: a limit ended it, or it is cut (base64 wrapped into lines, #214)
         elif out is not None and more:
             pool[1] += 1   # a further gzip member (cat a.gz b.gz) is not read: the text is read in part (#214)
+        elif out is None:
+            pool[1] += 1   # a broken stream (a bad CRC or length, a bad block): gzip -dc still prints its data (Gate B)
         if raw not in pool[2] or len(out or b"") > len(pool[2][raw] or b""):
             pool[2][raw] = out
     if out is None or not budget.take_gzip(len(out)):
@@ -397,9 +403,24 @@ def _gunzip(raw: bytes, budget: Budget, own: int):
     return out
 
 
+_GZIP_HINT_RE = re.compile(r"H4sI|1[fF]8[bB]")   # the start of a gzip run in base64 or hex
+
+
 def _is_gzip_run(run: str) -> bool:
     """Whether a base64 or hex run starts with the gzip magic (1f 8b): base64 `H4sI`, hex `1f8b`."""
     return run.startswith("H4sI") or run[:4].lower() == "1f8b"
+
+
+def _refused(run: str, budget: Budget, depth: int, raw=None) -> None:
+    """A run the budget of text refused, at the top of a text with a gzip run (Gate B of #264): a cut when its bytes are
+    text, as next withheld such a text. A text without gzip keeps its gap (KNOWN-GAPS). One cut is enough: after it
+    nothing is decoded for this check, so the cost stays linear."""
+    pool = _POOL.get()
+    if not budget.gz_text or depth <= 1 or pool is None or pool[1]:
+        return
+    raw = _bytes(run) if raw is None else raw
+    if raw is not None and raw[:2] != b"\x1f\x8b" and _text(raw) is not None:
+        pool[1] += 1
 
 
 def _cut() -> None:
@@ -421,6 +442,7 @@ def decode_run(run: str, depth: int = MAX_DEPTH, budget=None):
             _cut()
         return None
     if budget.spent() and not (depth > 1 and _is_gzip_run(run)):
+        _refused(run, budget, depth)
         return None   # the budget of text is spent: a run that may be text is not decoded (the cost stays linear)
     raw = _bytes(run)
     if raw is None:
@@ -429,6 +451,8 @@ def decode_run(run: str, depth: int = MAX_DEPTH, budget=None):
     if not (budget.take_gz(len(raw)) if gzip else budget.take(len(raw))):
         if raw[:2] == b"\x1f\x8b":
             _cut()
+        else:
+            _refused(run, budget, depth, raw)
         return None
     if gzip:
         inner = _gunzip(raw, budget, GZIP_OWN * len(run))
@@ -479,15 +503,20 @@ def _stage(name: str, text: str, field_of=None):
     if name == "decode":
         if field_of is None:
             budget = Budget()
+            budget.gz_text = _POOL.get() is not None and bool(_GZIP_HINT_RE.search(text)) and any(
+                _is_gzip_run(m.group(0)) for m in RUN_RE.finditer(text))
             looked = [0]
 
             def one(m):
                 looked[0] = m.end()
                 return decode_run(m.group(0), MAX_DEPTH, budget) or m.group(0)
             out = _sub(text, RUN_RE, one, lambda: budget.spent() and budget.gz_spent())
-            if budget.spent() and budget.gz_spent() and any(_is_gzip_run(m.group(0))
-                                                            for m in RUN_RE.finditer(text, looked[0])):
-                _cut()                        # a gzip run after the spent budgets is not read (Gate B of #214)
+            if budget.spent() and budget.gz_spent():
+                for m in RUN_RE.finditer(text, looked[0]):
+                    if _is_gzip_run(m.group(0)):
+                        _cut()                # a gzip run after the spent budgets is not read (Gate B of #214)
+                        break
+                    _refused(m.group(0), budget, MAX_DEPTH)   # and a run of text, in a text with gzip (#264)
             return out
         # a record scan: each field spends its own budget, as a scan of the field alone would (gateway review,
         # 2026-11-03: 70 hashes in one record kept a base64 secret in a later field from being decoded)
