@@ -1316,6 +1316,36 @@ def _shared_values(n: int) -> list:
     return ["Shared7Run" + "".join(marks[int(d)] for d in f"{i:06d}") for i in range(n)]
 
 
+def _least_times(*fns, rounds: int = 3, batch: float = 0.2) -> list:
+    """Seconds of one call of each fn: the least of `rounds` batches of wall time (perf_counter), each batch at least
+    `batch` seconds, the fns in turns, so that a wave of load meets each of them. A reading of CPU time of a few ms was
+    0 or one step of a coarse clock (Windows: 15.6 ms), and a ratio of two such readings failed in CI. Two steps of
+    such a clock are under 16 % of a batch."""
+    import math
+    import time
+    calls = []
+    for fn in fns:
+        fn()   # a first call compiles what a first call compiles
+        n = 1
+        while True:
+            t = time.perf_counter()
+            for _ in range(n):
+                fn()
+            took = time.perf_counter() - t
+            if took >= batch or n >= 1024:
+                break
+            n = min(1024, max(2 * n, math.ceil(1.2 * batch / max(took, 1e-6) * n)))
+        calls.append(n)
+    best = [math.inf] * len(fns)
+    for _ in range(rounds):
+        for i, fn in enumerate(fns):
+            t = time.perf_counter()
+            for _ in range(calls[i]):
+                fn()
+            best[i] = min(best[i], (time.perf_counter() - t) / calls[i])
+    return best
+
+
 class Work(unittest.TestCase):
     """The work of the spread, counted with no clock: it reads the clock once per 512 of its steps (a place tried, a run
     indexed, a value searched; a search of the whole string counts once per 4,096 characters). The cost tests measure
@@ -1453,6 +1483,26 @@ class Cost(unittest.TestCase):
         def run(arg):
             text, spans = arg
             self.assertEqual(len(self.d.findings(text, "tool", fields=spans)), len(spans))
+        # the work that the bug multiplied, counted with no clock: the characters that the index of line breaks reads.
+        # 8 times the spans: linear is 8 times, an index per hit 64 times
+        from unittest import mock
+        from maisecrets.detection import text_index
+        real, read = text_index._NL_RE, [0]
+
+        class Counting:
+            def finditer(self, s, *a):
+                read[0] += len(s)
+                return real.finditer(s, *a)
+
+            def __getattr__(self, name):
+                return getattr(real, name)
+        counts = []
+        for n in (256, 2048):
+            arg, read[0] = make(n), 0
+            with mock.patch.object(text_index, "_NL_RE", Counting()):
+                run(arg)
+            counts.append(read[0])
+        self.assertLess(counts[1], 10 * counts[0], counts)
         assert_linear(self, run, make, 2048, hang=7.0, wall=20.0)   # Windows CI: 3.4 s of CPU for the big input
 
     def test_spread_values_in_another_order_than_in_the_string_cost_linear_time(self):
@@ -1501,9 +1551,8 @@ class Cost(unittest.TestCase):
 
     def test_values_that_share_a_crowded_run_cost_no_more_than_one_search_each(self):
         # Codex round 6, HIGH 2 and Gate B: values that share their only run tried each of its 20,000 places in
-        # Python, 4 times the time of one str.find per value (075bdc37: 1.1 times). Best of three, against the same
-        # searches in the same process
-        import time
+        # Python, 4 times the time of one str.find per value (075bdc37: 1.1 times). The least of batches of wall time,
+        # against the same searches in the same process (_least_times)
         from maisecrets.detection import leaves
         values = _shared_values(512)
         source = leaves.Leaf(("a",), " ".join(values), 0, 0, ())
@@ -1512,24 +1561,22 @@ class Cost(unittest.TestCase):
         for v in values:
             out.append((source, Match("label-redis-auth", "SECRET", v, at, at + len(v))))
             at += len(v) + 1
-        text, ratios = every[0].value, []
-        for _ in range(3):
-            a = time.process_time()
+        text = every[0].value
+        self.assertEqual(len(leaves._spread(out, every, out)), len(out))
+
+        def searches():
             for v in values:
                 text.find(v)
-            b = time.process_time()
-            self.assertEqual(len(leaves._spread(out, every, out)), len(out))
-            c = time.process_time()
-            ratios.append((c - b) / max(b - a, 0.005))
-        self.assertLess(min(ratios), 2.5, ratios)
+        before, spread = _least_times(searches, lambda: leaves._spread(out, every, out))
+        self.assertLess(spread / before, 2.5, (before, spread))
 
     def test_short_strings_with_a_crowded_run_cost_no_more_than_the_search_of_before(self):
         # Gate B round 7, LOW 2: 64 places of a shared run in a string of 448 characters took the path of the places:
         # 12 times one str.find per value and string. Against the loop of 075bdc37 in the same process (per string its
-        # runs and the values that hold them, then per value a search), best of three. MR !969 on the Linux CI: 2.1
+        # runs and the values that hold them, then per value a search). MR !969 on the Linux CI: 2.1
         # times a loop without the work per string; on a Linux host 1.06 times the spread of a7691acf after the fix.
-        # The exact guard is Work.test_short_strings_with_a_crowded_run_search_each_value_once
-        import time
+        # The exact guard is Work.test_short_strings_with_a_crowded_run_search_each_value_once. The least of batches of
+        # wall time (_least_times)
         from maisecrets.detection import leaves
         values = _shared_values(200)
         source = leaves.Leaf(("a",), " ".join(values), 0, 0, ())
@@ -1538,11 +1585,12 @@ class Cost(unittest.TestCase):
         for v in values:
             out.append((source, Match("label-redis-auth", "SECRET", v, at, at + len(v))))
             at += len(v) + 1
-        found, order, ratios = {m.value: m for _s, m in out}, {v: i for i, v in enumerate(values)}, []
+        found, order = {m.value: m for _s, m in out}, {v: i for i, v in enumerate(values)}
         runs_of = {v: leaves._RUN.findall(v) for v in values}
         by_run = {"Shared7Run": values}
-        for _ in range(3):
-            a = time.process_time()
+        self.assertEqual(len(leaves._spread(out, every, out)), len(out))
+
+        def loop_of_before():
             for leaf in every:
                 text = leaf.value
                 here = set(leaves._RUN.findall(text))
@@ -1551,11 +1599,8 @@ class Cost(unittest.TestCase):
                     _m, at = found[v], text.find(v)
                     while at >= 0:
                         at = text.find(v, at + 1)
-            b = time.process_time()
-            self.assertEqual(len(leaves._spread(out, every, out)), len(out))
-            c = time.process_time()
-            ratios.append((c - b) / max(b - a, 0.005))
-        self.assertLess(min(ratios), 1.5, ratios)
+        before, spread = _least_times(loop_of_before, lambda: leaves._spread(out, every, out))
+        self.assertLess(spread / before, 1.5, (before, spread))
 
     def test_a_spread_value_many_times_in_a_string_costs_linear_time(self):
         # Codex round 4, H3: each place of a value was tested against every place taken before it in the string
