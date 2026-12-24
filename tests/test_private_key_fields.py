@@ -2214,5 +2214,138 @@ class Round14Tests(unittest.TestCase):
                 self.assertTrue(any(m.kind == "private-key" for m in got.exception.findings), "the hits stay")
 
 
+def with_word(k: str, word: str, line: int = 1, at: int = 20) -> str:
+    """The key `k` with `word` written over its body line `line` (counted from the BEGIN line) at `at`."""
+    ls = k.split("\n")
+    ls[line] = ls[line][:at] + word + ls[line][at + len(word):]
+    return "\n".join(ls)
+
+
+def body_clear(k: str, found: list, at: int = 0) -> int:
+    """The characters of the body lines of the key at `at` in the text that no finding covers."""
+    cov = {i for m in found for i in range(m.start, m.end)}
+    n, pos = 0, at
+    for ln in k.split("\n"):
+        if ln and not ln.startswith(DASHES) and ":" not in ln:
+            n += sum(1 for i in range(pos, pos + len(ln)) if i not in cov)
+        pos += len(ln) + 1
+    return n
+
+
+class Issue254Tests(unittest.TestCase):
+    """#254: a whole private key whose base64 body holds a placeholder word (/fake, +dummy, a line that starts with
+    sample) was dropped as a placeholder: every body character stayed clear, on next too."""
+
+    WORDS = ("/fake", "+dummy", "/example", "+sample")
+
+    def test_a_key_with_a_placeholder_word_in_its_body_is_masked(self):
+        k = FULL.rstrip("\n")
+        cases = [(w, with_word(k, w)) for w in self.WORDS] + [("sample line", with_word(k, "sample", 2, 0))]
+        for name, v in cases:
+            for channel in CHANNELS:
+                with self.subTest(word=name, channel=channel):
+                    self.assertEqual(body_clear(v, D.findings(v, channel=channel)), 0)
+                    self.assertEqual(body_clear(v, D.findings_with(v, channel).findings), 0)
+                    fields = [(0, len(v), ("key",))]
+                    self.assertEqual(body_clear(v, D.findings(v, channel=channel, fields=fields)), 0)
+                for layout in ("lines", "json"):
+                    with self.subTest(word=name, channel=channel, layout=layout):
+                        found = by_leaf({"key": v + " (sample)"}, channel, layout)
+                        self.assertEqual(body_clear(v, found.get(("key",), [])), 0)
+
+    def test_a_key_with_a_placeholder_word_after_a_cut_key_is_masked(self):
+        """The late key pass judges the body after its BEGIN line as a piece of its own: the BEGIN line before it
+        counts (pem_matches.keyed_value)."""
+        v = with_word(FULL.rstrip("\n"), "/fake")
+        text = CUT + "\n" + v
+        for channel in CHANNELS:
+            with self.subTest(channel=channel):
+                self.assertEqual(body_clear(v, D.findings(text, channel=channel), len(CUT) + 1), 0)
+
+    def test_a_placeholder_key_stays_a_placeholder(self):
+        """A key with no key material is still a placeholder, as on next: the change is for a key body only."""
+        b, e = f"{DASHES}BEGIN PRIVATE KEY{DASHES}", f"{DASHES}END PRIVATE KEY{DASHES}"
+        for body in ("your-private-key-here", "...sample...", "MIIEexample/fake/key", "<fake key>"):
+            v = f"{b}\n{body}\n{e}"
+            for channel in CHANNELS:
+                with self.subTest(body=body, channel=channel):
+                    self.assertEqual([m for m in D.findings(v, channel=channel) if m.kind == "private-key"], [])
+
+    def test_many_placeholder_keys_cost_linear_time(self):
+        """Each placeholder key asks keyed_value; its look back stops 160 characters before the value."""
+        unit = f"{DASHES}BEGIN PRIVATE KEY{DASHES}\n/fake/key/here\n{DASHES}END PRIVATE KEY{DASHES}\n"
+        assert_linear(self, lambda t: detect.scan(t, enabled={"private-key"}, channel="tool"),
+                      lambda n: (unit * (n // len(unit) + 1))[:n], 400_000)
+
+    def test_a_piece_reads_the_begin_line_before_it(self):
+        """keyed_value reads back to the last BEGIN line in 160 characters and asks whether key material follows it:
+        a body right after it or after a blank line is a key; prose or a far BEGIN line is not."""
+        k = FULL.rstrip("\n")
+        head = k.split("\n")[0]
+        body = k[len(head) + 1:]
+        for mid, want in (("\n", True), ("", True), ("\n   \n", True), ("\nnote: ", False),
+                          ("\n\nThe key below is old.\n\n", False), ("\n" + "x" * 200 + "\n", False)):
+            t = head + mid + body
+            with self.subTest(mid=mid[:12]):
+                self.assertEqual(PM.keyed_value(t, len(head) + len(mid), len(t)), want)
+
+
+class Issue256Tests(unittest.TestCase):
+    """#256: a private key as a JSON list, one string per line. Layout lines puts each item of a list in a record of its
+    own, and layout json ends a key with its string, so no scan read the key; next masked at most the BEGIN line and
+    the lines that another rule took. findings_by_leaf now scans such a run of strings joined (leaves._key_lists)."""
+
+    def keys(self) -> dict:
+        ed = Round8Tests.ed25519(7)
+        return {"RSA": FULL, "EC": key(3, "EC PRIVATE KEY"), "PKCS#8": key(4, "PRIVATE KEY"),
+                "OpenSSH": key(5), "PKCS#8 Ed25519": f"{DASHES}BEGIN PRIVATE KEY{DASHES}\n{ed}\n"
+                                                    f"{DASHES}END PRIVATE KEY{DASHES}\n", "PGP": pgp(6)}
+
+    def test_a_key_as_a_list_of_lines_is_masked_in_both_layouts(self):
+        for name, k in self.keys().items():
+            lines = k.rstrip("\n").split("\n")
+            body = [(i, ln) for i, ln in enumerate(lines) if ln and not ln.startswith(DASHES) and ":" not in ln]
+            for where, obj, base in (("top", {"key": lines, "after": "ok"}, ("key",)),
+                                     ("in a row", {"rows": [{"key": lines, "n": "x"}]}, ("rows", 0, "key"))):
+                for layout in ("lines", "json"):
+                    for channel in CHANNELS:
+                        with self.subTest(key=name, where=where, layout=layout, channel=channel):
+                            found = by_leaf(obj, channel, layout)
+                            self.assertEqual(clear(lines[0], found.get(base + (0,), [])), [])
+                            for i, ln in body:
+                                got = found.get(base + (i,), [])
+                                self.assertEqual(clear(ln, got), [], (i, ln))
+                                # each part only where no finding of the string is: no character twice
+                                self.assertEqual(sum(m.end - m.start for m in got), len(ln), (i, ln))
+                            self.assertEqual(found.get(("after",), []), [])
+
+    def test_a_run_is_one_list_from_a_begin_line_alone_to_its_end_line(self):
+        k = FULL.rstrip("\n").split("\n")
+        cases = {"two lists": ({"a": ["x", k[0]], "b": k[1:]}, []),
+                 "a word before": ({"a": ["x " + k[0]] + k[1:]}, []),
+                 "after the END line": ({"a": k + ["note"]}, [len(k)]),
+                 "two keys": ({"a": k + k}, [len(k), len(k)]),
+                 "a number between": ({"a": [k[0], 7] + k[1:]}, []),
+                 "two BEGIN lines": ({"a": [k[0]] + k}, [len(k)])}
+        for name, (obj, want) in cases.items():
+            with self.subTest(case=name):
+                self.assertEqual([len(r) for r in L._key_runs(L.json_text(obj)[1])], want)
+
+    def test_only_the_private_key_of_a_run_is_added(self):
+        """The joined text is read for its key only: a password label and its value on two lines of the run are two
+        strings, as before."""
+        b, e = f"{DASHES}BEGIN PRIVATE KEY{DASHES}", f"{DASHES}END PRIVATE KEY{DASHES}"
+        obj = {"a": [b, "password:", "Qx7Kp2Lm9Vw4", e]}
+        for layout in ("lines", "json"):
+            with self.subTest(layout=layout):
+                self.assertEqual(by_leaf(obj, "tool", layout).get(("a", 2), []), [])
+
+    def test_a_list_of_strings_with_no_key_gives_nothing_new(self):
+        obj = {"a": [f"{DASHES}BEGIN PRIVATE KEY{DASHES}", "your key here", f"{DASHES}END PRIVATE KEY{DASHES}"]}
+        for layout in ("lines", "json"):
+            with self.subTest(layout=layout):
+                self.assertEqual(by_leaf(obj, "tool", layout).get(("a", 1), []), [])
+
+
 if __name__ == "__main__":
     unittest.main()

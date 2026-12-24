@@ -735,6 +735,25 @@ def _keyed(text: str, a: int, e: int) -> bool:
     return False
 
 
+def keyed_value(text: str, a: int, e: int) -> bool:
+    """Whether text[a:e] holds key material after a private BEGIN line, or is the body of the last one that starts
+    in the 160 characters before a (a piece of the late key pass): such a value is no placeholder, whatever word its
+    base64 holds (#254). The look back is bounded, so a text of many pieces costs linear time."""
+    if _keyed(text, a, e):
+        return True
+    head = None
+    for head in _PRIVATE_RE.finditer(text, max(0, a - 160), a):
+        pass
+    return head is not None and _keyed(text, head.start(), e)
+
+
+def header_alone(value: str) -> bool:
+    """Whether the string is a private BEGIN line alone (blank characters around it): the first string of a key
+    written as a list of its lines (leaves._key_runs, #256)."""
+    v = value.strip()
+    return len(v) <= 140 and bool(_PRIVATE_RE.fullmatch(v))
+
+
 _B64_TOKEN_RE = _LazyRx(r"[A-Za-z0-9+/]+=*")
 
 

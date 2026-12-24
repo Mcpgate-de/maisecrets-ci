@@ -2854,8 +2854,10 @@ def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: 
                     # "response" in a doc); after a password or secret label it is a weak password (DB_PASSWORD in a
                     # .env), and a word the person types stays a hit in a prompt (maisecrets#25)
                     continue
-            if rule.type == "SECRET" and "seed-phrase" not in filters and looks_like_placeholder(secret):
-                # the checksum of a seed phrase is its proof; "example" and "sample" are words of the list
+            if rule.type == "SECRET" and "seed-phrase" not in filters and looks_like_placeholder(secret) \
+                    and not (rule.id == "private-key" and _pem.keyed_value(text, start, end)):
+                # the checksum of a seed phrase is its proof; "example" and "sample" are words of the list. A private
+                # key with key material after its BEGIN line is no placeholder: /fake in its base64 is noise (#254)
                 continue
             labelled = rule.type == "SECRET" and form != "shape"
             # a seed phrase is compared in one form: its words with one space between them

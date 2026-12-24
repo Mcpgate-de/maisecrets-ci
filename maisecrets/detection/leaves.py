@@ -786,6 +786,7 @@ def findings_by_leaf(detector, obj, channel: str = "tool", layout: str = "lines"
             if wait and e.read:
                 e.read = [x for x in e.read if not wait(x)]
             raise
+        found = _key_lists(detector, found, every, channel, kwargs)   # a key as a list of its lines (#256)
         if jtext is not None or run is None:   # a detector of your own that wraps one: no last step (#245)
             return found
         # last: a string with a line break after its label read alone, as at a line start; its new values spread (#245)
@@ -807,6 +808,78 @@ def findings_by_leaf(detector, obj, channel: str = "tool", layout: str = "lines"
         if read is not None:
             raise _timing.attach(ScanIncomplete(out, "deadline", [x for x in every if id(x) in read]))
         return out
+
+
+
+def _key_runs(every: list) -> list:
+    """The runs of strings that write one private key as a list, one string per line: a string that is a private
+    BEGIN line alone, then the strings after it in the same list, up to and with the first that holds an END line."""
+    runs, i = [], 0
+    while i < len(every):
+        if not _pem.header_alone(every[i].value):
+            i += 1
+            continue
+        j = i
+        while j + 1 < len(every) and _next_in_list(every[j], every[j + 1]) \
+                and not _pem.header_alone(every[j + 1].value):
+            j += 1
+            if "-----END" in every[j].value:
+                break
+        if j > i:
+            runs.append(every[i:j + 1])
+        i = j + 1
+    return runs
+
+
+def _next_in_list(a, b) -> bool:
+    """Whether string b is the item after string a in the same list."""
+    pa, pb = a.path, b.path
+    return (len(pa) == len(pb) and pa[:-1] == pb[:-1] and isinstance(pa[-1], int) and isinstance(pb[-1], int)
+            and pb[-1] == pa[-1] + 1)
+
+
+def _key_lists(detector, found: list, every: list, channel: str, kwargs: dict) -> list:
+    """The findings with the private key of each run of _key_runs: the run's strings joined with line breaks are
+    scanned as one text, and each private-key finding there gives its part in each string that no finding of that
+    string covers. Each string alone is a line of the key, which no scan of a string or a record reads as a key: the
+    records of layout lines put each item of a list apart, and layout json ends a key with its string (#256)."""
+    runs = _key_runs(every)
+    if not runs:
+        return found
+    have: dict = {}
+    for leaf, m in found:
+        if leaf is not None:
+            have.setdefault(id(leaf), []).append((m.start, m.end))
+    out = list(found)
+    for r, run in enumerate(runs):
+        text = "\n".join(x.value for x in run)
+        try:
+            got = [m for m in detector.findings(text, channel=channel, **kwargs) if m.kind == "private-key"]
+        except ScanIncomplete as e:
+            later = {id(x) for rest in runs[r:] for x in rest}
+            raise _timing.attach(ScanIncomplete(out, e.reason, [x for x in every if id(x) not in later])) from None
+        at = 0
+        for x in run:
+            for m in got:
+                a, b = max(m.start, at) - at, min(m.end, at + len(x.value)) - at
+                for s, e in _uncovered(a, b, have.get(id(x), [])):
+                    out.append((x, dataclasses.replace(m, start=s, end=e, value=x.value[s:e])))
+            at += len(x.value) + 1
+    return out
+
+
+def _uncovered(a: int, b: int, spans: list) -> list:
+    """The parts of [a, b) outside the spans."""
+    out = []
+    for s, e in sorted(spans):
+        if e <= a or s >= b:
+            continue
+        if s > a:
+            out.append((a, s))
+        a = max(a, e)
+    if a < b:
+        out.append((a, b))
+    return out
 
 
 def _layout_place(jtext, lab):

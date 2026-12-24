@@ -453,6 +453,12 @@ for leaf, m in findings_by_leaf(detector, response):     # layout "lines", the d
   characters, the line break after it not counted; where no line break came yet, it is one word. A token glued
   to the END line stays in the key's finding as before, a `-----BEGIN` glued to it included. A key cut short
   alone in its field stays as before, #252).
+  A private key with key material after its BEGIN line is no placeholder: `/fake`, `+dummy` or `sample` in its
+  base64 is noise, and the key stays masked (#254). A key with no key material (`your-private-key-here`) is a
+  placeholder, as before. A key written as a list, one string per line, is read as one key: findings_by_leaf joins
+  a string that is a private BEGIN line alone and the strings after it in the same list, up to the first with an
+  END line, scans them as one text, and adds the key's part in each string that no finding covers (#256). Only
+  the private key of that text is added.
   Some exclusions read past their field on purpose: record context that marks a value as no person's or as no
   secret. A scan of the field alone does not see that context and reports the value (#195, #198):
   - a Figma file, component or style key (22 to 24 letters and digits, or 40 hex) after `key` or `file_key` when a
