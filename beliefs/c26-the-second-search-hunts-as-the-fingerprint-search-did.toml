@@ -11,7 +11,9 @@ runner = ["tests/test_redaction.py::OneDiscoveryTests::test_a_name_found_once_is
           "tests/test_redaction.py::OneDiscoveryTests::test_a_value_inside_a_component_and_again_after_a_hit_is_masked",
           "tests/test_redaction.py::OneDiscoveryTests::test_a_name_in_another_case_is_masked_when_its_fold_is_long_enough",
           "tests/test_redaction.py::OneDiscoveryTests::test_a_copy_at_the_start_of_the_text_is_masked",
-          "tests/test_redaction.py::OneDiscoveryTests::test_the_second_search_reads_no_part_of_a_component_again"]
+          "tests/test_redaction.py::OneDiscoveryTests::test_the_second_search_reads_no_part_of_a_component_again",
+          "tests/test_redaction.py::OneDiscoveryTests::test_a_value_with_a_real_nul_is_masked_after_a_component",
+          "tests/test_redaction.py::OneDiscoveryTests::test_a_labelled_value_with_a_real_nul_is_masked_at_its_second_place"]
 
 [[proof]]
 path = "no case fold"
@@ -46,7 +48,7 @@ replace = "        add(text[a:b])\n"
 [[proof]]
 path = "the values searched in the whole text"
 file = "maisecrets/redaction.py"
-find = "    for at, v in occurrences(rest_text, needles):\n        i = bisect.bisect_right(seg_rest, at) - 1\n        found.append((seg_text[i] + at - seg_rest[i], v))\n"
+find = "    for at, v in occurrences(rest_text, needles, limit):    # a value absent outside the components costs no scan\n        i = bisect.bisect_right(seg_rest, at) - 1\n        found.append((seg_text[i] + at - seg_rest[i], v))\n"
 replace = "    for at, v in occurrences(text, needles):\n        found.append((at, v))\n"
 
 [[proof]]
@@ -70,8 +72,8 @@ replace = "                key = live.get(vault.fingerprint(cand))\n"
 [[proof]]
 path = "a place at the start of the rest read back before the text"
 file = "maisecrets/redaction.py"
-find = "        i = bisect.bisect_right(seg_rest, at) - 1\n"
-replace = "        i = bisect.bisect_left(seg_rest, at) - 1\n"
+find = "        i = bisect.bisect_right(seg_rest, at) - 1\n        found.append"
+replace = "        i = bisect.bisect_left(seg_rest, at) - 1\n        found.append"
 
 [[proof]]
 path = "the rest goes on after a piece inside the piece before"
@@ -80,7 +82,13 @@ find = "        at = max(at, b)                    # a piece"
 replace = "        at = b                    # a piece"
 
 [[proof]]
-path = "a value that holds the mark of a component searched in the rest"
+path = "a value that holds a real NUL left out"
 file = "maisecrets/redaction.py"
-find = "    needles = {k: e for k, e in raws.items() if \"\\0\" not in k}"
-replace = "    needles = raws"
+find = "    needles = raws\n    if not needles:\n        return []\n    guard = _Guard(text)\n    ends ="
+replace = "    needles = {k: e for k, e in raws.items() if \"\\0\" not in k}\n    if not needles:\n        return []\n    guard = _Guard(text)\n    ends ="
+
+[[proof]]
+path = "a value across a component in the rest"
+file = "maisecrets/redaction.py"
+find = "            return ends[i]\n"
+replace = "            return len(rest_text)\n"

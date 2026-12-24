@@ -7,5 +7,5 @@ runner = ["tests/test_weak_entries.py::TrustedReferenceTests::test_a_stored_valu
 
 [proof]
 file = "maisecrets/redaction.py"
-find = "        if not guard.hits(at, at + len(raw)):\n"
-replace = "        if True:\n"
+find = "    for at, raw in occurrences(text, raws, guard.limit if guard.spans else None):"
+replace = "    for at, raw in occurrences(text, raws):"

@@ -7,5 +7,5 @@ runner = ["tests/test_redaction.py::OneDiscoveryTests::test_a_value_a_rule_finds
 
 [proof]
 file = "maisecrets/redaction.py"
-find = "    needles = {k: e for k, e in raws.items() if \"\\0\" not in k}"
-replace = "    needles = {**needles, **raws}"
+find = "    needles = raws\n    if not needles:\n        return []\n    guard = _Guard(text)\n    ends ="
+replace = "    needles = {**needles, **raws}\n    if not needles:\n        return []\n    guard = _Guard(text)\n    ends ="

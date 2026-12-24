@@ -17,8 +17,8 @@ replace = "            if cand in text:\n                raws.setdefault(cand, (
 [[proof]]
 path = "the second search reads the text for each value"
 file = "maisecrets/redaction.py"
-find = "            raws.setdefault(cand, needles[v])\n    needles = {k"
-replace = "            if cand in rest_text:\n                raws.setdefault(cand, needles[v])\n    needles = {k"
+find = "            raws.setdefault(cand, needles[v])\n    needles = raws\n"
+replace = "            if cand in rest_text:\n                raws.setdefault(cand, needles[v])\n    needles = raws\n"
 
 [[proof]]
 path = "the search of the stored values works out the encoded copies for each candidate"

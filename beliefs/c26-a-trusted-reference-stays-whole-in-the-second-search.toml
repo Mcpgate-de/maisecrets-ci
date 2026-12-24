@@ -7,5 +7,5 @@ runner = ["tests/test_redaction.py::OneDiscoveryTests::test_a_trusted_reference_
 
 [proof]
 file = "maisecrets/redaction.py"
-find = "        if guard.hits(at, end):\n"
-replace = "        if False:\n"
+find = "        return min(ends[i], at + guard.limit(here) - here)\n"
+replace = "        return ends[i]\n"

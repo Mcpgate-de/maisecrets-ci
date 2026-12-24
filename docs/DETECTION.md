@@ -18,9 +18,12 @@ text as it came:
    the same token and with each character encoded when the decoded copy is a candidate of its own (KNOWN-GAPS.md),
    a base64 or hex copy only as a token of its own. All candidates
    are looked for in one walk over the text through a tree of their characters, and the encoded copies of a token
-   are worked out once. A place of the text costs the branch points on the way of its longest candidate, at most the
-   length of that candidate: the search is linear in the text for many distinct values, also of one start and many
-   lengths.
+   are worked out once. At each place the longest candidate that touches no trusted reference and crosses no
+   component wins. Up to 128 candidates, a find for each, the longest first. Above, a place of the walk costs the
+   branch points on the way of the longest prefix of a candidate that the text follows there, also when no
+   candidate ends there; when that passes 1 step per character read, the finds take over up to 512 candidates, and
+   an automaton (Aho and Corasick) above, which reads the text once. When the places of the finds pass twice the
+   text, the automaton takes over too. The search is linear in the text and in the number of values.
 4. It replaces each component and each place of step 3 once, from right to left, and builds the output once.
 
 ## Use it as a library

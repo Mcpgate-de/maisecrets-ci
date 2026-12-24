@@ -2,30 +2,28 @@
 belief = "c26-many-values-are-found-in-one-pass-as-a-find-per-value-finds-them"
 control = "C26"
 serves = ["M1.3"]
-statement = "The search of many values at once finds, at each place of the text, the longest value that starts there, as a find per value does, also at the last place, for values inside each other, outside the BMP and with the characters of a regular expression. Above 8 values it walks a tree of their characters from each place where a value starts (the places found by a pattern for up to 48 distinct starts, by a lookup at each place for more; both give the same places, also where starts overlap): a place costs the branch points on the way of its longest value, not one try per length of a value with the same start and not one step per value that ends on the way; values of one start and many lengths, and values inside each other on a run of their character, are found in time linear in the text and in the number of values."
+statement = "The search of many values at once finds, at each place of the text, the longest value that starts there and ends before the limit of that place (a trusted reference, a component), as a find per value does, also at the last place, for values inside each other, outside the BMP, with a real NUL and with the characters of a regular expression; each place keeps the value itself, no copy out of the text. Up to 128 values it finds each value, the longest first. Above it walks a tree of their characters from each place where a value starts (the places found by a pattern for up to 48 distinct starts, by a lookup at each place for more): a place costs one step per branch point on the way of the longest prefix of a value that the text follows there, also when no value ends there. When the walk passes 1 step per character read (and 1,024), the finds take over up to 512 values, and an automaton of Aho and Corasick above; when the places of the finds pass twice the text, the automaton reads the text once instead: values of one start and many lengths, values inside each other on a run, a deep tree of branches and the prefixes of a periodic text are found in time linear in the text and in the number of values."
 kind = "invariant"
 runner = ["tests/test_redaction.py::PlacesTests::test_eight_and_nine_values_give_the_longest_value_at_each_place",
           "tests/test_redaction.py::PlacesTests::test_many_values_are_found_in_one_pass_as_a_find_per_value_finds_them",
           "tests/test_redaction.py::PlacesTests::test_the_walk_finds_what_the_reference_finds",
-          "tests/test_redaction.py::PlacesTests::test_values_of_one_start_and_many_lengths_are_found_in_linear_time"]
-
-[[proof]]
-path = "each value that ends on the way is a step of its own"
-file = "maisecrets/redaction.py"
-find = "                if len(child[1]) != 1:\n"
-replace = "                if True:\n"
+          "tests/test_redaction.py::PlacesTests::test_values_of_one_start_and_many_lengths_are_found_in_linear_time",
+          "tests/test_redaction.py::PlacesTests::test_a_deep_tree_of_branches_is_read_in_linear_time",
+          "tests/test_redaction.py::PlacesTests::test_a_place_keeps_the_value_not_a_copy_of_it",
+          "tests/test_redaction.py::PlacesTests::test_a_few_starts_are_found_by_a_pattern_and_more_by_a_lookup",
+          "tests/test_redaction.py::PlacesTests::test_the_finds_give_way_when_their_places_pass_twice_the_text"]
 
 [[proof]]
 path = "a literal left halfway takes its last end"
 file = "maisecrets/redaction.py"
-find = "            if lo:\n                best = at + ends[lo - 1]\n"
-replace = "            if ends:\n                best = at + ends[-1]\n"
+find = "                k, hi = 0, len(ends)                # the ends of the literal the text still follows\n"
+replace = "                k, hi = len(ends), len(ends)\n"
 
 [[proof]]
 path = "a literal left halfway takes no end"
 file = "maisecrets/redaction.py"
-find = "            lo, hi = 0, len(ends)                   # the ends of the literal the text still follows\n"
-replace = "            lo, hi = 0, 0\n"
+find = "                    if text.startswith(lit[:ends[mid]], at):\n"
+replace = "                    if False:\n"
 
 [[proof]]
 path = "the lookup skips the last place"
@@ -38,3 +36,51 @@ path = "the pattern skips a start that overlaps the one before"
 file = "maisecrets/redaction.py"
 find = "            found = search(text, found.start() + 1)\n"
 replace = "            found = search(text, found.end())\n"
+
+[[proof]]
+path = "the walk ends past the limit"
+file = "maisecrets/redaction.py"
+find = "            if k and at + ends[k - 1] > stop:"
+replace = "            if False:"
+
+[[proof]]
+path = "the walk never gives way to the automaton"
+file = "maisecrets/redaction.py"
+find = "        if steps > _WALK_STEPS * (p + 1024):"
+replace = "        if False:"
+
+[[proof]]
+path = "the automaton falls back to the root"
+file = "maisecrets/redaction.py"
+find = "            fail[child] = back if back != child else 0\n"
+replace = "            fail[child] = 0\n"
+
+[[proof]]
+path = "the automaton links to a suffix that is no value"
+file = "maisecrets/redaction.py"
+find = "            link[child] = fail[child] if term[fail[child]] is not None else link[fail[child]]\n"
+replace = "            link[child] = link[fail[child]]\n"
+
+[[proof]]
+path = "the automaton takes the longest value past the limit"
+file = "maisecrets/redaction.py"
+find = "            if j + len(term[node]) <= stop:\n"
+replace = "            if True:\n"
+
+[[proof]]
+path = "a copy out of the text for each place"
+file = "maisecrets/redaction.py"
+find = "            out.append((p, best))\n    return out\n"
+replace = "            out.append((p, text[p:p + len(best)]))\n    return out\n"
+
+[[proof]]
+path = "a lookup at each place for a few starts"
+file = "maisecrets/redaction.py"
+find = "_FEW_STARTS = 48 "
+replace = "_FEW_STARTS = 0 "
+
+[[proof]]
+path = "the finds never give way"
+file = "maisecrets/redaction.py"
+find = "            if room < 0:\n                return None\n"
+replace = "            if False:\n                return None\n"

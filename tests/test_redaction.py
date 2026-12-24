@@ -447,6 +447,42 @@ class OneDiscoveryTests(_Base):
         self.assertEqual(redaction._again(f"{value}[x]{value}\n", [(len(value), len(value) + 3, None)],
                                           [(odd, e)], False), [])
 
+    def test_a_value_with_a_real_nul_is_masked_after_a_component(self):
+        # codex review of #260, round 8: the second search left out every value with "\0", the mark of a component in
+        # rest_text; a stored value with a real "\0" stayed in clear at its second place
+        value = "Zt6Wq2Lp" + "\0" + "9Vx4Kd7M"
+        text = f"{value} {value}\n"
+        hits = [detect.Match("password", "SECRET", value, 0, len(value))]
+        with mock.patch.object(Vault, "live_fingerprints", lambda self, prompt=False: {}):
+            out, _ = redaction.redact(text, hits, Vault(), "S1", [], tool=True)
+        self.assertNotIn("9Vx4Kd7M", out)
+        self.assertEqual(out.count("\u27e6SECRET_c"), 2, out)
+
+    def test_a_labelled_value_with_a_real_nul_is_masked_at_its_second_place(self):
+        # Gate B of #260, round 7: "password: <v> end\nagain <v> ok" with a "\0" in <v> left the second place in clear
+        value = "Qm7" + "xV2pL" + "\0" + "Rt8" + "kW4nZ"
+        for label in ("password: ", "api_key=", "secret: ", "token="):
+            with self.subTest(label=label):
+                self.clean()
+                out = self.bash(f"{label}{value} end\nagain {value} ok\n")
+                self.assertNotIn("kW4nZ", out)
+                self.assertNotIn("xV2pL", out)
+                self.assertIn(" end\nagain ", out)
+                self.assertIn(" ok\n", out)
+
+    def test_a_shorter_value_is_masked_where_a_longer_one_would_touch_a_trusted_reference(self):
+        # codex review of #260, round 8: the longest form at a place was chosen first and then dropped at a trusted
+        # reference, so the shorter value at the same place stayed in clear; the release before took each form alone
+        short = "Zt6Wq2Lp" + "9Vx4"
+        text = f"{short}[ref] x\n"
+        resolved = [(short, "<S>"), (short + "[", "<L>")] + [(f"Unused{i}" + "Kq7Wz", f"<U{i}>") for i in range(8)]
+        at = len(short)
+        with mock.patch.object(redaction, "_trusted_reference_spans", lambda t: [(at, at + 5)] if t == text else []):
+            for some in (resolved, resolved[:2]):           # the walk, and the finds of a few values
+                with self.subTest(values=len(some)), mock.patch.object(redaction, "_FIND_EACH", 8):
+                    found = redaction.places(text, None, some)
+                    self.assertEqual([(p.start, p.end, p.ref) for p in found], [(0, at, "<S>")])
+
     def test_a_name_in_another_case_is_masked_when_its_fold_is_long_enough(self):
         # Gate B L2 of #260, round 3: `Al Groß` has 7 characters and folds to the 8 of a stored `Al Gross`; the length
         # check before the fold passed it over
@@ -590,6 +626,13 @@ class OneDiscoveryTests(_Base):
             assert_linear(self, unions, chained, n)
 
 class PlacesTests(unittest.TestCase):
+    def setUp(self):
+        # the walk from 9 needles, as before Gate B round 7 raised the finds to 128: these tests read the walk; the
+        # reference test below reads the finds too
+        patch = mock.patch.object(redaction, "_FIND_EACH", 8)
+        patch.start()
+        self.addCleanup(patch.stop)
+
     def test_a_short_value_next_to_a_rule_hit_is_found(self):
         # the release before replaced the hit first; its placeholder ended in a bracket, which bounds the short value
         rest = "K9m2" + "Lx8Qw4"
@@ -600,11 +643,12 @@ class PlacesTests(unittest.TestCase):
         self.assertEqual(redaction.places("aZq7b", None, [("Zq7", "<Z>")]), [])
 
     @staticmethod
-    def longest_at_each_place(text: str, needles: list) -> list:
-        """The reference: at each place, the longest needle that starts there."""
+    def longest_at_each_place(text: str, needles: list, limit=None) -> list:
+        """The reference: at each place, the longest needle that starts there and ends before the limit."""
         out = []
         for at in range(len(text)):
-            here = [n for n in needles if n and text.startswith(n, at)]
+            stop = len(text) if limit is None else limit(at)
+            here = [n for n in needles if n and text.startswith(n, at) and at + len(n) <= stop]
             if here:
                 out.append((at, max(here, key=len)))
         return out
@@ -630,13 +674,50 @@ class PlacesTests(unittest.TestCase):
         for trial in range(400):
             abc = r.choice(["ab", "abc", "a\U0001f511.", "x*(?[|"])
             needles = ["".join(r.choice(abc) for _ in range(r.randint(0, 7))) for _ in range(r.randint(1, 24))]
-            needles += needles[:2]
+            needles += needles[:2] + [f"#{i}" for i in range(9)]       # more than 8: the walk, never the finds
             text = "".join(r.choice(abc) for _ in range(r.randint(0, 60)))
-            want = self.longest_at_each_place(text, needles)
+            cuts = sorted(r.sample(range(len(text) + 1), min(3, len(text) + 1)))
+            limit = (lambda p, cuts=cuts: next((c for c in cuts if c > p), len(text))) if trial % 2 else None
+            want = self.longest_at_each_place(text, needles, limit)
+            ns = sorted({n for n in needles if n}, key=lambda n: (-len(n), n))
             # the places where a needle starts: by a pattern for a few starts, by a lookup at each place for more
             for way, few in (("pattern", 10 ** 9), ("lookup", 0)):
                 with self.subTest(trial=trial, way=way), mock.patch.object(redaction, "_FEW_STARTS", few):
-                    self.assertEqual(redaction.occurrences(text, needles), want)
+                    got = redaction._walk(text, ns, limit)
+                    self.assertEqual(got, want)
+                    # each place keeps the needle itself, no copy out of the text (round 8)
+                    self.assertTrue(all(any(v is n for n in ns) for _at, v in got if len(v) > 1))
+            # a walk that gives way at its first place, to the automaton; the finds, and finds that give way
+            for way, each, most, room in (("automaton", 8, 0, None), ("finds after the walk", 8, 1 << 30, None),
+                                          ("finds", 1 << 30, 1 << 30, None),
+                                          ("automaton after the finds", 1 << 30, 1 << 30, 0)):
+                with self.subTest(trial=trial, way=way), mock.patch.object(redaction, "_WALK_STEPS", 0), \
+                        mock.patch.object(redaction, "_FIND_EACH", each), \
+                        mock.patch.object(redaction, "_FIND_MOST", most):
+                    if room is None:
+                        got = redaction.occurrences(text, ns, limit)
+                    else:
+                        with mock.patch.object(redaction, "_by_finds", lambda *a: None):
+                            got = redaction.occurrences(text, ns, limit)
+                    self.assertEqual(got, want)
+                    self.assertTrue(all(any(v is n for n in ns) for _at, v in got if len(v) > 1))
+
+    def test_a_few_starts_are_found_by_a_pattern_and_more_by_a_lookup(self):
+        # Gate B of #260, round 7: a lookup at each place for 9 to 48 starts was slower on every long output
+        class Counted(set):
+            asked = 0
+
+            def __contains__(self, x):
+                Counted.asked += 1
+                return set.__contains__(self, x)
+        text = "Zq" * 500 + "ab x"
+        for n, lookups in ((redaction._FEW_STARTS, 0), (redaction._FEW_STARTS + 1, len(text) - 1)):
+            with self.subTest(starts=n):
+                firsts = Counted(["ab"] + [f"{chr(0x100 + i)}y" for i in range(n - 1)])
+                Counted.asked = 0
+                self.assertEqual(list(redaction._starts(text, firsts, 2)), [len(text) - 4])
+                self.assertEqual(Counted.asked, lookups)
+        self.assertGreaterEqual(redaction._FEW_STARTS, 9)
 
     def test_many_values_with_a_shared_start_are_found_in_linear_time(self):
         # codex review of #260: numbered labels shared their first characters, and an index of the first characters
@@ -677,7 +758,56 @@ class PlacesTests(unittest.TestCase):
         assert_linear(self, lambda x: redaction.occurrences(x[1], x[0]), more, 131072)
         runs = ["q" * i for i in range(1, 513)] + [f"z{i:03d}" for i in range(9)]
         self.assertEqual(redaction.occurrences("q" * 600, runs)[:2], [(0, "q" * 512), (1, "q" * 512)])
-        assert_linear(self, lambda text: redaction.occurrences(text, runs), lambda n: "q" * n, 65536)
+
+        def runs_of(n):
+            # codex review of #260, round 8: the longest value grows with the text too
+            k = int(n ** 0.5)
+            return ["q" * i for i in range(1, k + 1)] + [f"z{i:03d}" for i in range(9)], "q" * n
+        assert_linear(self, lambda x: redaction.occurrences(x[1], x[0]), runs_of, 262144)
+
+    def test_the_finds_give_way_when_their_places_pass_twice_the_text(self):
+        # Gate B of #260, round 7: up to 128 needles a find each; `q` ... on a run of `q` gives each a place at each
+        # character, and the automaton then reads the text once
+        needles = ["q" * i for i in range(64, 0, -1)]      # the longest first, as occurrences() sorts them
+        self.assertIsNone(redaction._by_finds("q" * 4096, needles))
+        self.assertEqual(redaction._by_finds("q" * 40, needles[-2:]), [(i, "qq") for i in range(39)] + [(39, "q")])
+        with mock.patch.object(redaction, "_FIND_EACH", 128):
+            assert_linear(self, lambda x: redaction.occurrences(x, needles), lambda n: "q" * n, 131072)
+
+    def test_a_deep_tree_of_branches_is_read_in_linear_time(self):
+        # codex review of #260, round 8: `ab`, `aab`, `aaab` ... on a long run of `a`: each place walked every branch
+        # (d = 256: 1.40 s); the walk gives way to the finds, and above 512 needles to the automaton
+        def make(n):
+            d = int(n ** 0.5)
+            return ["a" * i + "b" for i in range(1, d + 1)], "a" * n + "b"
+        for way, most in (("finds", redaction._FIND_MOST), ("automaton", 0)):
+            with self.subTest(way=way), mock.patch.object(redaction, "_FIND_MOST", most):
+                needles, text = make(4096)
+                self.assertEqual(redaction.occurrences(text, needles)[-64:],
+                                 [(len(text) - 1 - i, "a" * i + "b") for i in range(64, 0, -1)])
+                assert_linear(self, lambda x: redaction.occurrences(x[1], x[0]), make, 262144)
+
+    def test_a_place_keeps_the_value_not_a_copy_of_it(self):
+        # codex review of #260, round 8: a copy out of the text for each place, 17.2 MB for one value of 4,096
+        # characters on a run of 8,192; the memory now grows with the text and the values, not with their product
+        import tracemalloc
+
+        def peak(d):
+            needles, text = ["q" * d] + [f"z{i}" for i in range(8)], "q" * (2 * d)
+            tracemalloc.start()
+            try:
+                found = redaction.occurrences(text, needles)
+                return tracemalloc.get_traced_memory()[1], found, needles[0]
+            finally:
+                tracemalloc.stop()
+        for way, steps, most in (("walk", 1 << 30, 0), ("finds", 0, 1 << 30), ("automaton", 0, 0)):
+            with self.subTest(way=way), mock.patch.object(redaction, "_WALK_STEPS", steps), \
+                    mock.patch.object(redaction, "_FIND_MOST", most):
+                large, found, value = peak(4096)
+                self.assertEqual(len(found), 4097)
+                self.assertTrue(all(v is value for _at, v in found))
+                # 1.3 MB at most on 3.15 (the automaton), a copy for each place is 16.8 MB
+                self.assertLess(large, 256 * (3 * 4096))
 
 
 class OneStoreWriteTests(_Base):
