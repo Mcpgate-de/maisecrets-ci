@@ -152,6 +152,11 @@ class LoneFirstLineTests(unittest.TestCase):
 
         assert_linear(self, step, many, 40000)
         assert_linear(self, step, nested, 40000)
+
+        def nested_cr(n):   # the same with CR alone: the window of each hit reads to the LF, here the end
+            text = (pw + "\r") * n
+            return text, [(i * (len(pw) + 1), len(text), ("notes",)) for i in range(n)]
+        assert_linear(self, step, nested_cr, 40000)
         assert_linear(self, step, lambda n: ("Kx7#" * n + NOTE, [(0, 4 * n + len(NOTE))]), 400000)
         assert_linear(self, step, lambda n: ("K" + " " * n + "x\n" + " " * n + "y", [(0, 2 * n + 4)]), 400000)
         assert_linear(self, lambda a: D.findings(a[0], channel="tool", fields=a[1]), many, 400)
@@ -473,43 +478,96 @@ class ReviewTests(unittest.TestCase):
             self.assertEqual(key, [(lf.path, m.start, m.end, m.value) for lf, m in want], (values, texts))
         self.assertGreater(min(spread), 100, "each way finds values")
 
-    def test_the_exact_spread_of_values_that_differ_in_their_signs_is_linear(self):
+    def test_the_exact_spread_reads_each_string_in_linear_time(self):
         import dataclasses
         import itertools
+        from unittest import mock
 
         from maisecrets.detection import Match
         from maisecrets.detection import leaves
-        searches = [0]
+        read = [0]   # characters searched or sliced: a regex over the string, find, count, a slice
+        real = leaves._RUN
+
+        class Run:
+            def __getattr__(self, name):
+                fn = getattr(real, name)
+
+                def counted(text, *a):
+                    read[0] += len(text)
+                    return fn(text, *a)
+                return counted
 
         class Counted(str):
-            def find(self, *a):
-                searches[0] += 1
-                return str.find(self, *a)
+            def find(self, sub, start=0, end=None):
+                at = str.find(self, sub, start, end)
+                read[0] += (len(self) if end is None else end) - start if at < 0 else at - start + len(sub)
+                return at
 
             def count(self, *a):
-                searches[0] += 1
+                read[0] += len(self)
                 return str.count(self, *a)
 
-        def run(n):   # n passwords with the same runs, each one only in its signs; one string per password
+            def __getitem__(self, i):
+                out = str.__getitem__(self, i)
+                read[0] += len(out)
+                return out
+        m0 = Match("lone-first-line", "SECRET", "x", 0, 1, 1.0, None)
+
+        def spread(pws, texts):   # one source string per password, then the strings to read
+            srcs = [leaves.Leaf(("s", i), pw, 0, 0, ()) for i, pw in enumerate(pws)]
+            source = [(leaf, dataclasses.replace(m0, start=0, end=len(pw), value=pw)) for leaf, pw in zip(srcs, pws)]
+            every = [leaves.Leaf(("f", i), Counted(t), 0, 0, ()) for i, t in enumerate(texts)]
+            read[0] = 0
+            with mock.patch.object(leaves, "_RUN", Run()):
+                got = leaves._spread(list(source), srcs + every, source, None, True, lambda leaf: False)
+            return got[len(source):], read[0]
+
+        def signs(n):   # the same runs, each password only in its signs; one string per password
             pws = ["Kx7%spQ2%svR9m%s" % s for s in itertools.islice(itertools.product("!#$%&*?@^~", repeat=3), n)]
-            m0 = Match("lone-first-line", "SECRET", "x", 0, 1, 1.0, None)
-            every = [leaves.Leaf(("f", i), Counted(pw + "\nnote"), 0, 0, ()) for i, pw in enumerate(pws)]
-            source = [(leaf, dataclasses.replace(m0, start=0, end=len(pw), value=pw)) for leaf, pw in zip(every, pws)]
-            searches[0] = 0
-            got = leaves._spread(list(source), every, source, None, True, lambda leaf: False)
+            got, cost = spread(pws, [pw + "\nnote" for pw in pws])
             self.assertEqual(len(got), n, "each string holds its own password only")
-            return searches[0]
-        small, big = run(100), run(800)
+            return cost
+        small, big = signs(100), signs(800)
         self.assertLess(big, small * 8 * 2, (small, big))   # linear: 8 times; one search per value: 64 times
 
-        pw = PASSWORDS[0]   # one value, and its first run in 10,000 places: one search, not a lookup per place
-        leaf = leaves.Leaf(("f",), Counted("Kx7 " * 10_000 + pw), 0, 0, ())
-        m = Match("lone-first-line", "SECRET", pw, 0, len(pw), 1.0, None)
+        def runs(n):   # each password its own first run; one string with all these runs (codex: 400 took 1.1 M)
+            pws = ["Kx%04d#pQ2!vR9m" % i for i in range(n)]
+            got, cost = spread(pws, [" ".join("Kx%04d" % i for i in range(n)) + " " + pws[-1]])
+            self.assertEqual(len(got), 1)
+            return cost
+        small, big = runs(100), runs(400)
+        self.assertLess(big, small * 4 * 2, (small, big))   # linear: 4 times; a search per run: 16 times
+
+        text = "Kx7 " * 10_000 + PASSWORDS[0]   # one value, its first run in 10,000 places
+        got, cost = spread([PASSWORDS[0]], [text])
+        self.assertEqual([f.start for _, f in got], [40_000])
+        self.assertLess(cost, 10 * len(text))
+
+    def test_the_exact_spread_checks_the_clock_while_it_places_the_hits(self):
+        import dataclasses
+        import types
+        from unittest import mock
+
+        from maisecrets.detection import Match, ScanIncomplete
+        from maisecrets.detection import leaves
+        pw = PASSWORDS[0]
         src = leaves.Leaf(("s",), pw, 0, 0, ())
-        searches[0] = 0
-        got = leaves._spread([(src, m)], [src, leaf], [(src, m)], None, True, lambda leaf: False)
-        self.assertEqual([(lf.path, f.start) for lf, f in got], [(("s",), 0), (("f",), 40_000)])
-        self.assertLess(searches[0], 10)
+        leaf = leaves.Leaf(("f",), (pw + " ") * 5_000, 0, 0, ())
+        other = leaves.Leaf(("g",), pw, 0, 0, ())
+        m = dataclasses.replace(Match("lone-first-line", "SECRET", "x", 0, 1, 1.0, None), end=len(pw), value=pw)
+        placed, real = [], leaves._place
+
+        def place(added, *a):   # the clock passes the deadline at the first hit placed
+            placed.append(1)
+            return real(added, *a)
+        clock = types.SimpleNamespace(monotonic=lambda: 10.0 if placed else 0.0)
+        with mock.patch.object(leaves, "_place", place), mock.patch.object(leaves, "time", clock):
+            with self.assertRaises(ScanIncomplete) as cut:
+                leaves._spread([(src, m)], [src, leaf, other], [(src, m)], 5.0, True, lambda x: x is src)
+        e = cut.exception
+        self.assertLess(len(placed), 1_000, "the clock stops the placement")
+        self.assertEqual(len(e.findings), 1 + len(placed), "the source and the hits placed so far")
+        self.assertEqual([x.path for x in e.read], [("s",)], "a string placed in part is not read")
 
     def test_a_key_of_blanks_and_digits_reads_the_same_in_the_step_and_the_spread(self):
         v = PASSWORDS[6]
@@ -944,19 +1002,85 @@ class DeadlineTests(unittest.TestCase):
         self.assertLess(len(windows), 16, "the windows end when they hold an eighth of the text")
         self.assertEqual(len(seen) - len(windows), 301 - len(windows), "then the whole text, indexed once")
 
-    def test_a_line_break_of_cr_alone_ends_the_test_code_window_too(self):
+    def test_a_class_after_a_cr_in_a_diff_hunk_line_still_counts(self):
+        from maisecrets.detection import text_index as ti
+        from maisecrets.detection.field_lines import lone_added
+        head = "    def test_x(self):\n@@ "   # the hunk line reads to its LF: the class after the CR ends the test
+        text = head + PASSWORDS[0] + "\r class Db\nmore"
+        ti._TEXT_INDEX.text = None
+        self.assertEqual(len(lone_added(text, [], [(len(head), len(text))], "tool")), 1)
+
+    def test_the_test_code_window_gives_the_answer_of_the_whole_text(self):
+        import random
+
+        from maisecrets.detection import core
+        from maisecrets.detection import text_index as ti
+        from maisecrets.detection.field_lines import _fixture
+        rnd = random.Random(240)
+        parts = ["\n", "\r", "\r\n", "@@ -1,2 +1,2 @@", "@@ ", "class Db", "class TestX:", "def test_x(self):",
+                 "def run():", "    ", "x = 1", "+", "-", " ", "# test", "assert ", "it('a', () => {", "})",
+                 "tests/test_a.py:3:", "diff --git a/x b/x", "class Tests(", "    def test_y(self):", "\t"]
+        for case in range(400):
+            before = "".join(rnd.choice(parts) for _ in range(rnd.randint(0, 30)))
+            after = "".join(rnd.choice(parts) for _ in range(rnd.randint(0, 12)))
+            text = before + PASSWORDS[case % 3] + after
+            m = core.Match("lone-first-line", "SECRET", PASSWORDS[case % 3], len(before),
+                           len(before) + len(PASSWORDS[case % 3]), 1.0, None)
+            for path in ("tool", "tests/test_a.py", "src/a.py"):
+                ti._TEXT_INDEX.text = None
+                want = ti.in_test_code(text, m.start, path)
+                ti._TEXT_INDEX.text = None
+                self.assertEqual(_fixture(m, text, path, [len(text)]), want, (path, text))
+
+    def test_the_line_patterns_of_the_test_code_check_stop_at_the_line_of_the_hit(self):
         from unittest import mock
 
         from maisecrets.detection import text_index as ti
         from maisecrets.detection.field_lines import lone_added
-        seen, real = [], ti.in_test_code
-        for text in (PASSWORDS[0] + "\rnote " + "word ab12 " * 100_000,   # CR alone: one line of 1 MB for LF
-                     PASSWORDS[0] + "\r\nnote " + "word ab12 " * 100_000):
-            seen.clear()
-            ti._TEXT_INDEX.text = None
-            with mock.patch.object(ti, "in_test_code", lambda t, *a: seen.append(len(t)) or real(t, *a)):
-                self.assertEqual(len(lone_added(text, [], [(0, len(text))], "tool")), 1)
-            self.assertEqual(seen, [len(PASSWORDS[0]) + 1], "the line of the hit, to its CR")
+        text = "x = 1\n" + PASSWORDS[0] + "\rnote " + "word ab12 " * 100_000   # CR alone: one line of 1 MB
+        read = [0]
+
+        def counted(rx):
+            class Rx:
+                def __getattr__(self, name):
+                    return getattr(rx, name)
+
+                def finditer(self, s, pos=0, endpos=None):
+                    read[0] += (len(s) if endpos is None else endpos) - pos
+                    return rx.finditer(s, pos, len(s) if endpos is None else endpos)
+            return Rx()
+        names = ("_DIFF_FILE_RE", "_TEST_MARKER_RE", "_TEST_METHOD_RE", "_CLASS_LINE_RE")
+        ti._TEXT_INDEX.text = None
+        with mock.patch.multiple(ti, **{n: counted(getattr(ti, n)) for n in names}):
+            self.assertEqual(len(lone_added(text, [], [(6, len(text))], "tool")), 1)
+        self.assertLess(read[0], 100, "a pass over the 1 MB line of the hit")
+
+    def test_a_long_line_after_the_hit_is_searched_for_its_lf_only_before_the_deadline(self):
+        from unittest import mock
+
+        from maisecrets.detection import ScanIncomplete, field_lines
+        from maisecrets.detection import deadline as dl
+        from maisecrets.detection import text_index as ti
+        text = PASSWORDS[0] + "\rnote " + "word ab12 " * 100_000   # CR alone: one line of 1 MB to its end
+        calls, real = [], field_lines._lone_token
+
+        def token_then_late(v):   # the deadline passes after the token's form is checked
+            calls.append(v)
+            return real(v)
+        searched, find = [], str.find
+
+        class Text(str):
+            def find(self, sub, *a):
+                searched.append(a)
+                return find(self, sub, *a)
+        ti._TEXT_INDEX.text = None
+        with mock.patch.object(field_lines, "_lone_token", token_then_late), \
+                mock.patch.object(dl, "passed", lambda d=None: bool(calls)), \
+                mock.patch.object(ti, "in_test_code", side_effect=AssertionError("read past the deadline")):
+            with self.assertRaises(ScanIncomplete):
+                field_lines.lone_added(Text(text), [], [(0, len(text))], "tool", (), 1e18)
+        self.assertEqual(len(calls), 1)
+        self.assertLessEqual(len([a for a in searched if len(a) == 2]), 1, "one piece searched for the LF")
 
     def test_a_long_text_is_indexed_for_the_test_code_check_only_before_the_deadline(self):
         from unittest import mock

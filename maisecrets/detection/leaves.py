@@ -613,10 +613,11 @@ _FEW, _SPARSE = 8, 2048
 
 def _spread_exact(out: list, every: list, values: dict, taken: dict, keeps, deadline) -> list:
     """_spread(exact=True), #240: a value stands at a whole word, so its first run of letters and digits stands there as
-    a whole run, at its offset in the value. A string is read at the places of the first runs it holds, and each value
-    of that run and shape is looked up there, not searched for: values that share their runs and differ only in their
-    signs cost one lookup per place, not one search per string each (codex, 2026-12-24: 2,000 strings took 1.79 s).
-    A run with few values, or one that stands in many places, is searched value by value, as _spread does."""
+    a whole run, at its offset in the value. One pass over the runs of a string finds the places of the first runs,
+    and each value of that run and shape is looked up there: values that share their runs and differ only in their
+    signs, or that each have their own first run, cost one lookup per place, not one search of the string each
+    (codex, 2026-12-24: 2,000 strings took 1.79 s). A value has 8 to 32 characters (lone_added), so a run has a few
+    shapes. The hits are placed in the order of _spread: value by value, each at its places from the left."""
     from .field_lines import _Taken
     by_order = list(values)
     order = {value: i for i, value in enumerate(by_order)}
@@ -624,14 +625,13 @@ def _spread_exact(out: list, every: list, values: dict, taken: dict, keeps, dead
     for value in values:   # each value has a letter and a digit (field_lines._lone_token), so a first run
         r = _RUN.search(value)
         shapes.setdefault(r.group(), {}).setdefault((r.start(), len(value)), set()).add(value)
-    of_run = {run: [v for vs in sh.values() for v in vs] for run, sh in shapes.items()}
     added, done, steps, due = [], set(), 0, 512
 
     def late() -> None:   # read: the strings searched to their end, as in _spread (#245)
         if deadline is not None and deadline <= time.monotonic():
             raise ScanIncomplete(out + added, "deadline", [x for x in every if id(x) in done or keeps(x)])
 
-    def tick(weight: int = 1) -> None:   # the clock once per 512 steps: the places and the values tried
+    def tick(weight: int = 1) -> None:   # the clock once per 512 steps: the runs, the lookups and the places
         nonlocal steps, due
         steps += weight
         if steps >= due:
@@ -640,27 +640,24 @@ def _spread_exact(out: list, every: list, values: dict, taken: dict, keeps, dead
         if keeps(leaf):
             continue
         late()
-        tick(1 + len(leaf.value) // 4096)
-        text, found = leaf.value, []
-        for run in shapes.keys() & set(_RUN.findall(text)):
-            vs, size = of_run[run], len(text)
-            if len(vs) <= _FEW or text.count(run) > len(vs) * (1 + size // 1024):
-                for value in vs:   # one search per value
-                    tick(1 + size // 4096)
-                    found += [(order[value], at) for at in _places(text, value, tick, text.find(value))]
+        text, found = leaf.value, {}
+        for m in _RUN.finditer(text):   # each run as a whole run
+            tick()
+            group = shapes.get(m.group())
+            if group is None:
                 continue
-            p = text.find(run)
-            while p >= 0:   # at each place of the run as a whole run: a lookup per shape
-                tick(len(shapes[run]))
-                if not (p and text[p - 1].isalnum()) and not text[p + len(run):p + len(run) + 1].isalnum():
-                    for (k, n), group in shapes[run].items():
-                        if p >= k and text[p - k:p - k + n] in group:
-                            found.append((order[text[p - k:p - k + n]], p - k))
-                p = text.find(run, p + 1)
-        if found:   # the order of _spread: value by value, each at its places from the left
+            p = m.start()
+            for (k, n), vs in group.items():
+                tick()
+                v = text[p - k:p - k + n] if p >= k else ""
+                if v in vs:
+                    found.setdefault(order[v], []).append(p - k)
+        if found:
             index = _Taken(taken.get(id(leaf), ()), len(text))
-            for i, at in sorted(found):
-                _place(added, leaf, values[by_order[i]], by_order[i], text, index, (at,))
+            for i in sorted(found):
+                for at in found[i]:
+                    tick()
+                    _place(added, leaf, values[by_order[i]], by_order[i], text, index, (at,))
         done.add(id(leaf))
     return out + added
 

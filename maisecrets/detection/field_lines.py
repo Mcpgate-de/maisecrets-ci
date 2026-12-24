@@ -532,13 +532,28 @@ _NOT_SPACE = re.compile(r"\S")
 _SPACE = re.compile(r"\s")
 
 
+def _window_index(ti, text: str, start: int) -> None:
+    """The index that in_test_code makes of a window, without a pass of its line patterns over the line of the hit:
+    each one starts at a line start and reads no LF, so in the window only a match at the line start of the hit, or
+    before it, can count. A CR alone and 10 MB after the hit took 250 ms in these passes (codex, 2026-12-24)."""
+    nl = [m.start() for m in ti._NL_RE.finditer(text)]
+    i = bisect.bisect_left(nl, start)
+    ls = nl[i - 1] + 1 if i else 0
+    cache = {"nl": nl}
+    for name, rx in (("diff", ti._DIFF_FILE_RE), ("marker", ti._TEST_MARKER_RE), ("defs", ti._TEST_METHOD_RE),
+                     ("classes", ti._CLASS_LINE_RE)):
+        cache[name] = [m.start() for m in rx.finditer(text, 0, ls)] + ([ls] if rx.match(text, ls) else [])
+    ti._TEXT_INDEX.text, ti._TEXT_INDEX.cache = text, cache
+
+
 def _fixture(m, text: str, path: str, budget=None, late=None) -> bool:
     """core.is_fixture for a hit of this step, which has no label rule: in test code it is a fixture. A value that a
     shape rule finds is a hit of the scan already, so the step never adds it. In a text the scan did not index,
-    in_test_code gets only the lines it reads (40 above the hit, from its field start, to the line break after its
-    token, CR or LF as in _Index), until these windows hold `budget` characters (lone_added: an eighth of the text, so
-    that many hits cost at most that eighth more): then it indexes the whole text once. That index of a record string
-    of 20 MB took 0.9 s. Before an index of a text over one piece of _Index, late() checks the deadline."""
+    in_test_code gets only the lines it reads (40 above the hit, from its field start, to the LF after it: its
+    patterns read a CR as a part of the line), until these windows hold `budget` characters (lone_added: an eighth of
+    the text, so that many hits cost at most that eighth more): then it indexes the whole text once. That index of a
+    record string of 20 MB took 0.9 s. late() checks the deadline per piece of _Index in the search for that LF and
+    before an index of a text over one piece."""
     from . import text_index as ti
     start = m.start
     if getattr(ti._TEXT_INDEX, "text", None) is not text:
@@ -548,9 +563,17 @@ def _fixture(m, text: str, path: str, budget=None, late=None) -> bool:
                 if not a:
                     break
                 a = text.rfind("\n", 0, a - 1) + 1
-            a, e = max(a, ti.field_start(text, start)), _BREAK_RE.search(text, start)
-            text, start = text[a:len(text) if e is None else e.end()], start - a
+            e, step = -1, _Index.STEP
+            for b in range(start, len(text), step):   # the LF after the hit, a piece at a time
+                if b > start and late is not None:
+                    late()
+                e = text.find("\n", b, b + step)
+                if e >= 0:
+                    break
+            a = max(a, ti.field_start(text, start))
+            text, start = text[a:len(text) if e < 0 else e + 1], start - a
             budget[0] -= len(text)
+            _window_index(ti, text, start)
         if late is not None and len(text) > _Index.STEP:
             late()
     return ti.in_test_code(text, start, path)
