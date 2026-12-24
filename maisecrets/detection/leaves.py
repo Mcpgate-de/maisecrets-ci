@@ -26,6 +26,7 @@ import json
 import re
 import time
 
+from . import enclosing as _enclosing
 from . import normalise as _norm
 from . import timing as _timing
 from . import late_rules as _late
@@ -729,6 +730,7 @@ def _placed(found: list, placed: list) -> list:
     return out
 
 
+@_enclosing.for_leaves   # last: the rest of a password around a token (#262)
 def findings_by_leaf(detector, obj, channel: str = "tool", layout: str = "lines", *, numbers: bool = False,
                      label=None, **kwargs) -> list:
     """The findings of the object's strings, as `(leaf, match)`: `match.start`, `match.end` and `match.value` are
@@ -774,8 +776,9 @@ def findings_by_leaf(detector, obj, channel: str = "tool", layout: str = "lines"
                 found, every, jtext = _scan_layout(detector, obj, channel, layout, lab, prep, rec, outer, kwargs)
         except ScanIncomplete as e:
             if e.read:   # a string is read whole only after its late step: none ran (#236)
-                e.read = [x for x in e.read if not _late.hinted(x.value, _late.auth_field(x.path), channel)
-                          and not (wait and wait(x))]
+                with _late.deadline(kwargs.get("deadline")):   # the hints make no copy past it (#258)
+                    e.read = [x for x in e.read if not _late.leaf_hinted(x, channel)
+                              and not (wait and wait(x))]
             raise
         try:
             found = _late_last(detector, found, every, channel, kwargs, _layout_place(jtext, lab))
@@ -857,10 +860,15 @@ def _late_last(detector, found: list, every: list, channel: str, kwargs: dict, p
     out = list(found)
     # under the detector's rules; a detector of the caller that wraps one has no _run: the active detector's rules
     run = getattr(detector, "_run", None) or (lambda fn, *a: fn(*a))
+    with _late.deadline(kwargs.get("deadline")):   # the hints and the read of a cut make no copy past it (#258)
+        return _late_each(run, every, mine, out, channel, kwargs, place)
+
+
+def _late_each(run, every: list, mine: dict, out: list, channel: str, kwargs: dict, place) -> list:
     for i, leaf in enumerate(every):
         # a string under an Authorization key reads as the value after that label (#243)
-        auth = [(0, len(leaf.value))] if _late.auth_field(leaf.path) else []
-        if not _late.hinted(leaf.value, bool(auth), channel):
+        auth = _late.field_spans(leaf.path, len(leaf.value))   # also a field named FORGEJO_PAT (#258)
+        if not _late.hinted(leaf.value, auth, channel):
             continue
         hits = mine.get(id(leaf), [])
         try:
@@ -869,7 +877,7 @@ def _late_last(detector, found: list, every: list, channel: str, kwargs: dict, p
                       where)
         except ScanIncomplete as e:
             read = every[:i] + [x for x in every[i + 1:]
-                                if not _late.hinted(x.value, _late.auth_field(x.path), channel)]
+                                if not _late.leaf_hinted(x, channel)]
             raise _timing.attach(ScanIncomplete(out, e.reason, read)) from None
         old = {id(m) for m in hits}
         out += [(leaf, m) for m in got if id(m) not in old]

@@ -18,6 +18,33 @@ a to-do.
   clear beside an address where the row is not taken: a cell with a space in it after CR CR LF, a bar table in the
   next field, and a row behind spaces whose cell does not read as a password. A row whose name cell starts with `password:` can leave the part
   before the comma in the clear (as in 0.9.64).
+- **The middle of three `password=` values on one line.** In a line of three `password=<value>` pairs (each value of 30
+  characters) the keyword rules read the first and the last value, not the middle one, also when no token is in it. A token inside the middle
+  value keeps its own hit, and the rest of that value stays in the clear (#262 adds only what such a value would get).
+  Two pairs can also leave a rest: in `password=abc, pwd=-LEUA<token>;` #262 masks `-LEUA` for 291 of 300 random
+  runner tokens. For the other 9 the copy with the neutral value gets no hit there, and `-LEUA` stays in the clear.
+- **A name beside the rest of a password, with a name service of the caller that has no `hide`.** findings_with
+  sends the rest around a token as occupied spans to such a service, and it drops a name that touches one: in
+  `password: abc.<token>.x%-Ada Lovelace` the name stays in the clear (as for any other finding there). The
+  built-in RemoteDetector takes the rest as `hide` and keeps the name.
+- **A token inside a password in a string of a structured tool result read alone.** Where the hook scans each string
+  of a dict result on its own, without its key, the string `abc.<token>.xyz` under the key `password` has no label:
+  the token keeps its hit and `abc.` and `.xyz` stay in the clear (as before #262). The library's findings_by_leaf
+  reads a string after its key and masks the whole value.
+- **A Gitea or Forgejo access token without its name (#258).** A personal access token is 40 hex digits, the shape
+  of a git commit id, so it is masked only where its context names it: after a key name with forgejo, codeberg or
+  gitea (also the key of a structured field), after `Authorization: token`, in the line of `admin user
+  generate-access-token`, and in the JSON text of the API answer (`"sha1"` right before `"token_last_eight"`). The
+  bare value, and the API answer given to `findings_by_leaf` as an object (each field is read alone, so `sha1` has no
+  `token_last_eight` beside it), stay in the clear unless another rule finds the value. The name must start at a
+  word edge: a camel prefix (`myForgejoPat`) gives no hit, as `MY_FORGEJO_PAT` does. A word that names a digest as the
+  segment right before the provider (`HASH_FORGEJO_PAT`, `SHA256_FORGEJO_PAT`, `MD5SUM_FORGEJO_PAT`), or a digest word
+  with `of` between (`SHA_OF_FORGEJO_PAT`, `shaOf_FORGEJO_PAT`), refuses the name. A short word alone (`SHA_`, `FP_`,
+  `MD5_`) and a digest word elsewhere (`FP_GROWTH_FORGEJO_PAT`) do not; nor a digest word after another provider
+  (`GITEA_HASH_FORGEJO_PAT`: the name starts at `GITEA`). A plural (`HASHES_FORGEJO_PAT`) and a digest word in parts
+  (`SHA_256_SUM_FORGEJO_PAT`, `sha 256 sum`) are not read as a digest word: the value is masked, the safe side. Before `key` only `public` and `pub` refuse the name (`FORGEJO_PUBLIC_KEY`); before
+  token, secret, access or pat no word does (`FORGEJO_PUBLIC_PAT`, `FORGEJO_HASH_PAT`). Past the deadline, a tool-channel
+  text with a non-ASCII character, `&` or ESC now ends with ScanIncomplete where the base returned complete (no copy).
 - **A value past a lone carriage return in a record field stays masked (#257).** A finding of the record scan can run
   past a lone `\r` into the next line, so more text is masked than the value. Nothing leaks. maisecrets does not cut
   such a finding at the `\r`: a cut cannot tell a new field from a continuation of the value (`SSN=078-05\r  -1120`),
@@ -33,8 +60,9 @@ a to-do.
   (`X-Authorization:`), and a HAR header pair (`{"name": "authorization", "value": "bearer <value>"}`). There, and at
   the start of a text or in a sentence, the value after a scheme word in another case stays in the clear unless another
   rule finds it. Where another rule finds a part of the value first (a DER key body, a GitHub token), that hit keeps
-  its span and kind, and the rest of the value is added only with 16 characters and more: `bearer <DER body>abcd`
-  leaves `abcd` in the clear, where `Bearer` covers the whole value with one hit. A rest that the name service leaves
+  its span and kind. Beside a token the rest of the value is added whole (#262); beside a DER key body only with 16
+  characters and more: `bearer <DER body>abcd` leaves `abcd` in the clear, where `Bearer` covers the whole value with
+  one hit. A rest that the name service leaves
   needs the same 16 characters. Also not read as a label: a key in backticks (`` `Authorization`: bearer <value> ``).
   A label or a scheme word in another case inside a base64, hex or gzip run is not read, also in the value of an
   Authorization field; the exact word is read there. A field (fields=) that ends inside the value gives a hit up to the field end only; the

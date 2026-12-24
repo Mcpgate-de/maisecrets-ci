@@ -527,7 +527,11 @@ and while it prepares the scan (since 0.9.42, #152): before the JSON text, after
 the response. A deadline that has passed at the call stops there, with no findings, before any text is built; in layout
 `lines` this holds also for an object with no string, which returned `[]` before. The step of the personal data
 checks it at each hit of each of its regular expressions too, and a cut step frees no number of a company (since the
-next release, #203). How far past the deadline a scan can run is the time of the step that is running then; a regular
+next release, #203). The last step (the late rules) makes no copy of a text without its disguise characters past the
+deadline (since the next release, #258), in `findings()`, `findings_with()` and `findings_by_leaf()` alike, also in
+the hints before it and in the strings that a cut scan reports as read: in the tool channel, a text with a character that the copy takes out or
+changes (any non-ASCII character, `&` or ESC) then stops with ScanIncomplete, also when the copy would hold no word
+that starts a late rule (`Grüße aus München`, `a=1&b=2`). How far past the deadline a scan can run is the time of the step that is running then; a regular
 expression of one rule always runs over the whole text. Measured on the reference host (`bench/`, a quiet Zen 5 core)
 on synthetic tool results of 1, 2 and 4 MiB (code, a password export, a password table over the whole text, prose,
 one run of characters without a space, a table of names, addresses and passwords), deadlines of 0.5 s and 2 s, the
@@ -811,6 +815,43 @@ neither a count nor a credential) or `count`; it is `None` for every other findi
 other texts can copy only a `credential` one (#169). A response carries it as `provenance.label`. They are not in `__all__`; a
 change to them goes into the changelog under "API" without a deprecation until a minor release makes them stable.
 `tests/test_remote_detector.py` holds the points above against a fake service of each format.
+
+## A token inside a longer credential (since the next release, #262)
+
+A token rule runs before the password and URL rules and takes its span first. In `password=abc.<token>.xyz` or
+`https://user:<token>!xyz@host` the wider password hit then overlapped it and was dropped, so `abc.` and `.xyz` stayed
+in the clear. Each entry point (`scan`, `findings`, with or without `fields=`, `findings_with`, `findings_by_leaf` in
+both layouts) now adds, as its last step, the parts of the wider value that no finding covers
+(`maisecrets/detection/enclosing.py`):
+
+- **When:** a SECRET hit of a shape rule that is not alone on its line, in a window that holds a word of a password,
+  key, token or Authorization label in any label language (the prefilter literals of `rules/labels/` and the password
+  words of the keyword rules), a curl user option or a URL user part (`enclosing._hint()`; for fields= also the field
+  name). A URL path or the end of a sentence costs no second scan. In a quoted value a comma, an `@`, an `&`, a
+  colon or a blank does not end the value: the scan below decides where it ends.
+- **How:** the text around it is scanned once more, late rules included, with the token replaced by a neutral value
+  of its length. The window is up to 200 characters on each side; a line start or end up to 200 characters further is
+  taken in. Joined windows stop at 1,600 characters; the next one reads back over the last. Where the windows cover
+  more than a third of the text, one copy of the whole text is scanned instead, with each token neutral, and a wider
+  hit is clipped to the window of its token. Measured cost on 2,000 repeats of a shape, against the release before: 1.3 to 2.2 times base on long lines with
+  tokens and label words; about 4 times where every 40 characters hold a token in a password, because each such
+  password is a hit that the allow list checks; linear in the length of the text. For findings_by_leaf the string is read after its key. A SECRET hit there that holds the token and more
+  is the wider hit, if a credential rule made it: a label or keyword rule, or a rule that reads a value from the
+  structure of a credential (`enclosing.CREDENTIAL_SHAPES`: URL user parts, connection strings, curl options). Each
+  of its parts that no finding covers and that holds a letter or digit becomes a finding of its rule. After `bearer`
+  in another case a DER key body and its rest stay the late auth rule's own case (a rest of 16 characters and more).
+- **findings_with:** the parts are found before the name service is asked. They go out as `hide`, as the key parts,
+  where the service's ask() names it, so a name beside a part keeps its span; any other service gets them as
+  occupied spans, and drops a name that touches one (docs/KNOWN-GAPS.md). They come back whole: the 16 characters that a rest of auth-scheme-any-case needs after the
+  name service do not apply to them, so findings_with masks what findings masks.
+- **findings_by_leaf:** the wider value spreads to the other strings that hold it as a whole word, as the values of
+  the other findings spread. The caller's label is asked once for each path.
+- **What it never does:** change the span, rule or type of a finding, or add a part of a value that the allow list
+  names, an address around a token, or a hit of another shape rule that the neutral value makes. Past the deadline it
+  raises `ScanIncomplete` with the findings of before.
+
+`tests/test_token_inside_a_password.py` checks every prefix family of `rules/prefixes.txt` in composite passwords, URL
+credentials and quoted values: the masked characters are a superset of those of the same text with a neutral value.
 
 ## The old names
 

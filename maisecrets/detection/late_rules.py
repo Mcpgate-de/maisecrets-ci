@@ -13,10 +13,14 @@ import contextlib
 import contextvars
 import heapq
 
+from . import deadline as _deadline
 from .lazy_regex import LazyRx as _LazyRx
-from .own_rules import OWN_RULES
+from .own_rules import GITEA_NAME, OWN_RULES
 
 LATE_IDS = frozenset(d["id"] for d in OWN_RULES if d.get("late"))
+# the Gitea and Forgejo rules of #258 (`late: last`): they add only after the other late rules finished, against all
+# of their hits (last_added), so an Authorization value or a DER body around one keeps its span
+LAST_IDS = frozenset(d["id"] for d in OWN_RULES if d.get("late") == "last")
 LATE_PASS = contextvars.ContextVar("maisecrets_late_pass", default=False)   # the late rules run, and only they
 IN_SCAN = contextvars.ContextVar("maisecrets_in_scan", default=False)       # a scan() or findings() holds the step
 # the starts of private-key-der-base64; the word authorization of auth-scheme-any-case (not preauthorization or
@@ -25,6 +29,12 @@ IN_SCAN = contextvars.ContextVar("maisecrets_in_scan", default=False)       # a 
 _DER_HINT_RE = _LazyRx(r"M[A-I][A-Za-z0-9+/]{58}|b3BlbnNzaC1rZXktdjE")
 PEM_ID = "private-key"   # its added parts (pem_matches.pem_added) come last too (#252)
 _PEM_HINT_RE = _LazyRx(r"(?i)-----BEGIN[ A-Z0-9_-]{0,100}PRIVATE KEY")
+# the starts of the LAST_IDS rules: gto_, the admin line, the token_last_eight field of the API answer, a name with
+# forgejo, codeberg or gitea; in the tool channel also in the copy without disguises, as for authorization
+_LAST_HINT_RE = _LazyRx(r"gto_[a-z2-7]{51}[aq]|successfully created: [0-9a-f]{40}|token_last_eight"
+                        r"|(?i:forgejo|codeberg|gitea)")
+_HEX40_RE = _LazyRx(r"[0-9a-f]{40}")
+_GITEA_NAME_RE = _LazyRx(GITEA_NAME + r"\Z")
 # an escaped line break or tab of JSON text: an odd run of 1, 3 or 5 backslashes before n, r or t (as the rule)
 _AUTH_ESC = r"(?<=(?<!\\)\\[nrt])|(?<=(?<!\\)\\\\\\[nrt])|(?<=(?<!\\)\\\\\\\\\\[nrt])"
 _AUTH_HINT_RE = _LazyRx(r"(?:(?<![A-Za-z0-9_])|" + _AUTH_ESC + r")(?ai:authorization)(?![A-Za-z0-9_])")
@@ -69,13 +79,56 @@ def auth_field(path) -> bool:
     authorization.0), in ASCII case only (no dotless i) and whole. One answer for every entry point: a caller's
     fields= and the key of findings_by_leaf. The part names the value itself; authorization.value and
     authorization.id are fields of their own (the gateway's label of such a string is its last key too)."""
-    name = next((p for p in reversed(path) if isinstance(p, str)), "") if isinstance(path, (list, tuple)) else ""
+    name = auth_name(path)
     return name.isascii() and name.lower() in _AUTH_NAMES
 
 
+def auth_name(path) -> str:
+    """The last str part of a field path, after any list index; "" for no path."""
+    return next((p for p in reversed(path) if isinstance(p, str)), "") if isinstance(path, (list, tuple)) else ""
+
+
+def last_field(path) -> str:
+    """The name of a field that names a Gitea or Forgejo token (FORGEJO_PAT, MY_FORGEJO_PAT, app.forgejo.pat): its
+    last str part, when it ends in such a name, or "". The value of such a field reads as the value after that name
+    (#258), as an Authorization value does. A name with a disguise character in it is given as it is when its copy
+    without disguises is such a name: only the tool channel reads it (_named)."""
+    name = auth_name(path)
+    if len(name) > 64:
+        return ""
+    return name if _name_ok(name) or _DISGUISE_RE.search(name) and _name_ok(_plain_name(name)) else ""
+
+
+def _name_ok(name: str) -> bool:
+    """Whether the name ends in a Gitea name, in ASCII from its start (a prefix such as café_ may be any text)."""
+    m = _GITEA_NAME_RE.search(name)
+    return bool(m) and name[m.start():].isascii()
+
+
+def _plain_name(name: str) -> str:
+    """A field name without its disguise characters, as the tool channel reads it."""
+    if not _DISGUISE_RE.search(name):
+        return name
+    n = _plain(name)
+    return n.text if n is not None else name
+
+
+def field_spans(path, n: int) -> list:
+    """The late fields of one string of length n under `path`: [(0, n)] for an Authorization field, [(0, n, name)]
+    for a field that last_field names, else []."""
+    if auth_field(path):
+        return [(0, n)]
+    name = last_field(path)
+    return [(0, n, name)] if name else []
+
+
 def auth_spans(fields) -> list:
-    """(start, end) of each field of a caller's fields= ((start, end, path), ...) that auth_field names."""
-    return [(f[0], f[1]) for f in fields or () if auth_field(f[2])]
+    """(start, end) of each field of a caller's fields= ((start, end, path), ...) that auth_field names, and
+    (start, end, name) of each one that last_field names."""
+    out = []
+    for f in fields or ():
+        out += [(f[0], f[1]) + x[2:] for x in field_spans(f[2], 0)]
+    return out
 
 
 def _plain_stages():
@@ -105,8 +158,47 @@ def _auth_hinted(text: str, channel: str) -> bool:
         return True
     if channel != "tool" or not _DISGUISE_RE.search(text):
         return False
+    if _deadline.passed():
+        return True   # no copy past the deadline: the scan after the hint stops there
     n = _plain(text)
     return n is not None and n.text is not text and bool(_AUTH_HINT_RE.search(n.text))
+
+
+def _last_hinted(text: str, channel: str) -> bool:
+    """Whether a start of a LAST_IDS rule is in the text, or in the tool channel in its copy without disguises."""
+    if _LAST_HINT_RE.search(text):
+        return True
+    if channel == "tool" and _DISGUISE_RE.search(text) and _deadline.passed():
+        return True   # no copy past the deadline: the scan after the hint stops there
+    n = _plain(text) if channel == "tool" and _DISGUISE_RE.search(text) else None
+    return n is not None and n.text is not text and bool(_LAST_HINT_RE.search(n.text))
+
+
+def _named(text: str, auth, channel: str = "prompt", strict: bool = False) -> list:
+    """(start, end, name) of each distinct field that last_field names and that holds 40 hex digits, in the tool
+    channel also in its copy without disguises (a zero-width character inside the token), as the scan reads it:
+    identical fields are one scan, as auth_fields does for an Authorization field. Past the deadline no copy is made
+    (checked before each field): `strict` (the scan step) raises ScanIncomplete, as the scan of the field would; for
+    the hint _auth_hinted and _last_hinted give it then."""
+    got = []
+    for f in sorted({f for f in auth or () if len(f) == 3}):
+        if not (channel == "tool" or _name_ok(f[2])):
+            continue
+        if _HEX40_RE.search(text, f[0], f[1]):
+            got.append(f)
+        elif channel == "tool" and _DISGUISE_RE.search(text, f[0], f[1]):
+            if _deadline.passed():
+                if strict:
+                    raise _deadline.ScanIncomplete([])
+            elif _plain_hex(text[f[0]:f[1]]):
+                got.append(f)
+    return got
+
+
+def _plain_hex(field: str) -> bool:
+    """Whether the copy of a field without disguises holds 40 hex digits."""
+    n = _plain(field)
+    return n is not None and bool(_HEX40_RE.search(n.text))
 
 
 def _field_hinted(text: str, a: int, b: int, channel: str) -> bool:
@@ -147,21 +239,32 @@ def auth_fields(text: str, auth, channel: str) -> list:
     after _AUTH_LABEL, so n fields cost what the ordinary step of next pays for them: the caller's fields are the
     disjoint strings of a response (the gateway's leaves), and identical spans are scanned once. A field that ends
     inside a value gives a hit up to its end only."""
-    return [(a, b) for a, b in sorted(set(auth)) if _field_hinted(text, a, b, channel)]
+    return [(a, b) for a, b in sorted({f for f in auth if len(f) == 2}) if _field_hinted(text, a, b, channel)]
 
 
-def hinted(text: str, auth: bool = False, channel: str = "prompt") -> bool:
-    """Whether a late rule can fire in the text (a fast test before a scan); `auth`: the text is the value of an
-    Authorization field."""
+def hinted(text: str, auth=False, channel: str = "prompt") -> bool:
+    """Whether a late rule can fire in the text (a fast test before a scan); `auth`: True, the text is the value of an
+    Authorization field; or the list of field_spans."""
+    if isinstance(auth, bool):
+        auth = [(0, len(text))] if auth else []
     return bool(_DER_HINT_RE.search(text) or _PEM_HINT_RE.search(text) or _auth_hinted(text, channel)
-                or (auth and _field_hinted(text, 0, len(text), channel)))
+                or _last_hinted(text, channel)
+                or auth_fields(text, auth, channel) or _named(text, auth, channel))
 
 
-def _hints(text: str, ch: str, auth=()) -> tuple:
-    """(der, pem, label, values): what each late step of added() reads. keys() asks the same, so findings_with()
-    adds the parts that findings() adds (round 10, #252)."""
-    return (bool(_DER_HINT_RE.search(text)), bool(_PEM_HINT_RE.search(text)), _auth_hinted(text, ch),
-            auth_fields(text, auth, ch) if auth else [])
+def leaf_hinted(leaf, channel: str) -> bool:
+    """hinted() for one string of findings_by_leaf, with the field its key names."""
+    return hinted(leaf.value, field_spans(leaf.path, len(leaf.value)), channel)
+
+
+@contextlib.contextmanager
+def deadline(until):
+    """A block whose hints and scans stop at the deadline `until` (a time.monotonic() value, or None: unchanged)."""
+    token = _deadline.set_for(until)
+    try:
+        yield
+    finally:
+        _deadline.reset(token)
 
 
 @contextlib.contextmanager
@@ -216,29 +319,40 @@ def added(text: str, hits: list, enabled, rule_list, channel: str, path: str, au
     `hits` and the parts of the passes before the cut. `auth`: the
     (start, end) of each value of an Authorization field, scanned once more after the label _AUTH_LABEL.
     auth-scheme-any-case runs on its own after the other late rules: a DER body that next finds after `bearer` keeps
-    its hit (a whole span would change its kind), and a rest of 16 characters and more is added."""
+    its hit (a whole span would change its kind), and a rest of 16 characters and more is added. The LAST_IDS rules
+    run after both (last_added); a field (start, end, name) of `auth` reads as its value after that name."""
     ch = "tool" if channel == "tool" else "prompt"
-    der, pem, label, values = _hints(text, ch, auth)
-    if not (der or pem or label or values):
+    der = bool(_DER_HINT_RE.search(text))
+    pem = bool(_PEM_HINT_RE.search(text))
+    label = _auth_hinted(text, ch)
+    values = auth_fields(text, auth, ch) if auth else []
+    gitea = _last_hinted(text, ch)
+    try:
+        named = _named(text, auth, ch, strict=True)
+    except _deadline.ScanIncomplete:
+        raise _deadline.ScanIncomplete(list(hits)) from None
+    if not (der or pem or label or values or gitea or named):
         return hits
     from . import core
     from . import pem_matches as _pem
     if rule_list is not None:
         late_rules = [r for r in rule_list if r.id in LATE_IDS]
-        other = [r for r in late_rules if r.id != AUTH_ID]
+        other = [r for r in late_rules if r.id != AUTH_ID and r.id not in LAST_IDS]
         mine = [r for r in late_rules if r.id == AUTH_ID]
         keys = [r for r in rule_list if r.id == PEM_ID]
-        other_on = mine_on = keys_on = None
+        lasts = [r for r in late_rules if r.id in LAST_IDS]
+        other_on = mine_on = keys_on = last_on = None
     else:
         on = {r.id for r in core.rules() if r.id in LATE_IDS | {PEM_ID} and (enabled is None or r.id in enabled
                                                                              or r.key in enabled)}
-        other_on, mine_on, keys_on = on - {AUTH_ID, PEM_ID}, on & {AUTH_ID}, on & {PEM_ID}
-        other = mine = keys = None
+        other_on, mine_on, keys_on = on - {AUTH_ID, PEM_ID} - LAST_IDS, on & {AUTH_ID}, on & {PEM_ID}
+        last_on = on & LAST_IDS
+        other = mine = keys = lasts = None
 
     def run(t: str, on, rl, stages=None) -> list:
         return core._scan(t, on, rule_list=rl or None, channel=ch, path=path or "", stages=stages)
     token = LATE_PASS.set(True)
-    firsts, found, added_keys, cut = [], [], [], False   # each is set when its pass ran to its end
+    firsts, found, late, added_keys, cut = [], [], [], [], False   # each is set when its pass ran to its end
     try:
         if der and (other or other_on):
             firsts = run(text, other_on, other)
@@ -252,6 +366,13 @@ def added(text: str, hits: list, enabled, rule_list, channel: str, path: str, au
                             for m in run(_AUTH_LABEL + text[x:y], mine_on, mine, plain)
                             if m.start >= len(_AUTH_LABEL)]
             found = got
+        if lasts or last_on:
+            got = run(text, last_on, lasts) if gitea else []
+            for a, b, name in named:   # the value after its field name, as the rule reads a name before it
+                head = name + "="   # a disguised name: the tool channel's scan reads its copy
+                got += [core.Match(m.kind, m.type, m.value, m.start - len(head) + a, m.end - len(head) + a)
+                        for m in run(head + text[a:b], last_on, lasts) if m.start >= len(head)]
+            late = got
         if pem and (keys or keys_on):
             with _pem.adding():
                 got = run(text, keys_on, keys)
@@ -266,6 +387,7 @@ def added(text: str, hits: list, enabled, rule_list, channel: str, path: str, au
     # rule's own minimum length: a full stop or `v1.` beside a token is no value to store
     new += [core.Match(m.kind, m.type, text[a:b], a, b) for m, a, b in pieces(text, list(hits) + new, _outer(found))
             if b - a >= _MIN_REST]
+    new += last_added(text, list(hits) + new, late)
     # the parts of a private key that the regex of next misses (a key after a key cut short): only where no hit is,
     # so each hit keeps its span and every character next masks stays masked (#252)
     new += [core.Match(m.kind, m.type, text[a:b], a, b)
@@ -274,6 +396,13 @@ def added(text: str, hits: list, enabled, rule_list, channel: str, path: str, au
     if cut:
         raise core.ScanIncomplete(list(out))
     return out
+
+
+def last_added(text: str, covered: list, late: list) -> list:
+    """The parts of the LAST_IDS hits that no hit of `covered` covers: `covered` holds every other hit, those of the
+    other late rules too, so a Gitea value inside an Authorization value or a password changes no span of them."""
+    from . import core
+    return [core.Match(m.kind, m.type, text[a:b], a, b) for m, a, b in pieces(text, covered, _outer(late))]
 
 
 def _outer(found: list) -> list:
@@ -289,10 +418,14 @@ def _outer(found: list) -> list:
 def keys(text: str, hits: list, channel: str, path: str, deadline=None, auth=()) -> list:
     """The key parts that final() adds to `hits`."""
     ch = "tool" if channel == "tool" else "prompt"
-    if not any(_hints(text, ch, auth)):
-        return []
-    have = {(m.start, m.end, m.kind) for m in hits}
-    return [m for m in final(text, hits, channel, path, deadline, auth) if (m.start, m.end, m.kind) not in have]
+    token = _deadline.set_for(deadline)   # the hint makes no copy past it (#258)
+    try:
+        if not hinted(text, list(auth or ()), ch):
+            return []
+        have = {(m.start, m.end, m.kind) for m in hits}
+        return [m for m in final(text, hits, channel, path, deadline, auth) if (m.start, m.end, m.kind) not in have]
+    finally:
+        _deadline.reset(token)
 
 
 def takes_hide(remote) -> bool:

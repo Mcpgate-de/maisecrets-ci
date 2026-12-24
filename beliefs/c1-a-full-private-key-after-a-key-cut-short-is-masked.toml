@@ -429,8 +429,8 @@ replace = '''    if False:
 [[proof]]
 path = "findings_with skips the private-key hint"
 file = "maisecrets/detection/late_rules.py"
-find = '''    if not any(_hints(text, ch, auth)):'''
-replace = '''    if not any(h for i, h in enumerate(_hints(text, ch, auth)) if i != 1):'''
+find = '''    return bool(_DER_HINT_RE.search(text) or _PEM_HINT_RE.search(text) or _auth_hinted(text, channel)'''
+replace = '''    return bool(_DER_HINT_RE.search(text) or _auth_hinted(text, channel)'''
 
 [[proof]]
 path = "findings_with strips the edges of a key part"

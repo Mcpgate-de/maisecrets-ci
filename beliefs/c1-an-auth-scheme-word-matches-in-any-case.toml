@@ -67,8 +67,8 @@ replace = '''            if b - a >= 1]'''
 [[proof]]
 path = "the late pass skips an Authorization field with no label in the text"
 file = "maisecrets/detection/late_rules.py"
-find = '''                or (auth and _field_hinted(text, 0, len(text), channel)))'''
-replace = '''                )'''
+find = '''                or auth_fields(text, auth, channel) or _named(text, auth, channel))'''
+replace = '''                or _named(text, auth, channel))'''
 
 [[proof]]
 path = "a field named Authorization gives no label to the late scan"
@@ -79,7 +79,7 @@ replace = '''            for a, b in ():'''
 [[proof]]
 path = "a key named Authorization gives no label in findings_by_leaf"
 file = "maisecrets/detection/leaves.py"
-find = '''        auth = [(0, len(leaf.value))] if _late.auth_field(leaf.path) else []'''
+find = '''        auth = _late.field_spans(leaf.path, len(leaf.value))   # also a field named FORGEJO_PAT (#258)'''
 replace = '''        auth = []'''
 
 [[proof]]
@@ -130,8 +130,8 @@ replace = '''        if True:'''
 [[proof]]
 path = "identical fields scan one value again"
 file = "maisecrets/detection/late_rules.py"
-find = '''    return [(a, b) for a, b in sorted(set(auth)) if _field_hinted(text, a, b, channel)]'''
-replace = '''    return [(a, b) for a, b in sorted(auth) if _field_hinted(text, a, b, channel)]'''
+find = '''    return [(a, b) for a, b in sorted({f for f in auth if len(f) == 2}) if _field_hinted(text, a, b, channel)]'''
+replace = '''    return [(a, b) for a, b in sorted([f for f in auth if len(f) == 2]) if _field_hinted(text, a, b, channel)]'''
 
 [[proof]]
 path = "a disguised scheme word in a field is not read"
