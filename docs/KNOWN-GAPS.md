@@ -39,6 +39,20 @@ a to-do.
   (fields=) that starts inside such a value is read from its own start. A string of a JSON object in layout
   json now gives the hit of layout lines where the JSON text writes a tab or a line break as an escape
   (`Basic  Bearer\t<value>`), also for the exact word: a hit that the code before #243 did not give.
+- **A private key after a key cut short (#252).** A key cut short is a BEGIN line with no END line. A full key after
+  it is masked when its body reads as key material (docs/DETECTION.md). These keys after a cut key stay in the clear,
+  as in the release before #252:
+  - an EC key in PKCS#8 with explicit curve parameters, and a DH key with the ffdhe2048 prime. The run of `/` in
+    the prime breaks the path rule.
+  - a gpg export with lines of 33 characters, joined with spaces.
+  - an encrypted traditional PEM key whose cipher text starts as a DER SEQUENCE that runs into its last line
+    (about 1 of 1,000 EC keys), or that is cut short and does not look like random bytes.
+  - a full key after a lone BEGIN line and a password line, in a text or with fields=.
+
+  After the armor of an encrypted PEM key (`Proc-Type: 4,ENCRYPTED`, then `DEK-Info` with a known cipher and IV),
+  base64 lines of random bytes in whole cipher blocks are masked as cipher text. A list of sha384 digests of 64
+  characters each is such a body, so it is masked there. A certificate, a public key and a list of padded digests
+  are not.
 - **Terminal escapes in a tool result (#213).** The text of a window title (OSC 0,
   1 or 2) is scanned on its own, up to 512 characters and the first 64 distinct
   titles of a text; a value found there is masked at its place in the title. The text of other terminal commands (a link target of OSC 8, OSC 7, 9, 777, 1337,

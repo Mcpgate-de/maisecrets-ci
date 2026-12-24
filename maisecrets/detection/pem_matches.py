@@ -250,7 +250,8 @@ def _material(text: str, p: int, hi: int, block: int = 0) -> bool:
     those of a key (_starts_a_key). After the armor of an encrypted PEM key (`block`, its cipher block size:
     _encrypted) these three (the "/" rule, the rule for lines under 64 and the start) do not apply when the body
     is whole blocks of the cipher (_whole_blocks) or, for a body cut short, its characters look like random bytes
-    (_random). Other armor (Version:, Comment:) changes no rule: a PGP body starts with its packet.
+    (_random), and it is no DER structure or list of padded lines (_cipher). Other armor (Version:, Comment:)
+    changes no rule: a PGP body starts with its packet.
     A line that ends in `=` padding is the last one.
     Under 64 characters, only the end, a `-----` line, a quote or a last short line may follow. A second line the
     same as the first is no key either. So a hash, a name, a path, ids, a table or prose after a header in a
@@ -273,10 +274,41 @@ def _material(text: str, p: int, hi: int, block: int = 0) -> bool:
         got, p, width = got + c.group(), c.end(), n if n == 64 else width or n
     return (len(got) >= 40 and not _HEX.issuperset(got) and any(x.isupper() for x in got)
             and any(x.islower() for x in got) and any(x.isdigit() or x in "+/" for x in got)
-            and (block and (_random(got) or _whole_blocks(text, lead, hi, block)) or got.count("/") * 12 <= len(got)
+            and (block and (_random(got) or _whole_blocks(text, lead, hi, block)) and _cipher(text, got, lead, hi)
+                 or got.count("/") * 12 <= len(got)
                  and (width >= 64 or len(got) == width or "+" in got or "/" in got or got.startswith(("M", _OPENSSH)))
                  and _starts_a_key(got))
             and (len(got) >= 64 or _after(text, p, hi)))
+
+
+def _cipher(text: str, got: str, p: int, hi: int) -> bool:
+    """Whether a body after encrypted armor (its lines at p, `got` its first characters) can be cipher text: no line
+    of the same length after a padded line (a list of digests, each in its own padding), and no DER SEQUENCE with a
+    canonical length that starts no key and runs into the last line (a certificate or a public key, whole or cut;
+    the last line may be a word after the body). Random bytes of an encrypted key start so in about 1 of 1,000
+    (an EC key) or less (Gate B M1 round 11). Read once per lead
+    (_material_at)."""
+    r = _line(text, p, hi)
+    while r is not None and not r.group().endswith("="):
+        r = _line(text, r.end(), hi)
+    after = None if r is None else _line(text, r.end(), hi)
+    if after is not None and len(after.group()) == len(r.group()):
+        return False
+    b = _head(got)
+    at = _der_length(b, 1) if b[:1] == b"\x30" else None
+    if at is None or _starts_a_key(got):
+        return True
+    size = int.from_bytes(b[2:at], "big") if b[1] & 0x80 else b[1]
+    return at + size < _body_bytes(text, p, hi)[2]   # it ends before the last line: no DER document
+
+
+def _head(got: str) -> bytes:
+    """The bytes of the first 32 characters of `got`, or none if they are no base64."""
+    head = got[:32]
+    try:
+        return base64.b64decode(head[:len(head) // 4 * 4], validate=True)
+    except ValueError:
+        return b""
 
 
 def _starts_a_key(got: str) -> bool:
@@ -286,11 +318,7 @@ def _starts_a_key(got: str) -> bool:
     Ids, base64 of text or JSON (a JWT), digests, certificates and public keys are none (round 10, #252)."""
     if got.startswith(_OPENSSH):
         return True
-    head = got[:32]
-    try:
-        b = base64.b64decode(head[:len(head) // 4 * 4], validate=True)
-    except ValueError:
-        return False
+    b = _head(got)
     if len(b) < 6:
         return False
     if b[0] & 0x80:
@@ -341,8 +369,9 @@ def _der_length(b: bytes, i: int):
 def _random(got: str) -> bool:
     """Base64 of random bytes, as the body of an encrypted key: about 40 % capital letters, 40 % small letters and
     15 % digits; at least one sixth capital and small letters and one 24th digits. 64 characters of random bytes miss
-    it in about 0.15 % (then the other rules judge them). Words joined to ids (ConfigurationFileLocationServer2)
-    have fewer capitals and digits."""
+    it in about 0.15 % (measured: 200,000 samples). Then only _whole_blocks can take the body; a body cut short that
+    misses both stays clear. Words joined to ids (ConfigurationFileLocationServer2) have fewer capitals and
+    digits."""
     n = len(got)
     return (sum(x.isupper() for x in got) * 6 >= n and sum(x.islower() for x in got) * 6 >= n
             and sum(x.isdigit() for x in got) * 24 >= n)
@@ -365,14 +394,20 @@ def _encrypted(text: str, at: int, lead: int) -> int:
 def _whole_blocks(text: str, p: int, hi: int, block: int) -> bool:
     """Whether the key lines at p (_lines_end) decode to whole blocks of the cipher: the body of an encrypted PEM
     key, read once for its lead (_material_at). _material needs 40 characters: two blocks or more."""
+    n, size, _ = _body_bytes(text, p, hi)
+    return n > 0 and n % 4 == 0 and size % block == 0   # no lines: a list that repeats a line (_lines_end)
+
+
+def _body_bytes(text: str, p: int, hi: int):
+    """The number of characters of the key lines at p (_lines_end), the bytes they decode to and the bytes of all
+    lines but the last."""
     end, q, n, last = _lines_end(text, p, hi), p, 0, ""
     while True:
         r = _line(text, q, end)
         if r is None:
             break
         last, q, n = r.group(), r.end(), n + len(r.group())
-    size = n // 4 * 3 - (len(last) - len(last.rstrip("=")))
-    return n > 0 and n % 4 == 0 and size % block == 0   # no lines: a list that repeats a line (_lines_end)
+    return n, n // 4 * 3 - (len(last) - len(last.rstrip("="))), (n - len(last)) // 4 * 3
 
 
 def _lines_end(text: str, p: int, hi: int, pgp: bool = False) -> int:
@@ -704,13 +739,15 @@ _B64_TOKEN_RE = _LazyRx(r"[A-Za-z0-9+/]+=*")
 
 def _key_body(text: str, a: int, e: int) -> bool:
     """Whether the whole key text[a:e] holds the body of a key that _material cannot read (its lines joined with
-    spaces): the header of an encrypted PEM key, or base64 words after the last `Name:` word that start a key
-    (_starts_a_key). A k8s Secret between the lines (FP document 851) starts no key."""
+    spaces): the header of an encrypted PEM key, or base64 words after the last word with a colon that start a key
+    (_starts_a_key), and then the checksum word of a PGP block. So the body after `Comment: GPGTools -
+    https://gpgtools.org` is read; after `Version: GnuPG v2` its value words are no key start. A k8s Secret between
+    the lines (FP document 851) starts no key."""
     words = text[text.index("-----", a + 5) + 5:text.rindex("-----END", a, e)].split()
     if "Proc-Type:" in words and "4,ENCRYPTED" in words:
         return True
     i = max((j for j, w in enumerate(words) if ":" in w), default=-1)
-    body = words[i + 1:]
+    body = words[i + 1:]   # after an armor value that ends in a word with a colon (a URL)
     if body and body[-1].startswith("=") and len(body[-1]) <= 5:
         body = body[:-1]    # the checksum line of a PGP block
     got = "".join(body)

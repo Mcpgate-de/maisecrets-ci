@@ -1429,6 +1429,9 @@ class Round10Tests(unittest.TestCase):
         "version 2": "30 82 04 a4 02 01 02", "OpenPGP public key": "99 01 0d 04 65 00 00 00 01",
         "OpenPGP version 9": "95 01 d8 09 65 00 00 00 01", "OpenPGP algorithm 99": "95 01 d8 04 65 00 00 00 63",
         "OpenPGP indeterminate length": "97 04 65 00 00 00 01 00 00",
+        "OpenPGP indeterminate length 0x97": "97 00 00 01 d8 04 65 00 00 00 01",
+        "OpenPGP indeterminate subkey 0x9F": "9f 00 00 01 d8 04 65 00 00 00 01",
+        "4-byte length in its shortest form": "30 84 01 00 00 00 02 01 00",
         "OpenPGP partial length": "c5 e0 04 65 00 00 00 01",
         "OpenPGP user id": "b4 1c 54 65 73 74 20 3c 74 65 73 74 40",
         "digest with a high first byte": "a5 3c 11 9e 07 d2",
@@ -1956,6 +1959,140 @@ class CostTests(unittest.TestCase):
             obj["z"] = END_ONLY
             return obj
         assert_linear(self, lambda obj: L.findings_by_leaf(D, obj), make, 16 * 4000)
+
+
+ENCRYPTED_ARMOR = "Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0123456789ABCDEF0123456789ABCDEF\n\n"
+
+
+class Round12Tests(unittest.TestCase):
+    """Round 11 of Gate B: behind encrypted armor a certificate, a public key or a list of padded digests is no
+    cipher text; the whole-key check of spaced lines reads encrypted armor and a PGP checksum."""
+
+    def same_as_next(self, body: str, what: str):
+        text = f"{CUT}\n{body}"
+        for channel in CHANNELS:
+            with self.subTest(what=what, channel=channel):
+                self.assertEqual(covered(D.findings(text, channel=channel)),
+                                 covered(as_next(lambda: D.findings(text, channel=channel))))
+        for layout in ("lines", "json"):
+            def run(lay=layout):
+                return list(L.findings_by_leaf(D, {"a": CUT, "b": body}, channel="tool", layout=lay))
+            with self.subTest(what=what, layout=layout):
+                self.assertEqual(leaf_covered(run()).get(("b",), set()),
+                                 leaf_covered(as_next(run)).get(("b",), set()))
+
+    def test_certificates_public_keys_and_padded_digests_after_encrypted_armor_get_no_more_than_next(self):
+        """Gate B M1 round 11: after Proc-Type and DEK-Info the random-bytes rule took a certificate (1016 of 1016
+        characters), EC and RSA public keys and lists of sha512 digests. A DER structure that runs into the last line
+        and a padded line with a line of its length after it are no cipher text."""
+        import hashlib
+        head = f"{DASHES}BEGIN RSA PRIVATE KEY{DASHES}\n{ENCRYPTED_ARMOR}"
+        for name in ("certificate", "RSA public key", "EC public key"):
+            start = Round10Tests.NO_KEY_STARTS[name]
+            raw = bytes.fromhex(start.replace(" ", ""))
+            size = (raw[1] if raw[1] < 0x80 else int.from_bytes(raw[2:2 + (raw[1] & 0x7F)], "big"))
+            at = 2 if raw[1] < 0x80 else 2 + (raw[1] & 0x7F)
+            whole = raw + random.Random(3).randbytes(at + size - len(raw))   # the whole structure, as in a file
+            for form, body in (("whole", whole), ("cut", whole[:len(whole) // 2])):
+                lines = "\n".join(textwrap.wrap(base64.b64encode(body).decode(), 64))
+                self.same_as_next(f"The {name} of the service:\n{head}{lines}\nthanks", f"{name} {form}")
+        for seed in range(3):
+            rng = random.Random(seed)
+            dig = "\n".join(base64.b64encode(hashlib.sha512(rng.randbytes(8)).digest()).decode() for _ in range(4))
+            self.same_as_next(f"Checksums of the release files:\n{head}{dig}\nthanks", f"sha512 {seed}")
+
+    def test_cipher_text_that_starts_like_der_is_still_masked(self):
+        """Cipher text whose first bytes read as a DER SEQUENCE that ends before its last line, or a padded last line
+        with nothing after it, is masked after a cut key, in each entry point."""
+        r = random.Random(11)
+        for name, raw in (("short DER length", b"\x30\x05" + r.randbytes(126)),
+                          ("long DER length", b"\x30\x81\x81" + r.randbytes(301)),
+                          ("padded", r.randbytes(110))):
+            body = base64.b64encode(raw).decode()
+            lines = "\n".join(textwrap.wrap(body, 64))
+            k = f"{DASHES}BEGIN EC PRIVATE KEY{DASHES}\n{ENCRYPTED_ARMOR}{lines}\n{DASHES}END EC PRIVATE KEY{DASHES}"
+            text = f"{CUT}\n{k}"
+            for channel in CHANNELS:
+                with self.subTest(name=name, channel=channel):
+                    self.assertEqual(key_clear(text, lines, D.findings(text, channel=channel)), 0)
+                    self.assertEqual(key_clear(text, lines, D.findings_with(text, channel).findings), 0)
+            for layout in ("lines", "json"):
+                with self.subTest(name=name, layout=layout):
+                    found = by_leaf({"a": CUT, "b": k}, layout=layout)
+                    self.assertEqual(key_clear(k, lines, found.get(("b",), [])), 0)
+
+    def spaced(self, lines: list, body: str, width: int) -> str:
+        return " ".join(lines[:-1] + [body[i:i + width] for i in range(0, len(body), width)] + lines[-1:])
+
+    def test_a_whole_key_with_spaces_reads_encrypted_armor_a_checksum_and_armor_words(self):
+        """Gate B M2 round 11: real keys joined by spaces at width 32 and 48 in a record string after a cut key stay
+        masked only by the branches of _key_body for encrypted armor, the checksum word of a PGP block and an armor
+        value that ends in a URL. Synthetic bodies with the structure of a key."""
+        r = random.Random(5)
+        enc = base64.b64encode(r.randbytes(128)).decode()
+        pgp = b64_of("95 01 d8 04 65 00 00 00 01", 400, 6)
+        shapes = {
+            "encrypted": ([f"{DASHES}BEGIN EC PRIVATE KEY{DASHES}", "Proc-Type: 4,ENCRYPTED",
+                           "DEK-Info: AES-256-CBC," + "A1" * 16, f"{DASHES}END EC PRIVATE KEY{DASHES}"], enc),
+            "pgp checksum": ([f"{DASHES}BEGIN PGP PRIVATE KEY BLOCK{DASHES}", "=Ab1c",
+                              f"{DASHES}END PGP PRIVATE KEY BLOCK{DASHES}"], pgp),
+            "pgp comment url": ([f"{DASHES}BEGIN PGP PRIVATE KEY BLOCK{DASHES}",
+                                 "Comment: GPGTools - https://gpgtools.org",
+                                 f"{DASHES}END PGP PRIVATE KEY BLOCK{DASHES}"], pgp),
+        }
+        for name, (lines, body) in shapes.items():
+            for width in (32, 48):
+                if name == "pgp checksum":   # the checksum word comes after the body
+                    text = " ".join([lines[0]] + [body[i:i + width] for i in range(0, len(body), width)] + lines[1:])
+                else:
+                    text = self.spaced(lines, body, width)
+                for layout in ("lines", "json"):
+                    with self.subTest(name=name, width=width, layout=layout):
+                        found = by_leaf({"a": CUT, "b": text}, layout=layout)
+                        tail = body[len(body) - (len(body) % width or width):]
+                        a, b = text.index(body[:width]), text.rindex(tail) + len(tail)
+                        self.assertEqual(clear(text, found.get(("b",), []), a, b), [])
+
+    def test_a_short_example_key_with_spaces_gets_no_more_than_next(self):
+        """A whole key of fewer than 64 base64 characters (an example in a document) is no key body for _key_body."""
+        self.same_as_next(f"{DASHES}BEGIN PRIVATE KEY{DASHES} MIIEvQIBADANBgkqhkiG9w0BAQEFAASC "
+                          f"{DASHES}END PRIVATE KEY{DASHES}", "short example")
+        # 52 characters in two words: the regex matches it, _material reads no line in it, and it starts a key
+        short = (f"{DASHES}BEGIN PRIVATE KEY{DASHES} MIIEvQIBADANBgkqhkiG9w0BAQ EFAASCBKcwggSjAgEAAoIBAQC7 "
+                 f"{DASHES}END PRIVATE KEY{DASHES}")
+        self.same_as_next(short, "short example in two words")
+        text = END_ONLY + short
+        rule = next(x for x in core.rules() if x.id == "private-key")
+        part = [core.Match("private-key", "SECRET", short, len(END_ONLY), len(text))]
+        self.assertEqual(PM.taken_out(rule.regex, text, [], part, "private-key"), [])
+
+    def test_a_line_again_after_encrypted_armor_ends_the_material(self):
+        """Gate B L2 round 11: short lines A, B, B after encrypted armor are no body: the repeated line ends the
+        lines read, so random-looking ids get no more than next."""
+        r = random.Random(21)
+        ids = ["".join(r.choice("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789") for _ in range(20))
+               for _ in range(4)]
+        lines = "\n".join([ids[0], ids[1], ids[1], ids[2], ids[3]])
+        self.same_as_next(f"The ids of the hosts:\n{DASHES}BEGIN RSA PRIVATE KEY{DASHES}\n{ENCRYPTED_ARMOR}{lines}\n",
+                          "ids A, B, B")
+
+    def test_a_cut_last_step_keeps_the_fixture_check(self):
+        """Gate B L1 round 11: past the deadline, final() gives the parts of the late passes before the cut under
+        the same fixture check as a full run."""
+        body = "\n".join(FULL.splitlines()[1:-1])
+        text = f"{body}\n{CUT}"
+
+        def cut(regex, t):
+            raise core.ScanIncomplete([])
+            yield
+        with mock.patch.object(PM, "pem_added", cut), mock.patch.object(core, "is_fixture", lambda *a: True):
+            with self.assertRaises(core.ScanIncomplete) as got:
+                late_rules.final(text, [], "tool", "tests/test_x.py")
+            self.assertEqual([m for m in got.exception.findings if m.kind in late_rules.LATE_IDS], [])
+        with mock.patch.object(PM, "pem_added", cut):
+            with self.assertRaises(core.ScanIncomplete) as got:
+                late_rules.final(text, [], "tool", "")
+            self.assertTrue([m for m in got.exception.findings if m.kind in late_rules.LATE_IDS], "premise")
 
 
 if __name__ == "__main__":
