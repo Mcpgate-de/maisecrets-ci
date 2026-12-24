@@ -3,10 +3,11 @@
 Run: python3 -m unittest tests.test_vendored_rules_take_linear_time -v
 betterleaks runs its rules on RE2, which never backtracks; the detector runs them on Python's re. A sync brought
 maptiler-api-key-url, whose host run `(?:[a-z0-9-]+\\.)*` before maptiler.com was quadratic on a long dotted run
-(40 KB: 9.5 s). This test tries every loaded rule on fourteen text shapes after each of its keywords, so the next
+(40 KB: 9.5 s). This test tries every loaded rule on twenty text shapes after each of its keywords, so the next
 such upstream rule goes red here. It is a screen, not a guarantee: a shape it does not build can still be slow. A
 search over 1 ms is measured again from batches of CPU time, also at four times the size; when the bare regex grows
-faster than the text, the scan of the same texts decides (it may never run the rule on such a text).
+faster than the text, the scan of the same texts decides (it may never run the rule on such a text), less the scan
+of the texts with the keyword blanked out, so that the linear cost of all the other rules hides no quadratic part.
 """
 from __future__ import annotations
 
@@ -26,6 +27,7 @@ SMALL = 1500        # characters of the run; a search over FLOOR is measured aga
 FLOOR = 0.001       # seconds of one search at SMALL (wall clock, a screen only: the CPU clock of Windows moves in
                     # steps of 15.6 ms); the growth is then judged from batches of CPU time, on any machine speed
 MOST = 8.0          # four times the text: linear is 4 times the time, quadratic 16 times
+RULE_FLOOR = 0.005  # seconds of the scan of the large text that the keyword adds: below it, no growth is judged
 
 
 def shapes(kw: str, n: int) -> dict:
@@ -45,13 +47,13 @@ def shapes(kw: str, n: int) -> dict:
         "url": "https://" + kw + "/" + "a/" * (n // 4) + "?" + "b=c&" * (n // 8),
         "equals": kw + " " + "= " * (n // 2),
         "ip": kw + " " + ".".join(str(i % 250) for i in range(n // 3)),
+        **{f"sep{c}": kw + " " + ("a1" + c) * (n // 3) for c in ":,_;|/"},
     }
 
 
 def _growth(fn, small: str, big: str) -> tuple:
     """CPU seconds of one call of fn on small and on big, each from batches of at least 20 ms."""
-    return (cpu_per_call(fn, small, runs=2, batch=0.02, most=64),
-            cpu_per_call(fn, big, runs=2, batch=0.02, most=64))
+    return cpu_per_call(fn, small, runs=1, batch=0.02, most=64), cpu_per_call(fn, big, runs=1, batch=0.02, most=64)
 
 
 def _scan(text: str) -> None:
@@ -82,8 +84,12 @@ class VendoredRulesTakeLinearTimeTests(unittest.TestCase):
                         continue
                     # the bare regex grows: the scan may still never run it on such a text (curl-auth-header, the
                     # same on v1.10.1, waits for -H or --header). What counts is the scan of the text
+                    # less the scan of the same text without the keyword, so that the linear cost of all the other
+                    # rules does not hide a quadratic part of this one
                     a, b = _growth(_scan, small, big)
-                    if b > MOST * a:
+                    a0, b0 = _growth(_scan, small.replace(kw, "~" * len(kw)), big.replace(kw, "~" * len(kw)))
+                    a, b = max(a - a0, 0.0005), b - b0
+                    if b > RULE_FLOOR and b > MOST * a:
                         slow.append(f"{r.id} {name} ({kw}): {a * 1000:.2f} ms, then {b * 1000:.2f} ms for 4 times "
                                     "the text")
         self.assertEqual(slow, [])
