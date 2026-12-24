@@ -417,8 +417,8 @@ class OneDiscoveryTests(_Base):
         Vault().put("Zq9 " + "x7\u00df", "SECRET", "manual", session="S2")
         self.assertIn("Zq9 x7\u00df", self.bash("x\nZq9 x7\u00df\n"))
 
-    def test_many_encoded_copies_are_found_in_linear_time(self):
-        # Gate B H1 of #260, round 3: each token with the value scanned the whole text for the plain value again
+    def copies(self):
+        """A value stored before, and a maker of an output with one URL-encoded copy of it on each wide line."""
         from urllib.parse import quote
         value = "Lp4Zx" + "@" + "Vm8Qn2Kt"
         Vault().put(value, "SECRET", "manual", session="S2")
@@ -427,15 +427,23 @@ class OneDiscoveryTests(_Base):
         def make(n):
             # wide lines: a scan of the whole text per line is far above the work of the line itself
             return "".join(f"{i:06d}{' ' * 240}{line}" for i in range(n))
+        return value, make
+
+    def test_many_encoded_copies_are_found_in_linear_time(self):
+        # Gate B H1 of #260, round 3: each token with the value scanned the whole text for the plain value again
+        _value, make = self.copies()
         vault = Vault()
         assert_linear(self, lambda text: redaction.places(text, vault, [], hits=[]), make, 4096)
-        # the second search: the rule hit stores the value, and only the second search finds its copies
+
+    def test_the_second_search_finds_many_encoded_copies_in_linear_time(self):
+        # the same in the second search: the rule hit stores the value, and only the second search finds its copies
+        value, make = self.copies()
+        vault = Vault()
         head = f"password: {value}\n"
         hits = [detect.Match("password", "SECRET", value, 10, 10 + len(value))]
         with mock.patch.object(Vault, "live_fingerprints", lambda self, prompt=False: {}):
             assert_linear(self, lambda text: redaction.redact(head + text, hits, vault, "S1", [], tool=True), make,
                           4096)
-
 
 class PlacesTests(unittest.TestCase):
     def test_a_short_value_next_to_a_rule_hit_is_found(self):
