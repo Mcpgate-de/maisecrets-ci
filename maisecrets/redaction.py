@@ -82,7 +82,7 @@ def occurrences(text: str, needles, limit=None) -> list:
     twice the CPU time of each other, the time doubled at each turn, and the first one that ends gives the result.
     Where an estimate holds, the search costs what that way costs. Where a text makes the estimates wrong (a prefix
     of each needle at each place for the walk, a long partial match or many places for the finds, a chain cut by a
-    limit for the automaton), it costs up to about 8 times the fastest way (4 for the weights, 2 for the doubling),
+    limit for the automaton), it costs at most 12 times the fastest way (4 for the weights, 3 for the doubling),
     plus twice the estimates of the ways that ran alone. The automaton reads the text once and builds one node per
     distinct needle start, so the search is linear in the text and the needles only when the automaton ends first.
     A pattern of the regular expression engine shaped as that tree took 1.8 s to build for 4,000 resolved values in
@@ -162,6 +162,11 @@ def _slowness() -> float:
     return _SLOW
 
 
+def _clock() -> float:
+    """The CPU time the turns count (tests: a count of steps)."""
+    return time.process_time()
+
+
 def _first_to_end(runs: list):
     """The result of the run that ends first. Each (run, weight, estimate in ns) runs alone for twice its estimate
     (and 1 ms), the lowest estimate first; then, if none has ended, each runs in turn for its weight times a share of
@@ -174,9 +179,9 @@ def _first_to_end(runs: list):
             if item not in runs:
                 continue
             run = item[0]
-            end = time.process_time() + seconds
+            end = _clock() + seconds
             try:
-                while time.process_time() < end:
+                while _clock() < end:
                     next(run)
             except StopIteration as done:
                 if done.value is not None:

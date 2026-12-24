@@ -789,8 +789,10 @@ class PlacesTests(unittest.TestCase):
 
     def test_no_way_costs_much_more_than_a_find_per_value(self):
         # codex review of #260, round 9: fixed numbers of needles chose the walk or the automaton where a find per
-        # needle (the release before) cost far less: ff5d00f3 took 8.6 times the finds for the periodic shape; the
-        # ways that fail their time alone cost twice their estimates, about 2.4 times the finds there on Python 3.9
+        # needle (the release before) cost far less: ff5d00f3 took 15 times the finds at 512 values and 65 times at 513
+        # (periodic). A loaded CI runner made a tight bound flaky (MR !980, Python 3.9: 0.125 s against 3 * 0.029 s),
+        # so this time check guards only such a cliff; the bound of the turns is checked by count in
+        # test_the_turns_cost_at_most_twice_the_estimates_and_12_times_the_fastest_way
         import random
         r = random.Random(9)
         abc = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -809,7 +811,43 @@ class PlacesTests(unittest.TestCase):
                     with self.subTest(count=count, shape=shape):
                         finds = self.cpu(lambda: redaction._by_finds(text, ns))
                         chosen = self.cpu(lambda: redaction.occurrences(text, ns))
-                        self.assertLess(chosen, 3 * finds + 0.005 * redaction._slowness(), (chosen, finds))
+                        self.assertLess(chosen, 6 * finds + 0.02 * redaction._slowness(), (chosen, finds))
+
+    def test_the_turns_cost_at_most_twice_the_estimates_and_12_times_the_fastest_way(self):
+        # MR !980: the bound by a count, not a time: each step of a run moves a clock by its cost, so a loaded machine
+        # changes nothing. Ways with the weights of occurrences(), estimates off by up to 100 times either way, runs
+        # that end with None. In the turns the weights sum to 4 and the doubling adds up to 3 times the share
+        import random
+        r = random.Random(5)
+        clock = [0.0]
+        step = 1e-5
+
+        def run(cost, value):
+            spent = 0.0
+            while spent < cost:
+                clock[0] += step
+                spent += step
+                yield
+            return value
+        with mock.patch.object(redaction, "_clock", lambda: clock[0]), mock.patch.object(redaction, "_SLOW", 1.0):
+            for _ in range(3000):
+                ways = r.sample([2, 1, 1], r.randint(1, 3))
+                costs = [10 ** r.uniform(-4, 0) for _ in ways]
+                ests = [c * 1e9 * 10 ** r.uniform(-2, 2) for c in costs]
+                nones = [r.random() < 0.2 for _ in ways]
+                runs = [(run(c, None if z else i), w, e)
+                        for i, (w, c, e, z) in enumerate(zip(ways, costs, ests, nones))]
+                clock[0] = 0.0
+                got = redaction._first_to_end(runs)
+                if all(nones):
+                    self.assertIsNone(got)
+                    continue
+                self.assertIsNotNone(got)
+                self.assertFalse(nones[got])
+                alone = sum(min(max(1e-3, 2e-9 * e), c) + step for c, e in zip(costs, ests))
+                fastest = min(c for c, z in zip(costs, nones) if not z)
+                self.assertLessEqual(clock[0], alone + 12 * fastest + 4 * 0.0015 + 40 * step,
+                                     (ways, costs, ests, nones))
 
     def test_eight_values_take_the_finds_alone_and_nine_take_turns(self):
         # Gate B of #260, round 8: a count, not a time, tells the switch points apart
@@ -869,7 +907,7 @@ class PlacesTests(unittest.TestCase):
                     self.assertEqual(redaction.occurrences(text, ns, lambda p: p + 1), [(p, "a") for p in range(1000)])
                     finds = self.cpu(lambda: redaction._by_finds(text, ns, lambda p: p + 1))
                     chosen = self.cpu(lambda: redaction.occurrences(text, ns, lambda p: p + 1))
-                    self.assertLess(chosen, 3 * finds + 0.01, (chosen, finds))
+                    self.assertLess(chosen, 3 * finds + 0.01 * redaction._slowness(), (chosen, finds))
 
     def test_a_deep_tree_of_branches_is_read_in_linear_time(self):
         # codex review of #260, round 8: `ab`, `aab`, `aaab` ... on a long run of `a`: each place walked every branch

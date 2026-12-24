@@ -27,7 +27,7 @@ text as it came:
    branch points on the way of the longest prefix of a candidate that the text follows there); and an automaton
    (Aho and Corasick, one reading of the text) for at most as many candidate characters as the text has and 65,536
    more, which drops out when a limit makes it follow more than one link per character. Where a text makes the
-   estimates wrong, the search costs up to about 8 times the fastest way, plus twice the estimates of the ways that
+   estimates wrong, the search costs at most 12 times the fastest way, plus twice the estimates of the ways that
    ran alone; it is linear in the text only where the automaton ends first (a run of one character, a deep tree of
    branches).
 4. It replaces each component and each place of step 3 once, from right to left, and builds the output once.

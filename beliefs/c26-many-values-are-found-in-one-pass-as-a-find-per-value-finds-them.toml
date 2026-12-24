@@ -2,7 +2,7 @@
 belief = "c26-many-values-are-found-in-one-pass-as-a-find-per-value-finds-them"
 control = "C26"
 serves = ["M1.3"]
-statement = "The search of many values at once finds, at each place of the text, the longest value that starts there and ends before the limit of that place (a trusted reference, a component), as a find per value does, also at the last place, for values inside each other, outside the BMP, with a real NUL and with the characters of a regular expression; each place keeps the value itself, no copy out of the text. A find per value is the floor: from 9 values, if the estimate of the finds is below 1 ms, the finds run alone; else there are the finds, a walk through a tree of their characters and an automaton of Aho and Corasick (for at most as many value characters as the text has and 65,536 more); each way runs alone for twice its estimate (a heuristic, scaled by a speed measure taken once per process), the lowest estimate first, and if none has ended the ways take turns, the finds for twice the CPU time of each other, the time doubled at each turn, and the first that ends gives the result; the automaton drops out when a limit makes it follow more than one link per character. No way costs much more than the finds at 128, 129, 512 and 513 values; values of one start and many lengths, values inside each other on a run and a deep tree of branches are found in time linear in the text."
+statement = "The search of many values at once finds, at each place of the text, the longest value that starts there and ends before the limit of that place (a trusted reference, a component), as a find per value does, also at the last place, for values inside each other, outside the BMP, with a real NUL and with the characters of a regular expression; each place keeps the value itself, no copy out of the text. A find per value is the floor: from 9 values, if the estimate of the finds is below 1 ms, the finds run alone; else there are the finds, a walk through a tree of their characters and an automaton of Aho and Corasick (for at most as many value characters as the text has and 65,536 more); each way runs alone for twice its estimate (a heuristic, scaled by a speed measure taken once per process), the lowest estimate first, and if none has ended the ways take turns, the finds for twice the CPU time of each other, the time doubled at each turn, and the first that ends gives the result; the automaton drops out when a limit makes it follow more than one link per character. The turns cost at most twice the estimates of the ways that ran alone and 12 times the fastest way (a count of steps); no way costs much more than the finds at 128, 129, 512 and 513 values; values of one start and many lengths, values inside each other on a run and a deep tree of branches are found in time linear in the text."
 kind = "invariant"
 runner = ["tests/test_redaction.py::PlacesTests::test_eight_and_nine_values_give_the_longest_value_at_each_place",
           "tests/test_redaction.py::PlacesTests::test_many_values_are_found_in_one_pass_as_a_find_per_value_finds_them",
@@ -12,6 +12,7 @@ runner = ["tests/test_redaction.py::PlacesTests::test_eight_and_nine_values_give
           "tests/test_redaction.py::PlacesTests::test_a_place_keeps_the_value_not_a_copy_of_it",
           "tests/test_redaction.py::PlacesTests::test_a_few_starts_are_found_by_a_pattern_and_more_by_a_lookup",
           "tests/test_redaction.py::PlacesTests::test_eight_values_take_the_finds_alone_and_nine_take_turns",
+          "tests/test_redaction.py::PlacesTests::test_the_turns_cost_at_most_twice_the_estimates_and_12_times_the_fastest_way",
           "tests/test_redaction.py::PlacesTests::test_a_search_cheaper_than_1_ms_by_the_finds_takes_the_finds_alone",
           "tests/test_redaction.py::PlacesTests::test_no_way_costs_much_more_than_a_find_per_value",
           "tests/test_redaction.py::PlacesTests::test_a_long_chain_cut_by_a_limit_costs_no_more_than_the_finds",
@@ -112,3 +113,9 @@ path = "the turns for a search cheaper than 1 ms by the finds"
 file = "maisecrets/redaction.py"
 find = "_FINDS_ALONE = 1e6 "
 replace = "_FINDS_ALONE = 0 "
+
+[[proof]]
+path = "each way alone for 20 times its estimate"
+file = "maisecrets/redaction.py"
+find = "max(0.001 * slow, 2e-9 * item[2])"
+replace = "max(0.001 * slow, 2e-8 * item[2])"
