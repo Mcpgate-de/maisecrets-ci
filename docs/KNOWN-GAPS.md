@@ -22,6 +22,8 @@ a to-do.
   the start of a text, after a line end (LF, CRLF or CR alone), at the start of a field and behind an indent. It is
   not found when its lines end with U+2028 or U+2029, a literal `\n` or an HTML `<br>`, inside a JSON-encoded
   string, or in base64 or gzip (reported in #208; measured for U+2028, U+2029, `\n`, `<br>` and JSON, 2026-12-24).
+  It is not found either when Markdown bold wraps its header row or its header cells (`**username,password**`,
+  `**username**,**password**`), also alone at the start of a text (measured while #210 was fixed, 2026-12-24).
 - **The middle of three `password=` values on one line.** In a line of three `password=<value>` pairs (each value of 30
   characters) the keyword rules read the first and the last value, not the middle one, also when no token is in it. A token inside the middle
   value keeps its own hit, and the rest of that value stays in the clear (#262 adds only what such a value would get).

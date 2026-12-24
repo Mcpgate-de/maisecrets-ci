@@ -82,7 +82,7 @@ from .text_index import (  # noqa: F401
     _NL_RE, _TEXT_INDEX, _text_index, _newlines, _line_start, _line_end, _positions, LABEL_RULES, KEYWORD_RULES,
     _TEST_PATH_RE, _REAL_VALUE_FILE_RE, _TEST_MARKER_RE, _TEST_METHOD_RE, _CLASS_LINE_RE, _TEST_CLASS_LINE_RE,
     _DIFF_FILE_RE, _GREP_PATH_RE, _TEST_LOOKBACK_LINES, is_test_path, in_test_code, field_start, copy_spans,
-    window_spans, copy_fields, window_fields,
+    window_spans, copy_fields, window_fields, field_spans,
 )
 from .own_rules import (  # noqa: F401
     _CJK, _CJK_RANGES, _NOT_CJK_WORD, _CJK_CHAR_RE, _has_cjk, _without_cjk, _is_cjk, _PW_COMPOUND, _SENTENCE_VALUE,
@@ -2581,6 +2581,19 @@ def _export_hits(text: str, low: str, path: str, extra: list) -> list:
     return export_hits(text, low, path, extra)
 
 
+def _span_export_hits(text: str, extra: list) -> list:
+    """The export hits of each fields= span of `text` (text_index.spans_of) read alone, in the offsets of `text`; the
+    rows that only add findings go to `extra`. A field is no file: no path, as _fields.added."""
+    from .text_index import spans_of
+    out: list = []
+    for a, b in spans_of(text):
+        seg = text[a:b]
+        more: list = []
+        out += [_replace(m, start=m.start + a, end=m.end + a) for m in _export_hits(seg, seg.lower(), "", more)]
+        extra += [_replace(m, start=m.start + a, end=m.end + a) for m in more]
+    return out
+
+
 def _scan(text: str, enabled: set[str] | None = None, _copy: bool = False,
           rule_list: list[Rule] | None = None, channel: str = "prompt", path: str = "", stages=None) -> list[Match]:
     """_copy: the text is the normaliser's cleaned copy of a tool result, which is not cleaned again. stages: those of
@@ -2632,14 +2645,9 @@ def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: 
             lap("export", time.monotonic())
         for m in _export_hits(text, low, path, extra):
             take(m)
-        from .text_index import spans_of
-        for a, b in spans_of(text):        # each fields= span alone, as a scan of its string (#208)
-            seg = text[a:b]
-            more: list = []
-            for m in _export_hits(seg, seg.lower(), "", more):    # a field is no file: no path, as _fields.added
-                if not overlaps(m.start + a, m.end + a):
-                    take(_replace(m, start=m.start + a, end=m.end + a))
-            extra += [_replace(m, start=m.start + a, end=m.end + a) for m in more]
+        for m in _span_export_hits(text, extra):   # each fields= span alone, as a scan of its string (#208)
+            if not overlaps(m.start, m.end):
+                take(m)
         if lap:
             lap(None, time.monotonic())
     until = _deadline.current()
@@ -3168,7 +3176,14 @@ def _scan_cleaned_copy(text: str, enabled, found: list, taken_starts: list, take
     if enabled is None or EXPORT_RULE in enabled or EXPORT_KEY in enabled:
         # a header in colour or in entities: the table is read whole in the copy, not only around changed lines
         extra: list = []
-        copy_hits = _export_hits(norm.text, _lower(norm.text), path, extra) + copy_hits + extra
+        fields = copy_fields(text, norm.starts)   # the fields of a record scan in the copy: a header that starts one
+        with window_fields(norm.text, fields, 0, len(norm.text)):
+            copy_hits = _export_hits(norm.text, _lower(norm.text), path, extra) + copy_hits
+        spans = copy_spans(text, norm.starts)
+        if spans:   # each fields= span of the copy alone, as in the raw scan: a header only the copy shows (#210)
+            with field_spans(norm.text, spans):
+                copy_hits += _span_export_hits(norm.text, extra)
+        copy_hits += extra
     plain = without_decode(text, norm)
 
     def hits():   # lazy: a deadline in the second scan keeps the hits of the first
