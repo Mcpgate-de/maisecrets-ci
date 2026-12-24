@@ -1725,10 +1725,10 @@ class Detector(_LabelNumbers):
                 if fields:   # #245
                     found = self._run(after_keys, text, found, keys, fields, channel, path, deadline)
                 if remote is None:
-                    status = done(len(text)) or OFF
+                    status, n = OFF, len(text)
                 else:
                     spans, status = _late.ask(remote, text, found, keys, deadline)
-                    done(getattr(status, "checked_to", 0))   # a remote of the caller may give its own status
+                    n = getattr(status, "checked_to", 0)   # a remote of the caller may give its own status
             finally:
                 _LONE_HELD.reset(held)
             if remote is not None:
@@ -1738,6 +1738,7 @@ class Detector(_LabelNumbers):
                 found = sorted(found + extra, key=lambda m: (m.start, m.end)) if extra else found
             if fields:
                 found = self._run(lone_after, text, found, fields, channel, keys, deadline, path)
+            done(n)   # after the last step: a cut in it reports no full count
         return Result(_late.last(text, found, keys), status)
 
     def rules(self) -> list[Rule]:

@@ -489,11 +489,13 @@ def _keeps(leaf) -> bool:
     return (words == ["key"] or fields.names_no_secret(words) or fields.is_a_revision(words, leaf.value))
 
 
-def _spread(out: list, every: list, source=None, deadline=None, exact: bool = False) -> list:
+def _spread(out: list, every: list, source=None, deadline=None, exact: bool = False, keeps=None) -> list:
     """A value found in one string of the response is masked in the other strings that hold it as a whole word: Slack
     writes a message's value once in text, after its cue, and once in a bold or code element of its blocks, where no
     cue stands before it (gateway review, 2026-11-04). `source`: the findings whose values spread (default: all).
-    `exact`: each value spreads as it was found, with its marks (#240: a sign is part of a password)."""
+    `exact`: each value spreads as it was found, with its marks (#240: a sign is part of a password). `keeps`: the
+    strings it masks nothing in (default _keeps)."""
+    keeps = keeps or _keeps
     values: dict = {}
     for leaf, m in (out if source is None else source):
         # without the marks of Slack's mrkdwn around it (*bold*, `code`): the blocks hold the value without them
@@ -534,7 +536,7 @@ def _spread(out: list, every: list, source=None, deadline=None, exact: bool = Fa
 
     def late() -> bool:   # past the deadline: read holds the strings searched to their end (#245)
         if deadline is not None and time.monotonic() >= deadline:
-            raise ScanIncomplete(out + added, "deadline", [x for x in every if id(x) in done or _keeps(x)])
+            raise ScanIncomplete(out + added, "deadline", [x for x in every if id(x) in done or keeps(x)])
         return False
 
     def tick(weight: int = 1) -> None:   # each place tried, the failed ones too: no crowded run outruns the deadline
@@ -544,7 +546,7 @@ def _spread(out: list, every: list, source=None, deadline=None, exact: bool = Fa
             due = steps + 512
             late()
     for leaf in every:
-        if _keeps(leaf) or late():
+        if keeps(leaf) or late():
             continue
         text = leaf.value
         count = collections.Counter(_RUN.findall(text))   # a value at a whole word: each of its runs is a run here
@@ -802,7 +804,7 @@ def _lone_last(run, out: list, every: list, lab, channel: str, deadline, path: s
     """#240, after the step of #245 and its spread: a password alone on a string's first line, spread as found
     (exact) only into free characters. Past the deadline it raises ScanIncomplete with `out` and the new hits so far,
     spread before it raises; `read` holds the strings read to their end, as for the step of #245."""
-    from .field_lines import record_lone
+    from .field_lines import record_lone, spread_keeps
     read = None
     try:
         lone = run(record_lone, out, every, lab, channel, deadline, path)
@@ -813,7 +815,7 @@ def _lone_last(run, out: list, every: list, lab, channel: str, deadline, path: s
     res = out
     if lone:
         try:
-            res = _spread(out + lone, every, lone, deadline, exact=True)
+            res = _spread(out + lone, every, lone, deadline, True, spread_keeps(lab))
         except ScanIncomplete as e:
             e.read = [x for x in e.read if read is None or id(x) in read]
             raise _timing.attach(e) from None

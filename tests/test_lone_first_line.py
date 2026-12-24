@@ -124,6 +124,19 @@ class LoneFirstLineTests(unittest.TestCase):
                 self.assertEqual(kinds("notes", "tests/test_login.py", entry), [])
                 self.assertEqual(kinds("notes", "src/app.py", entry), ["lone-first-line"])
 
+    def test_a_test_marker_alone_makes_a_fixture(self):
+        # no path (the default ""): the marker before the field is enough, as for core.is_fixture (codex round 3). A
+        # record string is read alone, from its first line, so no marker can stand before its hit there
+        head = "def test_login():\n"
+        text = head + PASSWORDS[0] + NOTE
+        fields = [(len(head), len(text), ("notes",))]
+        self.assertEqual(D.findings(text, "tool", fields=fields), [])
+        self.assertEqual(D.findings_with(text, "tool", fields=fields).findings, [])
+        plain_head = "the login:\n"
+        text = plain_head + PASSWORDS[0] + NOTE
+        self.assertEqual([m.kind for m in D.findings(text, "tool", fields=[(len(plain_head), len(text), ("notes",))])],
+                         ["lone-first-line"])
+
     def test_many_fields_and_a_long_first_line_take_linear_time(self):
         from maisecrets.detection.field_lines import lone_added
         pw = PASSWORDS[0]
@@ -187,6 +200,8 @@ class FilterTests(unittest.TestCase):
                             ("code marks", "`Kx7#pQ2" + "!vR9m`"), ("URL encoding", "Cache%20" + "Login9"),
                             ("URL encoding last", "Kx7!pQ2v" + "R9m%3D"),
                             ("a short run in one case", "Build-qzx" + "9!"),
+                            ("one mark around it", "*Kx7#pQ2" + "vR9*"),
+                            ("one low line around it", "_Kx7#pQ2" + "vR9_"),
                             ("no small letter", "KXQZ7#P2!VR9M"), ("no capital", "kxqz7#p2!vr9m"),
                             ("no digit", "Kxq#pQz!vRwm"), ("7 characters", "Kx7#pQ!"), ("a flag", "-Kx7#pQ2!vR9m"),
                             ("a comment", "#Kx7#pQ2!vR9m"), ("++ last", "Kx7#pQ2!vR9m++"),
@@ -393,6 +408,38 @@ class ReviewTests(unittest.TestCase):
                leaves.findings_by_leaf(d, {"notes": v + "\nmore", "copy": "Gamma" + "152"})}
         self.assertEqual(got, {"notes": (0, len(v))}, "the copy holds the allowed value, not the value found")
 
+    def test_the_allow_list_holds_back_the_same_value_in_a_copy(self):
+        from maisecrets.detection import Sources
+        v = "Gamma" + "152*"
+
+        class Allow(Sources):
+            def allow_list(self):
+                return frozenset({v}), frozenset()
+        d = Detector(regions=Active(regions=("generic",), languages=("en",), source="lone-test"), sources=Allow(),
+                     references=NO_REFERENCES, host=Host(user="", year=2026))
+        obj = {"notes": v + "\nmore", "copy": v}
+        self.assertEqual(leaves.findings_by_leaf(d, obj), [], "allowed: neither the string nor its copy")
+        self.assertEqual(sorted(path for path, _k, _v in by_leaf(obj)), [("copy",), ("notes",)], "not allowed: both")
+
+    def test_a_spread_masks_nothing_under_a_label_that_keeps_the_value(self):
+        v = PASSWORDS[6]
+        obj = {"notes": v + NOTE, "NextToken": v, "nextPageToken": {"value": v}, "api_key_id": {"value": v},
+               "key": {"value": v}, "other": v}
+        self.assertEqual(sorted(path for path, _k, _v in by_leaf(obj)), [("notes",), ("other",)])
+
+    def test_a_spread_masks_nothing_under_a_caller_label_that_keeps_the_value(self):
+        v = PASSWORDS[6]
+        got = leaves.findings_by_leaf(D, {"notes": v + NOTE, "copy": v},
+                                      label=lambda path: "NextToken" if path == ("copy",) else "notes")
+        self.assertEqual([leaf.path for leaf, _m in got], [("notes",)])
+
+    def test_the_caller_label_decides_what_is_read(self):
+        v = PASSWORDS[6]
+        got = leaves.findings_by_leaf(D, {"notes": v + NOTE}, label=lambda path: "NextToken")
+        self.assertEqual(got, [], "a label that names a cursor keeps the value")
+        got = leaves.findings_by_leaf(D, {"key": v + NOTE}, label=lambda path: "notes")
+        self.assertEqual([(leaf.path, m.kind) for leaf, m in got], [(("key",), "lone-first-line")])
+
     def test_a_cut_keeps_the_hits_found_before_it(self):
         from unittest import mock
 
@@ -403,7 +450,7 @@ class ReviewTests(unittest.TestCase):
         unit = pw + NOTE + "\n"
         text = unit * 300
         spans = [(i * len(unit), (i + 1) * len(unit), ("notes",)) for i in range(300)]
-        with mock.patch.object(dl, "passed", side_effect=[False, True]):   # the check at span 0, then at span 256
+        with mock.patch.object(dl, "passed", side_effect=[True]):   # the first check: at span 256, none at span 0
             with self.assertRaises(ScanIncomplete) as cut:
                 lone_added(text, [], spans, "tool", (), 1.0)
         self.assertEqual([(m.start, m.end) for m in cut.exception.findings][:2],
@@ -443,6 +490,8 @@ class ReviewTests(unittest.TestCase):
                 self.assertEqual(by_field(first + NOTE), plain(first + NOTE))
         # a chat word with a number and a sign has the form of the target passwords: it is masked (KNOWN-GAPS.md)
         self.assertEqual(by_field("Thanks" + "42!" + NOTE), [("SECRET", "Thanks42!")])
+        # a code of hex digits holds a digit: letters alone (aBcDeF) are no code beside the word
+        self.assertEqual(by_field("Sunset7#" + "aBcDeF!" + NOTE), [("SECRET", "Sunset7#aBcDeF!")])
 
     def test_a_record_reads_a_string_after_its_label_only(self):
         # layout lines writes a string without a label (the root, an item of a list) on a line of its own: the step
@@ -471,46 +520,170 @@ class DeadlineTests(unittest.TestCase):
     step does. The step before it waits until the deadline has passed, so the step is the first to see it."""
 
     KEY = "sk_" + "live_" + "4eC39HqLyjWDarjtT1zdp7dc"
+    UNIT = PASSWORDS[0] + NOTE + "\n"
+
+    def many(self, tail: str = "") -> tuple:
+        """300 fields of a password and a note, then the key: the step checks the deadline at its span 256."""
+        text = self.UNIT * 300 + self.KEY + tail
+        return text, [(i * len(self.UNIT), (i + 1) * len(self.UNIT), ("notes",)) for i in range(300)]
 
     def test_findings_raises_with_the_hits_of_before(self):
         from unittest import mock
 
         from maisecrets.detection import ScanIncomplete, field_lines
-        text = PASSWORDS[0] + "\n" + self.KEY + "\nmore"
+        text, fields = self.many()
         end = time.monotonic() + 3
         with mock.patch.object(field_lines, "_lines_added", then_late(field_lines._lines_added, end)):
             with self.assertRaises(ScanIncomplete) as cut:
-                D.findings(text, "tool", fields=[(0, len(text), ("notes",))], deadline=end)
-        self.assertEqual([text[m.start:m.end] for m in cut.exception.findings], [self.KEY])
+                D.findings(text, "tool", fields=fields, deadline=end)
+        got = [text[m.start:m.end] for m in cut.exception.findings]
+        self.assertEqual((got[-1], got.count(PASSWORDS[0]), len(got)), (self.KEY, 256, 257))
 
     def test_findings_with_raises_with_the_findings_and_the_timing(self):
         from unittest import mock
 
         from maisecrets.detection import ScanIncomplete, field_lines
         from maisecrets.detection import Match, late_rules
-        text = PASSWORDS[0] + "\n" + self.KEY + "\nmore"
+        text, fields = self.many("\nmore")
         at = text.index("more")
         part = Match("private-key-body", "SECRET", "more", at, at + 4, 1.0, None)   # a key part, as late_rules gives
         end = time.monotonic() + 3
         with mock.patch.object(field_lines, "after_keys", then_late(field_lines.after_keys, end)), \
                 mock.patch.object(late_rules, "keys", lambda *a, **k: [part]):
             with self.assertRaises(ScanIncomplete) as cut:
-                D.findings_with(text, "tool", fields=[(0, len(text), ("notes",))], deadline=end)
-        self.assertEqual([text[m.start:m.end] for m in cut.exception.findings], [self.KEY, "more"])
+                D.findings_with(text, "tool", fields=fields, deadline=end)
+        got = [text[m.start:m.end] for m in cut.exception.findings]
+        self.assertEqual((got[-2:], got.count(PASSWORDS[0]), len(got)), ([self.KEY, "more"], 256, 258))
         self.assertIsNotNone(cut.exception.timing)
 
-    def test_a_record_raises_when_the_step_is_cut(self):
+
+    def test_a_cut_in_the_step_counts_no_character_as_scanned(self):
         from unittest import mock
 
         from maisecrets.detection import ScanIncomplete, field_lines
-        obj = {"notes": "Gamma" + "152*\nmore", "token": self.KEY}
+        from maisecrets.detection.timing import scan_timing
+        text = PASSWORDS[0] + NOTE
+
+        def cut(text, hits, *a, **k):
+            raise ScanIncomplete(list(hits))
+        with scan_timing() as rec, mock.patch.object(field_lines, "lone_added", cut):
+            with self.assertRaises(ScanIncomplete):
+                D.findings_with(text, "tool", fields=[(0, len(text), ("notes",))], deadline=time.monotonic() + 600)
+        self.assertEqual(rec.chars_scanned, 0, "a cut in the last step is no full count")
+        with scan_timing() as rec:
+            D.findings_with(text, "tool", fields=[(0, len(text), ("notes",))], deadline=time.monotonic() + 600)
+        self.assertEqual(rec.chars_scanned, len(text))
+
+    def test_a_record_cut_before_any_hit_of_the_step_raises(self):
+        from unittest import mock
+
+        from maisecrets.detection import ScanIncomplete, field_lines
+        obj = {"a": "plain words\nmore", "b": "Gamma" + "152*\nmore", "token": self.KEY}
         end = time.monotonic() + 3
         with mock.patch.object(field_lines, "record_added", then_late(field_lines.record_added, end)):
             with self.assertRaises(ScanIncomplete) as cut:
                 leaves.findings_by_leaf(D, obj, deadline=end)
         e = cut.exception
         self.assertEqual([(leaf.path, leaf.value[m.start:m.end]) for leaf, m in e.findings], [(("token",), self.KEY)])
-        self.assertEqual([leaf.path for leaf in e.read], [("token",)], "the notes string is not read to its end")
+        self.assertEqual(sorted(leaf.path for leaf in e.read), [("a",), ("token",)], "b is not read to its end")
+
+    def test_a_cut_of_the_exact_spread_counts_a_kept_string_as_read(self):
+        from unittest import mock
+
+        from maisecrets.detection import ScanIncomplete, field_lines
+        obj = {"a": PASSWORDS[0] + NOTE, "api_key_id": {"value": "plain"}, "token": self.KEY}
+        end = time.monotonic() + 3
+        with mock.patch.object(field_lines, "record_lone", then_late(field_lines.record_lone, end)):
+            with self.assertRaises(ScanIncomplete) as cut:
+                leaves.findings_by_leaf(D, obj, deadline=end)
+        self.assertEqual([leaf.path for leaf in cut.exception.read], [("api_key_id", "value")],
+                         "the spread masks nothing under that label: the string is read")
+
+    def test_a_name_service_that_takes_the_whole_deadline_gives_a_result(self):
+        from maisecrets.detection.remote import RemoteStatus
+
+        class Slow:
+            format = "hf"
+
+            def ask(self, text, occupied, deadline=None):
+                while time.monotonic() <= deadline:
+                    time.sleep(0.005)
+                return [], RemoteStatus(format="hf", state="unavailable", reason="timeout", total=len(text))
+        text = self.KEY + "\n" + PASSWORDS[0] + NOTE
+        fields = [(len(self.KEY) + 1, len(text), ("notes",))]
+        got = D.findings_with(text, "tool", fields=fields, remote=Slow(), deadline=time.monotonic() + 0.3)
+        self.assertEqual((got.remote.state, got.remote.reason), ("unavailable", "timeout"), "a status, no exception")
+        self.assertEqual([text[m.start:m.end] for m in got.findings], [self.KEY, PASSWORDS[0]])
+
+    def test_a_cut_of_the_spread_keeps_the_strings_the_step_did_not_read(self):
+        from unittest import mock
+
+        from maisecrets.detection import ScanIncomplete, field_lines
+        obj = {"a": PASSWORDS[0] + NOTE, "b": PASSWORDS[1] + NOTE, "token": self.KEY}
+        real, calls = field_lines.lone_added, []
+
+        def second_cut(*a, **k):
+            calls.append(1)
+            if len(calls) == 2:
+                raise ScanIncomplete([], "deadline", None)
+            return real(*a, **k)
+
+        def spread_cut(out, every, *a, **k):   # the exact spread reads every string, also b
+            if len(a) > 2 and a[2] is True:   # (source, deadline, exact, keeps)
+                raise ScanIncomplete(out, "deadline", list(every))
+            return real_spread(out, every, *a, **k)
+        real_spread = leaves._spread
+        with mock.patch.object(field_lines, "lone_added", second_cut), mock.patch.object(leaves, "_spread", spread_cut):
+            with self.assertRaises(ScanIncomplete) as cut:
+                leaves.findings_by_leaf(D, obj, deadline=time.monotonic() + 600)
+        self.assertEqual(sorted(leaf.path for leaf in cut.exception.read), [("a",), ("token",)],
+                         "b was not read by the step: a read of the spread does not make it read")
+
+    def test_the_deadline_of_the_call_wins_over_the_one_around_it(self):
+        from maisecrets.detection import deadline as dl
+        obj = {"notes": PASSWORDS[0] + NOTE, "token": self.KEY}
+        token = dl.set_for(time.monotonic() - 1)   # the deadline around the call has passed, the call's own has not
+        try:
+            got = leaves.findings_by_leaf(D, obj, deadline=time.monotonic() + 600)
+        finally:
+            dl.reset(token)
+        self.assertEqual(sorted((leaf.path, leaf.value[m.start:m.end]) for leaf, m in got),
+                         [(("notes",), PASSWORDS[0]), (("token",), self.KEY)])
+
+    def test_a_cut_inside_a_string_is_a_cut_of_the_record(self):
+        from unittest import mock
+
+        from maisecrets.detection import ScanIncomplete, field_lines
+        obj = {"a": PASSWORDS[0] + NOTE, "b": PASSWORDS[1] + NOTE, "token": self.KEY}
+        real = field_lines.lone_added
+        calls = []
+
+        def second_cut(*a, **k):
+            calls.append(1)
+            if len(calls) == 2:
+                raise ScanIncomplete([], "deadline", None)   # as lone_added raises it: no read of a record
+            return real(*a, **k)
+        with mock.patch.object(field_lines, "lone_added", second_cut):
+            with self.assertRaises(ScanIncomplete) as cut:
+                leaves.findings_by_leaf(D, obj, deadline=time.monotonic() + 600)
+        e = cut.exception
+        self.assertEqual(sorted((leaf.path, leaf.value[m.start:m.end]) for leaf, m in e.findings),
+                         [(("a",), PASSWORDS[0]), (("token",), self.KEY)])
+        self.assertEqual(sorted(leaf.path for leaf in e.read), [("a",), ("token",)])
+
+    def test_a_record_raises_when_the_step_is_cut(self):
+        from unittest import mock
+
+        from maisecrets.detection import ScanIncomplete, field_lines
+        obj = {"a": "Gamma" + "152*\nmore", "b": "Delta" + "731*\nmore", "token": self.KEY}
+        end = time.monotonic() + 3
+        with mock.patch.object(field_lines, "record_added", then_late(field_lines.record_added, end)):
+            with self.assertRaises(ScanIncomplete) as cut:
+                leaves.findings_by_leaf(D, obj, deadline=end)
+        e = cut.exception
+        self.assertEqual(sorted((leaf.path, leaf.value[m.start:m.end]) for leaf, m in e.findings),
+                         [(("a",), "Gamma" + "152*"), (("token",), self.KEY)], "no check at the first string")
+        self.assertEqual(e.read, [], "the spread of the hit of a is cut too: no string is read to its end")
         self.assertIsNotNone(e.timing)
 
     def test_a_record_cut_after_a_string_spreads_its_hit_and_raises(self):

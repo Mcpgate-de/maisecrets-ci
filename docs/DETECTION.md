@@ -203,7 +203,8 @@ d.findings("0171 4829173", channel="tool")                                      
   index, also one given as a string, and no wrapper such as `value`); it keeps its value when it names a cursor that
   ends in `token` (`nextPageToken`, also `NextToken`), the key of a file or a component, an id or the time or state
   after a word of a credential (`api_key_id`, `token_expires_at`), or is a lone `key`. A plain `id`, `request_id`,
-  `cursor`, `next_cursor`, `expires_at` or `revision` keeps nothing. The token: 8 to 32 printable ASCII
+  `cursor`, `next_cursor`, `expires_at` or `revision` keeps nothing. In findings_by_leaf(label=...) the caller's
+  label is the label. The token: 8 to 32 printable ASCII
   characters with small and capital letters, a digit and a sign other than `- _ +` (an id of base64 or base64url has
   these only), no code sign, path or address (`" ' ( ) [ ] { } < > = , ; / \ : @ .`), not `#` or `-` first and no
   `++` or `--` last, no markup around it or doubled in it (`**Deploy1**`, `` `x` ``), no URL encoding (`%3D`), no ticket key (`PBE-2738...`) or type prefix (`cus_`, `prod_`) first, and no name: two parts or
@@ -216,10 +217,12 @@ d.findings("0171 4829173", channel="tool")                                      
   service of findings_with() (its hit hides no span from the service), and it adds a hit only where no finding lies:
   a span of the service over a part of the token leaves the step nothing to add.
   In a record its value then spreads as found, with its signs (`Gamma152*`, not `Gamma152`), into free characters
-  only. The allow list holds back its exact value, and the rule id `lone-first-line` switches it off. In test code
-  (the path or a test marker, `in_test_code`) its hit is a fixture, as a label rule's hit is. Past the deadline it raises ScanIncomplete with the findings
-  so far, in all three calls; in a record its hits so far spread first, and `read` holds the strings read to their
-  end. A field of one line is not read: an id looks the same. The form is narrow: the limits and the measured share
+  only, and not into a string whose label keeps its value (as above, or as for the spread of other values). The
+  allow list holds back its exact value, and the rule id `lone-first-line` switches it off. In test code (the path,
+  or a test marker before the field: `in_test_code`) its hit is a fixture, as a label rule's hit is. Past the
+  deadline of the call (it wins over a deadline around it) it raises ScanIncomplete with the findings so far, in all
+  three calls, but not at its first span or string: a call whose name service took the whole deadline gets its
+  Result with the status of the service; in a record its hits so far spread first, and `read` holds the strings read to their end. A field of one line is not read: an id looks the same. The form is narrow: the limits and the measured share
   of generated passwords are in KNOWN-GAPS.md.
 - **Without `fields`** (or with an empty list) a scan is the one of before: `scripts/detection_fingerprint.py` gives
   the same bytes. Each field costs two scans of its value, one with the label and one bare. In `findings()` with no

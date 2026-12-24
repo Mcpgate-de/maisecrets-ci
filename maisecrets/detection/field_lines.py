@@ -377,6 +377,18 @@ def _lone_token(v: str) -> bool:
     return core.bare_value_is_a_credential(v)
 
 
+def lone_keeps(lab):
+    """A function of a leaf: its label in findings_by_leaf (`lab`, the caller's label too) names no secret."""
+    return lambda leaf: label_keeps((lab(leaf.path),))
+
+
+def spread_keeps(lab):
+    """A function of a leaf: an exact spread (#240) masks nothing there, as its own label (label_keeps, of the path and
+    of `lab`) or the label of the spread (leaves._keeps) keeps the value."""
+    from .leaves import _keeps
+    return lambda leaf: _keeps(leaf) or label_keeps(leaf.path) or label_keeps((lab(leaf.path),))
+
+
 def label_keeps(path) -> bool:
     """The label of `path` names no secret: a value under it stays text. The label is the one a field of findings()
     and a string of findings_by_leaf read (fields.named_key: no list index, also given as a string, and no wrapper
@@ -408,7 +420,7 @@ def lone_added(text: str, hits: list, fields, channel: str, also=(), deadline=No
     inside a token, whose first line after blanks is one token (a line break follows it inside the span), with a
     token after that line break inside the span. Added where it overlaps nothing taken (`hits`, `also`), unless the
     allow list holds the value or the rule id. The tool channel only: a typed prompt keeps its strict rules. In test
-    code at `path` a hit is a fixture, as the hit of a label rule is (core.is_fixture).
+    code (the path or a test marker before it) a hit is a fixture, as the hit of a label rule is (core.is_fixture).
     Past the deadline (or the running scan's) it raises ScanIncomplete with `hits` and the new hits so far."""
     from . import core
     spans = sorted(set(_spans(text, fields))) if channel == "tool" else ()
@@ -423,7 +435,7 @@ def lone_added(text: str, hits: list, fields, channel: str, also=(), deadline=No
     ends = [e for _s, e in toks]
     found, judged = [], set()   # spans that share a first line judge its token once
     for n, (a, b) in enumerate(spans):
-        if not n & 255 and core._deadline.passed(deadline):
+        if n and not n & 255 and core._deadline.passed(deadline):   # not at the first: a call that reached the step
             raise core.ScanIncomplete(_lone_merge(text, hits, also, found))
         if a and text[a - 1] in _LONE_GLUE or (a, b) in kept:
             continue   # a span that starts inside a token, or under a label that names no secret
@@ -439,7 +451,7 @@ def lone_added(text: str, hits: list, fields, channel: str, also=(), deadline=No
         v = text[x:y]
         if v not in values and _lone_token(v):
             m = core.Match(KIND, "SECRET", v, x, y, 1.0, None)
-            if not (path and _fixture(m, text, path)):
+            if not _fixture(m, text, path):
                 found.append(m)
     return _lone_merge(text, hits, also, found)
 
@@ -483,14 +495,18 @@ def record_lone(out: list, every: list, lab, channel: str, deadline=None, path: 
     for leaf, m in out:
         if leaf is not None:
             mine.setdefault(id(leaf), []).append(m)
-    todo = [leaf for leaf in every if wait(leaf) and not label_keeps(leaf.path)]
+    keeps = lone_keeps(lab)
+    todo = [leaf for leaf in every if wait(leaf) and not keeps(leaf)]
     new, seen = [], {}
     for i, leaf in enumerate(todo):
-        if core._deadline.passed(deadline):
+        try:   # not at the first string, as lone_added: a call that reached the step gets its result
+            if i and core._deadline.passed(deadline):
+                raise core.ScanIncomplete([])
+            if leaf.value not in seen:
+                seen[leaf.value] = lone_added(leaf.value, [], [(0, len(leaf.value))], channel, (), deadline, path)
+        except core.ScanIncomplete:   # also one of lone_added on its text: the cut is the record's, at this string
             left = {id(x) for x in todo[i:]}
-            raise core.ScanIncomplete(out + new, "deadline", [x for x in every if id(x) not in left])
-        if leaf.value not in seen:
-            seen[leaf.value] = lone_added(leaf.value, [], [(0, len(leaf.value))], channel, path=path)
+            raise core.ScanIncomplete(out + new, "deadline", [x for x in every if id(x) not in left]) from None
         taken = _Taken([(m.start, m.end) for m in mine.get(id(leaf), [])], len(leaf.value) + 1)
         new += [(leaf, m) for m in seen[leaf.value] if taken.take(m.start, m.end)]
     return new
