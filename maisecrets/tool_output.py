@@ -266,15 +266,9 @@ def known_value_spans(text: str, vault: Vault, resolved: list[tuple[str, str]] |
     live = vault.live_fingerprints()
     folds = vault.live_folds() if live else {}
     if live:
-        tokens = list(_TOKEN_SPLIT_RE.split(text))
-        for line in text.splitlines():
-            line = line.strip()
-            tokens.append(line)
-            for sep in ("=", ":"):
-                if sep in line:
-                    tokens.append(line.split(sep, 1)[1].strip())
+        from .redaction import _tokens     # the tokens of the redaction, so the filler covers its places
         seen: set = set()
-        for token in tokens:
+        for token in _tokens(text):
             if len(token) < _EXACT_MIN_LEN:
                 continue
             for cand in _candidates(token):

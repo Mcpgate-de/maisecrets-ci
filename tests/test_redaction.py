@@ -665,8 +665,61 @@ class OneDiscoveryTests(_Base):
             assert_linear(self, unions, chained, n)
 
 
+def redaction_filler(text: str, vault) -> list:
+    from maisecrets import tool_output
+    return tool_output.known_value_spans(text, vault)
+
+
 class JoinedValueTests(_Base):
-    """A stored value with a character that the tokenizer splits at (#266)."""
+    """A stored value with a character that the tokenizer splits at (#265, #266)."""
+
+    def test_a_stored_value_with_a_quote_in_a_json_string_is_masked(self):
+        # #265: json.dumps writes the quote as \", and the tokenizer split the token at the quote, so the escaped
+        # copy was no candidate and stayed in clear
+        import json
+        value = "Hk4Tz" + '"' + "Wq3Zm9"
+        esc = json.dumps(value)[1:-1]
+        texts = {"alone": '{"v": "' + esc + '"}\n',
+                 "in a sentence": '{"msg": "the key ' + esc + ' is set"}\n',
+                 "after a line break": '{"log": "line one\\n' + esc + '\\tend"}\n',
+                 "in a list": '[{"a": 1, "v": "' + esc + '"}, "x"]\n',
+                 "unicode escape": '{"v": "' + esc.replace('\\"', "\\u0022") + '"}\n'}
+        # no rule finds a value with a quote, so each is stored before and found by its fingerprint; `cut`: the
+        # Gate B shape with a password line before (a rule hit there must not cut the value)
+        for (name, text), how in ((t, h) for t in texts.items() for h in ("stored", "cut", "prompt")):
+            with self.subTest(text=name, how=how):
+                self.clean()
+                Vault().put(value, "SECRET", "manual", session="S2")
+                if how == "cut":
+                    text = f"password: {value}\n{text}"
+                out = self.prompt(text) if how == "prompt" else self.bash(text)
+                self.assertNotIn(esc, out)
+                self.assertNotIn(esc.replace('\\"', "\\u0022"), out)
+                self.assertNotIn(value, out)
+                self.assertNotIn("Wq3Zm9", out)
+                self.assertIn("\u27e6SECRET_c", out)
+
+    def test_the_filler_for_a_name_service_covers_these_values_too(self):
+        # the remote detector sends the places of known_value_spans as filler: it must take the same tokens
+        import json
+        quoted, joined = "Hk4Tz" + '"' + "Wq3Zm9", "Hx7Kp" + "@" + "Wq3Zm9Rt"
+        esc = json.dumps(quoted)[1:-1]
+        vault = Vault()
+        for value in (quoted, joined):
+            vault.put(value, "SECRET", "manual", session="S2")
+        text = '{"v": "' + esc + '"}\nls /srv/' + joined + "/logs\n"
+        spans = sorted(set(redaction_filler(text, vault)))
+        self.assertEqual([text[a:b] for a, b in spans], [esc, joined])
+
+    def test_a_json_string_with_an_escaped_quote_is_read_in_linear_time(self):
+        # #265: the first try read a string body from each quote to its end; an unclosed body made that quadratic
+        value = "Hk4Tz" + '"' + "Wq3Zm9"
+        vault = Vault()
+        vault.put(value, "SECRET", "manual", session="S2")
+
+        def make(n):
+            return '"' + 'ab\\"' * n + "\n"
+        assert_linear(self, lambda text: redaction.places(text, vault, [], hits=[]), make, 8192)
 
     def test_a_long_path_of_joined_parts_is_read_in_linear_time(self):
         # #266: each part of a path is one more candidate, never a join of several parts

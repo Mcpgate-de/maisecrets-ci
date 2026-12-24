@@ -533,10 +533,19 @@ def _shown(text: str, resolved: list) -> str:
     return "".join(parts) + text[end:] if parts else text
 
 
+# a run of a JSON string body: an escaped quote, backslash or slash, or a \uXXXX escape, stays in the run; any other
+# escape (`\n`, `\t`) is taken whole, so no run starts at its letter; it and the token separators end a run. Each
+# character starts at most one try, so the search is linear (#265)
+_JSON_RUN = re.compile(r"((?:\\[\"\\/]|\\u[0-9a-fA-F]{4}|[^\s\"'`<>()\[\]{},;\\])+)|\\.?", re.DOTALL)
+
+
 def _tokens(text: str) -> list:
     """The tokens whose candidates the fingerprint search tries: a value with spaces or quotes survives no tokenizer;
-    the rest of a KEY=value line does."""
+    the rest of a KEY=value line does, and a run of a JSON string body that holds an escaped quote (#265: the split at
+    the quote cut `"v": "ab\\"cd"` in two, and the escaped copy of a value with a quote stayed in clear)."""
     tokens = list(_TOKEN_SPLIT_RE.split(text))
+    if "\\" in text:
+        tokens += [r for r in _JSON_RUN.findall(text) if '\\"' in r or "\\u0022" in r]
     for line in text.splitlines():
         line = line.strip()
         tokens.append(line)

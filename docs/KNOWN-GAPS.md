@@ -28,6 +28,13 @@ a to-do.
   into a valid one (`x%2` and `2…` read as `x%22…`, a quote), the decoded token holds no copy, and the rest of the
   value stays in the clear. The release before masked the whole token there, because it masked a token whole when its
   decoded copy held the value anywhere; Gate B of #260, round 4, named that a defect (a line is a token too).
+- **A stored value with a quote or a separator in it, in some joins (#265, #266).** The fingerprint search takes a
+  run of a JSON string body that holds an escaped quote (`"v": "ab\"cd"`) and each part of a path or a query
+  (`/srv/<user@host>/logs`, `?u=<a:b>&z=1`) as a candidate. Still in the clear: a value with a quote that a JSON text
+  escapes twice (a JSON document inside a JSON string, `\\\"`); a value with a quote and a space, or one of
+  `'`, `<`, `>`, brackets, `,` or `;`, in a JSON string; and a value that holds `/`, `?`, `&` or `#` and another
+  separator (`a/b@c`) inside a longer path. No rule reads a value with a raw quote after `password:`, so such a value
+  is masked only when it was stored before.
 - **The middle of three `password=` values on one line.** In a line of three `password=<value>` pairs (each value of 30
   characters) the keyword rules read the first and the last value, not the middle one, also when no token is in it. A token inside the middle
   value keeps its own hit, and the rest of that value stays in the clear (#262 adds only what such a value would get).
