@@ -20,13 +20,13 @@ text as it came:
    are looked for in one walk over the text through a tree of their characters, and the encoded copies of a token
    are worked out once. At each place the longest candidate that touches no trusted reference and crosses no
    component wins. A find per candidate, as the release before searched, is the floor. From 9 candidates there
-   are three ways, and the one with the lowest empirical estimate runs alone for twice its estimate; if it has not
-   ended, the ways take turns, the finds for twice the CPU time of each other, the time doubled at each turn, and
+   are three ways. Each runs alone for twice its empirical estimate, the lowest estimate first; if none has ended,
+   the ways take turns, the finds for twice the CPU time of each other, the time doubled at each turn, and
    the first that ends gives the result: the finds; a walk through a tree of the candidates' characters (a place costs the
    branch points on the way of the longest prefix of a candidate that the text follows there); and an automaton
    (Aho and Corasick, one reading of the text) for at most as many candidate characters as the text has and 65,536
    more, which drops out when a limit makes it follow more than one link per character. Where a text makes the
-   first way slow, the search costs about 4 times the fastest way at most, plus twice the estimate; it is
+   estimates wrong, the search costs about 4 times the fastest way at most, plus twice the estimates; it is
    linear in the text where the automaton takes part (a run of one character, a deep tree of branches).
 4. It replaces each component and each place of step 3 once, from right to left, and builds the output once.
 

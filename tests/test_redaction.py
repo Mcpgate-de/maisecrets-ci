@@ -789,7 +789,8 @@ class PlacesTests(unittest.TestCase):
 
     def test_no_way_costs_much_more_than_a_find_per_value(self):
         # codex review of #260, round 9: fixed numbers of needles chose the walk or the automaton where a find per
-        # needle (the release before) cost far less: ff5d00f3 took 8.6 times the finds for the periodic shape
+        # needle (the release before) cost far less: ff5d00f3 took 8.6 times the finds for the periodic shape; the
+        # ways that fail their time alone cost twice their estimates, about 2.4 times the finds there on Python 3.9
         import random
         r = random.Random(9)
         abc = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -808,7 +809,7 @@ class PlacesTests(unittest.TestCase):
                     with self.subTest(count=count, shape=shape):
                         finds = self.cpu(lambda: redaction._by_finds(text, ns))
                         chosen = self.cpu(lambda: redaction.occurrences(text, ns))
-                        self.assertLess(chosen, 2.5 * finds + 0.005, (chosen, finds))
+                        self.assertLess(chosen, 3 * finds + 0.005, (chosen, finds))
 
     def test_eight_values_take_the_finds_alone_and_nine_take_turns(self):
         # Gate B of #260, round 8: a count, not a time, tells the switch points apart

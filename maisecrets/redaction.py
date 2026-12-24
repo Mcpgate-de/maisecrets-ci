@@ -19,6 +19,7 @@ from __future__ import annotations
 import bisect
 import dataclasses
 import json
+import os
 import re
 import time
 
@@ -75,13 +76,13 @@ def occurrences(text: str, needles, limit=None) -> list:
     and an automaton of Aho and Corasick over the reversed needles (_by_automaton), for at most
     as many needle characters as the text has and 65,536 more (its memory), which drops out when a limit makes it
     follow more than one link per character. Each way has an estimate (_NS_*, empirical): one scan of the text per
-    needle for the finds; the places of the starts and the tree for the walk (both lower bounds); the build and one
-    reading for the automaton. The way with the lowest estimate runs alone for twice its estimate (and 1 ms); if it
-    has not ended, the ways take turns, the finds for twice the CPU time of each other, the time doubled at each
-    turn, and the first one that ends gives the result. Where the estimate holds, the search costs what that way
+    needle for the finds; the places of the starts and the tree for the walk (both lower bounds); the nodes and one
+    reading for the automaton. Each way runs alone for twice its estimate (and 1 ms), the lowest estimate first; if
+    none has ended, the ways take turns, the finds for twice the CPU time of each other, the time doubled at each
+    turn, and the first one that ends gives the result. Where an estimate holds, the search costs what that way
     costs; where a text makes it slow (a prefix of each needle at each place for the walk, a long partial match or
     many places for the finds, a chain cut by a limit for the automaton), it costs about 4 times the fastest way at
-    most, plus twice the estimate. The automaton reads the text once, so the search is linear in the text and the
+    most, plus twice the estimates. The automaton reads the text once, so the search is linear in the text and the
     needles when the automaton takes part and no limit cuts a long chain.
     A pattern of the regular expression engine shaped as that tree took 1.8 s to build for 4,000 resolved values in
     each hook (round 6), and a table of starts tried each length at each place (round 7)."""
@@ -98,7 +99,9 @@ def occurrences(text: str, needles, limit=None) -> list:
     runs = {"finds": (_finds_steps(text, needles, limit), 2, len(needles) * len(text) * _NS_FIND),
             "walk": (_walk_steps(text, needles, limit), 1, len(text) * per_char + chars * _NS_TREE)}
     if chars <= len(text) + 65536:
-        runs["automaton"] = (_automaton_steps(text, needles, limit), 1, chars * _NS_BUILD + len(text) * _NS_READ)
+        lex = sorted(needles)       # the nodes of the automaton: each needle less its common start with the one before
+        nodes = len(lex[0]) + sum(len(b) - len(os.path.commonprefix((a, b))) for a, b in zip(lex, lex[1:]))
+        runs["automaton"] = (_automaton_steps(text, needles, limit), 1, nodes * _NS_BUILD + len(text) * _NS_READ)
     if _ONE_WAY:
         runs = {k: v for k, v in runs.items() if k == _ONE_WAY}
     out = _first_to_end(list(runs.values()))
@@ -109,7 +112,7 @@ _ONE_WAY = None  # tests: "walk", "finds" or "automaton" alone
 
 # Empirical estimates in nanoseconds (CPython 3.15 on the reference machine): a find per character of the text per
 # needle; the places of the starts per character of the text, by a pattern per distinct start or by a lookup; the
-# tree of the walk per needle character; the automaton per needle character and per character read
+# tree of the walk per needle character; the automaton per node and per character read
 _NS_FIND = 0.15
 _NS_PATTERN = 1.5
 _NS_LOOKUP = 80
@@ -119,13 +122,10 @@ _NS_READ = 120
 
 
 def _first_to_end(runs: list):
-    """The result of the run that ends first. The run with the lowest estimate (ns) runs alone for twice its estimate
-    (and 1 ms); if it has not ended, each (run, weight, estimate) runs in turn for its weight times a share of CPU
-    time, the share doubled at each turn. A run that ends with None drops out. None when all drop out."""
-    if not runs:
-        return None
-    first = min(runs, key=lambda item: item[2])
-    turns = [(first, max(0.001, 2e-9 * first[2]))]
+    """The result of the run that ends first. Each (run, weight, estimate in ns) runs alone for twice its estimate
+    (and 1 ms), the lowest estimate first; then, if none has ended, each runs in turn for its weight times a share of
+    CPU time, the share doubled at each turn. A run that ends with None drops out. None when all drop out."""
+    turns = [(item, max(0.001, 2e-9 * item[2])) for item in sorted(runs, key=lambda item: item[2])]
     share = 0.0005
     while runs:
         for item, seconds in turns or [(each, share * each[1]) for each in runs]:
