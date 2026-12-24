@@ -250,11 +250,19 @@ a to-do.
   output from the 64 KB. The output takes no run of the 64; the gzip run
   takes one and keeps it, while a run of bytes that are no text gives its
   run back (#113). Gzip inside a decoded run is not inflated and counts as
-  ordinary bytes in both reads. The first read notes no missed run after its
-  64th run. A known gap: a string is not withheld when its gzip pushes out
-  only the run right before the first run that the second read misses. A
-  small gzip moves that edge by one run on ordinary data, so this run
-  reaches the model as base64 or hex, unread. A string without gzip whose
+  ordinary bytes in both reads. Known gaps, where a run of text that only
+  the gzip kept out reaches the model as base64 or hex, unread (#263; the
+  same strings were not withheld before #263 either):
+  the run right before the first run that the second read misses (a small
+  gzip moves that edge by one run on ordinary data);
+  a run after that edge: a large run of text is refused in both reads, and
+  a smaller run after it would fit without the gzip (for example 3 KB of
+  gzip output, six runs of 10 KB of prose, a run of 9 KB, then a run of
+  4 KB with a key, in base64 or hex);
+  a run after the 64th run: the first read notes no missed run once the
+  64 runs are taken, so k gzip runs, 64 - k other runs and then a run with
+  a token are not withheld, although without the gzip runs all of them
+  would be read. A string without gzip whose
   runs of text pass 64 KB or 64 runs is not withheld: the runs past that
   bound reach the model as base64 or hex, unread. Not covered, as
   before: gzip inside a decoded run or inside gzip output is not inflated a

@@ -1177,6 +1177,25 @@ class GzipPushesOutARunTests(unittest.TestCase):
         runs = ["P%d=%s" % (i, b64(self._prose(12000, 20 + i))) for i in range(6)]
         self.assertEqual(self._cuts("A=" + out + "\n" + "\n".join(runs) + "\n"), 0, "missed at 5, edge at 6")
         self.assertEqual(self._cuts("A=" + self._blob() + "\n" + "\n".join(runs) + "\n"), 1, "missed at 1, edge at 6")
+        mid = base64.b64encode(gz(self._prose(20000, 6).encode())).decode()
+        self.assertEqual(self._cuts("A=" + mid + "\n" + "\n".join(runs) + "\n"), 1, "a refused run at 4, edge at 6")
+
+    def test_the_read_without_gzip_stops_at_its_first_miss(self):
+        """Cost: the read without gzip decodes no run after its first miss. The gzip run pushes out the run at 1; the
+        read without gzip misses the run at 8 (the eighth run of 9 KB passes 64 KB) and decodes none of the 12 after
+        it."""
+        runs = [self._blob()] + [b64(self._prose(9000, 80 + i)) for i in range(20)]
+        text = "\n".join("R%d=%s" % (i, r) for i, r in enumerate(runs)) + "\n"
+        calls = []
+        real = normalise.decode_run
+
+        def spy(run, depth=normalise.MAX_DEPTH, budget=None):
+            if budget is not None and budget.nogz and depth == normalise.MAX_DEPTH:
+                calls.append(run)
+            return real(run, depth, budget)
+        with mock.patch.object(normalise, "decode_run", spy):
+            self.assertEqual(self._cuts(text), 1)
+        self.assertEqual(len(calls), 9, "the gzip run and the runs up to the first one past 64 KB")
 
     def test_a_run_of_bytes_that_are_no_text_counts_toward_the_distance_to_the_edge(self):
         """The distance to the edge counts runs, also runs of bytes that are no text (fail closed): 600 random bytes
@@ -1290,8 +1309,9 @@ class GzipPushesOutARunTests(unittest.TestCase):
         self.assertNotIn("inflated words", copy)
 
     def test_a_run_past_64_runs_after_gzip_is_no_cut(self):
-        """The candidate of a gzip run counts as that of any run: a text past 64 runs is read in part with or without
-        gzip (docs/KNOWN-GAPS.md), so the run after them is no cut."""
+        """The first read notes no missed run once its 64 candidates are taken, and a gzip run takes one: the run after
+        the 64th run is no cut. Without the gzip run all 64 runs of text would be read, so this is a known gap
+        (docs/KNOWN-GAPS.md); it costs no decode of the runs after the last candidate."""
         small = "\n".join("K%d=%s" % (i, b64("line %d of a config file, no value in it" % i)) for i in range(63))
         blob = base64.b64encode(gz(b"small gzip part of a list\n")).decode()
         text = "A=" + blob + "\n" + small + "\nB=" + b64("GITHUB_TOKEN=" + TOKEN) + "\n"
