@@ -57,6 +57,12 @@ BETTERLEAKS_PATCHES = {
         "replace": (r"(waka_[a-z0-9]{36,64})",
                     r"(waka_(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[a-z0-9]{36,64}))"),
         "reason": "the key is waka_ and a UUID; the upstream regex took no hyphen (0.6.20)"},
+    # betterleaks v2: the host before maptiler.com was a run of `[a-z0-9-]+\.` repeated, so a text with maptiler.com
+    # and a long dotted run ("a." 20,000 times) took 9.5 s, quadratic. The host is outside the value group: the value
+    # and its span stay the same (#248)
+    "maptiler-api-key-url": {
+        "replace": (r"(?i:\b(?:[a-z0-9-]+\.)*maptiler\.com)", r"(?i:\bmaptiler\.com)"),
+        "reason": "the host run before maptiler.com was quadratic on a long dotted run (#248)"},
     # betterleaks v2 narrowed the label of these three rules to a list of words: PINECONE_API_KEY_PROD,
     # PLAID_SANDBOX_CLIENT_ID and DROPBOX_CLIENT_ID were no hit any more. The label of v1.10.1 comes first again, the
     # label of v2 stays after it (#248)
