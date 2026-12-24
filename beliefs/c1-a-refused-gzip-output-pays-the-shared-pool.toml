@@ -19,7 +19,7 @@ find = '''    if raw[:2] != b"\x1f\x8b":
         if pool is not None:
             pool[1] += 1   # a gzip run no limit lets inflate is a text read in part too (Gate B of #214)
         return None   # no candidate left: the take after the inflate would refuse its output
-    out, n, done, more = _inflate(raw, cap)
+    out, n, done, more = _inflate_once(raw, cap, pool)
     if pool is not None:   # the work, also of a broken stream (its trailer fails after the inflate)
         pool[0] -= max(0, n - own)
         if out is not None and not done:
@@ -43,7 +43,7 @@ replace = '''    if raw[:2] != b"\x1f\x8b":
         if pool is not None:
             pool[1] += 1
         return None
-    out, n, done, more = _inflate(raw, cap)
+    out, n, done, more = _inflate_once(raw, cap, pool)
     if out is None or not budget.take(len(out)):
         return None
     if pool is not None:
