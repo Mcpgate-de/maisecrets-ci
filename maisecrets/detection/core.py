@@ -225,14 +225,21 @@ _PASSWORD_LABEL_RE = _LazyRx(r"(?i)pass|pwd|kennwort|passwort|mot de passe|contr
 _WORD_ENDS = ("s", "es", "ed", "d", "ing", "er", "ers", "ion", "ions", "ation", "ly", "able", "ment")
 
 
+_WORD_STARTS = ("un", "re", "in", "dis", "non", "pre", "mis")
+
+
 def _dictionary_word(v: str) -> bool:
-    """An English word of the word list, also with a common ending (resolver, configured, encryption)."""
+    """An English word of the word list, also with a common ending (resolver, configured, encryption) or a common
+    start of 5 letters or more after it (unavailable, recommended; #172)."""
     w = v.lower()
     words = english_words()
     if not words:
         return False
-    return w in words or any(w.endswith(e) and (w[:-len(e)] in words or w[:-len(e)] + "e" in words)
-                             for e in _WORD_ENDS if len(w) - len(e) >= 3)
+
+    def known(x: str) -> bool:
+        return x in words or any(x.endswith(e) and (x[:-len(e)] in words or x[:-len(e)] + "e" in words)
+                                 for e in _WORD_ENDS if len(x) - len(e) >= 3)
+    return known(w) or any(w.startswith(p) and len(w) - len(p) >= 5 and known(w[len(p):]) for p in _WORD_STARTS)
 
 
 def _ds_value_ok(v: str, min_len: int = 8) -> bool:

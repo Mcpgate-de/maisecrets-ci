@@ -1,0 +1,11 @@
+# c1-a-grep-context-line-of-a-test-file-is-a-fixture: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c1-a-grep-context-line-of-a-test-file-is-a-fixture"
+control = "C1"
+serves = ["M1.3"]
+statement = "Since #172 a label hit on a grep context line of a test file (path-N-, from grep -A, -B or -C) is a fixture, as on a match line (path:N:); a context line of another file keeps its hit."
+runner = ["tests/test_codex_false_alarms.py::GrepContextLineTests::test_a_grep_context_line_of_a_test_file_is_a_fixture"]
+
+[proof]
+file = "maisecrets/detection/text_index.py"
+find = '''_GREP_PATH_RE = _LazyRx(r"((?:[A-Za-z]:)?[^\s:]+):\d+[:-]|((?:[A-Za-z]:)?[^\s:]+?)-\d+-")'''
+replace = '''_GREP_PATH_RE = _LazyRx(r"((?:[A-Za-z]:)?[^\s:]+):\d+[:-]|(\0)")'''
