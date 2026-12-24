@@ -22,7 +22,10 @@ a to-do.
   masked when the decoded copy is a candidate of its own: a separator or the end of the token on each side of it.
   Not masked, before and after #260: a value with `+`, `@` or `/` encoded behind an encoded separator
   (`?n=%2F<value with each character encoded>`), a copy encoded twice (`%2541…`), and a copy next to an invalid escape
-  (`%ZZ<value>`, `<value>%G0`, `x%2<value>`).
+  (`%ZZ<value>`, `<value>%G0`, `x%2<value>`). When such an invalid escape joins the first character of the value
+  into a valid one (`x%2` and `2…` read as `x%22…`, a quote), the decoded token holds no copy, and the rest of the
+  value stays in the clear. The release before masked the whole token there, because it masked a token whole when its
+  decoded copy held the value anywhere; Gate B of #260, round 4, named that a defect (a line is a token too).
 - **A scheme word in another case outside an Authorization header (#243).** `Bearer` and `Basic` mark the value
   after them anywhere (rule auth-scheme). `bearer`, `BASIC` and the other cases mark it only after an
   `Authorization:` or `Proxy-Authorization:` label (also quoted, in curl -H, as a JSON key or an assignment, or after

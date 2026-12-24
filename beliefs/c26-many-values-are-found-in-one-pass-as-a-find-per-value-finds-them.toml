@@ -2,7 +2,7 @@
 belief = "c26-many-values-are-found-in-one-pass-as-a-find-per-value-finds-them"
 control = "C26"
 serves = ["M1.3"]
-statement = "The search of many values at once finds, at each place of the text, the longest value that starts there and ends before the limit of that place (a trusted reference, a component), as a find per value does, also at the last place, for values inside each other, outside the BMP, with a real NUL and with the characters of a regular expression; each place keeps the value itself, no copy out of the text. Up to 128 values it finds each value, the longest first. Above it walks a tree of their characters from each place where a value starts (the places found by a pattern for up to 48 distinct starts, by a lookup at each place for more): a place costs one step per branch point on the way of the longest prefix of a value that the text follows there, also when no value ends there. When the walk passes 1 step per character read (and 1,024), the finds take over up to 512 values, and an automaton of Aho and Corasick above; when the places of the finds pass twice the text, the automaton reads the text once instead: values of one start and many lengths, values inside each other on a run, a deep tree of branches and the prefixes of a periodic text are found in time linear in the text and in the number of values."
+statement = "The search of many values at once finds, at each place of the text, the longest value that starts there and ends before the limit of that place (a trusted reference, a component), as a find per value does, also at the last place, for values inside each other, outside the BMP, with a real NUL and with the characters of a regular expression; each place keeps the value itself, no copy out of the text. A find per value is the floor: from 9 values there are the finds, a walk through a tree of their characters and an automaton of Aho and Corasick (for at most as many value characters as the text has and 65,536 more); the way with the lowest empirical estimate runs alone for twice its estimate, and if it has not ended the ways take turns, the finds for twice the CPU time of each other, the time doubled at each turn, and the first that ends gives the result; the automaton drops out when a limit makes it follow more than one link per character. No way costs much more than the finds at 128, 129, 512 and 513 values; values of one start and many lengths, values inside each other on a run and a deep tree of branches are found in time linear in the text."
 kind = "invariant"
 runner = ["tests/test_redaction.py::PlacesTests::test_eight_and_nine_values_give_the_longest_value_at_each_place",
           "tests/test_redaction.py::PlacesTests::test_many_values_are_found_in_one_pass_as_a_find_per_value_finds_them",
@@ -11,7 +11,10 @@ runner = ["tests/test_redaction.py::PlacesTests::test_eight_and_nine_values_give
           "tests/test_redaction.py::PlacesTests::test_a_deep_tree_of_branches_is_read_in_linear_time",
           "tests/test_redaction.py::PlacesTests::test_a_place_keeps_the_value_not_a_copy_of_it",
           "tests/test_redaction.py::PlacesTests::test_a_few_starts_are_found_by_a_pattern_and_more_by_a_lookup",
-          "tests/test_redaction.py::PlacesTests::test_the_finds_give_way_when_their_places_pass_twice_the_text"]
+          "tests/test_redaction.py::PlacesTests::test_a_run_of_one_character_is_read_in_linear_time",
+          "tests/test_redaction.py::PlacesTests::test_no_way_costs_much_more_than_a_find_per_value",
+          "tests/test_redaction.py::PlacesTests::test_a_long_chain_cut_by_a_limit_costs_no_more_than_the_finds",
+          "tests/test_redaction.py::PlacesTests::test_no_automaton_for_more_needle_characters_than_the_text"]
 
 [[proof]]
 path = "a literal left halfway takes its last end"
@@ -44,10 +47,10 @@ find = "            if k and at + ends[k - 1] > stop:"
 replace = "            if False:"
 
 [[proof]]
-path = "the walk never gives way to the automaton"
+path = "the walk alone, with no turns"
 file = "maisecrets/redaction.py"
-find = "        if steps > _WALK_STEPS * (p + 1024):"
-replace = "        if False:"
+find = "    out = _first_to_end(list(runs.values()))"
+replace = "    out = _to_end(runs[\"walk\"][0])"
 
 [[proof]]
 path = "the automaton falls back to the root"
@@ -70,8 +73,8 @@ replace = "            if True:\n"
 [[proof]]
 path = "a copy out of the text for each place"
 file = "maisecrets/redaction.py"
-find = "            out.append((p, best))\n    return out\n"
-replace = "            out.append((p, text[p:p + len(best)]))\n    return out\n"
+find = "            out.append((p, best))\n        work += 1\n"
+replace = "            out.append((p, text[p:p + len(best)]))\n        work += 1\n"
 
 [[proof]]
 path = "a lookup at each place for a few starts"
@@ -80,7 +83,19 @@ find = "_FEW_STARTS = 48 "
 replace = "_FEW_STARTS = 0 "
 
 [[proof]]
-path = "the finds never give way"
+path = "the finds alone, with no turns"
 file = "maisecrets/redaction.py"
-find = "            if room < 0:\n                return None\n"
-replace = "            if False:\n                return None\n"
+find = "    out = _first_to_end(list(runs.values()))"
+replace = "    out = _to_end(runs[\"finds\"][0])"
+
+[[proof]]
+path = "a limit at each place makes the automaton follow a chain to its end"
+file = "maisecrets/redaction.py"
+find = "            node = link[node]\n            room -= 1\n"
+replace = "            node = link[node]\n            room -= 0\n"
+
+[[proof]]
+path = "the automaton for more needle characters than the text has"
+file = "maisecrets/redaction.py"
+find = "    if chars <= len(text) + 65536:"
+replace = "    if True:"

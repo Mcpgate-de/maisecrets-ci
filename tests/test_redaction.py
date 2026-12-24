@@ -446,6 +446,12 @@ class OneDiscoveryTests(_Base):
         odd = value + "\0" + value
         self.assertEqual(redaction._again(f"{value}[x]{value}\n", [(len(value), len(value) + 3, None)],
                                           [(odd, e)], False), [])
+        # Gate B of #260, round 8: a value that ends in a real "\0" does not end on the mark of the next component
+        last = value + "\0"
+        text = f"{last} and {value}[x]\n"
+        at = text.index("[x]")
+        self.assertEqual([(a, b) for a, b, _w in redaction._again(text, [(at, at + 3, None)], [(last, e)], False)],
+                         [(0, len(last))])
 
     def test_a_value_with_a_real_nul_is_masked_after_a_component(self):
         # codex review of #260, round 8: the second search left out every value with "\0", the mark of a component in
@@ -479,7 +485,7 @@ class OneDiscoveryTests(_Base):
         at = len(short)
         with mock.patch.object(redaction, "_trusted_reference_spans", lambda t: [(at, at + 5)] if t == text else []):
             for some in (resolved, resolved[:2]):           # the walk, and the finds of a few values
-                with self.subTest(values=len(some)), mock.patch.object(redaction, "_FIND_EACH", 8):
+                with self.subTest(values=len(some)), mock.patch.object(redaction, "_ONE_WAY", "walk"):
                     found = redaction.places(text, None, some)
                     self.assertEqual([(p.start, p.end, p.ref) for p in found], [(0, at, "<S>")])
 
@@ -627,9 +633,8 @@ class OneDiscoveryTests(_Base):
 
 class PlacesTests(unittest.TestCase):
     def setUp(self):
-        # the walk from 9 needles, as before Gate B round 7 raised the finds to 128: these tests read the walk; the
-        # reference test below reads the finds too
-        patch = mock.patch.object(redaction, "_FIND_EACH", 8)
+        # occurrences() walks from 9 needles; the tests of the choice set _ONE_WAY back
+        patch = mock.patch.object(redaction, "_ONE_WAY", "walk")
         patch.start()
         self.addCleanup(patch.stop)
 
@@ -687,18 +692,18 @@ class PlacesTests(unittest.TestCase):
                     self.assertEqual(got, want)
                     # each place keeps the needle itself, no copy out of the text (round 8)
                     self.assertTrue(all(any(v is n for n in ns) for _at, v in got if len(v) > 1))
-            # a walk that gives way at its first place, to the automaton; the finds, and finds that give way
-            for way, each, most, room in (("automaton", 8, 0, None), ("finds after the walk", 8, 1 << 30, None),
-                                          ("finds", 1 << 30, 1 << 30, None),
-                                          ("automaton after the finds", 1 << 30, 1 << 30, 0)):
-                with self.subTest(trial=trial, way=way), mock.patch.object(redaction, "_WALK_STEPS", 0), \
-                        mock.patch.object(redaction, "_FIND_EACH", each), \
-                        mock.patch.object(redaction, "_FIND_MOST", most):
-                    if room is None:
-                        got = redaction.occurrences(text, ns, limit)
-                    else:
-                        with mock.patch.object(redaction, "_by_finds", lambda *a: None):
-                            got = redaction.occurrences(text, ns, limit)
+            # each other way alone, and the choice of occurrences(): a walk that gives way at once, finds that give
+            # way to the automaton at their first place, and the costs as they are
+            alone = {"_ONE_WAY": "walk"}
+            ways = (("finds", lambda: redaction._by_finds(text, ns, limit), alone),
+                    ("automaton", lambda: redaction._by_automaton(text, ns, limit), alone),
+                    ("walk", lambda: redaction.occurrences(text, ns, limit), alone),
+                    ("automaton through occurrences()", lambda: redaction.occurrences(text, ns, limit),
+                     {"_ONE_WAY": "automaton"}),
+                    ("in turns", lambda: redaction.occurrences(text, ns, limit), {"_ONE_WAY": None}))
+            for way, run, costs in ways:
+                with self.subTest(trial=trial, way=way), mock.patch.multiple(redaction, **costs):
+                    got = run()
                     self.assertEqual(got, want)
                     self.assertTrue(all(any(v is n for n in ns) for _at, v in got if len(v) > 1))
 
@@ -765,23 +770,106 @@ class PlacesTests(unittest.TestCase):
             return ["q" * i for i in range(1, k + 1)] + [f"z{i:03d}" for i in range(9)], "q" * n
         assert_linear(self, lambda x: redaction.occurrences(x[1], x[0]), runs_of, 262144)
 
-    def test_the_finds_give_way_when_their_places_pass_twice_the_text(self):
-        # Gate B of #260, round 7: up to 128 needles a find each; `q` ... on a run of `q` gives each a place at each
-        # character, and the automaton then reads the text once
-        needles = ["q" * i for i in range(64, 0, -1)]      # the longest first, as occurrences() sorts them
-        self.assertIsNone(redaction._by_finds("q" * 4096, needles))
+    def test_a_run_of_one_character_is_read_in_linear_time(self):
+        # Gate B of #260, round 7: `q` ... on a run of `q` gives each needle a place at each character; the
+        # automaton reads the text once and ends first
+        needles = ["q" * i for i in range(64, 0, -1)]
         self.assertEqual(redaction._by_finds("q" * 40, needles[-2:]), [(i, "qq") for i in range(39)] + [(39, "q")])
-        with mock.patch.object(redaction, "_FIND_EACH", 128):
+        with mock.patch.object(redaction, "_ONE_WAY", None):
             assert_linear(self, lambda x: redaction.occurrences(x, needles), lambda n: "q" * n, 131072)
+
+    def cpu(self, run):
+        import time
+        best = 1e9
+        for _ in range(3):
+            t = time.process_time()
+            run()
+            best = min(best, time.process_time() - t)
+        return best
+
+    def test_no_way_costs_much_more_than_a_find_per_value(self):
+        # codex review of #260, round 9: fixed numbers of needles chose the walk or the automaton where a find per
+        # needle (the release before) cost far less: ff5d00f3 took 8.6 times the finds for the periodic shape
+        import random
+        r = random.Random(9)
+        abc = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+        def rnd(n):
+            return "".join(r.choice(abc) for _ in range(n))
+        w, head = rnd(8), rnd(600)
+        with mock.patch.object(redaction, "_ONE_WAY", None):
+            for count in (128, 129, 512, 513):
+                shapes = {"one long start": ([head + rnd(30) for _ in range(count)], rnd(80000) + (head + " ") * 3),
+                          "periodic": ([(w * 200)[:i] + "!" for i in range(9, 9 + count)], rnd(70000) + w * 1500),
+                          "a branch at each character": ([head[:300 + i] + "!" for i in range(count)],
+                                                         rnd(70000) + head * 20)}
+                for shape, (needles, text) in shapes.items():
+                    ns = sorted(set(needles), key=lambda n: (-len(n), n))
+                    with self.subTest(count=count, shape=shape):
+                        finds = self.cpu(lambda: redaction._by_finds(text, ns))
+                        chosen = self.cpu(lambda: redaction.occurrences(text, ns))
+                        self.assertLess(chosen, 2.5 * finds + 0.005, (chosen, finds))
+
+    def test_eight_values_take_the_finds_alone_and_nine_take_turns(self):
+        # Gate B of #260, round 8: a count, not a time, tells the switch points apart
+        made = []
+        real = {name: getattr(redaction, name) for name in ("_walk_steps", "_automaton_steps")}
+
+        def counted(name):
+            return lambda *a: made.append(name) or real[name](*a)
+        text = "Zq7Wm2 " * 50
+        with mock.patch.object(redaction, "_ONE_WAY", None), \
+                mock.patch.object(redaction, "_walk_steps", counted("_walk_steps")), \
+                mock.patch.object(redaction, "_automaton_steps", counted("_automaton_steps")):
+            for count, ways in ((8, []), (9, ["_walk_steps", "_automaton_steps"])):
+                with self.subTest(count=count):
+                    made.clear()
+                    needles = ["Zq7Wm2"] + [f"v{i}" + "Kx9" for i in range(count - 1)]
+                    self.assertEqual(redaction.occurrences(text, needles), [(7 * i, "Zq7Wm2") for i in range(50)])
+                    self.assertEqual(made, ways)
+
+    def test_no_automaton_for_more_needle_characters_than_the_text(self):
+        # codex review of #260, round 9: long needles gave an automaton far larger than the text
+        text = "q" * 2000
+        long = ["q" * 40 + f"{i:05d}" + "z" * 30000 for i in range(4)] + ["q" * i for i in range(1, 9)]
+        short = ["q" * i for i in range(1, 13)]
+
+        def refuse(*a):
+            raise AssertionError("the automaton")
+        with mock.patch.object(redaction, "_ONE_WAY", None):
+            with mock.patch.object(redaction, "_automaton_steps", refuse):
+                self.assertEqual(redaction.occurrences(text, long), [(p, "q" * 8) for p in range(1993)] +
+                                 [(1993 + i, "q" * (7 - i)) for i in range(7)])
+            calls = []
+            with mock.patch.object(redaction, "_automaton_steps", lambda *a: calls.append(1) or iter(())):
+                redaction.occurrences(text, short)
+            self.assertEqual(calls, [1])
+
+    def test_a_long_chain_cut_by_a_limit_costs_no_more_than_the_finds(self):
+        # codex review of #260, round 9: a limit at each place made the automaton follow the links of a chain of
+        # needles one by one; it hands back to the finds
+        def chain(depth):
+            return ["a" * i for i in range(depth, 0, -1)] + [f"z{i:03d}" + "Kq" for i in range(513 - depth)]
+        text = "a" * 1000
+        self.assertIsNone(redaction._by_automaton(text, chain(512), lambda p: p + 1))
+        self.assertEqual(redaction._by_automaton("a" * 40, chain(512), lambda p: p + 1)[:2], [(0, "a"), (1, "a")])
+        for way in ("automaton", None):                  # the automaton alone, then hands back; all in turns
+            for depth in (128, 256, 512):
+                ns = chain(depth)
+                with self.subTest(way=way, depth=depth), mock.patch.object(redaction, "_ONE_WAY", way):
+                    self.assertEqual(redaction.occurrences(text, ns, lambda p: p + 1), [(p, "a") for p in range(1000)])
+                    finds = self.cpu(lambda: redaction._by_finds(text, ns, lambda p: p + 1))
+                    chosen = self.cpu(lambda: redaction.occurrences(text, ns, lambda p: p + 1))
+                    self.assertLess(chosen, 3 * finds + 0.01, (chosen, finds))
 
     def test_a_deep_tree_of_branches_is_read_in_linear_time(self):
         # codex review of #260, round 8: `ab`, `aab`, `aaab` ... on a long run of `a`: each place walked every branch
-        # (d = 256: 1.40 s); the walk gives way to the finds, and above 512 needles to the automaton
+        # (d = 256: 1.40 s); the walk gives way to the finds, or the finds to the automaton
         def make(n):
             d = int(n ** 0.5)
             return ["a" * i + "b" for i in range(1, d + 1)], "a" * n + "b"
-        for way, most in (("finds", redaction._FIND_MOST), ("automaton", 0)):
-            with self.subTest(way=way), mock.patch.object(redaction, "_FIND_MOST", most):
+        for way, costs in (("in turns", {"_ONE_WAY": None}), ("automaton", {"_ONE_WAY": "automaton"})):
+            with self.subTest(way=way), mock.patch.multiple(redaction, **costs):
                 needles, text = make(4096)
                 self.assertEqual(redaction.occurrences(text, needles)[-64:],
                                  [(len(text) - 1 - i, "a" * i + "b") for i in range(64, 0, -1)])
@@ -792,18 +880,20 @@ class PlacesTests(unittest.TestCase):
         # characters on a run of 8,192; the memory now grows with the text and the values, not with their product
         import tracemalloc
 
-        def peak(d):
+        def peak(way, d):
             needles, text = ["q" * d] + [f"z{i}" for i in range(8)], "q" * (2 * d)
             tracemalloc.start()
             try:
-                found = redaction.occurrences(text, needles)
+                found = way(text, needles, None)
                 return tracemalloc.get_traced_memory()[1], found, needles[0]
             finally:
                 tracemalloc.stop()
-        for way, steps, most in (("walk", 1 << 30, 0), ("finds", 0, 1 << 30), ("automaton", 0, 0)):
-            with self.subTest(way=way), mock.patch.object(redaction, "_WALK_STEPS", steps), \
-                    mock.patch.object(redaction, "_FIND_MOST", most):
-                large, found, value = peak(4096)
+        # codex review of #260, round 9: each way called alone, so that no way gives way to another
+        for name, way in (("walk", redaction._walk), ("finds", redaction._by_finds),
+                          ("automaton", redaction._by_automaton)):
+            with self.subTest(way=name):
+                large, found, value = peak(way, 4096)
+                self.assertIsNotNone(found)
                 self.assertEqual(len(found), 4097)
                 self.assertTrue(all(v is value for _at, v in found))
                 # 1.3 MB at most on 3.15 (the automaton), a copy for each place is 16.8 MB

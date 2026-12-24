@@ -20,6 +20,7 @@ import bisect
 import dataclasses
 import json
 import re
+import time
 
 from . import term_files, value_files, value_origin
 from .tool_output import (_EXACT_MIN_LEN, _FINE_SPLIT_RE, _TOKEN_SPLIT_RE, _a_full_name, _candidates, _decoded,
@@ -68,58 +69,133 @@ def occurrences(text: str, needles, limit=None) -> list:
     trusted reference, a component), and a shorter needle takes the place of a longer one that passes it (codex
     review of #260, round 8). The needle is the object from `needles`, not a copy out of the text.
 
-    Up to 128 needles: a find per needle, the longest first, as the release before searched (Gate B of #260,
-    round 7: below it the finds in C cost less than a walk or an automaton in Python, also on ordinary text); when
-    their places pass twice the length of the text (`q`, `qq` ... on a run of `q`), the automaton. More: a walk
-    through a tree of their characters from each place where one starts (_walk, the places by _starts); a walk that
-    does more than 1 step per character read (a deep tree of branches, `ab`, `aab` ... on a long run of `a`, or
-    the prefixes of a periodic text) gives way to the finds up to 512 needles, and above to an automaton that reads
-    the text once (_by_automaton): it costs less than 512 finds. A pattern
-    of the regular expression engine shaped as that tree took 1.8 s to build for 4,000 resolved values in each hook
-    (round 6), and a table of starts tried each length at each place (round 7)."""
+    A find per needle, the longest first, as the release before searched, is the floor (codex review of #260, round
+    9: at fixed numbers of needles, 128 and 512, ff5d00f3 took up to 8.6 times the finds). Up to 8 needles the finds
+    run alone. From 9 there are up to three ways: the finds; a walk through a tree of the needles' characters (_walk);
+    and an automaton of Aho and Corasick over the reversed needles (_by_automaton), for at most
+    as many needle characters as the text has and 65,536 more (its memory), which drops out when a limit makes it
+    follow more than one link per character. Each way has an estimate (_NS_*, empirical): one scan of the text per
+    needle for the finds; the places of the starts and the tree for the walk (both lower bounds); the build and one
+    reading for the automaton. The way with the lowest estimate runs alone for twice its estimate (and 1 ms); if it
+    has not ended, the ways take turns, the finds for twice the CPU time of each other, the time doubled at each
+    turn, and the first one that ends gives the result. Where the estimate holds, the search costs what that way
+    costs; where a text makes it slow (a prefix of each needle at each place for the walk, a long partial match or
+    many places for the finds, a chain cut by a limit for the automaton), it costs about 4 times the fastest way at
+    most, plus twice the estimate. The automaton reads the text once, so the search is linear in the text and the
+    needles when the automaton takes part and no limit cuts a long chain.
+    A pattern of the regular expression engine shaped as that tree took 1.8 s to build for 4,000 resolved values in
+    each hook (round 6), and a table of starts tried each length at each place (round 7)."""
     needles = sorted({n for n in needles if n}, key=lambda n: (-len(n), n))
-    out = _walk(text, needles, limit) if len(needles) > _FIND_EACH else None
-    if out is None and len(needles) <= _FIND_MOST:
-        out = _by_finds(text, needles, limit)
-    return out if out is not None else _by_automaton(text, needles, limit)
+    if not needles or not text:
+        return []
+    if len(needles) <= 8 or _ONE_WAY == "finds":
+        return _by_finds(text, needles, limit)
+    chars = sum(map(len, needles))
+    m = min(8, min(map(len, needles)))
+    starts = len({n[:m] for n in needles})
+    per_char = _NS_PATTERN * starts if starts <= _FEW_STARTS else _NS_LOOKUP
+    # (run, weight in the turns, estimate in ns: a lower bound for the walk and the finds)
+    runs = {"finds": (_finds_steps(text, needles, limit), 2, len(needles) * len(text) * _NS_FIND),
+            "walk": (_walk_steps(text, needles, limit), 1, len(text) * per_char + chars * _NS_TREE)}
+    if chars <= len(text) + 65536:
+        runs["automaton"] = (_automaton_steps(text, needles, limit), 1, chars * _NS_BUILD + len(text) * _NS_READ)
+    if _ONE_WAY:
+        runs = {k: v for k, v in runs.items() if k == _ONE_WAY}
+    out = _first_to_end(list(runs.values()))
+    return out if out is not None else _by_finds(text, needles, limit)
 
 
-_FIND_EACH = 128  # needles: up to here a find per needle
-_FIND_MOST = 512  # needles: up to here a find per needle also after a walk that gave way; above, the automaton
+_ONE_WAY = None  # tests: "walk", "finds" or "automaton" alone
+
+# Empirical estimates in nanoseconds (CPython 3.15 on the reference machine): a find per character of the text per
+# needle; the places of the starts per character of the text, by a pattern per distinct start or by a lookup; the
+# tree of the walk per needle character; the automaton per needle character and per character read
+_NS_FIND = 0.15
+_NS_PATTERN = 1.5
+_NS_LOOKUP = 80
+_NS_TREE = 2
+_NS_BUILD = 600
+_NS_READ = 120
 
 
-def _by_finds(text: str, needles: list, limit=None):
-    """occurrences() by a find per needle, the longest first; None when the places (and the characters compared at
-    them / 64) pass twice the text."""
+def _first_to_end(runs: list):
+    """The result of the run that ends first. The run with the lowest estimate (ns) runs alone for twice its estimate
+    (and 1 ms); if it has not ended, each (run, weight, estimate) runs in turn for its weight times a share of CPU
+    time, the share doubled at each turn. A run that ends with None drops out. None when all drop out."""
+    if not runs:
+        return None
+    first = min(runs, key=lambda item: item[2])
+    turns = [(first, max(0.001, 2e-9 * first[2]))]
+    share = 0.0005
+    while runs:
+        for item, seconds in turns or [(each, share * each[1]) for each in runs]:
+            if item not in runs:
+                continue
+            run = item[0]
+            end = time.process_time() + seconds
+            try:
+                while time.process_time() < end:
+                    next(run)
+            except StopIteration as done:
+                if done.value is not None:
+                    return done.value
+                runs.remove(item)
+        if turns:
+            turns = []
+        else:
+            share *= 2
+    return None
+
+
+def _by_finds(text: str, needles: list, limit=None) -> list:
+    """occurrences() by a find per needle, the longest first."""
+    return _to_end(_finds_steps(text, needles, limit))
+
+
+def _to_end(run):
+    while True:
+        try:
+            next(run)
+        except StopIteration as done:
+            return done.value
+
+
+def _finds_steps(text: str, needles: list, limit=None):
+    """_by_finds() in steps: it yields after each needle and every 64 places."""
     best: dict = {}
-    room = 2 * len(text) + 4096
     for n in needles:
-        cost = 1 + len(n) // 64
-        at = text.find(n)
+        at, k = text.find(n), 0
         while at >= 0:
-            room -= cost
-            if room < 0:
-                return None
             if at not in best and (limit is None or at + len(n) <= limit(at)):
                 best[at] = n
+            k += 1
+            if not k & 63:
+                yield
             at = text.find(n, at + 1)
+        yield
     return sorted(best.items())
 
 
 def _walk(text: str, needles: list, limit=None):
-    """occurrences() for more than 128 needles: a tree of the needles' characters in which each way without a branch
+    return _to_end(_walk_steps(text, needles, limit))
+
+
+def _walk_steps(text: str, needles: list, limit=None):
+    """One way of occurrences() from 9 needles: a tree of the needles' characters in which each way without a branch
     is one literal, with the places in it where a needle ends. From each place whose first characters start a
     needle, the walk compares one literal per branch point (a literal it leaves halfway: a binary search over the
     ends in it). A place costs one step per branch point on the way of the longest prefix of a needle that the text
     follows there, also when no needle ends there; not one try per length of a needle with the same start (round 7:
     294 needles of one start and many lengths took 1.46 s), and not one step per needle that ends on the way (`a`,
-    `aa`, `aaa` ...). None as soon as the steps pass 1 per character read (and 1,024): the caller then reads the
-    text once with an automaton (Gate B, round 7: the prefixes of a periodic text, 4.7 s for 500 values on 400 kB in
-    the walk, 0.05 s in the automaton)."""
+    `aa`, `aaa` ...). In steps: it yields every 256 edges of the build, literals compared and places."""
     root: list = [None, {}]
+    work = 0
     for n in needles:                               # a tree of literals, split where two needles part
         node, i = root, 0
         while i < len(n):
+            work += 1
+            if not work & 255:
+                yield
             edge = node[1].get(n[i])
             if edge is None:
                 node[1][n[i]] = [n[i:], [None, {}]]
@@ -129,9 +205,13 @@ def _walk(text: str, needles: list, limit=None):
             if n.startswith(lit, i):
                 node, i = edge[1], i + len(lit)
                 continue
-            j = 1
-            while j < len(lit) and i + j < len(n) and lit[j] == n[i + j]:
-                j += 1
+            j, hi = 1, min(len(lit), len(n) - i)    # the common part: a binary search, each try in C
+            while j < hi:
+                mid = (j + hi + 1) // 2
+                if n.startswith(lit[:mid], i):
+                    j = mid
+                else:
+                    hi = mid - 1
             mid = [None, {lit[j]: [lit[j:], edge[1]]}]
             edge[0], edge[1] = lit[:j], mid
             node, i = mid, i + j
@@ -154,10 +234,16 @@ def _walk(text: str, needles: list, limit=None):
             nxt: dict = {}
             dst[ch] = ("".join(parts), ends, names, nxt)
             todo.append((child[1], nxt))
+            work += 1
+            if not work & 255:
+                yield
     m = min(8, min(map(len, needles)))
     firsts = {n[:m] for n in needles}
-    steps, out = 0, []                              # steps, and characters compared / 64
-    for p in _starts(text, firsts, m):
+    out: list = []
+    for p in _starts(text, firsts, m, True):
+        if p < 0:                                   # 4,096 places without a start
+            yield
+            continue
         stop = len(text) if limit is None else min(len(text), limit(p))
         kids, at, best = top, p, None
         while at < stop:
@@ -165,7 +251,9 @@ def _walk(text: str, needles: list, limit=None):
             if edge is None:
                 break
             lit, ends, names, kids = edge
-            steps += 1 + len(lit) // 64
+            work += 1
+            if not work & 255:
+                yield
             whole = text.startswith(lit, at)
             if whole:
                 k = len(ends)
@@ -184,24 +272,33 @@ def _walk(text: str, needles: list, limit=None):
             if not whole:
                 break
             at += len(lit)
-        if steps > _WALK_STEPS * (p + 1024):        # more than a few steps per character read so far
-            return None
         if best is not None:
             out.append((p, best))
+        work += 1
+        if not work & 255:
+            yield
     return out
 
 
-_WALK_STEPS = 1  # steps per character read (and 1,024 characters) for the walk; above it the finds or the automaton
+def _by_automaton(text: str, needles: list, limit=None):
+    return _to_end(_automaton_steps(text, needles, limit))
 
 
-def _by_automaton(text: str, needles: list, limit=None) -> list:
+def _automaton_steps(text: str, needles: list, limit=None):
     """occurrences() in one reading of the text, for any tree: the needles reversed in an automaton of Aho and
     Corasick, read over the text from its end. After a character, the state is the longest suffix of what was read
     that starts a reversed needle; its longest needle is the longest needle that starts at that place of the text,
-    and the shorter ones follow by the links to the next shorter needle (for a limit)."""
+    and the shorter ones follow by the links to the next shorter needle (for a limit). None when a limit makes it
+    follow more links than one per character (and 4,096): a long chain of needles cut at most places (codex review
+    of #260, round 9). In steps: it yields every 4,096 needle characters, 256 nodes and 1,024 characters read."""
     goto: list = [{}]
     term: list = [None]
+    work = 0
     for n in needles:
+        work += len(n)
+        if work > 4096:
+            work = 0
+            yield
         node = 0
         for ch in reversed(n):
             nxt = goto[node].get(ch)
@@ -215,7 +312,9 @@ def _by_automaton(text: str, needles: list, limit=None) -> list:
     fail = [0] * len(goto)
     link = [0] * len(goto)                          # the longest proper suffix that is a needle
     order = list(goto[0].values())
-    for node in order:                              # breadth first: a node after every shorter one
+    for k, node in enumerate(order):                # breadth first: a node after every shorter one
+        if not k & 255:
+            yield
         for ch, child in goto[node].items():
             f = fail[node]
             while f and ch not in goto[f]:
@@ -225,19 +324,27 @@ def _by_automaton(text: str, needles: list, limit=None) -> list:
             link[child] = fail[child] if term[fail[child]] is not None else link[fail[child]]
             order.append(child)
     out: list = []
+    room = len(text) + 4096
     state, last = 0, len(text) - 1
     for j in range(last, -1, -1):
+        if not j & 1023:
+            yield
         ch = text[j]
         while state and ch not in goto[state]:
             state = fail[state]
         state = goto[state].get(ch, 0)
         node = state if term[state] is not None else link[state]
+        if not node:
+            continue
         stop = len(text) if limit is None else limit(j)
         while node:
             if j + len(term[node]) <= stop:
                 out.append((j, term[node]))
                 break
             node = link[node]
+            room -= 1
+            if room < 0:
+                return None
     out.reverse()
     return out
 
@@ -245,11 +352,11 @@ def _by_automaton(text: str, needles: list, limit=None) -> list:
 _FEW_STARTS = 48       # distinct first characters of the needles: up to here a pattern finds the places faster
 
 
-def _starts(text: str, firsts: set, m: int):
+def _starts(text: str, firsts: set, m: int, ticks: bool = False):
     """The places of `text` where one of `firsts` (each m characters) starts, in order. For a few of them the regular
     expression engine finds the places (1 MB: 0.01 s for 9, 0.07 s for 48); for more, a lookup at each place costs
     about the same for any number (0.08 s for 49 and 62). Gate B of #260, round 6: a lookup at each place made every
-    long output slower."""
+    long output slower. With `ticks`, the lookup also gives -1 every 4,096 places, so that a run in turns can stop."""
     if len(firsts) <= _FEW_STARTS:
         search = re.compile("|".join(sorted(map(re.escape, firsts)))).search
         found = search(text)
@@ -260,6 +367,8 @@ def _starts(text: str, firsts: set, m: int):
     for p in range(len(text) - m + 1):
         if text[p:p + m] in firsts:
             yield p
+        elif ticks and not p & 4095:
+            yield -1
 
 
 def forms_of(resolved: list | None) -> dict:
