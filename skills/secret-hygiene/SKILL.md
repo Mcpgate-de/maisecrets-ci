@@ -148,12 +148,16 @@ Claude Code and Codex keep every session on this computer. A secret in a prompt,
 or a model answer there was sent to the provider. This is the fastest way to answer "what did
 my agents already leak?".
 
-The audit also reads the other files where the clients keep a typed or tool value as text: the prompt history,
-the paste cache, the file history, the debug logs, the blocked calls of the auto mode, the saved tool output and
-the shell snapshots of Claude Code, and the prompt history, the archived sessions and the log of Codex. A value found
-only there is a copy on this computer, not proof that it was sent; a copy never changes where a value went, its dates
-or its class. The settings and approvals are step 5. The plans and todos of Claude Code and SQLite databases are not
-read. The report names a store folder that is a link, a binary file and a file it could not open: those are not read.
+The audit reads the active and the archived sessions of Codex as transcripts: a value there reached OpenAI, and
+`--scrub` changes them. It also reads the other files where the clients keep a typed or tool value as text: the
+prompt history, the paste cache, the file history, the debug logs, the blocked calls of the auto mode, the saved
+tool output and the shell snapshots of Claude Code, and the prompt history and the log of Codex. A value found only
+there is a copy on this computer, not proof that it was sent: its row names the files that keep it and their dates,
+no provider and no session. A copy never changes where a value went, its dates or its class. The settings and
+approvals are step 5. The plans and todos of Claude Code and SQLite databases are not read. The audit never follows
+a link in the client folders. The report names each link, each binary file, and each file or folder it could not
+open or list. If no secret is found, the summary still names these and the report, so "no secret found" holds only
+for what it read.
 
 1. Ask for the period: the last 30 days (the default) or all sessions. Then get the estimate first:
    `python3 scripts/audit_transcripts.py --estimate` (the last 30 days; add `--all` for all). It prints the size
@@ -172,8 +176,8 @@ read. The report names a store folder that is a link, a binary file and a file i
    - By default it is the fast scan: the rules run only near a line with a rule's prefix (such as `ghp_`) or a
      label that a value can follow (such as `password:` or `--token`). It can miss a value whose label stands more
      than three lines away from it, and a weak shape that needs a word farther away. `--full` reads each record as
-     one text, as before, with every rule: it is slower, and the user can ask for it after a fast scan. Neither scan finds a random value
-     with no label and no prefix.
+     one text, as before, and each part of about 0.5 MB of a text store whole, with every rule: it is slower, and
+     the user can ask for it after a fast scan. Neither scan finds a random value with no label and no prefix.
 3. When the scan ends, show its stdout AS IS, in a code block: the verdict line, at most 10 real tokens (type,
    sessions, last date, the page to revoke it), an "Also check" line when a token in a provider's format was seen
    only in test files, an "Also kept on this computer" line with the count per store when a value that is no test value

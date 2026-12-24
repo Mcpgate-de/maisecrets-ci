@@ -168,7 +168,20 @@ class AuditStoresTests(unittest.TestCase, StoreLayout):
         self.assertEqual(self.by_store("default")["Claude debug log"], 1)
         rows = [ln for ln in full.splitlines() if ln.startswith("  S") and "Claude debug log" in ln]
         self.assertEqual(len(rows), 1)
-        self.assertIn("in 1 session(s)", rows[0], "debug/latest is a link to the same log, read once")
+        self.assertIn("in 1 local file(s)", rows[0], "debug/latest is a link to the same log, read once")
+        self.assertIn("Not read: 1 link(s) in the client folders (Claude debug log); a link is never followed.", full)
+
+    def test_a_value_only_in_a_store_names_no_provider_and_no_session(self):
+        _r, full = self.runs["default"]
+        part = full[full.index("Only in local records:\n"):full.index("BY STORE")]
+        rows = [ln for ln in part.splitlines() if ln.startswith("  S")]
+        self.assertEqual(len(rows), 9, part)
+        for row in rows:
+            self.assertNotIn(" to Anthropic", row)
+            self.assertNotIn(" to OpenAI", row)
+            self.assertNotIn("session(s)", row)
+            self.assertIn(" kept ", row)
+            self.assertIn("local file(s) [1 ", row)
 
 
 class ScrubTests(unittest.TestCase, StoreLayout):
@@ -256,6 +269,9 @@ class SeparateEvidenceTests(unittest.TestCase):
         self.assertIn("to Anthropic ", real[0])
         self.assertIn("2026-11-10..2026-11-10 in 1 session(s) [1 prompt]", real[0])
         self.assertTrue(real[0].endswith("; local copies in other stores: 1"), real[0])
+        stores = _stores(self.full)
+        self.assertEqual(stores.get("Claude session transcript"), 2, self.full)
+        self.assertEqual(stores.get("Codex prompt history"), 1, self.full)
 
     def test_a_local_copy_does_not_change_the_verdict_of_a_value_seen_only_in_test_code(self):
         rows = [ln for ln in self.rows() if "(provider format, only in test code)" in ln]
@@ -332,7 +348,7 @@ class BoundedTextJobTests(unittest.TestCase):
         for job, _sizes in jobs:
             kind, _start, length, head, tail = job[2]
             self.assertEqual(kind, "text")
-            self.assertLessEqual(length, at.JOB_BYTES + 3)
+            self.assertLessEqual(length, at.JOB_BYTES)
             self.assertLessEqual(head + tail, 2 * at.TEXT_OVERLAP)
         detect = at._detector.load()
         at._detector._worker_init(at._detector.secret_rules(detect), "fast")
@@ -560,10 +576,298 @@ class FileKindTests(unittest.TestCase):
                             str(report)], capture_output=True, text=True, encoding="utf-8", env=_env(base), timeout=60)
         full = report.read_text(encoding="utf-8")
         self.assertNotIn(tok, r.stdout + r.stderr + full)
-        self.assertIn("Not read: 1 store folder(s) or file(s) that are a link (Claude shell snapshot).", full)
+        self.assertIn("Not read: 1 link(s) in the client folders (Claude shell snapshot)", full)
+        self.assertIn("Not read: 1 link(s)", r.stdout, "a summary without a finding names the links")
         if os.geteuid() != 0:   # root reads a file of mode 000 (CI runs as root)
-            self.assertIn("Not scanned: 1 file(s) that could not be opened.", full)
+            self.assertIn("Not scanned: 1 file(s) or folder(s) that could not be opened or listed.", full)
+            self.assertIn("Not scanned: 1 file(s)", r.stdout)
+            self.assertIn("none of the 1 file(s) could be read; nothing was checked.", r.stdout)
+        self.assertIn("Full report:", r.stdout)
         self.assertEqual(_stores(full), {}, full)
+
+
+def _long_pem(seed: int, body_bytes: int) -> str:
+    """A synthetic RSA key block of about body_bytes * 4 / 3 characters, built at run time (scan_tree)."""
+    import base64
+    import random
+    r = random.Random(seed)
+    body = base64.b64encode(b"\x30\x82" + bytes(r.randrange(256) for _ in range(body_bytes))).decode()
+    lines = "\n".join(body[i:i + 64] for i in range(0, len(body), 64))
+    dashes, kind = "-" * 5, "RSA " + "PRIVATE " + "KEY"
+    return f"{dashes}BEGIN {kind}{dashes}\n{lines}\n{dashes}END {kind}{dashes}"
+
+
+def _raw_values(f: Path, client: str, mode: str) -> list:
+    """Every value the workers return for f, one per hit, in the given scan mode."""
+    at._detector._worker_init(at._detector.secret_rules(at._detector.load()), mode)
+    out = []
+    for job, _s in at._jobs([(client, f)]):
+        _tag, rows, _notes = at.worker_jsonl(job)
+        out += [r[5] for r in rows]
+    return out
+
+
+class CodexRound2Tests(unittest.TestCase):
+    """Codex round 2 of #267: a key longer than the overlap across a part's edge, a value that decodes to no valid text,
+    JSON escapes only inside a JSON string, links below a store folder and a scan of links only, a folder that cannot
+    be listed."""
+
+    def setUp(self):
+        self.base = Path(tempfile.mkdtemp(prefix="maisecrets-audit-stores-r2-"))
+        self.addCleanup(shutil.rmtree, self.base, True)
+        self.addCleanup(at._detector._worker_init, None, "fast")
+
+    def test_the_overlap_is_longer_than_any_key_the_detector_finds_in_a_part(self):
+        """A key across an edge is found whole only when the overlap holds it. In a text of a part's size the
+        detector gives back a key block of at most 8,191 characters (--full) or _fast.PEM_LINES lines (fast); the
+        overlap must be longer than both. A longer block is not found in one unsplit part either."""
+        line = "2026-12-20T10:00:00.000Z [DEBUG] step ok, nothing to report here at all\n"
+        filler = line * (at.JOB_BYTES // len(line))
+        longest = _long_pem(3, (at._fast.PEM_LINES - 2) * 48)      # the longest block the fast scan reads
+        self.assertLess(len(longest), at.TEXT_OVERLAP)
+        too_long = _long_pem(4, at.TEXT_OVERLAP)                    # a block longer than the overlap
+        self.assertGreater(len(too_long), at.TEXT_OVERLAP)
+        for mode in ("fast", "full"):
+            at._detector._worker_init(at._detector.secret_rules(at._detector.load()), mode)
+            detect, enabled = at._detector._W["detect"], at._detector._W["enabled"]
+            self.assertEqual(at._text_rows(detect, enabled, filler + too_long + "\n", {}), [],
+                             f"{mode}: the detector finds a key longer than the overlap: make the overlap longer")
+        # the longest block the fast scan reads, 32 bytes before the first edge: once, whole
+        head = line * ((at.JOB_BYTES - 32) // len(line))
+        head += "x" * (at.JOB_BYTES - 32 - len(head) - 1) + "\n"
+        f = _put(self.base / "debug" / "long-key.txt", head + longest + "\n" + line * 4000)
+        values = _raw_values(f, "claude:debug", "fast")
+        self.assertEqual(values.count(longest), 1)
+        self.assertEqual([v for v in values if v != longest and "PRIVATE" in v], [], "no piece of it")
+
+    def test_the_key_on_the_first_edge_is_one_raw_hit_in_both_modes(self):
+        key = _pem(1)
+        line = "2026-12-20T10:00:00.000Z [DEBUG] step ok, nothing to report here at all\n"
+        head = line * (511_524 // len(line))
+        self.assertLess(len(head), at.JOB_BYTES)
+        self.assertGreater(len(head) + len(key), at.JOB_BYTES)
+        f = _put(self.base / "debug" / "edge.txt", head + key + "\n" + line * 3000)
+        for mode in ("fast", "full"):
+            self.assertEqual(_raw_values(f, "claude:debug", mode).count(key), 1, mode)
+
+    def test_json_escapes_are_decoded_only_inside_a_json_string(self):
+        bs = "\\"
+        value = "Kv7r" + bs + "nQ2" + bs + "t9x"
+        decoded = "Kv7r\nQ2\t9x"
+        for text in ('{"cmd": "export PGPASSWORD=' + value + ' && psql"}',
+                     '[DEBUG] Hook input: {"tool_input": {"password": "' + value + '"}}',
+                     '"password": "' + value + '"'):
+            self.assertEqual(at._unescaped(value, text, text.index(value)), decoded, text)
+        for text in ("export PGPASSWORD=" + value,
+                     "export PGPASSWORD='" + value + "'",
+                     'echo "PGPASSWORD=' + value + '"',
+                     'say "a" then ' + value + ' and "b"'):
+            self.assertEqual(at._unescaped(value, text, text.index(value)), value, text)
+        for esc, ch in (("b", "\b"), ("f", "\f")):
+            v = "Kv7r" + bs + esc + "Q2x"
+            text = '{"password": "' + v + '"}'
+            self.assertEqual(at._unescaped(v, text, text.index(v)), "Kv7r" + ch + "Q2x")
+
+    def test_a_value_that_decodes_to_no_valid_text_is_kept_as_found(self):
+        lone = "\\" + "u" + "d8" + "00"
+        value = "Kv7rQ2" + lone + "9xA"
+        text = '{"password": "' + value + '"}'
+        got = at._unescaped(value, text, text.index(value))
+        self.assertEqual(got, value)
+        got.encode("utf-8")
+
+    def test_a_malformed_value_does_not_end_the_store_comparison_of_the_others(self):
+        good = _value()
+        code = (f"import sys; sys.path.insert(0, {str(ROOT)!r}); sys.path.insert(0, {str(SCRIPTS)!r})\n"
+                "from maisecrets.vault import Vault; Vault().put(sys.argv[1], 'SECRET', 'label-password')\n"
+                "import audit_transcripts as at\n"
+                "held, note = at.store_matches([sys.argv[1], sys.argv[1][:-1] + chr(0xD800)])\n"
+                "print(sys.argv[1] in held, len(held), note.startswith('compared'))")
+        r = subprocess.run([sys.executable, "-c", code, good], env=_env(self.base), capture_output=True, text=True,
+                           encoding="utf-8", timeout=60)
+        self.assertEqual(r.stdout.split(), ["True", "1", "True"], r.stderr[-2000:])
+        self.assertNotIn(good, r.stdout + r.stderr)
+        self.assertFalse(at._encodes("Kv7rQ2" + chr(0xD800) + "9xA"))
+
+    def test_links_below_a_store_folder_and_in_tool_results_are_named(self):
+        claude = self.base / "claude"
+        outside = _put(self.base / "outside" / "a.txt", "nothing here\n")
+        _put(claude / "paste-cache" / "real.txt", "nothing here either\n")
+        (claude / "paste-cache" / "sub").mkdir()
+        (claude / "paste-cache" / "sub" / "linked.txt").symlink_to(outside)
+        (claude / "paste-cache" / "dirlink").symlink_to(outside.parent, target_is_directory=True)
+        session = claude / "projects" / "-p" / UUID
+        _put(session.parent / f"{UUID}.jsonl", json.dumps({"type": "user", "message": {"content": "hi"}}) + "\n")
+        (session / "tool-results").mkdir(parents=True)
+        (session / "tool-results" / "out.txt").symlink_to(outside)
+        linked: list = []
+        files = at.store_files(claude, None, 0, linked)
+        self.assertEqual([f.name for _c, f in files], ["real.txt"])
+        self.assertEqual(sorted((c, p.name) for c, p in linked),
+                         [("claude:paste", "dirlink"), ("claude:paste", "linked.txt"), ("claude:toolout", "out.txt")])
+
+    def test_a_scan_of_links_only_names_them(self):
+        claude = self.base / "claude"
+        outside = _put(self.base / "outside" / "h.jsonl", "{}\n")
+        claude.mkdir()
+        (claude / "history.jsonl").symlink_to(outside)
+        (claude / "paste-cache").symlink_to(outside.parent, target_is_directory=True)
+        report = self.base / "report.txt"
+        r = subprocess.run([sys.executable, str(SCRIPTS / "audit_transcripts.py"), "--claude", "--out", str(report)],
+                           capture_output=True, text=True, encoding="utf-8", env=_env(self.base), timeout=60)
+        self.assertIn("no transcripts found.", r.stdout)
+        self.assertIn("Not read: 2 link(s) in the client folders (Claude paste cache, Claude prompt history)",
+                      r.stdout)
+        self.assertIn("Not read: 2 link(s)", report.read_text(encoding="utf-8"))
+
+    def test_a_folder_that_cannot_be_listed_is_named_with_the_report_in_the_summary(self):
+        if os.geteuid() == 0:
+            self.skipTest("root lists a folder of mode 000")
+        claude = self.base / "claude"
+        _put(claude / "projects" / "-p" / f"{UUID}.jsonl",
+             json.dumps({"type": "user", "message": {"content": "hello"}}) + "\n")
+        closed = claude / "paste-cache" / "closed"
+        _put(closed / "x.txt", "nothing\n")
+        os.chmod(closed, 0)
+        self.addCleanup(os.chmod, closed, 0o700)
+        report = self.base / "report.txt"
+        r = subprocess.run([sys.executable, str(SCRIPTS / "audit_transcripts.py"), "--claude", "--out", str(report)],
+                           capture_output=True, text=True, encoding="utf-8", env=_env(self.base), timeout=60)
+        self.assertIn("no secret found in 1 session file(s)", r.stdout)
+        self.assertIn("Not scanned: 1 file(s) or folder(s) that could not be opened or listed.", r.stdout)
+        self.assertIn("Full report:", r.stdout)
+
+
+class GateBRound2Tests(unittest.TestCase):
+    """Gate B round 2 of #267: a value that is no valid text never ends the audit, a label and its value across an
+    edge, a Codex prompt history file older than the period, a \\u escape, the date of a history row, a file that
+    goes away before its worker reads it, the same Codex session in both session folders, a linked projects/ folder,
+    and an ISO time in a history record."""
+
+    def setUp(self):
+        self.base = Path(tempfile.mkdtemp(prefix="maisecrets-audit-stores-gb2-"))
+        self.addCleanup(shutil.rmtree, self.base, True)
+        self.addCleanup(at._detector._worker_init, None, "fast")
+
+    def run_audit(self, *extra) -> tuple:
+        report = self.base / f"report-{len(list(self.base.glob('report-*')))}.txt"
+        r = subprocess.run([sys.executable, str(SCRIPTS / "audit_transcripts.py"), "--workers", "1", "--out",
+                            str(report), *extra], capture_output=True, text=True, encoding="utf-8",
+                           env=_env(self.base), timeout=180)
+        return r, report.read_text(encoding="utf-8") if report.exists() else ""
+
+    def test_a_lone_surrogate_escape_never_ends_the_audit(self):
+        bs = chr(92)
+        lone = bs + "u" + "d8" + "00"
+        claude = self.base / "claude"
+        tok = _tokens.gitlab_pat()
+        password = "Kv7rQ2" + lone + "x9mPa4LbN"
+        # a text store and a transcript; json.loads turns the escape of the transcript into a lone surrogate
+        _put(claude / "debug" / f"{UUID}.txt",
+             '[DEBUG] Hook input: {"tool_input": {"password": "' + password + '"}}\n'
+             '[DEBUG] {"env": "DB_PASSWORD=' + password + '"}\n')
+        _put(claude / "projects" / "-p" / f"{UUID}.jsonl",
+             '{"type": "user", "timestamp": "2026-11-10T10:00:00Z", "message": {"content": "DB_PASSWORD='
+             + password + ' and GITLAB_TOKEN=' + tok + '"}}\n')
+        for mode in ((), ("--full",)):
+            r, full = self.run_audit(*mode)
+            self.assertNotIn("Traceback", r.stderr, f"{mode}: {r.stderr[-3000:]}")
+            self.assertEqual(r.returncode, 1, f"{mode}: {r.stdout}{r.stderr[-2000:]}")
+            self.assertIn("BY STORE", full)
+            self.assertNotIn(tok, r.stdout + r.stderr + full)
+
+    def test_a_value_that_a_step_cannot_judge_is_unknown_and_the_audit_ends_with_its_report(self):
+        f = _put(self.base / "claude" / "projects" / "-p" / f"{UUID}.jsonl", "{}\n")
+        bad, good = "Kv7rQ2" + chr(0xD800) + "x9mPa4LbN", _value()
+        rows = [(0, "prompt", "2026-11-01", "SECRET", "label-password", v, None, False) for v in (bad, good)]
+        real = at.verdict_of
+
+        def judge(e, value, held):
+            if value == bad:
+                value.encode("utf-8")   # a library step encodes the value (#268)
+            return real(e, value, held)
+        report = self.base / "report.txt"
+        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.base / "claude")}), \
+                mock.patch.object(at, "run", lambda *a, **k: iter([((str(f), 0), rows, {}, 10)])), \
+                mock.patch.object(at, "verdict_of", judge), \
+                mock.patch("sys.stdout", new=__import__("io").StringIO()), \
+                mock.patch("sys.stderr", new=__import__("io").StringIO()):
+            rc = at.main(["--claude", "--out", str(report)])
+        self.assertEqual(rc, 1)
+        rows_out = [ln for ln in report.read_text(encoding="utf-8").splitlines() if ln.startswith("  S")]
+        self.assertEqual(len(rows_out), 2)
+        self.assertIn("(could not be judged)", rows_out[0] + rows_out[1])
+
+    def test_a_label_before_an_edge_and_its_value_after_it_are_found_once_in_both_modes(self):
+        import random
+        rnd = random.Random(2)
+        filler = " ".join("".join(rnd.choice("abcdefghij") for _ in range(rnd.randint(2, 8)))
+                          for _ in range(200_000))
+        cases = []
+        for i, d in enumerate((0, -1, 1, -5, 5)):
+            v = _value()
+            lab = " DB_PASSWORD="
+            at_ = at.JOB_BYTES + d
+            text = filler[:at_ - len(lab)] + lab + v + " " + filler[at_ - len(lab):]
+            self.assertEqual(text.index(v), at_)
+            cases.append((v, _put(self.base / "debug" / f"edge-{i}.txt", text)))
+        for mode in ("fast", "full"):
+            for v, f in cases:
+                self.assertEqual(_raw_values(f, "claude:debug", mode).count(v), 1, f"{mode}: {f.name}")
+
+    def test_a_codex_prompt_history_file_older_than_the_period_is_read_by_its_records(self):
+        tok = _tokens.gitlab_pat()
+        _put(self.base / "codex" / "history.jsonl", json.dumps(
+            {"session_id": UUID, "ts": int(time.time()) - 86400, "text": f"try {tok}"}) + "\n",
+             time.time() - 90 * 86400)
+        with mock_env(_env(self.base)):
+            self.assertEqual([c for c, _f in at.sources(False, True, 30)], ["codex:history"])
+        r, full = self.run_audit("--codex")
+        self.assertEqual(_stores(full).get("Codex prompt history"), 1, r.stdout + r.stderr)
+        day = time.strftime("%Y-%m-%d", time.gmtime(time.time() - 86400))
+        rows = [ln for ln in full.splitlines() if ln.startswith("  S")]
+        self.assertEqual(len(rows), 1, full)
+        self.assertIn(f" kept {day}..{day} ", rows[0], "a history row has the date of its record, no time")
+
+    def test_a_unicode_escape_in_a_json_string_is_decoded(self):
+        bs = chr(92)
+        value = "Kv7r" + bs + "u0041Q2x9"
+        text = '{"password": "' + value + '"}'
+        self.assertEqual(at._unescaped(value, text, text.index(value)), "Kv7rAQ2x9")
+
+    def test_a_file_that_goes_away_before_its_worker_reads_it_is_unreadable(self):
+        f = _put(self.base / "debug" / "gone.txt", "nothing\n")
+        jobs = list(at._jobs([("claude:debug", f)]))
+        f.unlink()
+        at._detector._worker_init(at._detector.secret_rules(at._detector.load()), "fast")
+        self.assertEqual(at.worker_jsonl(jobs[0][0])[2], {"unreadable": 1})
+
+    def test_the_same_codex_session_in_both_session_folders_is_read_once(self):
+        name = f"rollout-2026-12-01T10-00-00-{UUID}.jsonl"
+        row = json.dumps({"type": "response_item", "timestamp": "2026-12-01T10:00:00Z", "payload": {
+            "type": "message", "role": "user", "content": [{"type": "input_text", "text": "hello"}]}}) + "\n"
+        _put(self.base / "codex" / "sessions" / "2026" / "12" / "01" / name, row)
+        _put(self.base / "codex" / "archived_sessions" / name, row)
+        _put(self.base / "codex" / "archived_sessions" / f"rollout-2026-12-02T10-00-00-{UUID[:-1]}7.jsonl", row)
+        with mock_env(_env(self.base)):
+            files = at.sources(False, True, 0)
+        self.assertEqual(sorted(f.parent.name for c, f in files if c == "codex"), ["01", "archived_sessions"])
+
+    def test_a_linked_projects_folder_is_named_for_the_stores_it_hides(self):
+        outside = self.base / "outside"
+        _put(outside / "-p" / UUID / "tool-results" / "a.txt", "nothing\n")
+        (self.base / "claude").mkdir()
+        (self.base / "claude" / "projects").symlink_to(outside, target_is_directory=True)
+        linked: list = []
+        at.store_files(self.base / "claude", None, 0, linked)
+        self.assertEqual(sorted(c for c, _p in linked), ["claude:blocked", "claude:toolout"])
+        self.assertEqual(at._not_read(linked, set(), [])[0],
+                         "Not read: 1 link(s) in the client folders (Claude blocked call (auto mode), Claude saved "
+                         "tool output); a link is never followed.")
+
+    def test_an_iso_time_in_a_history_record_counts(self):
+        self.assertEqual(at._stamp({"timestamp": "2026-12-20T10:11:12.345Z"}, "history"), "2026-12-20T10:11:12Z")
+        self.assertEqual(at._stamp({"timestamp": "yesterday"}, "history"), "")
 
 
 class FullModeTests(unittest.TestCase):
