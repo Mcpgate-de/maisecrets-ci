@@ -18,8 +18,34 @@ from .vault import Vault
 
 _TOKEN_SPLIT_RE = _LazyRx(r"[\s\"'`<>()\[\]{},;]+")
 _FINE_SPLIT_RE = _LazyRx(r"[/?&#=:@,;+|\\]")
+# half of a surrogate pair: a character that has no UTF-8 form (#268)
+_LONE_RE = _LazyRx("[\ud800-\udfff]")
+_ESCAPE_SPLIT_RE = _LazyRx(r"\\+(?:u[0-9A-Fa-f]{4}|[nrtbf\"/])")
 _EXACT_MIN_LEN = 8
 _RESOLVED_MIN_LEN = 4      # a value this session resolved is masked as it is from this length on
+
+
+def escape_lone_surrogates(node: Any) -> Any:
+    """node with each half of a surrogate pair in its strings and keys written as its JSON escape text, the same object
+    when it holds none. Such a character has no UTF-8 form: a fingerprint, the store and a pending prompt raised on
+    it, and the hook withheld the whole result (#268). The escape text is ASCII, and the scan reads it as text."""
+    if isinstance(node, str):
+        return _LONE_RE.sub(lambda m: f"\\u{ord(m[0]):04x}", node) if _LONE_RE.search(node) else node
+    if isinstance(node, list):
+        new = [escape_lone_surrogates(v) for v in node]
+        return new if any(a is not b for a, b in zip(new, node)) else node
+    if isinstance(node, dict):
+        pairs = [(escape_lone_surrogates(k), escape_lone_surrogates(v)) for k, v in node.items()]
+        return dict(pairs) if any(a is not k or b is not v for (a, b), (k, v) in zip(pairs, node.items())) else node
+    return node
+
+
+def _between_escapes(token: str):
+    """The pieces of a token between its JSON escapes: an escape before or after a value (`\\n`, a pair, half a pair)
+    left it in one piece with the escape, and the decoded copy joined it to the character (#268)."""
+    for piece in _ESCAPE_SPLIT_RE.split(token):
+        yield piece
+        yield from _FINE_SPLIT_RE.split(piece)
 
 
 def _candidates(token: str):
@@ -67,6 +93,9 @@ def _some_candidates(token: str):
             dec = None
         if dec and dec != token:
             yield dec
+        for piece in _between_escapes(token):
+            if len(piece) >= _EXACT_MIN_LEN and piece != token:
+                yield piece
     yield from _decoded(token)
 
 

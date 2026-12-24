@@ -23,6 +23,10 @@ a to-do.
   such a finding at the `\r`: a cut cannot tell a new field from a continuation of the value (`SSN=078-05\r  -1120`),
   a shorter value no longer spreads to its copies in other fields, and with nested field spans a later hit could take
   the place of a longer one.
+- **A value from a server that holds half a surrogate pair withholds the result (#268).** The encoded forms of a value
+  a server gave the session (base64, hex, URL) need its UTF-8 bytes, and half a pair has none. The tool result that
+  such a value would mask is withheld whole. Nothing leaks. Half a pair in a tool result or a prompt is written as
+  its escape text first, and is masked or passed as text.
 - **A scheme word in another case outside an Authorization header (#243).** `Bearer` and `Basic` mark the value
   after them anywhere (rule auth-scheme). `bearer`, `BASIC` and the other cases mark it only after an
   `Authorization:` or `Proxy-Authorization:` label (also quoted, in curl -H, as a JSON key or an assignment, or after

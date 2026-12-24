@@ -3,7 +3,7 @@ belief = "c2-a-lone-surrogate-escape-does-not-withhold-the-result"
 control = "C2"
 serves = ["M1.2"]
 statement = "A tool result that holds a JSON escape of half a surrogate pair as text is masked, not withheld: the exact match skips the decoded copy that has no UTF-8 form, and a stored value beside it is still masked (#268)."
-runner = ["tests/test_lone_surrogate_escape.py::HookTests::test_a_stored_value_next_to_the_escape_is_masked"]
+runner = ["tests/test_lone_surrogate_escape.py::EscapeTextTests::test_a_stored_value_next_to_the_escape_is_masked"]
 
 [proof]
 file = "maisecrets/tool_output.py"

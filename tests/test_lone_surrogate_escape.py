@@ -1,10 +1,15 @@
-"""A JSON escape of half a surrogate pair, written as text, does not withhold the result (#268).
+"""Half a surrogate pair, as an escape written as text or as a character, does not withhold the result (#268).
 
 A file that holds the six characters backslash, u, d, 8, 0, 0 is valid UTF-8. The exact match of stored values
 decodes each token as a JSON string (tool_output._candidates), and the decoded copy of such a token is a lone
 surrogate. Its fingerprint encoded it as UTF-8, raised UnicodeEncodeError, and the hook withheld the whole Bash or Read
 result ("an internal error (UnicodeEncodeError)"). The check runs as soon as the store holds one live value, and a
 secret in the same result is enough to make one.
+
+A client payload can also hold half a pair as an escape of its JSON, which json.loads makes a real lone surrogate in
+the str. The store and the pending prompt raised on it too. The hooks now write each such character as its escape
+text first (tool_output.escape_lone_surrogates), and the exact match also tries the pieces of a token between its JSON
+escapes, so a stored value right after an escape (a line break, a pair, half a pair) is found.
 
 Each escape here is built from parts at run time: the raw form in a test log stops the hook of a session that reads
 the log.
@@ -17,6 +22,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import shutil
 import sys
 import unittest
@@ -30,7 +36,7 @@ Path(_isolate.HOME).mkdir(parents=True, exist_ok=True)
 Path(_isolate.HOME, "config.json").write_text('{"backend": "jsonfile", "allow_plaintext_store": true}')
 
 from maisecrets import detection, hooks  # noqa: E402
-from maisecrets.detection import core, rule_filter  # noqa: E402
+from maisecrets.detection import core, remote, rule_filter  # noqa: E402
 from maisecrets.detection.leaves import findings_by_leaf  # noqa: E402
 from maisecrets.vault import Vault  # noqa: E402
 import _hygiene  # noqa: E402
@@ -41,9 +47,12 @@ HIGH = BS + "u" + "d800"                       # half a pair, as text
 LOW = BS + "u" + "dc00"
 PAIR = BS + "u" + "d83d" + BS + "u" + "de00"   # a whole pair: one emoji
 LONE = chr(0xD800)                             # a lone surrogate character in the str itself
+LONE_TEXT = HIGH                               # what the hook writes in its place
 STORED = "Kx7Qp2" + "Zr9Lm4Wn"
 TOKEN = "gh" + "p_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+PW = "pass" + "word"
 FAILED = "could not check"
+PLACEHOLDER = "\u27e6SECRET_c[0-9]+[^\u27e7]*\u27e7"
 
 
 def reset() -> None:
@@ -53,21 +62,19 @@ def reset() -> None:
     hooks._live_cache.clear()
 
 
-def shown(answer: dict) -> str:
-    """What the model gets of a tool result answer: the replaced output, or the answer itself (a refusal)."""
-    out = answer.get("hookSpecificOutput", {}).get("updatedToolOutput")
-    return json.dumps(out if out is not None else answer, ensure_ascii=False)
-
-
-def stdout(test: unittest.TestCase, answer: dict) -> str:
-    """The replaced stdout as the model gets it; fails when the hook left the result unchanged or refused it."""
+def replaced(test: unittest.TestCase, answer: dict, *path: str) -> str:
+    """The replaced output at `path` as the model gets it; fails when the hook left the result as it was or refused
+    it."""
+    test.assertNotIn(FAILED, json.dumps(answer))
     out = answer.get("hookSpecificOutput", {}).get("updatedToolOutput")
     test.assertIsInstance(out, dict, "the hook replaced the output")
-    test.assertIsInstance(out.get("stdout"), str)
-    return out["stdout"]
+    for k in path:
+        out = out[k]
+    test.assertIsInstance(out, str)
+    return out
 
 
-class HookTests(unittest.TestCase):
+class _HookCase(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):  # noqa: N802 - unittest hook
         _hygiene.assert_children_ended()
@@ -92,9 +99,25 @@ class HookTests(unittest.TestCase):
                                 "tool_response": {"type": "text", "file": {"filePath": "/repo/notes.txt",
                                                                            "content": content}}})
 
+    def stdout(self, text: str) -> str:
+        return replaced(self, self.bash(text), "stdout")
+
+    def content(self, text: str) -> str:
+        return replaced(self, self.read(text), "file", "content")
+
     def prompt(self, text: str) -> dict:
         hooks._live_cache.clear()
         return hooks.user_prompt({"prompt": text, "session_id": "s268p", **CLAUDE})
+
+    def blocked(self, text: str, value: str) -> None:
+        answer = self.prompt(text)
+        self.assertEqual(answer.get("decision"), "block")
+        self.assertNotIn(FAILED, answer.get("reason", ""))
+        self.assertNotIn(value, json.dumps(answer))
+
+
+class EscapeTextTests(_HookCase):
+    """The six characters as text, in a Bash result, a Read result and a prompt."""
 
     def test_the_escape_alone_passes_unchanged(self):
         for esc in (HIGH, LOW):
@@ -106,40 +129,96 @@ class HookTests(unittest.TestCase):
     def test_a_secret_next_to_the_escape_is_masked_and_the_escape_stays(self):
         for esc in (HIGH, LOW):
             for text in ("x=abcdefgh" + esc + " token " + TOKEN, '{"a": "abcdefgh' + esc + '", "t": "' + TOKEN + '"}'):
-                for answer, field in ((self.bash(text), ("stdout",)), (self.read(text), ("file", "content"))):
-                    with self.subTest(esc=esc[2:], field=field):
-                        self.assertNotIn(FAILED, shown(answer))
-                        out = answer["hookSpecificOutput"]["updatedToolOutput"]
-                        for k in field:
-                            out = out[k]
+                for out in (self.stdout(text), self.content(text)):
+                    with self.subTest(esc=esc[2:]):
                         self.assertNotIn(TOKEN, out)
-                        self.assertIn("abcdefgh" + esc, out)
+                        self.assertEqual(re.sub(PLACEHOLDER, "P", out), text.replace(TOKEN, "P"))
 
     def test_a_stored_value_next_to_the_escape_is_masked(self):
-        out = stdout(self, self.bash("k=abcdefgh" + HIGH + " v=" + STORED + "\n"))
+        out = self.stdout("k=abcdefgh" + HIGH + " v=" + STORED + "\n")
         self.assertEqual(out, "k=abcdefgh" + HIGH + " v=" + self.ref + "\n")
+
+    def test_a_stored_value_right_after_a_json_escape_is_masked(self):
+        for esc in (BS + "n", BS + "t", BS + '"', PAIR, HIGH, LOW):
+            for text in ("x " + esc + STORED + " y\n", '{"a": "x' + esc + STORED + '"}\n', "v=" + STORED + esc + "\n",
+                         "x " + esc + STORED + "/y\n"):
+                with self.subTest(esc=esc[1:], n=len(text)):
+                    self.assertEqual(self.stdout(text), text.replace(STORED, self.ref))
+                    self.assertEqual(self.content(text), text.replace(STORED, self.ref))
 
     def test_a_stored_value_written_with_a_whole_pair_still_decodes_and_is_masked(self):
         value = "Pq8Wm3" + chr(0x1F600) + "Zr4Lt7Vn"
         ref = Vault().put(value, "SECRET", "manual", session="s-other").ref
         written = json.dumps(value)[1:-1]
         self.assertIn(PAIR, written)
-        out = stdout(self, self.bash("v=" + written + "\n"))
-        self.assertEqual(out, "v=" + ref + "\n")
-
-    def test_a_lone_surrogate_character_beside_a_secret_does_not_withhold_the_result(self):
-        out = stdout(self, self.bash("x=abcdefgh" + LONE + " token " + TOKEN))
-        self.assertTrue(out.startswith("x=abcdefgh" + LONE + " token \u27e6SECRET_"), "masked in place")
-        self.assertNotIn(TOKEN, out)
+        self.assertEqual(self.stdout("v=" + written + "\n"), "v=" + ref + "\n")
 
     def test_a_prompt_with_the_escape_is_checked(self):
         for esc in (HIGH, LOW):
             with self.subTest(esc=esc[2:]):
                 self.assertNotIn(FAILED, json.dumps(self.prompt("see abcdefgh" + esc + " here")))
-                answer = self.prompt("see abcdefgh" + esc + " and " + TOKEN)
-                self.assertEqual(answer.get("decision"), "block")
-                self.assertNotIn(FAILED, answer.get("reason", ""))
-                self.assertNotIn(TOKEN, json.dumps(answer))
+                self.blocked("see abcdefgh" + esc + " and " + TOKEN, TOKEN)
+                self.blocked("see " + esc + STORED + " here", STORED)
+
+
+class LoneCharacterTests(_HookCase):
+    """Half a pair as a character of the str: the client's JSON held its escape."""
+
+    SHAPES = ("v=" + STORED + LONE + "\n", "x " + STORED + LONE + " y\n", "x " + LONE + STORED + " y\n",
+              '{"v": "' + STORED + LONE + '"}')
+
+    def test_a_stored_value_glued_to_it_is_masked(self):
+        for text in self.SHAPES:
+            want = text.replace(LONE, LONE_TEXT).replace(STORED, self.ref)
+            with self.subTest(n=len(text)):
+                self.assertEqual(self.stdout(text), want)
+                self.assertEqual(self.content(text), want)
+                self.blocked(text, STORED)
+
+    def test_a_result_that_is_a_list_of_texts_is_masked(self):
+        hooks._live_cache.clear()
+        out = hooks.post_tool({"tool_name": "mcp__srv__read", "session_id": "s268", **CLAUDE, "tool_input": {},
+                               "tool_response": ["x " + STORED + LONE + " y", "plain"]})
+        self.assertEqual(out["hookSpecificOutput"]["updatedToolOutput"],
+                         ["x " + self.ref + LONE_TEXT + " y", "plain"])
+
+    def test_a_secret_beside_it_is_masked_and_it_is_written_as_its_escape(self):
+        text = "x=abcdefgh" + LONE + " token " + TOKEN
+        for out in (self.stdout(text), self.content(text)):
+            self.assertNotIn(TOKEN, out)
+            self.assertEqual(re.sub(PLACEHOLDER, "P", out), "x=abcdefgh" + LONE_TEXT + " token P")
+
+    def test_a_value_with_it_inside_is_masked_not_withheld(self):
+        text = PW + "=Ab3dEf" + LONE + "gh9Kq7\n"
+        for out in (self.stdout(text), self.content(text)):
+            self.assertNotIn("Ab3dEf", out)
+            self.assertRegex(out, "^" + PW + "=" + PLACEHOLDER + "\n$")
+
+    def test_it_alone_leaves_the_result_as_it_was(self):
+        self.assertEqual(self.bash("abcdefgh" + LONE + " y"), {})
+        self.assertEqual(self.read("abcdefgh" + LONE + " y"), {})
+
+    def test_a_prompt_with_it_is_checked(self):
+        self.assertNotIn(FAILED, json.dumps(self.prompt("see abcdefgh" + LONE + " here")))
+        self.blocked("see " + LONE + " and " + TOKEN, TOKEN)
+        self.blocked(PW + "=Ab3dEf" + LONE + "gh9Kq7", "Ab3dEf")
+
+    def test_a_failed_command_with_it_stores_the_value_and_names_its_placeholder(self):
+        hooks._live_cache.clear()
+        out = hooks.post_tool_failure({"hook_event_name": "PostToolUseFailure", "tool_name": "Bash",
+                                       "tool_input": {"command": "x"}, "session_id": "s268f", **CLAUDE,
+                                       "error": "Exit code 3\n" + STORED + LONE + " and " + PW + "=Ab3dEf" + LONE
+                                                + "gh9Kq7"})
+        self.assertNotIn(FAILED, json.dumps(out))
+        self.assertIn(self.ref, out["hookSpecificOutput"]["additionalContext"], "the stored value is named")
+        self.assertNotIn("Ab3dEf", json.dumps(out))
+
+    def test_the_mod_rewrite_of_a_prompt_with_it_masks_the_secret(self):
+        hooks._live_cache.clear()
+        answer = hooks.rewrite_prompt({"prompt": "see " + STORED + LONE + " and " + TOKEN, "session_id": "s268m",
+                                       "cwd": "", "origin": "composer"})
+        self.assertEqual(re.sub(PLACEHOLDER, "P", answer["text"].replace(self.ref, "P")),
+                         "see P" + LONE_TEXT + " and P")
 
 
 class DetectionTests(unittest.TestCase):
@@ -172,7 +251,7 @@ class DetectionTests(unittest.TestCase):
                     self.assertEqual(sorted(leaf.path for leaf, m in pairs if m.value == TOKEN), [("a",), ("b", 0)])
 
     def test_a_value_with_a_lone_surrogate_in_it_is_found_and_not_raised(self):
-        text = "pass" + "word" + "=Ab3dEf" + LONE + "gh9Kq\n"
+        text = PW + "=Ab3dEf" + LONE + "gh9Kq\n"
         found = self.d.scan(text, channel="tool")
         self.assertTrue(any(LONE in m.value for m in found))
         self.assertFalse(core.is_public_test_value("Ab3dEf" + LONE + "gh9Kq", "SECRET"))
@@ -187,6 +266,13 @@ class DetectionTests(unittest.TestCase):
         f = rule_filter.compile_filter('equalsAnySha256(finding["secret"], ["' + digest + '"])')
         self.assertTrue(f({"secret": v, "match": v, "line": "", "path": ""}))
         self.assertFalse(f({"secret": "other", "match": "other", "line": "", "path": ""}))
+
+    def test_the_name_service_body_takes_a_lone_surrogate_at_the_same_length(self):
+        d = remote.RemoteDetector("http://127.0.0.1:9/", format="hf", allow_network=False, mask=True)
+        for text in ("a" + LONE + "b", "a" + HIGH + "b"):
+            sent = json.loads(d._body(text).decode("utf-8"))["inputs"]
+            self.assertEqual(len(sent), len(text), "the offsets of the answer stay those of the text")
+            self.assertEqual(sent.replace("\ufffd", "?"), text.replace(LONE, "?"))
 
 
 if __name__ == "__main__":
