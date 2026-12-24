@@ -18,11 +18,12 @@ from __future__ import annotations
 
 import bisect
 import dataclasses
+import json
 import re
 
 from . import term_files, value_files, value_origin
-from .tool_output import (_EXACT_MIN_LEN, _TOKEN_SPLIT_RE, _a_full_name, _candidates, _raw_form, _resolved_forms,
-                          _trusted_reference_spans)
+from .tool_output import (_EXACT_MIN_LEN, _FINE_SPLIT_RE, _TOKEN_SPLIT_RE, _a_full_name, _candidates, _decoded,
+                          _resolved_forms, _trusted_reference_spans)
 
 _ALNUM = re.compile(r"[^\W_]")     # a letter or a digit
 _WORD = re.compile(r"\w")
@@ -198,9 +199,12 @@ def places(text: str, vault, resolved: list | None, prompt: bool = False, hits: 
     return found
 
 
+_JSON_BODY = re.compile(r'"((?:[^"\\\n]|\\.)*)"')
+
+
 def _tokens(text: str) -> list:
     """The tokens whose candidates the fingerprint search tries: a value with spaces or quotes survives no tokenizer;
-    the rest of a KEY=value line does."""
+    the rest of a KEY=value line does, and so does the body of a JSON string with an escaped quote in it."""
     tokens = list(_TOKEN_SPLIT_RE.split(text))
     for line in text.splitlines():
         line = line.strip()
@@ -208,7 +212,36 @@ def _tokens(text: str) -> list:
         for sep in ("=", ":"):
             if sep in line:
                 tokens.append(line.split(sep, 1)[1].strip())
+        if '\\"' in line:
+            tokens += [b for b in _JSON_BODY.findall(line) if '\\"' in b]
     return tokens
+
+
+def _short(s: str, folds) -> bool:
+    """Too short for the search: under 8 characters, also in its case fold for a name of two words (`Al Groß` folds
+    to the 8 characters of a stored `Al Gross`)."""
+    return len(s) < _EXACT_MIN_LEN and not (folds and " " in s and len(s.casefold()) >= _EXACT_MIN_LEN)
+
+
+def _encoded_form(token: str, cand: str) -> str | None:
+    """The piece of `token` that is an encoded copy of `cand`: URL-encoded or JSON-escaped (shortest first), or the
+    whole token as base64 or hex. None when the token holds `cand` only as it is; the whole token when `cand` is a
+    decoded candidate and no piece is found, so that no encoded copy stays in the text."""
+    pieces = [token, token.rstrip(".,;:)")] + ([token.split("=", 1)[1]] if "=" in token else [])
+    pieces += _FINE_SPLIT_RE.split(token)
+    from urllib.parse import unquote
+    for p in sorted(dict.fromkeys(pieces), key=len):
+        if "%" in p and unquote(p) == cand:
+            return p
+        if "\\" in p:
+            try:
+                if json.loads('"' + p + '"') == cand:
+                    return p
+            except ValueError:
+                pass
+    if cand in _decoded(token):
+        return token.rstrip(".,;:)")
+    return None if cand in token else token
 
 
 def _fingerprint_places(text: str, vault, prompt: bool, guard: _Guard) -> list:
@@ -223,28 +256,32 @@ def _fingerprint_places(text: str, vault, prompt: bool, guard: _Guard) -> list:
     tokens = _tokens(text)
     raws: dict = {}
     seen: dict = {}            # candidate -> key: one fingerprint per candidate
+    present: dict = {}         # candidate -> whether it stands in the text as it is
     from .vault import Entry
     for token in tokens:
-        if len(token) < _EXACT_MIN_LEN:
+        if _short(token, folds):
             continue
         for cand in _candidates(token):
-            if len(cand) < _EXACT_MIN_LEN:
+            if _short(cand, folds):
                 continue
             if cand not in seen:
-                key = live.get(vault.fingerprint(cand))
+                key = live.get(vault.fingerprint(cand)) if len(cand) >= _EXACT_MIN_LEN else None
                 if key is None and folds and " " in cand:
                     key = folds.get(vault.fold_fingerprint(cand))    # a stored name of two words, in another case
                 seen[cand] = key
             key = seen[cand]
             if key is None:
                 continue
-            # a decoded candidate (base64, hex, URL, JSON escape) is not a piece of its token: its encoded form is in
-            # the text, also when the plain value stands elsewhere in it (Gate B of #260, round 2); the plain value
-            # is searched where it stands
+            # the encoded copy (base64, hex, URL, JSON escape) of the value in this token, also when the plain value
+            # stands in the same token or elsewhere (Gate B of #260, rounds 2 and 3); the plain value is searched
+            # where it stands
             ref = Entry.from_meta(vault._index["entries"][key]).ref
-            if cand not in token:
-                raws.setdefault(_raw_form(token, cand), (key, ref))
-            if cand in text:
+            enc = _encoded_form(token, cand)
+            if enc is not None:
+                raws.setdefault(enc, (key, ref))
+            if cand not in present:          # one scan of the text per candidate, not one per token
+                present[cand] = cand in text
+            if present[cand]:
                 raws.setdefault(cand, (key, ref))
     out = []
     for at, raw in occurrences(text, raws):
@@ -277,6 +314,14 @@ def _dropped(text: str, m, inside: list) -> bool:
         return False
     return not (term_files.is_term_kind(m.kind) and not any(
         _WORD.search(text, a, m.start) or _WORD.search(text, m.end, b) for a, b in inside))
+
+
+def _over_budget(m) -> bool:
+    """Whether the store left the shown hit `m` without a key for the budget of the result: a term, an imported value
+    and a name a service gave that is never stored get no key for another reason (Vault._reserve_many)."""
+    from .detection.remote import is_never_stored_name
+    return not (term_files.is_term_kind(m.kind) or value_files.is_import_kind(m.kind)
+                or (m.type == "NAME" and m.kind.startswith("remote:") and is_never_stored_name(m.value)))
 
 
 def _store_value(m) -> str:
@@ -431,15 +476,18 @@ def redact(text: str, matches: list, vault, session: str | None, resolved: list 
         hit["n"] += 1
         admit += [p.key for p in outer if p.key and p.ref in refs]
         add(text[a:b])
+    unkeyed: set = set()
     for a, b, what in pieces:
         if not isinstance(what, str):
             e = stored.get(id(what))
             if e is not None:
                 entries.append(e)
-            elif not (term_files.is_term_kind(what.kind) or value_files.is_import_kind(what.kind)):
-                hit["unkeyed"] = hit.get("unkeyed", 0) + 1     # above the budget: masked as ⟦TYPE⟧ without a key
+            elif vault is not None and _over_budget(what):
+                unkeyed.add((what.value, what.type, what.kind))     # masked as ⟦TYPE⟧ without a key
             hit["n"] += 1
             add(what.value)
+    if unkeyed:
+        hit["unkeyed"] = hit.get("unkeyed", 0) + len(unkeyed)       # each value once, not each place of it
     for m in inner:
         add(m.value)
     if admit and vault is not None:
@@ -447,13 +495,24 @@ def redact(text: str, matches: list, vault, session: str | None, resolved: list 
         keys = list(dict.fromkeys(admit))
         entries.extend(Entry.from_meta(vault._index["entries"][k]) for k in keys)
         vault.admit_many(keys, session)
-    # the values of this text only: a resolved form that is not in it is no reason to strip a display (Gate B of #260)
-    shown_values = {text[p.start:p.end]: 1 for p in found}
-    by_len = sorted({len(v) for v in shown_values if len(v) >= 4})
+    # the values of this text only: a resolved form that is not in it is no reason to strip a display (Gate B of #260).
+    # A resolved form that a longer value at the same place hides is in the text too (Gate B of #260, round 3)
+    shown_values = {text[p.start:p.end]: True for p in found}
+    hidden = {f: None for f in forms_of(resolved) if f not in shown_values} if found else {}
+    by_len = sorted({len(v) for v in (*shown_values, *hidden) if len(v) >= 4})
+
+    def of_text(piece: str) -> bool:
+        if piece in shown_values:
+            return True
+        if piece in hidden:
+            if hidden[piece] is None:            # one scan of the text per form, only for a form a display holds
+                hidden[piece] = piece in text
+            return hidden[piece]
+        return False
 
     def leaks(d: str) -> bool:
         # a display that holds a value of this text: each piece of the display of a length some value has
-        return any(d[i:i + n] in shown_values for n in by_len for i in range(len(d) - n + 1))
+        return any(of_text(d[i:i + n]) for n in by_len for i in range(len(d) - n + 1))
 
     parts: list = []
     at = len(text)
@@ -552,17 +611,21 @@ def _again(text: str, pieces: list, kept: list, prompt: bool) -> list:
     # a stored name of two words is found in another case too (Vault.fold_of)
     folds = {v.casefold(): v for v, e in needles.items() if e.type == "NAME" and len(v.split()) >= 2}
     raws: dict = {}
+    present: dict = {}
     for token in _tokens(rest_text):
-        if len(token) < _EXACT_MIN_LEN:
+        if _short(token, folds):
             continue
         for cand in _candidates(token):
             v = cand if cand in needles else folds.get(cand.casefold()) if folds and " " in cand else None
             if v is None:
                 continue
-            # a decoded candidate is not a piece of its token: its encoded form is in the text (as above)
-            if cand not in token:
-                raws.setdefault(_raw_form(token, cand), needles[v])
-            if cand in rest_text:
+            # the encoded copy and the plain value, as above
+            enc = _encoded_form(token, cand)
+            if enc is not None:
+                raws.setdefault(enc, needles[v])
+            if cand not in present:
+                present[cand] = cand in rest_text
+            if present[cand]:
                 raws.setdefault(cand, needles[v])
     needles = raws
     if not needles:

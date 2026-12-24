@@ -1,0 +1,32 @@
+# c26-the-report-counts-each-value-the-budget-left-without-a-key-once: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c26-the-report-counts-each-value-the-budget-left-without-a-key-once"
+control = "C26"
+serves = ["M1.3"]
+statement = "The report of a failed call names how many shown values the budget of the result left without a key, each value once: a value shown at two places is one value, and a hit inside a shown value, a term, an imported value and a name a service gave that is never stored are not counted. When every shown value has a key, the report says nothing about the budget."
+kind = "invariant"
+runner = ["tests/test_redaction.py::OneStoreWriteTests::test_the_report_counts_each_value_the_budget_left_without_a_key_once",
+          "tests/test_redaction.py::OneStoreWriteTests::test_a_hit_inside_a_shown_value_is_not_counted_above_the_budget"]
+
+[[proof]]
+path = "each place counted"
+file = "maisecrets/redaction.py"
+find = "                unkeyed.add((what.value, what.type, what.kind))"
+replace = "                unkeyed.add((what.value, what.type, what.kind, a))"
+
+[[proof]]
+path = "a name that is never stored counted"
+file = "maisecrets/redaction.py"
+find = "\n                or (m.type == \"NAME\" and m.kind.startswith(\"remote:\") and is_never_stored_name(m.value)))"
+replace = ")"
+
+[[proof]]
+path = "every value without a key counted"
+file = "maisecrets/redaction.py"
+find = "            elif vault is not None and _over_budget(what):"
+replace = "            elif vault is not None:"
+
+[[proof]]
+path = "the hits inside a shown value counted"
+file = "maisecrets/redaction.py"
+find = "    unkeyed: set = set()\n"
+replace = "    unkeyed: set = {(m.value, m.type, m.kind) for m in inner}\n"

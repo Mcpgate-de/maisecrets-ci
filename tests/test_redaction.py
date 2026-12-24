@@ -350,6 +350,92 @@ class OneDiscoveryTests(_Base):
         out = self.bash(f"password: {value}\n{value}house and {value} alone\n")
         self.assertNotIn(value, out)
 
+    def test_an_encoded_copy_in_the_token_of_the_plain_value_is_masked(self):
+        # Gate B of #260, round 3: the encoded copy was searched only when the plain value was not in the same token
+        from urllib.parse import quote
+        value = "Hx7Kp" + "@" + "Wq3Zm9Rt"
+        line = f"GET https://h.example/cb?user={value}&echo={quote(value, safe='')}\n"
+        for how in ("stored", "found", "prompt"):
+            with self.subTest(how=how):
+                self.clean()
+                if how != "found":
+                    Vault().put(value, "SECRET", "manual", session="S2")    # found by its fingerprint
+                text = line if how != "found" else f"password: {value}\n{line}"
+                out = self.prompt(text) if how == "prompt" else self.bash(text)
+                self.assertNotIn(quote(value, safe=""), out)
+                self.assertNotIn(value, out)
+                self.assertIn("&echo=", out)
+
+    def test_a_value_with_a_quote_in_a_json_string_is_masked(self):
+        # Gate B of #260, round 3: the tokens split at the quote, and no candidate unescaped the string body
+        value = "Rv5" + '"' + "Kp8Lw2Qz"
+        body = value.replace('"', '\\"')
+        Vault().put(value, "SECRET", "manual", session="S2")
+        out = self.bash(f'{{"note": "{body}", "n": 1}}\n')
+        self.assertNotIn(body, out)
+        self.assertIn('"n": 1', out)
+
+    def test_a_resolved_value_a_longer_value_hides_takes_the_display_away(self):
+        # Gate B M1 of #260, round 3: the display check took only the places found, and the longer IBAN at the same
+        # start hid the resolved `DE89`; the release before took every resolved form in the text
+        iban = "DE89" + "3704" + "0044" + "0532" + "0130" + "00"
+        v = Vault()
+        for value, typ in ((iban, "IBAN"), ("DE89", "SECRET")):
+            e = v.put(value, typ, "manual", session="S1")
+            v.record_resolve(e.key, "S1", "Bash", "test")
+        out = self.bash(f"iban {iban} here\n")
+        self.assertNotIn("DE89", out)
+        self.assertRegex(out, "^iban \u27e6IBAN_c\\d+\u27e7 here\n$")
+        # only its base64 copy is in the text: no resolved value stands there, and the display stays
+        import base64
+        out = self.bash(f"enc {base64.b64encode(iban.encode()).decode()}.\n")
+        self.assertRegex(out, "^enc \u27e6IBAN_c\\d+:DE89[^\u27e7]*\u27e7\\.\n$")
+
+    def test_a_value_inside_a_component_and_again_after_a_hit_is_masked(self):
+        # Gate B A2 of #260, round 3: the second search takes the plain value from the text outside the components;
+        # from the whole text it took the place inside a component, and `see <v1><tail>` kept <v1> in clear
+        import base64
+        v1, tail = "Qm4T" + "z8Lw5P", "Ef7G" + "h9Ub3K"
+        v2 = v1 + tail
+        text = (f"password: {v1}\ntoken: {v2}\nenc {base64.b64encode(v2.encode()).decode()}\nsee {v1}{tail}\n"
+                f"again {v1}\n")
+        s1, s2, s4 = text.index(v1), text.index(v2), text.index("see ") + 4 + len(v1)
+        hits = [detect.Match("password", "SECRET", v1, s1, s1 + len(v1)),
+                detect.Match("password", "SECRET", v2, s2, s2 + len(v2)),
+                detect.Match("password", "SECRET", tail, s4, s4 + len(tail))]
+        out, _ = redaction.redact(text, hits, Vault(), "S1", [], tool=True)
+        self.assertNotIn(v1, out)
+        self.assertNotIn(tail, out)
+
+    def test_a_name_in_another_case_is_masked_when_its_fold_is_long_enough(self):
+        # Gate B L2 of #260, round 3: `Al Groß` has 7 characters and folds to the 8 of a stored `Al Gross`; the length
+        # check before the fold passed it over
+        name, alt = "Al" + " " + "Gross", "Al" + " " + "Gro\u00df"
+        Vault().put(name, "NAME", "manual", session="S2")
+        self.assertNotIn(alt, self.bash(f"x\n{alt}\n"))
+        # the fold passes a short candidate only to the fold lookup: a short stored secret is not hunted
+        Vault().put("Zq9 " + "x7\u00df", "SECRET", "manual", session="S2")
+        self.assertIn("Zq9 x7\u00df", self.bash("x\nZq9 x7\u00df\n"))
+
+    def test_many_encoded_copies_are_found_in_linear_time(self):
+        # Gate B H1 of #260, round 3: each token with the value scanned the whole text for the plain value again
+        from urllib.parse import quote
+        value = "Lp4Zx" + "@" + "Vm8Qn2Kt"
+        Vault().put(value, "SECRET", "manual", session="S2")
+        line = f"GET https://h.example/?t={quote(value, safe='')}&z=1\n"
+
+        def make(n):
+            # wide lines: a scan of the whole text per line is far above the work of the line itself
+            return "".join(f"{i:06d}{' ' * 240}{line}" for i in range(n))
+        vault = Vault()
+        assert_linear(self, lambda text: redaction.places(text, vault, [], hits=[]), make, 4096)
+        # the second search: the rule hit stores the value, and only the second search finds its copies
+        head = f"password: {value}\n"
+        hits = [detect.Match("password", "SECRET", value, 10, 10 + len(value))]
+        with mock.patch.object(Vault, "live_fingerprints", lambda self, prompt=False: {}):
+            assert_linear(self, lambda text: redaction.redact(head + text, hits, vault, "S1", [], tool=True), make,
+                          4096)
+
 
 class PlacesTests(unittest.TestCase):
     def test_a_short_value_next_to_a_rule_hit_is_found(self):
@@ -435,6 +521,46 @@ class OneStoreWriteTests(_Base):
         self.assertEqual(out, f"token {got[0].ref}\n")
         # Gate B M17: the union of the release before is in the same write, after the shown value
         self.assertIn(token + " Zz9" + "Kk2Vb", values[1:])
+
+    def test_the_report_counts_each_value_the_budget_left_without_a_key_once(self):
+        # Gate B L1 of #260, round 3: the count took each place, and a value shown twice was two values. A shown value
+        # with a key, a hit inside a shown value and a name that is never stored are no value above the budget
+        from maisecrets.vault import load_config
+        first, second = "Mn4" + "Zx7Lq2Wp", "Rt8" + "Ks3Vb6Hy"
+        cfg = {**load_config(), "max_new_entries_per_result": 1}
+        report: list = []
+        with mock.patch.object(hooks, "load_config", return_value=cfg):
+            self.failed(f"password: {first}\npassword: {second}\npassword: {second}\n", report)
+        self.assertIn(" 1 more were not stored (too many in one result)", report[0]["systemMessage"])
+        self.clean()
+        report = []
+        self.failed(f"password: {first}\npassword: {second}\n", report)
+        self.assertNotIn("not stored", report[0]["systemMessage"])
+        # a name a service gave that is never stored, alone above the budget
+        self.clean()
+        hit: dict = {"n": 0}
+        word = "Codex"
+        text = f"by {word} now\n"
+        with mock.patch.object(Vault, "put_many", lambda vault, items, *a, **k: [None] * len(items)):
+            redaction.redact(text, [detect.Match("remote:ner", "NAME", word, 3, 3 + len(word))], Vault(), "S1", [],
+                             tool=True, hit=hit)
+        self.assertEqual(hit.get("unkeyed", 0), 0)
+
+    def test_a_hit_inside_a_shown_value_is_not_counted_above_the_budget(self):
+        # Gate B M6 of #260, round 3: the hits inside a shown value get their own entries after it; the count is of
+        # the shown values only
+        token = "ghp_" + "Ab12Qx7Lm2" + "Zr9Lm4Wn6Tq8Yk3Pd5Hs1" + "Ux2Fe"
+        tail = " Zz9" + "Kk2Vb"
+        v = Vault()
+        e = v.put(token[-6:] + tail, "SECRET", "manual", session="S1")
+        v.record_resolve(e.key, "S1", "Bash", "test")
+        hit: dict = {"n": 0}
+        text = f"token {token}{tail}\n"
+        hits = [m for m in detect.scan(text) if m.value == token]
+        self.assertTrue(hits)
+        with mock.patch.object(Vault, "put_many", lambda vault, items, *a, **k: [None] * len(items)):
+            redaction.redact(text, hits, Vault(), "S1", hooks._resolved_values(Vault(), "S1"), tool=True, hit=hit)
+        self.assertEqual(hit.get("unkeyed", 0), 1)
 
     def chain(self):
         """A hit, a chain of 44 stored values that each overlap the next, and one long value at its end."""

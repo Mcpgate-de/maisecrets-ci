@@ -2,25 +2,52 @@
 belief = "c2-an-encoded-copy-of-a-found-value-is-masked"
 control = "C2"
 serves = ["M1.2"]
-statement = "A base64, hex, URL-encoded or JSON-escaped copy of a value in the same text is masked, as the release before masked it: of a value a rule finds and the hook stores, and of a value stored before, also when a rule hit cuts, crosses or holds that value and the plain value stands in the text too. In a tool result and in the output of a failed call, whose transcript clean takes the copy; only the encoded piece of a token, not the whole token."
+statement = "A base64, hex, URL-encoded or JSON-escaped copy of a value in the same text is masked, as the release before masked it: of a value a rule finds and the hook stores, and of a value stored before, also when a rule hit cuts, crosses or holds that value and the plain value stands in the text too, in the same token or elsewhere. A value with a quote inside a JSON string is found in its escaped form. In a tool result and in the output of a failed call, whose transcript clean takes the copy; only the encoded piece of a token, not the whole token."
 kind = "invariant"
 runner = ["tests/test_redaction.py::OneDiscoveryTests::test_an_encoded_copy_of_a_value_a_rule_finds_is_masked_too",
-          "tests/test_redaction.py::OneDiscoveryTests::test_an_encoded_copy_of_a_stored_value_a_rule_hit_cuts_is_masked"]
+          "tests/test_redaction.py::OneDiscoveryTests::test_an_encoded_copy_of_a_stored_value_a_rule_hit_cuts_is_masked",
+          "tests/test_redaction.py::OneDiscoveryTests::test_an_encoded_copy_in_the_token_of_the_plain_value_is_masked",
+          "tests/test_redaction.py::OneDiscoveryTests::test_a_value_with_a_quote_in_a_json_string_is_masked",
+          "tests/test_redaction.py::OneDiscoveryTests::test_a_resolved_value_a_longer_value_hides_takes_the_display_away"]
 
 [[proof]]
 path = "the search of the stored values takes the plain value for an encoded candidate"
 file = "maisecrets/redaction.py"
-find = "            if cand not in token:\n                raws.setdefault(_raw_form(token, cand), (key, ref))\n"
+find = "            enc = _encoded_form(token, cand)\n            if enc is not None:\n                raws.setdefault(enc, (key, ref))\n"
 replace = ""
+
+[[proof]]
+path = "the search of the stored values passes over a copy in the token of the plain value"
+file = "maisecrets/redaction.py"
+find = "            enc = _encoded_form(token, cand)\n            if enc is not None:\n                raws.setdefault(enc, (key, ref))\n"
+replace = "            enc = None if cand in token else _encoded_form(token, cand)\n            if enc is not None:\n                raws.setdefault(enc, (key, ref))\n"
 
 [[proof]]
 path = "the second search takes the plain value for an encoded candidate"
 file = "maisecrets/redaction.py"
-find = "            if cand not in token:\n                raws.setdefault(_raw_form(token, cand), needles[v])\n"
+find = "            enc = _encoded_form(token, cand)\n            if enc is not None:\n                raws.setdefault(enc, needles[v])\n"
 replace = ""
 
 [[proof]]
-path = "the second search masks the whole token"
+path = "the second search passes over a copy in the token of the plain value"
 file = "maisecrets/redaction.py"
-find = "                raws.setdefault(_raw_form(token, cand), needles[v])\n"
-replace = "                raws.setdefault(token, needles[v])\n"
+find = "            enc = _encoded_form(token, cand)\n            if enc is not None:\n                raws.setdefault(enc, needles[v])\n"
+replace = "            enc = None if cand in token else _encoded_form(token, cand)\n            if enc is not None:\n                raws.setdefault(enc, needles[v])\n"
+
+[[proof]]
+path = "the URL-encoded piece not found"
+file = "maisecrets/redaction.py"
+find = "        if \"%\" in p and unquote(p) == cand:\n            return p\n"
+replace = ""
+
+[[proof]]
+path = "a base64 copy with the punctuation after it"
+file = "maisecrets/redaction.py"
+find = "    if cand in _decoded(token):\n        return token.rstrip(\".,;:)\")\n"
+replace = ""
+
+[[proof]]
+path = "no JSON string body with an escaped quote"
+file = "maisecrets/redaction.py"
+find = "        if '\\\\\"' in line:\n"
+replace = "        if False:\n"
