@@ -2,7 +2,7 @@
 belief = "c2-a-lone-surrogate-character-is-written-as-its-escape"
 control = "C2"
 serves = ["M1.2"]
-statement = "Half a surrogate pair as a character of a tool result or a prompt is written as its escape text before the scan, so a stored value glued to it is masked and the store and the pending prompt do not raise (#268)."
+statement = "Half a surrogate pair as a character of the payload of post_tool, post_tool_failure, user_prompt or rewrite_prompt is written as its escape text before the scan, so a stored value glued to it is masked and the store and the pending prompt do not raise (#268)."
 runner = ["tests/test_lone_surrogate_escape.py::LoneCharacterTests::test_a_stored_value_glued_to_it_is_masked"]
 
 [proof]

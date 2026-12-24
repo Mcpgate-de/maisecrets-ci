@@ -19,14 +19,18 @@ Run: python3 -m unittest tests.test_lone_surrogate_escape -v
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import math
 import os
 import re
 import shutil
 import sys
+import time
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -38,6 +42,8 @@ Path(_isolate.HOME, "config.json").write_text('{"backend": "jsonfile", "allow_pl
 from maisecrets import detection, hooks  # noqa: E402
 from maisecrets.detection import core, remote, rule_filter  # noqa: E402
 from maisecrets.detection.leaves import findings_by_leaf  # noqa: E402
+from maisecrets.tool_output import EscapedKeyCollision  # noqa: E402
+from maisecrets.pending_prompts import _pending_path  # noqa: E402
 from maisecrets.vault import Vault  # noqa: E402
 import _hygiene  # noqa: E402
 from _hygiene import CLAUDE  # noqa: E402
@@ -109,11 +115,23 @@ class _HookCase(unittest.TestCase):
         hooks._live_cache.clear()
         return hooks.user_prompt({"prompt": text, "session_id": "s268p", **CLAUDE})
 
-    def blocked(self, text: str, value: str) -> None:
+    def blocked(self, text: str, value: str) -> str:
+        """The prompt is blocked, and the prompt that waits for /maisecrets send has a placeholder for the value;
+        returns that waiting prompt."""
         answer = self.prompt(text)
         self.assertEqual(answer.get("decision"), "block")
         self.assertNotIn(FAILED, answer.get("reason", ""))
         self.assertNotIn(value, json.dumps(answer))
+        waiting = _pending_path("s268p").read_text(encoding="utf-8")
+        self.assertNotIn(value, waiting)
+        self.assertRegex(waiting, PLACEHOLDER)
+        return waiting
+
+    def clean(self, text: str) -> None:
+        """A prompt with nothing to mask goes through as it is: no answer, and nothing waits."""
+        _pending_path("s268p").unlink(missing_ok=True)
+        self.assertEqual(self.prompt(text), {})
+        self.assertFalse(_pending_path("s268p").exists())
 
 
 class EscapeTextTests(_HookCase):
@@ -141,24 +159,49 @@ class EscapeTextTests(_HookCase):
     def test_a_stored_value_right_after_a_json_escape_is_masked(self):
         for esc in (BS + "n", BS + "t", BS + '"', PAIR, HIGH, LOW):
             for text in ("x " + esc + STORED + " y\n", '{"a": "x' + esc + STORED + '"}\n', "v=" + STORED + esc + "\n",
-                         "x " + esc + STORED + "/y\n"):
+                         "x " + esc + STORED + "/y\n", "x " + esc + STORED + ". y\n", "x " + esc + STORED + ").\n"):
                 with self.subTest(esc=esc[1:], n=len(text)):
                     self.assertEqual(self.stdout(text), text.replace(STORED, self.ref))
                     self.assertEqual(self.content(text), text.replace(STORED, self.ref))
+                    self.blocked(text, STORED)
 
     def test_a_stored_value_written_with_a_whole_pair_still_decodes_and_is_masked(self):
+        # a guard: 54109c18 passes it too; the skip of a lone surrogate must not drop the decoded copy of a pair
         value = "Pq8Wm3" + chr(0x1F600) + "Zr4Lt7Vn"
         ref = Vault().put(value, "SECRET", "manual", session="s-other").ref
         written = json.dumps(value)[1:-1]
         self.assertIn(PAIR, written)
         self.assertEqual(self.stdout("v=" + written + "\n"), "v=" + ref + "\n")
 
+    def test_a_longer_stored_value_that_holds_a_shorter_one_is_masked_whole(self):
+        inner = "Wq4Zp8Lm" + "Rt6Ys2"
+        outers = ("alpha betaQ7" + BS + "n" + inner, "alpha betaQ7/" + inner)
+        ref_in = Vault().put(inner, "SECRET", "manual", session="s-other").ref
+        refs = [Vault().put(outer, "SECRET", "manual", session="s-other").ref for outer in outers]
+        self.assertEqual(len({ref_in, *refs}), 3)
+        for outer, ref_out in zip(outers, refs):
+            with self.subTest(sep=outer[12:13]):
+                text = "cfg: " + outer + "\n"
+                self.assertEqual(self.stdout(text), "cfg: " + ref_out + "\n")
+                self.assertEqual(self.content(text), "cfg: " + ref_out + "\n")
+                self.assertEqual(self.blocked("cfg: " + outer, outer), "cfg: " + ref_out)
+
+    def test_a_long_run_of_backslashes_is_checked_in_linear_time(self):
+        # the escape split once tried each backslash of a run: 32,000 took 11 s, and the watchdog stops at 16 s
+        for n in (64000,):
+            start = time.monotonic()
+            self.assertEqual(self.bash(BS * n + " " + STORED + "\n")["hookSpecificOutput"]["updatedToolOutput"]
+                             ["stdout"], BS * n + " " + self.ref + "\n")
+            self.assertLess(time.monotonic() - start, 5.0, "a quadratic split takes about 45 s here")
+
     def test_a_prompt_with_the_escape_is_checked(self):
         for esc in (HIGH, LOW):
             with self.subTest(esc=esc[2:]):
-                self.assertNotIn(FAILED, json.dumps(self.prompt("see abcdefgh" + esc + " here")))
-                self.blocked("see abcdefgh" + esc + " and " + TOKEN, TOKEN)
-                self.blocked("see " + esc + STORED + " here", STORED)
+                self.clean("see abcdefgh" + esc + " here")
+                waiting = self.blocked("see abcdefgh" + esc + " and " + TOKEN, TOKEN)
+                self.assertEqual(re.sub(PLACEHOLDER, "P", waiting), "see abcdefgh" + esc + " and P")
+                waiting = self.blocked("see " + esc + STORED + " here", STORED)
+                self.assertEqual(waiting, "see " + esc + self.ref + " here")
 
 
 class LoneCharacterTests(_HookCase):
@@ -174,6 +217,16 @@ class LoneCharacterTests(_HookCase):
                 self.assertEqual(self.stdout(text), want)
                 self.assertEqual(self.content(text), want)
                 self.blocked(text, STORED)
+
+    def test_a_key_with_it_is_written_as_its_escape(self):
+        hooks._live_cache.clear()
+        out = hooks.post_tool({"tool_name": "mcp__srv__read", "session_id": "s268", **CLAUDE, "tool_input": {},
+                               "tool_response": {"k" + LONE: "x " + STORED + " y", "plain": "z"}})
+        self.assertEqual(out["hookSpecificOutput"]["updatedToolOutput"],
+                         {"k" + LONE_TEXT: "x " + self.ref + " y", "plain": "z"})
+        hooks._live_cache.clear()
+        self.assertEqual(hooks.post_tool({"tool_name": "mcp__srv__read", "session_id": "s268", **CLAUDE,
+                                          "tool_input": {}, "tool_response": {"k" + LONE: "nothing here"}}), {})
 
     def test_a_result_that_is_a_list_of_texts_is_masked(self):
         hooks._live_cache.clear()
@@ -199,9 +252,11 @@ class LoneCharacterTests(_HookCase):
         self.assertEqual(self.read("abcdefgh" + LONE + " y"), {})
 
     def test_a_prompt_with_it_is_checked(self):
-        self.assertNotIn(FAILED, json.dumps(self.prompt("see abcdefgh" + LONE + " here")))
-        self.blocked("see " + LONE + " and " + TOKEN, TOKEN)
-        self.blocked(PW + "=Ab3dEf" + LONE + "gh9Kq7", "Ab3dEf")
+        self.clean("see abcdefgh" + LONE + " here")
+        waiting = self.blocked("see " + LONE + " and " + TOKEN, TOKEN)
+        self.assertEqual(re.sub(PLACEHOLDER, "P", waiting), "see " + LONE_TEXT + " and P")
+        waiting = self.blocked(PW + "=Ab3dEf" + LONE + "gh9Kq7", "Ab3dEf")
+        self.assertRegex(waiting, "^" + PW + "=" + PLACEHOLDER + "$")
 
     def test_a_failed_command_with_it_stores_the_value_and_names_its_placeholder(self):
         hooks._live_cache.clear()
@@ -210,8 +265,37 @@ class LoneCharacterTests(_HookCase):
                                        "error": "Exit code 3\n" + STORED + LONE + " and " + PW + "=Ab3dEf" + LONE
                                                 + "gh9Kq7"})
         self.assertNotIn(FAILED, json.dumps(out))
-        self.assertIn(self.ref, out["hookSpecificOutput"]["additionalContext"], "the stored value is named")
+        ctx = out["hookSpecificOutput"]["additionalContext"]
+        self.assertIn(self.ref, ctx, "the stored value is named")
         self.assertNotIn("Ab3dEf", json.dumps(out))
+        v = Vault()
+        key = v.live_fingerprints().get(v.fingerprint("Ab3dEf" + LONE_TEXT + "gh9Kq7"))
+        self.assertIsNotNone(key, "the new value is stored, with its escape text")
+        ref = next(e.ref for e in v.list() if e.key == key)
+        self.assertIn(ref, ctx, "the model learns the placeholder of the new value")
+
+    def test_a_key_that_becomes_the_same_as_another_fails_closed(self):
+        lone_key, text_key = "k" + LONE, "k" + LONE_TEXT
+        for first, second in ((lone_key, text_key), (text_key, lone_key)):
+            for value in ("x " + STORED + " y", "nothing here"):
+                with self.subTest(first_is_lone=first == lone_key, hit=value != "nothing here"):
+                    payload = {"tool_name": "mcp__srv__read", "session_id": "s268", **CLAUDE, "tool_input": {},
+                               "tool_response": {first: "plain", second: value}}
+                    with self.assertRaises(EscapedKeyCollision):
+                        hooks.post_tool(payload)
+                    with self.assertRaises(EscapedKeyCollision):
+                        hooks.user_prompt({"prompt": "p", "session_id": "s268p", **CLAUDE, first: 1, second: value})
+
+    def test_the_hook_withholds_a_result_with_such_keys(self):
+        for first, second in (("k" + LONE, "k" + LONE_TEXT), ("k" + LONE_TEXT, "k" + LONE)):
+            payload = {"hook_event_name": "PostToolUse", "tool_name": "mcp__srv__read", "session_id": "s268",
+                       **CLAUDE, "tool_input": {}, "tool_response": {first: "plain", second: "x " + STORED + " y"}}
+            buf = io.StringIO()
+            with mock.patch.object(sys, "stdin", io.StringIO(json.dumps(payload))), redirect_stdout(buf):
+                self.assertEqual(hooks.main(["hook", "post-tool"]), 0)
+            self.assertIn("an internal error (EscapedKeyCollision)", buf.getvalue())
+            self.assertNotIn(STORED, buf.getvalue())
+            self.assertNotIn("plain", buf.getvalue())
 
     def test_the_mod_rewrite_of_a_prompt_with_it_masks_the_secret(self):
         hooks._live_cache.clear()
