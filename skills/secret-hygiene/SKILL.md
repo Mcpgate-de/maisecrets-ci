@@ -150,9 +150,10 @@ my agents already leak?".
 
 The audit also reads the other files where the clients keep a typed or tool value as text: the prompt history,
 the paste cache, the file history, the debug logs, the blocked calls of the auto mode, the saved tool output and
-the shell snapshots of Claude Code, and the prompt history and the log of Codex. A value found only there is a
-copy on this computer, not proof that it was sent. The settings and approvals are step 5. SQLite databases of the
-clients are not read.
+the shell snapshots of Claude Code, and the prompt history, the archived sessions and the log of Codex. A value found
+only there is a copy on this computer, not proof that it was sent; a copy never changes where a value went, its dates
+or its class. The settings and approvals are step 5. The plans and todos of Claude Code and SQLite databases are not
+read. The report names a store folder that is a link, a binary file and a file it could not open: those are not read.
 
 1. Ask for the period: the last 30 days (the default) or all sessions. Then get the estimate first:
    `python3 scripts/audit_transcripts.py --estimate` (the last 30 days; add `--all` for all). It prints the size
@@ -175,8 +176,9 @@ clients are not read.
      with no label and no prefix.
 3. When the scan ends, show its stdout AS IS, in a code block: the verdict line, at most 10 real tokens (type,
    sessions, last date, the page to revoke it), an "Also check" line when a token in a provider's format was seen
-   only in test files, an "Also kept on this computer" line with the count per store when a value was found outside
-   the transcripts, and one "Not shown" line with the full report. Add
+   only in test files, an "Also kept on this computer" line with the count per store when a value that is no test value
+   was found outside the transcripts ("BY STORE" in the report counts the test values too), and one "Not shown"
+   line with the full report. Add
    nothing before it, and do not restate, sort or explain it. Do not add counts, ids or rules from the report.
    - The script sorts each value into a class: REAL (it is in the person's maisecrets store, or it has a
      provider's token format and was sent in a prompt or a tool result: rotate it), TEST (it names itself a test
@@ -195,8 +197,8 @@ clients are not read.
      file of the other stores; it says how many hold a value, and "BY STORE" in the report names the stores.
    - "Show details": read the "BY STORE" and "BY RULE" parts of the report file and give the count per store,
      then, per rule, the counts of TEST and UNKNOWN with their reasons, at most 15 lines. Name the rows of
-     "provider format, only in test code" first: those are the "Also check" tokens, and the person decides whether each one is a fixture or a real token. No
-     value is in the report.
+     "provider format, only in test code" first: those are the "Also check" tokens, and the person decides
+     whether each one is a fixture or a real token. No value is in the report.
    - "Done".
 5. The approvals are part of this task. While the scan runs, run them with all output to files:
    `python3 scripts/audit_approvals.py --out <file> > <summary-file> 2>&1`. Do not read either file until the

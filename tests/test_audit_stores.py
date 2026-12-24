@@ -14,6 +14,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -158,7 +159,7 @@ class AuditStoresTests(unittest.TestCase, StoreLayout):
                 self.assertNotIn(value, text, name)
                 self.assertNotIn(value[6:], text, name)
             for part in ("paste-cache", "file-history", "9f86d081884c7d65", "3b18e512dba79e4c", "snapshot-zsh",
-                         "b1x2y3z4", str(self.base)):
+                         "b1x2y3z4", "9f86d081", "3b18e512", str(self.base)):
                 self.assertNotIn(part, text, f"{name}: a file name or folder of a store is printed")
 
     def test_a_binary_file_and_a_link_are_not_read_as_text(self):
@@ -203,6 +204,386 @@ class StoreListTests(unittest.TestCase):
         self.assertEqual(at.session_label("claude:filehistory", Path(f"/c/file-history/{UUID}/ff@v3")),
                          "Claude file history 0a1b2c3d")
         self.assertEqual(at.session_label("codex:history", Path("/x/history.jsonl")), "Codex prompt history")
+
+
+class SeparateEvidenceTests(unittest.TestCase):
+    """Gate A of #267: a local copy never changes where a value went, when, in which sessions, or its verdict; a file is
+    read in one class only; a prompt history record counts by its own time against the same moment as the files."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.base = base = Path(tempfile.mkdtemp(prefix="maisecrets-audit-stores-mixed-"))
+        cls.env = _env(base)
+        cls.tok = tok = {n: _tokens.gitlab_pat() for n in ("shared", "in_test", "jsonl_out", "recent", "before",
+                                                           "after")}
+        claude, codex = base / "claude", base / "codex"
+        proj = claude / "projects" / "-Users-x-repo"
+        rows = [{"type": "user", "timestamp": "2026-11-10T10:00:00Z", "message": {"content": f"use {tok['shared']}"}},
+                {"type": "user", "timestamp": "2026-11-11T10:00:00Z",
+                 "message": {"content": [{"type": "tool_result", "content": f"TOKEN = '{tok['in_test']}'"}]},
+                 "toolUseResult": {"type": "text", "file": {"filePath": "/repo/tests/test_login.py",
+                                                            "content": f"TOKEN = '{tok['in_test']}'"}}}]
+        _put(proj / f"{UUID}.jsonl", "".join(json.dumps(r) + "\n" for r in rows))
+        _put(codex / "history.jsonl", json.dumps({"session_id": UUID, "ts": int(time.time()) - 86400,
+                                                  "text": f"try {tok['shared']}"}) + "\n")
+        _put(claude / "paste-cache" / "9f86d081884c7d65.txt", f"TOKEN = '{tok['in_test']}'\n")
+        cls.jsonl_out = _put(proj / UUID / "tool-results" / "b1x2y3z4.jsonl",
+                             json.dumps({"stdout": f"GITLAB_TOKEN={tok['jsonl_out']}"}) + "\n")
+        day = 86400 * 1000
+        _put(claude / "history.jsonl", "".join(json.dumps(r) + "\n" for r in (
+            {"display": f"a {tok['recent']}", "timestamp": _ms(2)},
+            {"display": f"b {tok['before']}", "timestamp": _ms(30) - day // 24},    # an hour before the period
+            {"display": f"c {tok['after']}", "timestamp": _ms(30) + day // 24})),     # an hour inside it
+             time.time() - 60 * 86400)   # the file is older than the period; its records are not
+        cls.report = base / "report.txt"
+        cls.r = subprocess.run([sys.executable, str(SCRIPTS / "audit_transcripts.py"), "--workers", "1", "--out",
+                                str(cls.report)], capture_output=True, text=True, encoding="utf-8", env=cls.env,
+                               timeout=180)
+        cls.full = cls.report.read_text(encoding="utf-8") if cls.report.exists() else ""
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.base, True)
+
+    def rows(self) -> list:
+        return [ln for ln in self.full.splitlines() if ln.startswith("  S")]
+
+    def test_a_shared_value_reached_only_the_provider_of_its_transcript(self):
+        self.assertEqual(self.r.returncode, 1, self.r.stdout + self.r.stderr)
+        self.assertIn("AI history, last 30 days: 1 real token(s) reached Anthropic. Rotate them:", self.r.stdout)
+        real = [ln for ln in self.rows() if " REAL " in ln]
+        self.assertEqual(len(real), 1, self.full)
+        self.assertIn("to Anthropic ", real[0])
+        self.assertIn("2026-11-10..2026-11-10 in 1 session(s) [1 prompt]", real[0])
+        self.assertTrue(real[0].endswith("; local copies in other stores: 1"), real[0])
+
+    def test_a_local_copy_does_not_change_the_verdict_of_a_value_seen_only_in_test_code(self):
+        rows = [ln for ln in self.rows() if "(provider format, only in test code)" in ln]
+        self.assertEqual(len(rows), 1, self.full)
+        self.assertIn(" UNKNOWN ", rows[0])
+        self.assertIn("[2 tool result]", rows[0])   # the result and the client's copy of the read file
+
+    def test_a_prompt_history_record_counts_by_its_time_also_in_an_old_file(self):
+        stores = {}
+        part = self.full[self.full.index("BY STORE"):].splitlines()[1:]
+        for line in part:
+            if not line.startswith("  "):
+                break
+            label, _, rest = line.strip().partition(": ")
+            stores[label] = int(rest.split()[0])
+        self.assertEqual(stores["Claude prompt history"], 2, "the recent record and the one an hour inside the period")
+        self.assertEqual(stores, {"Claude session transcript": 2, "Codex prompt history": 1, "Claude paste cache": 1,
+                                  "Claude saved tool output": 1, "Claude prompt history": 2})
+
+    def test_a_jsonl_file_in_tool_results_is_saved_tool_output_only(self):
+        with mock_env(self.env):
+            found = at.sources(True, True, 0)
+        paths = [str(p) for _c, p in found]
+        self.assertEqual(len(paths), len(set(paths)), "a file is read in one class only")
+        self.assertEqual([c for c, p in found if p == self.jsonl_out], ["claude:toolout"])
+
+    def test_scrub_leaves_a_jsonl_tool_output(self):
+        base = Path(tempfile.mkdtemp(prefix="maisecrets-audit-stores-mixed-scrub-"))
+        self.addCleanup(shutil.rmtree, base, True)
+        shutil.copytree(self.base / "claude", base / "claude", symlinks=True)
+        shutil.copytree(self.base / "codex", base / "codex", symlinks=True)
+        out = base / "claude" / "projects" / "-Users-x-repo" / UUID / "tool-results" / "b1x2y3z4.jsonl"
+        os.utime(out, (OLD, OLD))
+        before = out.read_bytes()
+        env = _env(base)
+        r = subprocess.run([sys.executable, str(SCRIPTS / "audit_transcripts.py"), "--workers", "1", "--scrub",
+                            "--yes", "--all"], capture_output=True, text=True, encoding="utf-8", env=env, timeout=180)
+        self.assertEqual(out.read_bytes(), before, r.stdout + r.stderr)
+        self.assertIn("Replaced the values in 1 file(s).", r.stdout)
+
+
+class mock_env:
+    """CLAUDE_CONFIG_DIR and CODEX_HOME of a test env for a call in this process."""
+
+    def __init__(self, env: dict):
+        self.patch = mock.patch.dict(os.environ, {k: env[k] for k in ("CLAUDE_CONFIG_DIR", "CODEX_HOME")})
+
+    def __enter__(self):
+        self.patch.start()
+
+    def __exit__(self, *exc):
+        self.patch.stop()
+
+
+class BoundedTextJobTests(unittest.TestCase):
+    """Gate A of #267: a text store is read in parts of at most JOB_BYTES plus the overlap, also in one long line, and a
+    value across a part's edge is found whole and once."""
+
+    def test_a_long_line_is_read_in_bounded_parts_and_a_value_on_an_edge_counts_once(self):
+        import random
+        import tracemalloc
+        base = Path(tempfile.mkdtemp(prefix="maisecrets-audit-stores-long-"))
+        self.addCleanup(shutil.rmtree, base, True)
+        tok = _tokens.gitlab_pat()
+        rnd = random.Random(267)
+        words = " ".join("".join(rnd.choice("abcdefghij") for _ in range(rnd.randint(2, 8))) for _ in range(900_000))
+        edge = at.JOB_BYTES - len(tok) // 2          # the token stands across the first edge
+        text = words[:edge] + " " + tok + " " + words[edge:]
+        self.assertNotIn("\n", text)
+        f = _put(base / "debug" / "one-line.txt", text)
+        jobs = list(at._jobs([("claude:debug", f)]))
+        self.assertGreater(len(jobs), 5)
+        self.assertEqual(sum(sum(s) for _j, s in jobs), f.stat().st_size)
+        for job, _sizes in jobs:
+            kind, _start, length, head, tail = job[2]
+            self.assertEqual(kind, "text")
+            self.assertLessEqual(length, at.JOB_BYTES + 3)
+            self.assertLessEqual(head + tail, 2 * at.TEXT_OVERLAP)
+        detect = at._detector.load()
+        at._detector._worker_init(at._detector.secret_rules(detect), "fast")
+        at.worker_jsonl(jobs[-1][0])   # warm: the first scan of a process loads and compiles the rules
+        values, peak = [], 0
+        for job, _sizes in jobs:
+            tracemalloc.start()
+            _tag, rows, notes = at.worker_jsonl(job)
+            peak = max(peak, tracemalloc.get_traced_memory()[1])
+            tracemalloc.stop()
+            self.assertEqual(notes, {})
+            values += [r[5] for r in rows]
+        self.assertEqual(values.count(tok), 1, "the value on the edge is found once, whole")
+        self.assertEqual([v for v in values if v != tok and tok.startswith(v[:6])], [], "no cut piece of it")
+        # a part is ~0.5 MB of text (measured: a peak of about 4 MB); one job of the whole 5.4 MB line peaked at 27 MB
+        self.assertLess(peak, f.stat().st_size, f"peak {peak / 1e6:.1f} MB for one part")
+
+    def test_a_part_never_ends_inside_a_letter_of_several_bytes(self):
+        base = Path(tempfile.mkdtemp(prefix="maisecrets-audit-stores-utf8-"))
+        self.addCleanup(shutil.rmtree, base, True)
+        # an odd byte first, then letters of two bytes: an edge at an even byte is inside a letter
+        f = _put(base / "debug" / "umlauts.txt", "x" + "\u00fc" * (2 * at.JOB_BYTES))
+        jobs = list(at._jobs([("claude:debug", f)]))
+        self.assertGreater(len(jobs), 2)
+        for job, _sizes in jobs:
+            text, (lo, hi) = at._read_text(str(f), *job[2][1:])
+            self.assertNotIn("\ufffd", text[lo:hi], f"a part cut inside a letter at byte {job[2][1]}")
+
+    def test_a_file_with_a_nul_in_its_first_bytes_is_one_binary_job(self):
+        base = Path(tempfile.mkdtemp(prefix="maisecrets-audit-stores-bin-"))
+        self.addCleanup(shutil.rmtree, base, True)
+        f = _put(base / "file-history" / "x@v1", b"\x89PNG\x00" + b"a" * (3 * at.JOB_BYTES))
+        jobs = list(at._jobs([("claude:filehistory", f)]))
+        self.assertEqual([j[2] for j, _s in jobs], [("binary",)])
+        at._detector._worker_init(at._detector.secret_rules(at._detector.load()), "fast")
+        self.assertEqual(at.worker_jsonl(jobs[0][0])[2], {"binary": 1})
+
+
+class SpreadTests(unittest.TestCase):
+    def test_the_order_is_a_round_over_the_folders_and_its_time_grows_with_the_files(self):
+        files = [("claude", Path(f"/p/{g}/{n}.jsonl")) for g, k in (("a", 3), ("b", 1), ("c", 2)) for n in range(k)]
+        self.assertEqual([f"{p.parent.name}{p.stem}" for _c, p in at.spread(files)],
+                         ["a0", "b0", "c0", "a1", "c1", "a2"])
+        many = [("claude:filehistory", Path(f"/c/file-history/s{i}/f")) for i in range(50_000)]
+        many += [("claude:filehistory", Path(f"/c/file-history/big/f{i}")) for i in range(10_000)]
+        t0 = time.monotonic()
+        out = at.spread(many)
+        took = time.monotonic() - t0
+        self.assertEqual(len(out), len(many))
+        # folders x the largest folder: 5e8 steps, about half a minute; a round over the folders left: well under 2 s
+        self.assertLess(took, 2.0)
+
+
+def _pem(seed: int) -> str:
+    """A synthetic RSA key block, built at run time (scan_tree): DER start bytes, then random bytes."""
+    import base64
+    import random
+    r = random.Random(seed)
+    body = base64.b64encode(b"\x30\x82" + bytes(r.randrange(256) for _ in range(1190))).decode()
+    lines = "\n".join(body[i:i + 64] for i in range(0, len(body), 64))
+    dashes, kind = "-" * 5, "RSA " + "PRIVATE " + "KEY"
+    return f"{dashes}BEGIN {kind}{dashes}\n{lines}\n{dashes}END {kind}{dashes}"
+
+
+def _value() -> str:
+    """A random password-like value that names no test word, and whose paragraph makes a cut of _cut before it."""
+    import secrets
+    import string
+    import zlib
+    while True:
+        v = "Kv" + "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(18))
+        if not at._TEST_WORD_RE.search("-" + v) and zlib.crc32(v[:64].encode()) % 8 == 0:
+            return v
+
+
+def _straddling(value: str) -> str:
+    """A label and its value with a cut of _cut between them (as tests/test_audit_speed.py builds it)."""
+    filler = "\n\n".join(" ".join(f"word{i}x{j}" for j in range(12)) for i in range(40))
+    log = "\n".join(f"deploy step {i} finished in {i * 7} ms on the build host" for i in range(30))
+    return filler + "\n\n" + log + "\nThe database password:\n\n" + value + "\n\n" + filler + "\n"
+
+
+def _stores(full: str) -> dict:
+    out = {}
+    if "BY STORE" not in full:
+        return out
+    for line in full[full.index("BY STORE"):].splitlines()[1:]:
+        if not line.startswith("  "):
+            break
+        label, _, rest = line.strip().partition(": ")
+        out[label] = int(rest.split()[0])
+    return out
+
+
+class GateBTests(unittest.TestCase):
+    """Gate B of #267: a key across a part's edge in both modes, a JSON-escaped key, a label and its value across a
+    cut, the date of a store row (a future time counts as now), a Codex record of 90 days ago, a history record with no
+    time, an archived Codex session, and the progress line."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.base = base = Path(tempfile.mkdtemp(prefix="maisecrets-audit-stores-gateb-"))
+        cls.env = _env(base)
+        claude, codex = base / "claude", base / "codex"
+        cls.edge_key, cls.escaped_key = _pem(1), _pem(2)
+        cls.password = _value()
+        cls.tok = {n: _tokens.gitlab_pat() for n in ("snapshot", "future", "codex_old", "codex_new", "no_time",
+                                                     "archived")}
+        line = "2026-12-20T10:00:00.000Z [DEBUG] step ok, nothing to report here at all\n"
+        head = line * (511_524 // len(line))
+        log = head + cls.edge_key + "\n" + line * ((760_000 - len(head)) // len(line))
+        assert len(head) < 512_000 < len(head) + len(cls.edge_key)
+        _put(claude / "debug" / f"{UUID}.txt", log)
+        escaped = json.dumps({"tool_input": {"command": f"cat > key.pem <<EOF\n{cls.escaped_key}\nEOF"}})
+        _put(claude / "debug" / "1b2c3d4e-1111-4222-8333-444455556666.txt", f"[DEBUG] Hook input: {escaped}\n")
+        _put(claude / "projects" / "-p" / f"{UUID}.jsonl", json.dumps(
+            {"type": "user", "timestamp": "2026-11-10T10:00:00Z", "message": {"content": [
+                {"type": "tool_result", "content": cls.escaped_key}]}}) + "\n")
+        _put(claude / "paste-cache" / "aa11bb22cc33dd44.txt", _straddling(cls.password))
+        cls.snap_day = time.strftime("%Y-%m-%d", time.gmtime(time.time() - 10 * 86400))
+        _put(claude / "shell-snapshots" / "snapshot-zsh-1.sh", f"export GITLAB_TOKEN={cls.tok['snapshot']}\n",
+             time.time() - 10 * 86400)
+        _put(claude / "file-history" / UUID / "ff00ee11@v1", f"token = '{cls.tok['future']}'\n",
+             time.time() + 5 * 86400)
+        _put(claude / "history.jsonl", json.dumps({"display": f"x {cls.tok['no_time']}"}) + "\n",
+             time.time() - 60 * 86400)
+        _put(codex / "history.jsonl", "".join(json.dumps(r) + "\n" for r in (
+            {"session_id": UUID, "ts": int(time.time()) - 90 * 86400, "text": f"old {cls.tok['codex_old']}"},
+            {"session_id": UUID, "ts": int(time.time()) - 86400, "text": f"new {cls.tok['codex_new']}"})))
+        _put(codex / "archived_sessions" / f"rollout-2026-12-01T10-00-00-{UUID}.jsonl", json.dumps(
+            {"type": "response_item", "timestamp": "2026-12-01T10:00:00Z", "payload": {
+                "type": "message", "role": "user", "content": [{"type": "input_text",
+                                                                "text": f"use {cls.tok['archived']}"}]}}) + "\n")
+        cls.runs = {}
+        for name, extra in (("default", ()), ("full", ("--full",)), ("all", ("--all",))):
+            report = base / f"report-{name}.txt"
+            r = subprocess.run([sys.executable, str(SCRIPTS / "audit_transcripts.py"), "--workers", "1", "--out",
+                                str(report), *extra], capture_output=True, text=True, encoding="utf-8", env=cls.env,
+                               timeout=300)
+            cls.runs[name] = (r, report.read_text(encoding="utf-8") if report.exists() else "")
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.base, True)
+
+    def rows(self, run: str, needle: str) -> list:
+        return [ln for ln in self.runs[run][1].splitlines() if ln.startswith("  S") and needle in ln]
+
+    def test_a_key_across_the_first_part_edge_is_found_once_in_both_modes(self):
+        for run in ("default", "full"):
+            rows = self.rows(run, f"Claude debug log {UUID[:8]}")
+            self.assertEqual(len(rows), 1, f"{run}: {self.runs[run][1]}")
+            self.assertIn("private-key", rows[0].split()[3], rows[0])
+
+    def test_a_json_escaped_key_keeps_the_id_of_the_same_key_in_a_transcript(self):
+        for run in ("default", "full"):
+            rows = self.rows(run, "1b2c3d4e")
+            self.assertEqual(rows, [], f"{run}: the escaped copy got an id of its own")
+            sent = self.rows(run, "local copies in other stores: 1")
+            self.assertEqual(len(sent), 1, self.runs[run][1])
+
+    def test_a_label_and_its_value_across_a_cut_are_found(self):
+        self.assertTrue(any(b.endswith("password:") for b in at._cut(_straddling(self.password))))
+        for run in ("default", "full"):
+            self.assertEqual(_stores(self.runs[run][1]).get("Claude paste cache"), 1, self.runs[run][1])
+
+    def test_a_store_row_has_the_date_of_its_file_and_a_future_time_counts_as_now(self):
+        rows = self.rows("default", "Claude shell snapshot")
+        self.assertEqual(len(rows), 1)
+        self.assertIn(f"{self.snap_day}..{self.snap_day}", rows[0])
+        today = time.strftime("%Y-%m-%d", time.gmtime())
+        rows = self.rows("default", "Claude file history")
+        self.assertEqual(len(rows), 1)
+        self.assertIn(f"{today}..{today}", rows[0])
+
+    def test_a_codex_record_of_90_days_ago_and_a_history_record_with_no_time_in_an_old_file(self):
+        default, everything = _stores(self.runs["default"][1]), _stores(self.runs["all"][1])
+        self.assertEqual(default.get("Codex prompt history"), 1)
+        self.assertEqual(everything.get("Codex prompt history"), 2)
+        self.assertNotIn("Claude prompt history", default, "a record with no time counts by its file's time")
+        self.assertEqual(everything.get("Claude prompt history"), 1)
+
+    def test_an_archived_codex_session_is_a_transcript(self):
+        r, full = self.runs["default"]
+        self.assertEqual(_stores(full).get("Codex session transcript"), 1, full)
+        self.assertIn("reached OpenAI", r.stdout.replace("Anthropic and OpenAI", "OpenAI"))
+
+    def test_the_progress_counts_the_other_files(self):
+        r, _full = self.runs["default"]
+        # transcripts: the Claude session and the archived Codex one; others: 2 debug logs, paste, snapshot, file
+        # history, and both prompt history files
+        self.assertIn("Scanning 2 transcript file(s) and 7 other file(s) of the clients,", r.stderr)
+
+    def test_no_value_in_any_output(self):
+        for name, (r, full) in self.runs.items():
+            text = r.stdout + r.stderr + full
+            for value in (*self.tok.values(), self.password, self.edge_key[40:80], self.escaped_key[40:80]):
+                self.assertNotIn(value, text, name)
+
+
+class FileKindTests(unittest.TestCase):
+    """Gate B of #267: a FIFO is never opened (the read would block), a store folder that is a link is not read and
+    is named, and a file that cannot be opened is named under "Not scanned"."""
+
+    def test_fifos_links_and_unreadable_files(self):
+        if not hasattr(os, "mkfifo"):
+            self.skipTest("no FIFO on this system")
+        base = Path(tempfile.mkdtemp(prefix="maisecrets-audit-stores-kinds-"))
+        self.addCleanup(shutil.rmtree, base, True)
+        claude = base / "claude"
+        (claude / "paste-cache").mkdir(parents=True)
+        os.mkfifo(claude / "paste-cache" / "fifo.txt")
+        os.mkfifo(claude / "history.jsonl")
+        (claude / "projects" / "-p").mkdir(parents=True)
+        os.mkfifo(claude / "projects" / "-p" / f"{UUID}.jsonl")
+        outside = base / "outside"
+        tok = _tokens.gitlab_pat()
+        _put(outside / "snapshot-zsh-1.sh", f"export GITLAB_TOKEN={tok}\n")
+        (claude / "shell-snapshots").symlink_to(outside, target_is_directory=True)
+        closed = _put(claude / "paste-cache" / "closed.txt", f"GITLAB_TOKEN={_tokens.gitlab_pat()}\n")
+        os.chmod(closed, 0)
+        self.addCleanup(os.chmod, closed, 0o600)
+        report = base / "report.txt"
+        r = subprocess.run([sys.executable, str(SCRIPTS / "audit_transcripts.py"), "--workers", "1", "--out",
+                            str(report)], capture_output=True, text=True, encoding="utf-8", env=_env(base), timeout=60)
+        full = report.read_text(encoding="utf-8")
+        self.assertNotIn(tok, r.stdout + r.stderr + full)
+        self.assertIn("Not read: 1 store folder(s) or file(s) that are a link (Claude shell snapshot).", full)
+        if os.geteuid() != 0:   # root reads a file of mode 000 (CI runs as root)
+            self.assertIn("Not scanned: 1 file(s) that could not be opened.", full)
+        self.assertEqual(_stores(full), {}, full)
+
+
+class FullModeTests(unittest.TestCase):
+    def test_full_scans_each_part_of_a_text_store_whole(self):
+        base = Path(tempfile.mkdtemp(prefix="maisecrets-audit-stores-fullmode-"))
+        self.addCleanup(shutil.rmtree, base, True)
+        f = _put(base / "debug" / "x.txt", _straddling(_value()))
+        self.assertGreater(len(at._cut(f.read_text(encoding="utf-8"))), 1, "premise: the fast scan cuts it")
+        seen = []
+        real = at.record_hits
+
+        def spy(detect, segs, *a, **k):
+            seen.append(len(segs))
+            return real(detect, segs, *a, **k)
+        at._detector._worker_init(at._detector.secret_rules(at._detector.load()), "full")
+        self.addCleanup(at._detector._worker_init, None, "fast")
+        with mock.patch.object(at, "record_hits", spy):
+            for job, _s in at._jobs([("claude:debug", f)]):
+                at.worker_jsonl(job)
+        self.assertEqual(seen, [1])
 
 
 if __name__ == "__main__":

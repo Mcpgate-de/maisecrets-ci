@@ -110,8 +110,9 @@ values that already leaked. The model loads it when a task fits; in Claude Code 
   so it reached Anthropic or OpenAI: by type, rule, dates and sessions, never by value. It also reads the other
   stores where a client keeps such a value as text (the prompt history, the paste cache, the file history, the debug
   logs, the blocked calls of the auto mode, the saved tool output and the shell snapshots of Claude Code; the prompt
-  history and the log of Codex) and counts the values per store; a value only there is a copy on this computer. It
-  does not read SQLite databases. It reads the
+  history, the archived sessions and the log of Codex) and counts the values per store; a value only there is a copy
+  on this computer, and it never changes where a value went or its class. It does not read the plans and todos of
+  Claude Code or SQLite databases, and it names a store folder that is a link and a file it could not open. It reads the
   last 30 days by default (`--all` for all), tells the size and an estimate first (`--estimate` stops
   there), and shows its progress. The default fast scan runs the rules only near a line with a rule's
   prefix or label, so it can miss a value whose label stands more than three lines away; `--full`
