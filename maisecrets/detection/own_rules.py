@@ -181,7 +181,7 @@ OWN_RULES: list[dict] = [
     # a comment (#) is no prefix. The value is the whole last word, quoted with escapes or bare
     {"id": "label-redis-conf-password", "type": "SECRET", "secret_group": 2, "validator": "redis_conf_value",
      "regex": r"(?m)^(?:(?![#;\s])(?:(?:[^\n:/]{0,255}/){0,64}[^\s:/]{1,255}(?::[0-9]{1,7}:|-[0-9]{1,7}-)"
-              r"|(?:(?:[^\n:/]{0,255}/){1,64}[^\s:/]{1,255}|[^\s:/.]{0,255}\.[^\s:/]{1,255})[:-]|[0-9]{1,7}[:-]))?"
+              r"|(?:(?:[^\n:/]{0,255}/){1,64}[^\s:/]{1,255}|[^\s:/.]{0,255}\.[^\s:/]{1,255})[-:]|[0-9]{1,7}[-:]))?"
               r"[ \t]*"
               r"(?i:requirepass|masterauth)[ \t]+"
               r"([\"']?)((?:\\\S|[^\s\"'\\]|(?!\1)[\"']){1,1024})\1[ \t]*\r?$"},
