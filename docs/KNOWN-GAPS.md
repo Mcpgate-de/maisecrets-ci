@@ -21,6 +21,12 @@ a to-do.
 - **The middle of three `password=` values on one line.** In a line of three `password=<value>` pairs (each value of 30
   characters) the keyword rules read the first and the last value, not the middle one, also when no token is in it. A token inside the middle
   value keeps its own hit, and the rest of that value stays in the clear (#262 adds only what such a value would get).
+  Two pairs can also leave a rest: in `password=abc, pwd=-LEUA<token>;` #262 masks `-LEUA` for 291 of 300 random
+  runner tokens. For the other 9 the copy with the neutral value gets no hit there, and `-LEUA` stays in the clear.
+- **A token inside a password in a string of a structured tool result read alone.** Where the hook scans each string
+  of a dict result on its own, without its key, the string `abc.<token>.xyz` under the key `password` has no label:
+  the token keeps its hit and `abc.` and `.xyz` stay in the clear (as before #262). The library's findings_by_leaf
+  reads a string after its key and masks the whole value.
 - **A scheme word in another case outside an Authorization header (#243).** `Bearer` and `Basic` mark the value
   after them anywhere (rule auth-scheme). `bearer`, `BASIC` and the other cases mark it only after an
   `Authorization:` or `Proxy-Authorization:` label (also quoted, in curl -H, as a JSON key or an assignment, or after

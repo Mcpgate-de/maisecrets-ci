@@ -8,14 +8,15 @@ changes its span, rule or type. findings_with hides the parts from the name serv
 from __future__ import annotations
 
 import bisect
+import contextlib
 import contextvars
 import functools
-import heapq
 import re
 import time
 
 from . import late_rules as _late
 
+_MAXF = 64   # the caller's fields read back from a window's end: a field that starts before them gives no name there
 _W = 200   # the characters read on each side of a token; a line start or end within _W more is taken in
 # a shape rule that reads a value from the structure of a credential (a URL's user part, a connection string, a curl
 # option); label and keyword rules read it after its label. Only these widen a token: no shape a neutral copy makes
@@ -23,10 +24,36 @@ CREDENTIAL_SHAPES = frozenset({"url-password-signs", "url-password-no-user", "ds
                                "curl-auth-header", "go-mysql-dsn-password", "odbc-braced-password",
                                "oracle-jdbc-thin-password", "nuget-config-password"})
 # a word of a password, key, token or Authorization label, a curl user option, or a URL user part: a window without one
-# holds no credential around its tokens, and is not scanned again (a URL path, the end of a sentence)
-_HINT = re.compile(r"(?i)pass|pwd|\bpw|secret|token|auth|bearer|basic|cred|key|login|kennwort|contrase|senha|parol"
-                   r"|\bpin\b|sig|session|cookie|dsn|-u\b|--user|://[^\s/?#@]*@")
+# holds no credential around its tokens, and is not scanned again (a URL path, the end of a sentence). _hint() adds the
+# prefilter literal of each label of rules/labels/ and the password words of the keyword rules, in every language
+_HINT_EN = (r"pass|pwd|\bpw|secret|token|auth|bearer|basic|cred|key|login|\bpin\b|sig|session|cookie|dsn|-u\b"
+            r"|--user|://[^\s/?#@]*@")
+_HINTS: list = []
+_CAP = 8 * _W   # the longest run of joined windows; a longer run starts a new window that reads _W and more back
 _GUARD = contextvars.ContextVar("maisecrets_enclosing", default=False)   # a scan of the step: no step of its own
+
+
+def _hint():
+    if not _HINTS:
+        from pathlib import Path
+        from . import core
+        files = sorted((Path(__file__).parent / "rules" / "labels").glob("*.txt"))
+        words = {line.split("\t", 1)[0].strip() for f in files for line in f.read_text(encoding="utf-8").splitlines()
+                 if line.strip() and not line.startswith("#")}
+        pw = [w for ws in core._PW_WORDS_OF.values() for w in ws]
+        _HINTS.append(re.compile("(?i)" + "|".join([_HINT_EN, core._PASSWORD_LABEL_RE.pattern.replace("(?i)", "")]
+                                                     + pw + [re.escape(w) for w in sorted(words) if w])))
+    return _HINTS[0]
+
+
+def merge(text: str, hits: list, parts: list) -> list:
+    """`hits` and each part of `parts` (the step's, from key_parts) that no hit covers. No minimum length: the 16
+    characters that late_rules.last() asks of a rest of auth-scheme-any-case are for the name service's cuts."""
+    if not parts:
+        return hits
+    from . import core
+    new = [core.Match(m.kind, m.type, text[a:b], a, b) for m, a, b in _late.pieces(text, hits, parts)]
+    return sorted(list(hits) + new, key=lambda m: (m.start, m.end)) if new else hits
 
 
 def _credential(kind: str) -> bool:
@@ -51,10 +78,11 @@ def _neutral(s: str) -> str:
 
 
 def _hinted(text: str, fields=None, whole: bool = False) -> bool:
-    """Whether the text or a field name holds a word of _HINT: else no window of it is scanned again (wide). `whole`:
+    """Whether the text or a field name holds a word of _hint(): else no window of it is scanned again (wide). `whole`:
     a text whose tokens are not yet neutral, where a / in a token can stand between `://` and `@`."""
-    return (bool(_HINT.search(text)) or (whole and "://" in text and "@" in text)
-            or any(_HINT.search(" ".join(map(str, f[2]))) for f in fields or ()))
+    hint = _hint()
+    return (bool(hint.search(text)) or (whole and "://" in text and "@" in text)
+            or any(hint.search(" ".join(map(str, f[2]))) for f in fields or ()))
 
 
 def _late_now() -> None:
@@ -81,29 +109,29 @@ def wide(text: str, hits: list, rescan, lead: str = "", fields=None) -> list:
         a = ls + 1 if ls >= 0 else a
         le = text.find("\n", b, min(n, b + _W))
         b = le if le >= 0 else b
-        if windows and a <= windows[-1][1]:
+        if windows and a <= windows[-1][1] and max(b, windows[-1][1]) - windows[-1][0] <= _CAP:
             windows[-1][1] = max(windows[-1][1], b)
             windows[-1][2].append(m)
-        else:
+        else:   # a new window; past _CAP it overlaps the last one, and the tokens of both are neutral in each
             windows.append([a, b, [m]])
+    tstarts = [m.start for m in todo]
     fs = sorted(fields or (), key=lambda f: f[0])
-    fi, active = 0, []   # the caller's fields that reach the window: a sweep, each field enters once
+    fstarts = [f[0] for f in fs]
     out = []
-    for a, b, toks in windows:   # the windows do not overlap: each character is scanned at most once more
+    for a, b, toks in windows:   # a character is read again in at most two windows (_CAP)
         parts, pos, inner = [], a, []
-        for m in toks:
-            if m.start >= pos:   # export rows may overlap a hit: the first one stands
+        mine = {id(m) for m in toks}
+        for m in todo[bisect.bisect_left(tstarts, a):bisect.bisect_left(tstarts, b)]:
+            if m.start >= pos and m.end <= b:   # export rows may overlap a hit: the first one stands
                 parts += [text[pos:m.start], _neutral(m.value)]
                 pos = m.end
-                inner.append(m)
-        while fi < len(fs) and fs[fi][0] < b:
-            heapq.heappush(active, (fs[fi][1], fi))
-            fi += 1
-        while active and active[0][0] <= a:
-            heapq.heappop(active)
+                if id(m) in mine:   # a hit there widens only a token of this window
+                    inner.append(m)
         pre = lead if a == 0 else ""
         shift = a - len(pre)
-        moved = [(max(fs[j][0], a) - shift, min(fs[j][1], b) - shift, fs[j][2]) for _e, j in active] or None
+        last = bisect.bisect_left(fstarts, b)   # the fields that start before b, the last _MAXF of them: fixed cost
+        moved = [(max(f[0], a) - shift, min(f[1], b) - shift, f[2]) for f in fs[max(0, last - _MAXF):last]
+                 if f[1] > a] or None
         copy = pre + "".join(parts) + text[pos:b]
         if not _hinted(copy, moved):
             continue
@@ -127,16 +155,25 @@ def parts(text: str, hits: list, wides: list) -> list:
     if not wides:
         return []
     from . import core
-    allowed = core.allow_list()[0]
+    wides = allowed_out(wides)
     kept, end = [], -1
     for w in sorted(wides, key=lambda w: (w.start, -w.end)):   # no two overlap: a later one starts after the last
         x = max(w.start, end)
-        if w.end > x and w.value not in allowed:
+        if w.end > x:
             kept.append(core.Match(w.kind, w.type, text[x:w.end], x, w.end))
             end = w.end
     # a part with no letter or digit is no part: a full stop beside a token is no value
     return [core.Match(m.kind, m.type, text[x:y], x, y) for m, x, y in _late.pieces(text, hits, kept)
             if any(c.isalnum() for c in text[x:y])]
+
+
+def allowed_out(wides: list) -> list:
+    """The wider hits whose value the allow list does not name."""
+    if not wides:
+        return wides
+    from . import core
+    allowed = core.allow_list()[0]
+    return [w for w in wides if w.value not in allowed]
 
 
 def added(text: str, hits: list, rescan, lead: str = "", fields=None) -> list:
@@ -147,6 +184,28 @@ def added(text: str, hits: list, rescan, lead: str = "", fields=None) -> list:
 
 def _outer() -> bool:
     return not (_late.IN_SCAN.get() or _GUARD.get())
+
+
+@contextlib.contextmanager
+def recorded(deadline):
+    """For an entry point that this module wraps: with a deadline and no record yet, one record (timing.ScanTiming) for
+    the entry point and the step, so a ScanIncomplete of the step carries the time of both. The entry point stays the
+    first on it and counts the characters; the scans of the step are nested and count none."""
+    from . import timing
+    if deadline is None or timing.current() is not None:
+        yield
+        return
+    token = timing._CURRENT.set(timing.ScanTiming())
+    try:
+        yield
+    finally:
+        timing._CURRENT.reset(token)
+
+
+def _cut(findings, read=None):
+    """The ScanIncomplete of a cut in the step: the findings of before, with the record of the scan."""
+    from . import core, timing
+    return timing.attach(core.ScanIncomplete(findings, "deadline", read))
 
 
 def _guarded(deadline, step):
@@ -177,7 +236,7 @@ def for_scan(fn):
                 return _late.added(t, got, enabled, rule_list, channel, path, _late.auth_spans(f))
             return _guarded(None, lambda: added(text, hits, rescan, fields=fields))
         except core.ScanIncomplete:
-            raise core.ScanIncomplete(list(hits)) from None
+            raise _cut(list(hits)) from None
     return scan
 
 
@@ -185,14 +244,16 @@ def for_findings(fn):
     @functools.wraps(fn)
     def findings(text, channel="prompt", path="", *, fields=None, deadline=None):
         outer = _outer()
-        hits = fn(text, channel, path, fields=fields, deadline=deadline)
-        if not outer or not hits or not _hinted(text, fields, True):
-            return hits
-        from . import core
-        try:
-            return _guarded(deadline, lambda: added(text, hits, _rescan(fn, channel, path, deadline), fields=fields))
-        except core.ScanIncomplete:
-            raise core.ScanIncomplete(list(hits)) from None
+        with recorded(deadline if outer else None):
+            hits = fn(text, channel, path, fields=fields, deadline=deadline)
+            if not outer or not hits or not _hinted(text, fields, True):
+                return hits
+            from . import core
+            try:
+                return _guarded(deadline, lambda: added(text, hits, _rescan(fn, channel, path, deadline),
+                                                        fields=fields))
+            except core.ScanIncomplete:
+                raise _cut(list(hits)) from None
     return findings
 
 
@@ -211,8 +272,13 @@ def key_parts(detector, text: str, hits: list, channel: str, path: str, fields, 
     go out as filler (`hide`) and come after its answer, as the key parts (#236)."""
     if not _outer() or not hits or not _hinted(text, fields, True):
         return []
-    return _guarded(deadline, lambda: parts(text, hits, wide(
-        text, hits, _rescan(detector.findings, channel, path, deadline), fields=fields)))
+    from . import core
+    with recorded(deadline):   # findings_with keeps no record of its own for a deadline: the cut gets one here
+        try:
+            return _guarded(deadline, lambda: parts(text, hits, wide(
+                text, hits, _rescan(detector.findings, channel, path, deadline), fields=fields)))
+        except core.ScanIncomplete:   # the findings of before, the late rules' hits and key parts included
+            raise _cut(list(hits)) from None
 
 
 def for_leaves(fn):
@@ -221,10 +287,11 @@ def for_leaves(fn):
         outer = _outer()
         if label is not None:   # one call of the caller's label per path, for the layout and for this step
             label = _memo(label)
-        found = fn(detector, obj, channel, layout, numbers=numbers, label=label, **kwargs)
-        if not outer or not found:
-            return found
-        return _leaves_step(detector, obj, channel, layout, numbers, label, kwargs, found)
+        with recorded(kwargs.get("deadline") if outer else None):
+            found = fn(detector, obj, channel, layout, numbers=numbers, label=label, **kwargs)
+            if not outer or not found:
+                return found
+            return _leaves_step(detector, obj, channel, layout, numbers, label, kwargs, found)
     return findings_by_leaf
 
 
@@ -277,23 +344,28 @@ def _leaves_step(detector, obj, channel, layout, numbers, label, kwargs, found) 
             new = run(parts, leaf.value, hits, ws)
             out += [(leaf, m) for m in new]
             mine[key][1].extend(new)
-            sources += [(leaf, w) for w in ws]
+            sources += [(leaf, w) for w in run(allowed_out, ws)]   # the detector's own allow list
             del pending[key]
-        if not sources:
-            return out
-        token = core._deadline.set_for(deadline)
-        try:
-            places = leaves._spread([], every(), sources, deadline)   # every place of a wider value as a whole word
-        finally:
-            core._deadline.reset(token)
-    except core.ScanIncomplete as e:
-        done = read() if e.read is None else [x for x in e.read if id(x) not in pending]
-        raise core.ScanIncomplete(out, e.reason, done) from None
+    except core.ScanIncomplete:
+        raise _cut(out, read()) from None
+    if not sources:
+        return out
+    cut = None
+    token = core._deadline.set_for(deadline)
+    try:
+        places = leaves._spread([], every(), sources, deadline)   # every place of a wider value as a whole word
+    except core.ScanIncomplete as e:   # the places found before the cut count; read: the strings searched whole
+        places, cut = e.findings, e
+    finally:
+        core._deadline.reset(token)
     at: dict = {}
     for leaf, m in places:
         at.setdefault(id(leaf), (leaf, []))[1].append(m)
     for key, (leaf, ms) in at.items():
         have = mine.get(key, (leaf, []))[1]
-        new = [core.Match(m.kind, m.type, leaf.value[x:y], x, y) for m, x, y in _late.pieces(leaf.value, have, ms)]
+        new = [core.Match(m.kind, m.type, leaf.value[x:y], x, y) for m, x, y in _late.pieces(leaf.value, have, ms)
+               if any(c.isalnum() for c in leaf.value[x:y])]   # as in parts()
         out += [(leaf, m) for m in new]
+    if cut is not None:
+        raise _cut(out, cut.read if cut.read is not None else read())
     return out

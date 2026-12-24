@@ -759,18 +759,21 @@ both layouts) now adds, as its last step, the parts of the wider value that no f
 (`maisecrets/detection/enclosing.py`):
 
 - **When:** a SECRET hit of a shape rule that is not alone on its line, in a window that holds a word of a password,
-  key, token or Authorization label, a curl user option or a URL user part (`enclosing._HINT`; for fields= also the
-  field name). A URL path or the end of a sentence costs no second scan. In a quoted value a comma, an `@`, an `&`, a
+  key, token or Authorization label in any label language (the prefilter literals of `rules/labels/` and the password
+  words of the keyword rules), a curl user option or a URL user part (`enclosing._hint()`; for fields= also the field
+  name). A URL path or the end of a sentence costs no second scan. In a quoted value a comma, an `@`, an `&`, a
   colon or a blank does not end the value: the scan below decides where it ends.
 - **How:** the text around it is scanned once more, late rules included, with the token replaced by a neutral value
   of its length. The window is up to 200 characters on each side; a line start or end up to 200 characters further is
-  taken in. For findings_by_leaf the string is read after its key. A SECRET hit there that holds the token and more
+  taken in. Joined windows stop at 1,600 characters; the next one reads back over the last, so a long line of tokens
+  costs a fixed amount per token. For findings_by_leaf the string is read after its key. A SECRET hit there that holds the token and more
   is the wider hit, if a credential rule made it: a label or keyword rule, or a rule that reads a value from the
   structure of a credential (`enclosing.CREDENTIAL_SHAPES`: URL user parts, connection strings, curl options). Each
   of its parts that no finding covers and that holds a letter or digit becomes a finding of its rule. After `bearer`
   in another case a DER key body and its rest stay the late auth rule's own case (a rest of 16 characters and more).
-- **findings_with:** the parts are found before the name service is asked. They go out as filler, as the key parts,
-  and no answer span may overlap them.
+- **findings_with:** the parts are found before the name service is asked. They go out as filler, and no answer
+  span may overlap them. They come back whole: the 16 characters that a rest of auth-scheme-any-case needs after the
+  name service do not apply to them, so findings_with masks what findings masks.
 - **findings_by_leaf:** the wider value spreads to the other strings that hold it as a whole word, as the values of
   the other findings spread. The caller's label is asked once for each path.
 - **What it never does:** change the span, rule or type of a finding, or add a part of a value that the allow list

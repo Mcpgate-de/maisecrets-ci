@@ -1726,16 +1726,15 @@ class Detector(_LabelNumbers):
             # a token inside a longer password: the rest goes out as filler, as a finding, and comes last (#262)
             wide = self._run(_enclosing.key_parts, self, text, _late.last(text, found, keys), channel, path, fields,
                              deadline)
-            keys = keys + wide
             if remote is None:
-                return Result(_late.last(text, found, keys), done(len(text)) or OFF)
+                return Result(_enclosing.merge(text, _late.last(text, found, keys), wide), done(len(text)) or OFF)
             spans, status = _late.ask(remote, text, sorted(found + wide, key=lambda m: m.start), keys, deadline)
             done(getattr(status, "checked_to", 0))   # a remote of the caller may give its own status
         allowed = self.allow_list()[0] if spans else ()   # an exact value of the allow list, as for a rule
         extra = [Match("remote:" + remote.format, t, text[s:e], s, e, score) for s, e, t, score in spans
                  if text[s:e] not in allowed]
-        return Result(_late.last(text, sorted(found + extra, key=lambda m: (m.start, m.end)) if extra else found,
-                                 keys), status)
+        return Result(_enclosing.merge(text, _late.last(
+            text, sorted(found + extra, key=lambda m: (m.start, m.end)) if extra else found, keys), wide), status)
 
     def rules(self) -> list[Rule]:
         """The rule list of this detector, sorted by rank (detect.rules)."""

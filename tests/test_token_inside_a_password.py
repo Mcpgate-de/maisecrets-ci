@@ -8,6 +8,7 @@ tree. The step only adds (maisecrets/detection/enclosing.py): each finding of be
 from __future__ import annotations
 
 import os
+import collections
 import random
 import re
 import sys
@@ -27,11 +28,13 @@ from maisecrets import detect  # noqa: E402
 from maisecrets.detection import leaves  # noqa: E402
 
 # a composite password, a URL credential, a quoted value: the token is a part of each value; in quotes a comma, an @,
-# an &, a colon or a blank inside the value does not end it; a scheme word in any case (a late rule) reads the value
+# an &, a colon or a blank inside the value does not end it; a scheme word in any case (a late rule) reads the value;
+# a label in another language counts as the English one
 TEMPLATES = ("password=abc.{t}.xyz", "password={t}!xyz", "password=abc.{t}", "https://user:{t}!xyz@example.com",
              'db_password: "x!{t}#y"', "PASSWORD='{t}~q'", '{{"password": "abc.{t}.xyz"}}',
              "postgres://app" + ":k.{t}.9@db.example.com:5432/app", 'password="{t},xyz"', 'password="{t}@xyz"',
-             'password="{t}&xyz"', 'password="a:{t}"', 'password="{t} xyz"', "authorization: bearer abc.{t}.xyz")
+             'password="{t}&xyz"', 'password="a:{t}"', 'password="{t} xyz"', "authorization: bearer abc.{t}.xyz",
+             "wachtwoord: abc.{t}.xyz", "пароль: abc.{t}.xyz")
 NEUTRAL = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
 
@@ -71,7 +74,9 @@ class _Recorder:
     def ask(self, text, occupied, deadline=None, kind=None, cache=None, hide=()):
         self.calls.append((text, list(occupied), list(hide)))
         from maisecrets.detection.remote import RemoteStatus
-        return [], RemoteStatus(format="hf", state="ok", checked_to=len(text), total=len(text))
+        i = text.find("Ada")   # it answers one name, where no filler lies
+        spans = [(i, i + 3, "NAME", 0.9)] if i >= 0 else []
+        return spans, RemoteStatus(format="hf", state="ok", checked_to=len(text), total=len(text))
 
     def _ask_old(self, text, occupied, deadline=None, kind=None, cache=None):
         return _Recorder.ask(self, text, occupied, deadline, kind, cache)
@@ -100,7 +105,7 @@ class TokenInsideAPasswordTests(unittest.TestCase):
     def test_every_prefix_family_masks_a_superset_of_a_neutral_value(self):
         fams = families()
         self.assertGreater(len(fams), 390)
-        bad, compared, skipped, whole = [], 0, [], 0
+        bad, compared, skipped, whole = [], 0, collections.Counter(), 0
         for rule_id, tok in fams:
             rng = random.Random("neutral " + rule_id)
             for tpl in TEMPLATES:
@@ -109,7 +114,7 @@ class TokenInsideAPasswordTests(unittest.TestCase):
                 for ch in ("tool", "prompt"):
                     got = detect.scan(text, channel=ch)
                     if rule_id not in [m.kind for m in got]:
-                        skipped.append((rule_id, tok))
+                        skipped[tpl, ch] += 1
                         continue
                     compared += 1
                     want = masked(detect.scan(plain, channel=ch), text)   # the same offsets: blanks of the text
@@ -120,10 +125,14 @@ class TokenInsideAPasswordTests(unittest.TestCase):
                         bad.append((rule_id, tpl, ch, len(lost)))
         # a template is left out only where the token's own rule does not fire in it: a / : or @ in the token ends the
         # URL's user part, or the prefix rule reads no token there
-        self.assertLess(len(skipped), compared // 20)
+        # URL's user part, or the prefix rule reads no token there: at most 10 families per template, the same in both
+        # channels, and each other case is compared
+        for tpl in TEMPLATES:
+            self.assertEqual(skipped[tpl, "tool"], skipped[tpl, "prompt"], tpl)
+            self.assertLessEqual(skipped[tpl, "tool"], 10, tpl)
+        self.assertEqual(compared, len(fams) * len(TEMPLATES) * 2 - sum(skipped.values()))
         # the neutral value is masked whole in nearly every case: the comparison is not empty
         self.assertGreater(whole, compared * 0.97)
-        self.assertGreater(compared, len(fams) * len(TEMPLATES) * 2 - len(skipped) - 1)
         self.assertFalse(bad, f"{len({b[0] for b in bad})} of {len(fams)} families leave a part in the clear: "
                               f"{bad[:5]}")
 
@@ -149,18 +158,26 @@ class TokenInsideAPasswordTests(unittest.TestCase):
 
     def test_the_name_service_never_sees_the_rest_of_the_password(self):
         tok = runner_token()
-        text = f"password=abc.{tok}.xyz"
         det = detect.Detector()
-        for hide in (True, False):
-            for ch in ("tool", "prompt"):
-                with self.subTest(hide=hide, channel=ch):
-                    remote = _Recorder(hide)
-                    got = det.findings_with(text, ch, remote=remote).findings
-                    self.assertEqual(masked(got), set(range(9, len(text))))
-                    self.assertEqual(len(remote.calls), 1)
-                    _sent, occupied, hidden = remote.calls[0]
-                    filler = {i for a, b in occupied + hidden for i in range(a, b)}
-                    self.assertTrue(set(range(9, len(text))) <= filler, (occupied, hidden))
+        # a rest of 3 characters after `bearer`: the step keeps it, as findings() does (no minimum of 16 there)
+        for text, value in ((f"password=abc.{tok}.xyz and Ada", f"abc.{tok}.xyz"),
+                            (f"authorization: bearer ab.{tok} and Ada", f"ab.{tok}")):
+            a = text.index(value)
+            body = set(range(a, a + len(value)))
+            for hide in (True, False, None):
+                for ch in ("tool", "prompt"):
+                    with self.subTest(text=text[:12], hide=hide, channel=ch):
+                        remote = None if hide is None else _Recorder(hide)
+                        got = det.findings_with(text, ch, remote=remote).findings
+                        self.assertEqual(masked(got) - set(range(len(text) - 3, len(text))), body)
+                        self.assertEqual(masked(got), masked(detect.findings(text, ch)) | (
+                            set(range(len(text) - 3, len(text))) if remote else set()))
+                        if remote is None:
+                            continue
+                        self.assertEqual(len(remote.calls), 1)
+                        _sent, occupied, hidden = remote.calls[0]
+                        filler = {i for a, b in occupied + hidden for i in range(a, b)}
+                        self.assertTrue(body <= filler, (occupied, hidden))
 
     def test_a_finding_of_before_keeps_its_span_rule_and_type(self):
         tok = runner_token()
@@ -208,6 +225,10 @@ class TokenInsideAPasswordTests(unittest.TestCase):
         det = detect.Detector(sources=Allow())
         got = det.findings("password=" + value, "tool")
         self.assertEqual([m.kind for m in got], ["gitlab-runner-token"])
+        for layout in ("lines", "json"):   # and it does not spread to another string that holds it
+            got = leaves.findings_by_leaf(det, {"password": value, "other": value}, "tool", layout=layout)
+            self.assertEqual(sorted((leaf.path, m.kind) for leaf, m in got),
+                             [(("other",), "gitlab-runner-token"), (("password",), "gitlab-runner-token")], layout)
 
     def test_a_wider_value_spreads_to_the_strings_that_hold_it(self):
         tok = runner_token()
@@ -276,8 +297,98 @@ class TokenInsideAPasswordTests(unittest.TestCase):
                                         deadline=time.monotonic() + 60)
             self.assertEqual([m.kind for _leaf, m in cut.exception.findings], ["gitlab-runner-token"])
             self.assertNotIn(("password",), [x.path for x in cut.exception.read])
+            for ch in ("tool", "prompt"):   # findings_with: the findings of before, the late rules' hits too
+                with self.assertRaises(detect.ScanIncomplete) as cut:
+                    detect.Detector().findings_with(text, ch, deadline=time.monotonic() + 60)
+                self.assertEqual([(m.kind, m.start, m.end) for m in cut.exception.findings], before, ch)
+                self.assertIsNotNone(cut.exception.timing, ch)
+            with self.assertRaises(detect.ScanIncomplete) as cut:
+                detect.Detector().findings(text, "tool", deadline=time.monotonic() + 60)
+            self.assertIsNotNone(cut.exception.timing)
             # without a deadline nothing is cut
             self.assertEqual(masked(detect.findings(text, "tool")), set(range(9, len(text))))
+
+    def test_a_cut_in_the_scan_of_the_copy_gives_no_offset_of_the_copy(self):
+        from maisecrets.detection import core, enclosing
+        tok = runner_token()
+
+        class Cut(detect.Detector):   # the scan of the copy stops with a hit at the copy's offsets
+            def findings(self, text, channel="prompt", path="", *, fields=None, deadline=None):
+                if enclosing._GUARD.get():
+                    raise detect.ScanIncomplete([core.Match("x", "SECRET", text[0:4], 0, 4)])
+                return super().findings(text, channel, path, fields=fields, deadline=deadline)
+        text = "some prefix line here\n" + f"password=abc.{tok}.xyz"
+        with self.assertRaises(detect.ScanIncomplete) as cut:
+            Cut().findings_with(text, "tool")
+        self.assertEqual([(m.kind, m.start) for m in cut.exception.findings],
+                         [("gitlab-runner-token", text.index(tok))])
+
+    def test_after_bearer_a_der_body_keeps_its_own_minimum_for_the_rest(self):
+        # the late auth rule's case: a rest of 4 characters beside a DER body stays text, as on next (#243)
+        import base64
+        der = base64.b64encode(bytes.fromhex("302e020100300506032b657004220420") + bytes(range(32))).decode()
+        text = "Authorization: bearer " + der + "abcd"
+        self.assertEqual([m.kind for m in detect.findings(text, "tool")], ["private-key-der-base64"])
+
+    def test_a_part_holds_a_letter_or_digit_and_the_label_stays_text(self):
+        # a full stop or a slash beside a token is no value; a phone number inside a password is no token hit to widen,
+        # and the label before the value is never masked
+        tok = runner_token()
+        det = detect.Detector()
+        for text in (f'pass=!{tok}~" }}', f"AUTHORIZATION: BASIC /{tok}^PPSdn next",
+                     f"password=+49 170 1234567.{tok}!x"):
+            for ch in ("tool", "prompt"):
+                with self.subTest(text=text[:12], channel=ch):
+                    got = list(detect.findings(text, ch)) + [m for _l, m in
+                                                             leaves.findings_by_leaf(det, {"password": text}, ch)]
+                    self.assertTrue(all(any(c.isalnum() for c in text[m.start:m.end]) for m in got),
+                                    [text[m.start:m.end] for m in got if len(m.value) < 3])
+                    label = len(text.split("=")[0]) + 1 if "=" in text[:9] else 0
+                    # in the text the label is text; in a string under the key password the whole string is the value
+                    self.assertFalse([m for m in detect.findings(text, ch) if m.start < label], text[:label])
+
+    def test_a_hit_that_is_no_secret_keeps_its_text_in_the_copy(self):
+        # a phone number is no token: its blank stays in the copy and ends the password value, as on next
+        tok = runner_token()
+        text = f"password=+49 170 1234567.{tok}!x"
+        a = text.index(tok)
+        for ch in ("tool", "prompt"):
+            with self.subTest(channel=ch):
+                self.assertEqual([(m.start, m.end, m.kind) for m in detect.findings(text, ch)],
+                                 [(9, 24, "phone"), (a, a + len(tok), "gitlab-runner-token")])
+
+    def test_a_rest_after_a_scheme_word_in_a_string_is_masked(self):
+        tok = runner_token()
+        text = f"authorization: bearer {tok}+ZW9&page=2"
+        got = leaves.findings_by_leaf(detect.Detector(), {"password": text}, "tool")
+        a = text.index("+ZW9")
+        self.assertTrue(set(range(a, a + 4)) <= masked(m for _l, m in got))
+
+    def test_a_cut_in_the_spread_keeps_each_place_it_found(self):
+        # the spread stops after its first place: that place is in the findings, and each string named as read has
+        # all its parts
+        from unittest import mock
+        tok = runner_token()
+        value = f"abc.{tok}!x9"
+        real = leaves._spread
+
+        def first_only(out, every, source=None, deadline=None):
+            got = real(out, every, source, deadline)
+            if out:   # a spread of the layout itself: only the spread of the wider values (out = []) stops
+                return got
+            other = [(leaf, m) for leaf, m in got if leaf.path != ("password",)]   # a place in another string
+            self.assertTrue(other)
+            raise detect.ScanIncomplete(other[:1], "deadline", [other[0][0]])
+        obj = {"password": value, "a": value, "b": value}
+        with mock.patch.object(leaves, "_spread", first_only):
+            with self.assertRaises(detect.ScanIncomplete) as cut:
+                leaves.findings_by_leaf(detect.Detector(), obj, "tool", deadline=time.monotonic() + 60)
+        e = cut.exception
+        self.assertEqual(len(e.read), 1)
+        self.assertNotEqual(e.read[0].path, ("password",))
+        for leaf in e.read + [x for x, _m in e.findings if x.path == ("password",)]:
+            self.assertEqual(masked(m for x, m in e.findings if x.path == leaf.path), set(range(len(value))), leaf.path)
+        self.assertIsNotNone(e.timing)
 
     def test_the_cost_grows_linearly(self):
         tok = runner_token()
@@ -308,6 +419,26 @@ class TokenInsideAPasswordTests(unittest.TestCase):
                         if j + len(unit) <= len(copy)]
             return text, hits, rescan, fields
         assert_linear(self, lambda args: enclosing.added(args[0], args[1], args[2], fields=args[3]), make, 4000)
+
+        def crowded(n):   # one line of tokens close together, and a scan of the copy that is quadratic in its length
+            text, hits, _r, fields = make(n)
+
+            def quadratic(copy, _f):
+                k = len(copy) // 16
+                sum(1 for _i in range(k) for _j in range(k))
+                return []
+            return text, hits, quadratic, fields
+        assert_linear(self, lambda args: enclosing.added(args[0], args[1], args[2], fields=args[3]), crowded, 4000)
+
+        def nested(n):   # disjoint windows, and n fields that all reach past every one: each reads a fixed number
+            unit = f"p=a.{tok}.b"
+            step = len(unit) + 500
+            text = (" " * 500).join(unit for _ in range(n))
+            hits = [detect.Match("gitlab-runner-token", "SECRET", tok, i * step + 4, i * step + 4 + len(tok))
+                    for i in range(n)]
+            _t, _h, rescan, _f = make(1)
+            return text, hits, rescan, [(i * step, len(text), ("password",)) for i in range(n)]
+        assert_linear(self, lambda args: enclosing.added(args[0], args[1], args[2], fields=args[3]), nested, 4000)
 
 
 if __name__ == "__main__":
