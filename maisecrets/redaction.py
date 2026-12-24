@@ -56,92 +56,115 @@ class _Guard:
 
 
 def occurrences(text: str, needles) -> list:
-    """(start, needle) for each place of each needle in `text`; at a place where several start, the longest. Many
-    needles are found in one pass: one pattern shaped as a tree of their characters, so the regular expression engine
-    walks the shared start of many needles once at each place (an index of the first characters walked each needle
-    of a shared start at each place: quadratic in numbered labels, codex review of #260)."""
+    """(start, needle) for each place of each needle in `text`, in the order of the places; at a place where several
+    start, the longest. Two ways, the same result: up to 8 needles, a find per needle, the longest first; more
+    needles, one walk through a tree of their characters from each place where a needle starts (_walk; the places
+    by _starts). A pattern of the regular expression
+    engine shaped as that tree took 1.8 s to build for 4,000 resolved values in each hook (codex review of #260,
+    round 6), and a table of starts tried each length of a needle at each place (round 7)."""
     needles = sorted({n for n in needles if n}, key=lambda n: (-len(n), n))
-    out: list = []
-    if len(needles) > 8 and sum(map(len, needles)) > _TREE_MAX:
-        return _by_start(text, needles)
-    rx = _tree_pattern(tuple(needles)) if len(needles) > 8 else None
-    if rx is None and len(needles) > 8:
-        return _by_start(text, needles)
-    if rx is None:
-        # a find per needle, the longest first: at a place where several start, the longest one only, as the tree
-        best: dict = {}
-        for n in needles:
-            at = text.find(n)
-            while at >= 0:
-                best.setdefault(at, n)
-                at = text.find(n, at + 1)
-        return sorted(best.items())
-    for m in rx.finditer(text):
-        out.append((m.start(), m.group(1)))
-    return out
-
-
-_TREE_CACHE: dict = {}
-_TREE_MAX = 20000      # needle characters: above, the pattern took longer to build than to use (1.8 s for 4,000 values)
-
-
-def _by_start(text: str, needles: list) -> list:
-    """occurrences() for many needles without a pattern: the first characters of each place looked up in a table of
-    the needles' starts, then the lengths of the needles with that start, the longest first. One lookup per place,
-    and one per length of a needle that starts there (codex review of #260, round 6: the pattern of 4,000 resolved
-    values took 1.8 s to build in each hook)."""
-    want = set(needles)
-    m = min(8, min(map(len, want)))
-    starts: dict = {}
-    for n in want:
-        starts.setdefault(n[:m], set()).add(len(n))
-    lengths = {k: sorted(v, reverse=True) for k, v in starts.items()}
-    get = lengths.get
-    out: list = []
-    for p in range(len(text) - m + 1):
-        ls = get(text[p:p + m])
-        if ls:
-            for n in ls:
-                if text[p:p + n] in want:
-                    out.append((p, text[p:p + n]))
-                    break
-    return out
-
-
-def _tree_pattern(needles: tuple):
-    """A pattern that finds, at each place, the longest needle that starts there: a tree of the needles' characters,
-    each chain of one child joined into one literal; at each node the longer ways come first. None when the
-    regular expression engine refuses it (a nesting too deep)."""
-    rx = _TREE_CACHE.get(needles)
-    if rx is not None or needles in _TREE_CACHE:
-        return rx
-    tree: dict = {}
+    if len(needles) > 8:
+        return _walk(text, needles)
+    best: dict = {}
     for n in needles:
-        node = tree
-        for ch in n:
-            node = node.setdefault(ch, {})
-        node[""] = True
+        at = text.find(n)
+        while at >= 0:
+            best.setdefault(at, n)
+            at = text.find(n, at + 1)
+    return sorted(best.items())
 
-    def part(node: dict) -> str:
-        alts = []
-        for ch in sorted(k for k in node if k):
-            child, lit = node[ch], ch
-            while len(child) == 1 and "" not in child:      # a chain of one child: one literal
-                (nxt, child), = child.items()
-                lit += nxt
-            alts.append(re.escape(lit) + part(child))
-        if not alts:
-            return ""
-        body = alts[0] if len(alts) == 1 else "(?:" + "|".join(alts) + ")"
-        return "(?:" + body + ")?" if "" in node else body
-    try:
-        rx = re.compile("(?=(" + part(tree) + "))")
-    except (RecursionError, re.error, OverflowError):
-        rx = None
-    if len(_TREE_CACHE) > 16:
-        _TREE_CACHE.clear()
-    _TREE_CACHE[needles] = rx
-    return rx
+
+def _walk(text: str, needles: list) -> list:
+    """occurrences() for more than 8 needles: a tree of the needles' characters in which each way without
+    a branch is one literal, with the places in it where a needle ends. From each place whose first characters start
+    a needle, the walk compares one literal per branch point (a literal it leaves halfway: a binary search over the
+    ends in it). A place costs the branch points on the way of its longest needle, not one try per length of a
+    needle with the same start (codex review of #260, round 7: 294 needles of one start and many lengths took
+    1.46 s), and not one step per needle that ends on the way (`a`, `aa`, `aaa` ...)."""
+    root: list = [False, {}]
+    for n in needles:                               # a tree of literals, split where two needles part
+        node, i = root, 0
+        while i < len(n):
+            edge = node[1].get(n[i])
+            if edge is None:
+                node[1][n[i]] = [n[i:], [False, {}]]
+                node, i = node[1][n[i]][1], len(n)
+                break
+            lit = edge[0]
+            if n.startswith(lit, i):
+                node, i = edge[1], i + len(lit)
+                continue
+            j = 1
+            while j < len(lit) and i + j < len(n) and lit[j] == n[i + j]:
+                j += 1
+            mid = [False, {lit[j]: [lit[j:], edge[1]]}]
+            edge[0], edge[1] = lit[:j], mid
+            node, i = mid, i + j
+        node[0] = True
+    top: dict = {}
+    todo = [(root[1], top)]                         # each way without a branch joined: (literal, ends, next)
+    while todo:
+        src, dst = todo.pop()
+        for ch, (lit, child) in src.items():
+            parts, ends, size = [lit], [], len(lit)
+            while True:
+                if child[0]:
+                    ends.append(size)
+                if len(child[1]) != 1:
+                    break
+                (more, child), = child[1].values()
+                parts.append(more)
+                size += len(more)
+            nxt: dict = {}
+            dst[ch] = ("".join(parts), ends, nxt)
+            todo.append((child[1], nxt))
+    m = min(8, min(map(len, needles)))
+    firsts = {n[:m] for n in needles}
+    out: list = []
+    for p in _starts(text, firsts, m):
+        kids, at, best = top, p, -1
+        while at < len(text):
+            edge = kids.get(text[at])
+            if edge is None:
+                break
+            lit, ends, kids = edge
+            if text.startswith(lit, at):
+                if ends:
+                    best = at + ends[-1]
+                at += len(lit)
+                continue
+            lo, hi = 0, len(ends)                   # the ends of the literal the text still follows
+            while lo < hi:
+                mid = (lo + hi) // 2
+                if text.startswith(lit[:ends[mid]], at):
+                    lo = mid + 1
+                else:
+                    hi = mid
+            if lo:
+                best = at + ends[lo - 1]
+            break
+        if best > p:
+            out.append((p, text[p:best]))
+    return out
+
+
+_FEW_STARTS = 48       # distinct first characters of the needles: up to here a pattern finds the places faster
+
+
+def _starts(text: str, firsts: set, m: int):
+    """The places of `text` where one of `firsts` (each m characters) starts, in order. For a few of them the regular
+    expression engine finds the places (1 MB: 0.01 s for 9, 0.07 s for 48); for more, a lookup at each place costs
+    the same for any number (0.16 s). Gate B of #260, round 6: a lookup at each place made every long output slower."""
+    if len(firsts) <= _FEW_STARTS:
+        search = re.compile("|".join(sorted(map(re.escape, firsts)))).search
+        found = search(text)
+        while found is not None:
+            yield found.start()
+            found = search(text, found.start() + 1)
+        return
+    for p in range(len(text) - m + 1):
+        if text[p:p + m] in firsts:
+            yield p
 
 
 def forms_of(resolved: list | None) -> dict:
@@ -669,7 +692,6 @@ def _again(text: str, pieces: list, kept: list, prompt: bool) -> list:
     if not needles:
         return []
     taken = sorted((a, b) for a, b, _w in pieces)
-    starts = [a for a, _b in taken]
     # the fingerprint search of the release before, on the text with the components replaced: each candidate of a
     # token outside every component (also base64, hex, URL-encoded or JSON-escaped, Gate B of #260) that is a value
     # stored here, and the raw form it has in the text. A stored `bluebird` alone masks no part of `bluebirdhouse`
@@ -682,7 +704,7 @@ def _again(text: str, pieces: list, kept: list, prompt: bool) -> list:
         part = text[at:a]
         rest += [part, "\0"]
         n += len(part) + 1
-        at = max(at, b)
+        at = max(at, b)                    # a piece inside the one before (the components never overlap)
     seg_rest.append(n)
     seg_text.append(at)
     rest.append(text[at:])
@@ -702,17 +724,10 @@ def _again(text: str, pieces: list, kept: list, prompt: bool) -> list:
             for enc in encodings.forms(cand):
                 raws.setdefault(enc, needles[v])
             raws.setdefault(cand, needles[v])
-    needles = raws
+    needles = {k: e for k, e in raws.items() if "\0" not in k}     # so no place in rest_text holds a component
     if not needles:
         return []
     guard = _Guard(text)
-
-    def free(a: int, b: int) -> bool:
-        i = bisect.bisect_right(starts, a) - 1
-        if i >= 0 and taken[i][1] > a:
-            return False
-        return i + 1 >= len(taken) or taken[i + 1][0] >= b
-
     out: list = []
     # searched in rest_text, so a longer value across a component does not hide a shorter one at the same place, and
     # a value absent outside the components costs no scan of its own (codex review of #260, round 6)
@@ -722,7 +737,7 @@ def _again(text: str, pieces: list, kept: list, prompt: bool) -> list:
         found.append((seg_text[i] + at - seg_rest[i], v))
     for at, v in sorted(found, key=lambda x: (x[0], -len(x[1]))):
         end = at + len(v)
-        if not free(at, end) or guard.hits(at, end):
+        if guard.hits(at, end):
             continue
         if out and at < out[-1][1]:
             out[-1][1] = max(out[-1][1], end)

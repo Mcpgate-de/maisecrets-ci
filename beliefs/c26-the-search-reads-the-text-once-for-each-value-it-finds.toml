@@ -2,7 +2,7 @@
 belief = "c26-the-search-reads-the-text-once-for-each-value-it-finds"
 control = "C26"
 serves = ["M1.3"]
-statement = "The search of the stored values and the search of the values a result stores look for all their candidate values in one pass over the text, not once for each value or for each token that holds one, and work out the encoded copies of a token once, not once for each candidate: an output with one encoded copy of a value on each line, one token of many copies, and many distinct values each in plain and URL-encoded are redacted in linear time."
+statement = "The search of the stored values and the search of the values a result stores look for all their candidate values in one walk over the text (a place costs the branch points on the way of its longest candidate), not once for each value or for each token that holds one, and work out the encoded copies of a token once, not once for each candidate: an output with one encoded copy of a value on each line, one token of many copies, and many distinct values each in plain and URL-encoded are redacted in linear time."
 kind = "invariant"
 runner = ["tests/test_redaction.py::OneDiscoveryTests::test_many_encoded_copies_are_found_in_linear_time",
           "tests/test_redaction.py::OneDiscoveryTests::test_the_second_search_finds_many_encoded_copies_in_linear_time",
@@ -17,8 +17,8 @@ replace = "            if cand in text:\n                raws.setdefault(cand, (
 [[proof]]
 path = "the second search reads the text for each value"
 file = "maisecrets/redaction.py"
-find = "            raws.setdefault(cand, needles[v])\n    needles = raws"
-replace = "            if cand in rest_text:\n                raws.setdefault(cand, needles[v])\n    needles = raws"
+find = "            raws.setdefault(cand, needles[v])\n    needles = {k"
+replace = "            if cand in rest_text:\n                raws.setdefault(cand, needles[v])\n    needles = {k"
 
 [[proof]]
 path = "the search of the stored values works out the encoded copies for each candidate"

@@ -2,32 +2,39 @@
 belief = "c26-many-values-are-found-in-one-pass-as-a-find-per-value-finds-them"
 control = "C26"
 serves = ["M1.3"]
-statement = "The search of many values at once finds, at each place of the text, the longest value that starts there, as a find per value does, also at the last place, in the pattern of their characters and in the table of their starts that replaces the pattern above 20,000 characters of values; both ways take linear time, also for many distinct values of many lengths."
+statement = "The search of many values at once finds, at each place of the text, the longest value that starts there, as a find per value does, also at the last place, for values inside each other, outside the BMP and with the characters of a regular expression. Above 8 values it walks a tree of their characters from each place where a value starts (the places found by a pattern for up to 48 distinct starts, by a lookup at each place for more; both give the same places, also where starts overlap): a place costs the branch points on the way of its longest value, not one try per length of a value with the same start and not one step per value that ends on the way; values of one start and many lengths, and values inside each other on a run of their character, are found in time linear in the text and in the number of values."
 kind = "invariant"
 runner = ["tests/test_redaction.py::PlacesTests::test_eight_and_nine_values_give_the_longest_value_at_each_place",
           "tests/test_redaction.py::PlacesTests::test_many_values_are_found_in_one_pass_as_a_find_per_value_finds_them",
-          "tests/test_redaction.py::PlacesTests::test_many_distinct_values_of_many_lengths_are_found_in_linear_time"]
+          "tests/test_redaction.py::PlacesTests::test_the_walk_finds_what_the_reference_finds",
+          "tests/test_redaction.py::PlacesTests::test_values_of_one_start_and_many_lengths_are_found_in_linear_time"]
 
 [[proof]]
-path = "the table of starts takes the shortest value at a place"
+path = "each value that ends on the way is a step of its own"
 file = "maisecrets/redaction.py"
-find = "    lengths = {k: sorted(v, reverse=True) for k, v in starts.items()}\n"
-replace = "    lengths = {k: sorted(v) for k, v in starts.items()}\n"
+find = "                if len(child[1]) != 1:\n"
+replace = "                if True:\n"
 
 [[proof]]
-path = "the table of starts takes every value at a place"
+path = "a literal left halfway takes its last end"
 file = "maisecrets/redaction.py"
-find = "                    out.append((p, text[p:p + n]))\n                    break\n"
-replace = "                    out.append((p, text[p:p + n]))\n"
+find = "            if lo:\n                best = at + ends[lo - 1]\n"
+replace = "            if ends:\n                best = at + ends[-1]\n"
 
 [[proof]]
-path = "the table of starts skips the last place"
+path = "a literal left halfway takes no end"
 file = "maisecrets/redaction.py"
-find = "    for p in range(len(text) - m + 1):\n"
-replace = "    for p in range(len(text) - m):\n"
+find = "            lo, hi = 0, len(ends)                   # the ends of the literal the text still follows\n"
+replace = "            lo, hi = 0, 0\n"
 
 [[proof]]
-path = "the table of starts copies the rest of the text at each place"
+path = "the lookup skips the last place"
 file = "maisecrets/redaction.py"
-find = "        ls = get(text[p:p + m])\n"
-replace = "        ls = get(text[p:][:m])\n"
+find = "    for p in range(len(text) - m + 1):\n        if text[p:p + m] in firsts"
+replace = "    for p in range(len(text) - m):\n        if text[p:p + m] in firsts"
+
+[[proof]]
+path = "the pattern skips a start that overlaps the one before"
+file = "maisecrets/redaction.py"
+find = "            found = search(text, found.start() + 1)\n"
+replace = "            found = search(text, found.end())\n"

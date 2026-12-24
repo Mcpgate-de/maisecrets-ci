@@ -17,8 +17,10 @@ text as it came:
    copy is found by its encoded piece also when the plain value stands in the text too; a URL-encoded copy also in
    the same token and with each character encoded when the decoded copy is a candidate of its own (KNOWN-GAPS.md),
    a base64 or hex copy only as a token of its own. All candidates
-   are looked for in one pass over the text, and the encoded copies of a token are worked out once: the search is
-   linear in the text, also for many distinct values.
+   are looked for in one walk over the text through a tree of their characters, and the encoded copies of a token
+   are worked out once. A place of the text costs the branch points on the way of its longest candidate, at most the
+   length of that candidate: the search is linear in the text for many distinct values, also of one start and many
+   lengths.
 4. It replaces each component and each place of step 3 once, from right to left, and builds the output once.
 
 ## Use it as a library

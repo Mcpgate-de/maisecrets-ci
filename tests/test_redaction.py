@@ -421,6 +421,32 @@ class OneDiscoveryTests(_Base):
         self.assertNotIn(v1, out)
         self.assertNotIn(tail, out)
 
+    def test_a_copy_at_the_start_of_the_text_is_masked(self):
+        # Gate B of #260, round 6: a place at 0 of rest_text is read back in the first part of the text
+        value = "Zt6" + "Wq2Lp" + "9Vx4"
+        text = f"{value} x\npassword: {value}\n"
+        at = text.rindex(value)
+        hits = [detect.Match("password", "SECRET", value, at, at + len(value))]
+        with mock.patch.object(Vault, "live_fingerprints", lambda self, prompt=False: {}):
+            out, _ = redaction.redact(text, hits, Vault(), "S1", [], tool=True)
+        self.assertNotIn(value[1:], out)
+        self.assertTrue(out.startswith("\u27e6SECRET_c"), out)
+
+    def test_the_second_search_reads_no_part_of_a_component_again(self):
+        # Gate B of #260, round 6: a piece inside the piece before ends earlier; the text after it is still inside
+        # the piece before and is not searched again
+        import types
+        value = "Zt6" + "Wq2Lp" + "9Vx4"
+        e = types.SimpleNamespace(weak=False, quiet=False, type="SECRET", ref="<V>", key="SECRET_c1")
+        text = f"[x {value} y] and {value}\n"
+        end = text.index("]") + 1
+        places = redaction._again(text, [(0, end, None), (1, 2, None)], [(value, e)], False)
+        self.assertEqual([(a, b) for a, b, _w in places], [(text.rindex(value), text.rindex(value) + len(value))])
+        # a value that holds the character a component is in rest_text is no place across that component
+        odd = value + "\0" + value
+        self.assertEqual(redaction._again(f"{value}[x]{value}\n", [(len(value), len(value) + 3, None)],
+                                          [(odd, e)], False), [])
+
     def test_a_name_in_another_case_is_masked_when_its_fold_is_long_enough(self):
         # Gate B L2 of #260, round 3: `Al Groß` has 7 characters and folds to the 8 of a stored `Al Gross`; the length
         # check before the fold passed it over
@@ -573,28 +599,44 @@ class PlacesTests(unittest.TestCase):
         self.assertEqual([(p.start, p.end, p.ref) for p in found], [(0, 3, "<Z>")])
         self.assertEqual(redaction.places("aZq7b", None, [("Zq7", "<Z>")]), [])
 
+    @staticmethod
+    def longest_at_each_place(text: str, needles: list) -> list:
+        """The reference: at each place, the longest needle that starts there."""
+        out = []
+        for at in range(len(text)):
+            here = [n for n in needles if n and text.startswith(n, at)]
+            if here:
+                out.append((at, max(here, key=len)))
+        return out
+
     def test_eight_and_nine_values_give_the_longest_value_at_each_place(self):
-        # codex review of #260: a find per value gave every value at a place, the tree only the longest
+        # codex review of #260: a find per value gave every value at a place; 8 values take the finds, 9 the walk
         for count in (8, 9):
             needles = ["alpha" + "bet"] + ["alpha"] + [f"w{i}" + "Kx9Lm" for i in range(count - 2)]
             text = "alphabet alpha " + " ".join(needles[2:])
-            want = sorted((at, max((n for n in needles if text.startswith(n, at)), key=len))
-                          for at in range(len(text)) if any(text.startswith(n, at) for n in needles))
-            for way, limit in self.WAYS:
-                with self.subTest(count=count, way=way), mock.patch.object(redaction, "_TREE_MAX", limit):
-                    self.assertEqual(sorted(redaction.occurrences(text, needles)), want)
-
-    # the two ways for many values: the tree pattern, and the table of starts above _TREE_MAX needle characters
-    WAYS = (("tree", 10 ** 9), ("starts", 0))
+            with self.subTest(count=count):
+                self.assertEqual(redaction.occurrences(text, needles), self.longest_at_each_place(text, needles))
 
     def test_many_values_are_found_in_one_pass_as_a_find_per_value_finds_them(self):
         needles = [f"v{i:03d}" + "Kx9Lm" for i in range(40)] + ["v001Kx9LmLONGER", "v00", "v001Kx9LmLONG"]
         text = " ".join(needles[::-1]) + " v001Kx9Lm v001Kx9LmLONGER v001Kx9LmLON v00"     # the last place too
-        want = sorted((at, n) for at in range(len(text)) for n in [max(
-            (n for n in needles if text.startswith(n, at)), key=len, default=None)] if n)
-        for way, limit in self.WAYS:
-            with self.subTest(way=way), mock.patch.object(redaction, "_TREE_MAX", limit):
-                self.assertEqual(sorted(redaction.occurrences(text, needles)), want)
+        self.assertEqual(redaction.occurrences(text, needles), self.longest_at_each_place(text, needles))
+
+    def test_the_walk_finds_what_the_reference_finds(self):
+        # codex review of #260, round 7: overlaps, needles inside needles, a needle left halfway, characters outside
+        # the BMP, characters of a regular expression, a needle twice and an empty one, in many orders
+        import random
+        r = random.Random(11)
+        for trial in range(400):
+            abc = r.choice(["ab", "abc", "a\U0001f511.", "x*(?[|"])
+            needles = ["".join(r.choice(abc) for _ in range(r.randint(0, 7))) for _ in range(r.randint(1, 24))]
+            needles += needles[:2]
+            text = "".join(r.choice(abc) for _ in range(r.randint(0, 60)))
+            want = self.longest_at_each_place(text, needles)
+            # the places where a needle starts: by a pattern for a few starts, by a lookup at each place for more
+            for way, few in (("pattern", 10 ** 9), ("lookup", 0)):
+                with self.subTest(trial=trial, way=way), mock.patch.object(redaction, "_FEW_STARTS", few):
+                    self.assertEqual(redaction.occurrences(text, needles), want)
 
     def test_many_values_with_a_shared_start_are_found_in_linear_time(self):
         # codex review of #260: numbered labels shared their first characters, and an index of the first characters
@@ -602,9 +644,7 @@ class PlacesTests(unittest.TestCase):
         def make(n):
             needles = [f"item-label-{i:06d}-Kx" for i in range(n)]
             return needles, " ".join(needles)
-        for way, limit in self.WAYS:
-            with self.subTest(way=way), mock.patch.object(redaction, "_TREE_MAX", limit):
-                assert_linear(self, lambda x: redaction.occurrences(x[1], x[0]), make, 4096)
+        assert_linear(self, lambda x: redaction.occurrences(x[1], x[0]), make, 4096)
 
     def test_many_distinct_values_of_many_lengths_are_found_in_linear_time(self):
         # codex review of #260, round 6: the pattern of 4,000 resolved values took 1.8 s to build in each hook
@@ -612,6 +652,32 @@ class PlacesTests(unittest.TestCase):
         self.assertEqual(len(redaction.occurrences(" ".join(rows), rows)), len(rows))
         assert_linear(self, lambda x: redaction.occurrences(x[1], x[0]),
                       lambda n: (rows[:n], " ".join(rows[:n])), 8000)
+
+    def test_values_of_one_start_and_many_lengths_are_found_in_linear_time(self):
+        # codex review of #260, round 7: a table of starts tried each length at each place (294 values of one start
+        # 1.46 s); and values inside each other (`a`, `aa`, `aaa` ...) on a long run of their character
+        import random
+        r = random.Random(13)
+        abc = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        rows = ["Kx9Lm2Qw" + "".join(r.choice(abc) for _ in range(8 + i)) for i in range(512)]
+        found = redaction.occurrences("\n".join(rows[:64]), rows[:64])
+        self.assertEqual([v for _at, v in found], rows[:64])
+
+        def make(n):
+            # k values of k lengths hold about k * k / 2 characters, as many as the text: the values, and their start
+            # many times with no value after it
+            k = int(n ** 0.5)
+            text = "\n".join(rows[:k]) + "\n"
+            return rows[:k], text + "Kx9Lm2Qw!" * ((n - len(text)) // 9 + 1)
+        assert_linear(self, lambda x: redaction.occurrences(x[1], x[0]), make, 131072)
+        # the number of values grows: each of one start, of one of 200 lengths, and the text with them
+        def more(n):
+            vals = ["https://" + "".join(r.choice(abc) for _ in range(1 + i % 200)) for i in range(n // 64)]
+            return vals, "\n".join(vals) + ("https://" + "q" * 20 + " ") * (n // 64)
+        assert_linear(self, lambda x: redaction.occurrences(x[1], x[0]), more, 131072)
+        runs = ["q" * i for i in range(1, 513)] + [f"z{i:03d}" for i in range(9)]
+        self.assertEqual(redaction.occurrences("q" * 600, runs)[:2], [(0, "q" * 512), (1, "q" * 512)])
+        assert_linear(self, lambda text: redaction.occurrences(text, runs), lambda n: "q" * n, 65536)
 
 
 class OneStoreWriteTests(_Base):
