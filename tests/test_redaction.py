@@ -809,7 +809,7 @@ class PlacesTests(unittest.TestCase):
                     with self.subTest(count=count, shape=shape):
                         finds = self.cpu(lambda: redaction._by_finds(text, ns))
                         chosen = self.cpu(lambda: redaction.occurrences(text, ns))
-                        self.assertLess(chosen, 3 * finds + 0.005, (chosen, finds))
+                        self.assertLess(chosen, 3 * finds + 0.005 * redaction._slowness(), (chosen, finds))
 
     def test_eight_values_take_the_finds_alone_and_nine_take_turns(self):
         # Gate B of #260, round 8: a count, not a time, tells the switch points apart
@@ -819,7 +819,7 @@ class PlacesTests(unittest.TestCase):
         def counted(name):
             return lambda *a: made.append(name) or real[name](*a)
         text = "Zq7Wm2 " * 50
-        with mock.patch.object(redaction, "_ONE_WAY", None), \
+        with mock.patch.object(redaction, "_ONE_WAY", None), mock.patch.object(redaction, "_FINDS_ALONE", 0), \
                 mock.patch.object(redaction, "_walk_steps", counted("_walk_steps")), \
                 mock.patch.object(redaction, "_automaton_steps", counted("_automaton_steps")):
             for count, ways in ((8, []), (9, ["_walk_steps", "_automaton_steps"])):
@@ -829,6 +829,14 @@ class PlacesTests(unittest.TestCase):
                     self.assertEqual(redaction.occurrences(text, needles), [(7 * i, "Zq7Wm2") for i in range(50)])
                     self.assertEqual(made, ways)
 
+    def test_a_search_cheaper_than_1_ms_by_the_finds_takes_the_finds_alone(self):
+        # Gate B of #260, round 9: 100 values on 200 characters took 188 us in turns and 12 us by the finds
+        needles = [f"v{i:03d}" + "Kx9" for i in range(100)]
+        text = "v042Kx9 " * 25
+        with mock.patch.object(redaction, "_ONE_WAY", None), \
+                mock.patch.object(redaction, "_first_to_end", lambda runs: self.fail("the turns")):
+            self.assertEqual(redaction.occurrences(text, needles), [(8 * i, "v042Kx9") for i in range(25)])
+
     def test_no_automaton_for_more_needle_characters_than_the_text(self):
         # codex review of #260, round 9: long needles gave an automaton far larger than the text
         text = "q" * 2000
@@ -837,7 +845,7 @@ class PlacesTests(unittest.TestCase):
 
         def refuse(*a):
             raise AssertionError("the automaton")
-        with mock.patch.object(redaction, "_ONE_WAY", None):
+        with mock.patch.object(redaction, "_ONE_WAY", None), mock.patch.object(redaction, "_FINDS_ALONE", 0):
             with mock.patch.object(redaction, "_automaton_steps", refuse):
                 self.assertEqual(redaction.occurrences(text, long), [(p, "q" * 8) for p in range(1993)] +
                                  [(1993 + i, "q" * (7 - i)) for i in range(7)])
