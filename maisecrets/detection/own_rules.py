@@ -68,12 +68,18 @@ _SENTENCE_VALUE = (r"(?:\*\*|[\"'`\u201e\u201c\u201a\u2018\u00ab\u00bb\u300c\u30
 _MAIL_END = r"(?!(?!_|-+(?![A-Za-z0-9])|\d{4,}(?![\dA-Za-z.])|[" + _CJK + r"])[\w-])"
 
 
-# a hash word as the segment right before the provider, or with of between them (SHA256_OF_FORGEJO_PAT,
-# shaOf_FORGEJO_PAT): the name is of a digest, not of a token. Only after a separator; FP_GROWTH_FORGEJO_PAT names one
-_DIGEST_WORDS = ("hash", "digest", "checksum", "fingerprint", "fp", "md5", "sha", "sha1", "sha224", "sha256", "sha384",
-                 "sha512", "md5sum", "sha1sum", "sha256sum", "sha512sum")
+# a word that names a digest as the segment right before the provider (SHA256_FORGEJO_PAT, SHA_256_FORGEJO_PAT,
+# sha224sum_FORGEJO_PAT, CHECKSUM_FORGEJO_PAT), or
+# a digest word with of between them (SHA_OF_FORGEJO_PAT, SHA256OF_FORGEJO_PAT, shaOf_FORGEJO_PAT): the name is of a
+# digest, not of a token. A short word alone may be a prefix of a company or a team (SHA_, FP_, MD5_): it masks. Only
+# after a separator; FP_GROWTH_FORGEJO_PAT names a token
+_DIGEST_WORDS = ("hash", "digest", "checksum", "fingerprint", "sha3", "md5sum") + tuple(
+    f"sha{sep}{n}{end}" for n in (1, 224, 256, 384, 512) for sep, end in (("", ""), ("", "sum"), ("_", ""), ("-", "")))
+_SHORT_DIGEST_WORDS = ("sha", "fp", "md5")
 _NOT_A_DIGEST = "".join(r"(?<!(?<![A-Za-z0-9])(?i:" + w + r")" + of + r"[_.-])"
-                        for w in _DIGEST_WORDS for of in ("", r"[_.-](?i:of)", "Of"))
+                        for w in _DIGEST_WORDS for of in ("", r"[_.-](?i:of)", "(?i:of)")) + "".join(
+    r"(?<!(?<![A-Za-z0-9])(?i:" + w + r")" + of + r"[_.-])" for w in _SHORT_DIGEST_WORDS
+    for of in (r"[_.-](?i:of)", "(?i:of)"))
 # a key name of a Gitea or Forgejo token (#258): the rule gitea-access-token-label, and a field of that name
 # (late_rules.last_field). Up to two words, then token, secret, access, pat or key; not a public key (public or pub
 # right before key: FORGEJO_PUBLIC_KEY, forgejoPubKey, ForgejoPublic_Key, forgejo_publicKey)

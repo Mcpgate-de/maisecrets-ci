@@ -490,6 +490,15 @@ false
 "tgp_v1_",
 false
 ],
+"24c99474676942cc9f483607": [
+"",
+false,
+[
+"codeberg",
+"forgejo",
+"gitea"
+]
+],
 "25c94707a4452f62a718095f": [
 "",
 false,
@@ -2308,15 +2317,6 @@ false,
 "cce6ba6044e625b3ed4d93d1": [
 "wave_",
 false
-],
-"ccf6a431907123b125b1906e": [
-"",
-false,
-[
-"codeberg",
-"forgejo",
-"gitea"
-]
 ],
 "cd65d17a75b553d66acfa62a": [
 "",

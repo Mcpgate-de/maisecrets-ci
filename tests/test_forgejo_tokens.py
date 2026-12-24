@@ -341,10 +341,7 @@ class AccessTokenTests(unittest.TestCase):
         import time
         v = "a\u200b" * 50_000
         auth = [(0, len(v), "MY_FORGEJO_PAT")]
-        late_rules._plain_hex.cache_clear()
-        # _auth_hinted (as on 8d845f94) is not under test here
-        with mock.patch.object(late_rules, "_plain", side_effect=AssertionError("a copy past the deadline")), \
-                mock.patch.object(late_rules, "_auth_hinted", return_value=False):
+        with mock.patch.object(late_rules, "_plain", side_effect=AssertionError("a copy past the deadline")):
             with self.assertRaises(late_rules._deadline.ScanIncomplete) as got:
                 late_rules.final(v, [], "tool", "", deadline=time.monotonic() - 1, auth=auth)
             self.assertEqual(got.exception.findings, [])
@@ -353,6 +350,32 @@ class AccessTokenTests(unittest.TestCase):
                 self.assertTrue(late_rules.hinted(v, auth, "tool"))   # the scan after the hint stops at the deadline
             finally:
                 late_rules._deadline.reset(token)
+
+    def test_a_deadline_that_passes_before_the_named_field_stops_the_scan(self):
+        """codex review of 8f1a40ad: the deadline passed after the hints made their copies and before the field check;
+        the field was skipped and the late step returned no finding as a complete scan."""
+        tok = access_token(2623)
+        v = tok[:20] + "\u200b" + tok[20:]
+        auth = [(0, len(v), "MY_FORGEJO_PAT")]
+        calls = []
+
+        def passed(*a):   # the hints of authorization and of the Gitea names check first, then the field
+            calls.append(1)
+            return len(calls) > 2
+        from maisecrets.detection import core
+        hit = core.Match("email", "EMAIL", "x", 0, 1)   # a hit of an earlier step stays in the incomplete result
+        with mock.patch.object(late_rules._deadline, "passed", side_effect=passed):
+            with self.assertRaises(late_rules._deadline.ScanIncomplete) as got:
+                late_rules.final(v, [hit], "tool", "", auth=auth)
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(got.exception.findings, [hit])
+
+    def test_a_field_name_has_a_length_limit_and_ascii_from_the_provider(self):
+        """Gate B review of 8f1a40ad: the limit of 64 characters, and a Kelvin sign in the name (it matches k in any
+        case) gives no name."""
+        self.assertEqual(late_rules.last_field(("a", "A" * 52 + "_FORGEJO_PAT")), "A" * 52 + "_FORGEJO_PAT")
+        self.assertEqual(late_rules.last_field(("a", "A" * 53 + "_FORGEJO_PAT")), "")
+        self.assertEqual(late_rules.last_field(("a", "FORGEJO_\u212aEY")), "")
 
     def test_a_camel_prefix_gives_no_name(self):
         """Gate B review of 241d2f03: a known gap (docs/KNOWN-GAPS.md), pinned so that a change is seen."""
@@ -512,8 +535,8 @@ class CommitIdTests(unittest.TestCase):
         """codex reviews of 241d2f03 and 7b08284a: a hash word as the segment right before the provider, or with of
         between them, names a digest of a token, not a token."""
         sha = access_token(2612)
-        for name in ("HASH_OF_FORGEJO_PAT", "SHA256_OF_FORGEJO_PAT", "shaOf_FORGEJO_PAT", "MY_FP_FORGEJO_PAT",
-                     "HASH_FORGEJO_PAT", "sha1.forgejo.pat"):
+        for name in ("HASH_OF_FORGEJO_PAT", "SHA256_OF_FORGEJO_PAT", "shaOf_FORGEJO_PAT", "SHA3_FORGEJO_PAT",
+                     "HASH_FORGEJO_PAT", "sha1.forgejo.pat", "SHA256OF_FORGEJO_PAT", "Sha_Of_FORGEJO_PAT"):
             # digest-gitea-token: a hit of ds-keyword-equal-signs on 8d845f94 too
             self.assert_name_clear(name, sha)
 
@@ -521,7 +544,16 @@ class CommitIdTests(unittest.TestCase):
         """codex review of 7b08284a: FP_GROWTH_FORGEJO_PAT was clear, masked on 241d2f03."""
         tok = access_token(2616)
         for name in ("FP_GROWTH_FORGEJO_PAT", "HASH_TABLE_FORGEJO_PAT", "ownerOf_FORGEJO_PAT", "ALPHASHA_FORGEJO_PAT",
-                     "MY_FORGEJO_SHA256_PAT"):
+                     "MY_FORGEJO_SHA256_PAT",
+                     # codex review of 8f1a40ad: a short word alone may be a prefix of a company or a team; it masks
+                     "SHA_FORGEJO_PAT", "ShA_FORGEJO_PAT", "FP_FORGEJO_PAT", "MD5_FORGEJO_PAT", "MY_FP_FORGEJO_PAT",
+                     "sha.forgejo.pat", "ACMEMD5_FORGEJO_PAT", "myDigest_FORGEJO_PAT",
+                     # the name starts at GITEA: the rule reads the first provider (accepted, pinned)
+                     "GITEA_HASH_FORGEJO_PAT", "FORGEJO_URL_SHA_GITEA_PAT",
+                     # Gate B review of 8f1a40ad: no digest word
+                     "HMAC_FORGEJO_PAT", "CRC32_FORGEJO_PAT", "BLAKE2_FORGEJO_PAT",
+                     # a prefix that is not ASCII: only the name from the provider on must be
+                     "café_FORGEJO_PAT", "МОЙ_FORGEJO_PAT", "x\u00a0FORGEJO_PAT"):
             self.assert_name_masked(name, tok)
 
     def test_a_hash_word_outside_the_name_refuses_nothing(self):
@@ -540,8 +572,11 @@ class CommitIdTests(unittest.TestCase):
     def test_each_digest_word_refuses_the_name(self):
         """Gate B review of 7b08284a: one refusal test for each kind of digest word, and the sum words."""
         sha = access_token(2621)
-        for name in ("DIGEST_FORGEJO_PAT", "CHECKSUM_FORGEJO_PAT", "FINGERPRINT_FORGEJO_PAT", "MD5_FORGEJO_PAT",
-                     "MD5SUM_FORGEJO_PAT", "SHA1SUM_FORGEJO_PAT", "sha.forgejo.pat", "fingerprintOf_FORGEJO_PAT",
+        for name in ("DIGEST_FORGEJO_PAT", "CHECKSUM_FORGEJO_PAT", "FINGERPRINT_FORGEJO_PAT", "md5of_FORGEJO_PAT",
+                     "MD5SUM_FORGEJO_PAT", "SHA1SUM_FORGEJO_PAT", "sha256.forgejo.pat", "fingerprintOf_FORGEJO_PAT",
+                     # Gate B review of 8f1a40ad: each length, the sum words and sha_256
+                     "SHA224_FORGEJO_PAT", "sha384_FORGEJO_PAT", "SHA_256_FORGEJO_PAT", "sha224sum_FORGEJO_PAT",
+                     "md5sum_FORGEJO_PAT", "SHA-512_FORGEJO_PAT",
                      "SHA512_OF_GITEA_PAT"):
             # SHA512_OF_GITEA_TOKEN: a hit of the generic keyword rules, as on 8d845f94
             self.assert_name_clear(name, sha)
@@ -556,8 +591,9 @@ class CommitIdTests(unittest.TestCase):
         for layout in ("lines", "json"):
             got = leaves.findings_by_leaf(detect.Detector(), {name: tok}, "tool", layout)
             self.assertEqual([m.value for _l, m in got], [tok], layout)
-        # as the text in the prompt channel
+        # as the text in the prompt channel; and the prompt channel runs no scan for such a field
         self.assertEqual(detect.findings(tok, channel="prompt", fields=fields), [])
+        self.assertEqual(late_rules._named(tok, [(0, 40, name)], "prompt"), [])
 
     def test_a_hash_name_in_another_line_refuses_nothing(self):
         """codex review of 7b08284a: the exclusion read the last provider name of the original text, which belonged

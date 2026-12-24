@@ -24,9 +24,11 @@ a to-do.
   generate-access-token`, and in the JSON text of the API answer (`"sha1"` right before `"token_last_eight"`). The
   bare value, and the API answer given to `findings_by_leaf` as an object (each field is read alone, so `sha1` has no
   `token_last_eight` beside it), stay in the clear unless another rule finds the value. The name must start at a
-  word edge: a camel prefix (`myForgejoPat`) gives no hit, as `MY_FORGEJO_PAT` does. A hash word as the segment right
-  before the provider (`HASH_FORGEJO_PAT`, `SHA256_OF_FORGEJO_PAT`) refuses the name; elsewhere it does not
-  (`FP_GROWTH_FORGEJO_PAT`). Before `key` only `public` and `pub` refuse the name (`FORGEJO_PUBLIC_KEY`); before
+  word edge: a camel prefix (`myForgejoPat`) gives no hit, as `MY_FORGEJO_PAT` does. A word that names a digest as the
+  segment right before the provider (`HASH_FORGEJO_PAT`, `SHA256_FORGEJO_PAT`, `MD5SUM_FORGEJO_PAT`), or a digest word
+  with `of` between (`SHA_OF_FORGEJO_PAT`, `shaOf_FORGEJO_PAT`), refuses the name. A short word alone (`SHA_`, `FP_`,
+  `MD5_`) and a digest word elsewhere (`FP_GROWTH_FORGEJO_PAT`) do not; nor a digest word after another provider
+  (`GITEA_HASH_FORGEJO_PAT`: the name starts at `GITEA`). Before `key` only `public` and `pub` refuse the name (`FORGEJO_PUBLIC_KEY`); before
   token, secret, access or pat no word does (`FORGEJO_PUBLIC_PAT`, `FORGEJO_HASH_PAT`).
 - **A scheme word in another case outside an Authorization header (#243).** `Bearer` and `Basic` mark the value
   after them anywhere (rule auth-scheme). `bearer`, `BASIC` and the other cases mark it only after an

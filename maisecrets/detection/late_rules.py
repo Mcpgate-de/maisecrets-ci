@@ -10,7 +10,6 @@ from __future__ import annotations
 import bisect
 import contextlib
 import contextvars
-import functools
 import heapq
 
 from . import deadline as _deadline
@@ -98,10 +97,11 @@ def last_field(path) -> str:
 
 
 def _name_ok(name: str) -> bool:
-    return name.isascii() and bool(_GITEA_NAME_RE.search(name))
+    """Whether the name ends in a Gitea name, in ASCII from its start (a prefix such as café_ may be any text)."""
+    m = _GITEA_NAME_RE.search(name)
+    return bool(m) and name[m.start():].isascii()
 
 
-@functools.lru_cache(maxsize=64)
 def _plain_name(name: str) -> str:
     """A field name without its disguise characters, as the tool channel reads it."""
     if not _DISGUISE_RE.search(name):
@@ -155,6 +155,8 @@ def _auth_hinted(text: str, channel: str) -> bool:
         return True
     if channel != "tool" or not _DISGUISE_RE.search(text):
         return False
+    if _deadline.passed():
+        return True   # no copy past the deadline: the scan after the hint stops there
     n = _plain(text)
     return n is not None and n.text is not text and bool(_AUTH_HINT_RE.search(n.text))
 
@@ -169,20 +171,29 @@ def _last_hinted(text: str, channel: str) -> bool:
     return n is not None and n.text is not text and bool(_LAST_HINT_RE.search(n.text))
 
 
-def _named(text: str, auth, channel: str = "prompt") -> list:
+def _named(text: str, auth, channel: str = "prompt", strict: bool = False) -> list:
     """(start, end, name) of each distinct field that last_field names and that holds 40 hex digits, in the tool
     channel also in its copy without disguises (a zero-width character inside the token), as the scan reads it:
     identical fields are one scan, as auth_fields does for an Authorization field. Past the deadline no copy is made
-    (checked before each field): _last_hinted gives the hint for such a text then, and the scan after it stops."""
-    return [f for f in sorted({f for f in auth or () if len(f) == 3}) if (channel == "tool" or _name_ok(f[2]))
-            and (_HEX40_RE.search(text, f[0], f[1])
-            or channel == "tool" and _DISGUISE_RE.search(text, f[0], f[1]) and not _deadline.passed()
-            and _plain_hex(text[f[0]:f[1]]))]
+    (checked before each field): `strict` (the scan step) raises ScanIncomplete, as the scan of the field would; for
+    the hint _auth_hinted and _last_hinted give it then."""
+    got = []
+    for f in sorted({f for f in auth or () if len(f) == 3}):
+        if not (channel == "tool" or _name_ok(f[2])):
+            continue
+        if _HEX40_RE.search(text, f[0], f[1]):
+            got.append(f)
+        elif channel == "tool" and _DISGUISE_RE.search(text, f[0], f[1]):
+            if _deadline.passed():
+                if strict:
+                    raise _deadline.ScanIncomplete([])
+            elif _plain_hex(text[f[0]:f[1]]):
+                got.append(f)
+    return got
 
 
-@functools.lru_cache(maxsize=4)
 def _plain_hex(field: str) -> bool:
-    """Whether the copy of a field without disguises holds 40 hex digits: once for the hint and the scan step."""
+    """Whether the copy of a field without disguises holds 40 hex digits."""
     n = _plain(field)
     return n is not None and bool(_HEX40_RE.search(n.text))
 
@@ -292,7 +303,10 @@ def added(text: str, hits: list, enabled, rule_list, channel: str, path: str, au
     label = _auth_hinted(text, ch)
     values = auth_fields(text, auth, ch) if auth else []
     gitea = _last_hinted(text, ch)
-    named = _named(text, auth, ch)
+    try:
+        named = _named(text, auth, ch, strict=True)
+    except _deadline.ScanIncomplete:
+        raise _deadline.ScanIncomplete(list(hits)) from None
     if not (der or label or values or gitea or named):
         return hits
     from . import core
