@@ -556,7 +556,8 @@ class CommitIdTests(unittest.TestCase):
         for layout in ("lines", "json"):
             got = leaves.findings_by_leaf(detect.Detector(), {name: tok}, "tool", layout)
             self.assertEqual([m.value for _l, m in got], [tok], layout)
-        self.assertEqual(detect.findings(tok, channel="prompt", fields=fields), [])   # as the text in the prompt channel
+        # as the text in the prompt channel
+        self.assertEqual(detect.findings(tok, channel="prompt", fields=fields), [])
 
     def test_a_hash_name_in_another_line_refuses_nothing(self):
         """codex review of 7b08284a: the exclusion read the last provider name of the original text, which belonged
