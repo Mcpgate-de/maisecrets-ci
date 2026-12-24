@@ -608,6 +608,19 @@ class OneDiscoveryTests(_Base):
             self.assertNotIn(None, vault.put_many([(v, "SECRET", "manual") for v in values], session="S2"))
             found = redaction.places(text_of(64), vault, [], hits=[])
             self.assertEqual(len(found), 128)
+
+            class Counted(str):
+                """The text, with a count of the tests `value in text`: a read of the whole text per value (MR !980:
+                the time ratio of 1,024 rows did not show one)."""
+                reads = 0
+
+                def __contains__(self, other):
+                    Counted.reads += 1
+                    return str.__contains__(self, other)
+            for k in (64, n):
+                Counted.reads = 0
+                self.assertEqual(len(redaction.places(Counted(text_of(k)), vault, [], hits=[])), 2 * k)
+                self.assertLessEqual(Counted.reads, 4, f"{k} rows: the text was read {Counted.reads} times")
             assert_linear(self, lambda t: redaction.places(t, vault, [], hits=[]), text_of, n)
         with self.subTest(search="values the result stores"):
             self.clean()
