@@ -116,8 +116,9 @@ from .value_checks import (  # noqa: F401
     _LIT_TF, _LIT_BOUND, _BACKSLASH_ESCAPE_RE, _ESCAPED_CHAR, _unquote, _read_quoted, _SECRET_TAIL_RE, _WEAK_TAIL_RE,
     _WEAK_NEG_WORDS, _OTP_WORDS, _OTP_SEED_RE, _alphabet_size, _norm_entropy, _REGEX_LIKE_RE, _looks_like_regex,
     _pw_words_of, _COMMON_PAIRS, _common_pairs, reads_as_word, english_words, _Literal, LITERAL_RULES, _LITERAL_IDS,
-    _env_key_ok, _laravel_key_ok, _config_key_value_ok, _random_hex, _RESERVED_MAIL_DOMAINS, _RESERVED_MAIL_TLDS,
-    _reserved_domain, _SERVICE_MAILBOXES, _SYSTEM_USERS, PLACEHOLDER_VALUES, PLACEHOLDER_PARTS, _TEMPLATE_NAME,
+    _env_key_ok, _laravel_key_ok, _config_key_value_ok, _random_hex, _pat_hex, _RESERVED_MAIL_DOMAINS,
+    _RESERVED_MAIL_TLDS, _reserved_domain, _SERVICE_MAILBOXES, _SYSTEM_USERS, PLACEHOLDER_VALUES, PLACEHOLDER_PARTS,
+    _TEMPLATE_NAME,
     _PARTS, _PLACEHOLDER_PART_RE, looks_like_placeholder, _ssh_algorithm_name, _mail_shaped_id,
 )
 from .encoded_mail import (  # noqa: F401
@@ -542,6 +543,7 @@ def _literal_matches(rule_id: str, text: str, channel: str = "prompt"):
 
 VALIDATORS = {
     "random_hex": _random_hex,
+    "pat_hex": _pat_hex,
     "ds_value": _ds_value_ok,
     "apikey_value": _apikey_value_ok,
     "word_value": _word_value_ok,

@@ -31,6 +31,20 @@ a to-do.
   of a dict result on its own, without its key, the string `abc.<token>.xyz` under the key `password` has no label:
   the token keeps its hit and `abc.` and `.xyz` stay in the clear (as before #262). The library's findings_by_leaf
   reads a string after its key and masks the whole value.
+- **A Gitea or Forgejo access token without its name (#258).** A personal access token is 40 hex digits, the shape
+  of a git commit id, so it is masked only where its context names it: after a key name with forgejo, codeberg or
+  gitea (also the key of a structured field), after `Authorization: token`, in the line of `admin user
+  generate-access-token`, and in the JSON text of the API answer (`"sha1"` right before `"token_last_eight"`). The
+  bare value, and the API answer given to `findings_by_leaf` as an object (each field is read alone, so `sha1` has no
+  `token_last_eight` beside it), stay in the clear unless another rule finds the value. The name must start at a
+  word edge: a camel prefix (`myForgejoPat`) gives no hit, as `MY_FORGEJO_PAT` does. A word that names a digest as the
+  segment right before the provider (`HASH_FORGEJO_PAT`, `SHA256_FORGEJO_PAT`, `MD5SUM_FORGEJO_PAT`), or a digest word
+  with `of` between (`SHA_OF_FORGEJO_PAT`, `shaOf_FORGEJO_PAT`), refuses the name. A short word alone (`SHA_`, `FP_`,
+  `MD5_`) and a digest word elsewhere (`FP_GROWTH_FORGEJO_PAT`) do not; nor a digest word after another provider
+  (`GITEA_HASH_FORGEJO_PAT`: the name starts at `GITEA`). A plural (`HASHES_FORGEJO_PAT`) and a digest word in parts
+  (`SHA_256_SUM_FORGEJO_PAT`, `sha 256 sum`) are not read as a digest word: the value is masked, the safe side. Before `key` only `public` and `pub` refuse the name (`FORGEJO_PUBLIC_KEY`); before
+  token, secret, access or pat no word does (`FORGEJO_PUBLIC_PAT`, `FORGEJO_HASH_PAT`). Past the deadline, a tool-channel
+  text with a non-ASCII character, `&` or ESC now ends with ScanIncomplete where the base returned complete (no copy).
 - **A value past a lone carriage return in a record field stays masked (#257).** A finding of the record scan can run
   past a lone `\r` into the next line, so more text is masked than the value. Nothing leaks. maisecrets does not cut
   such a finding at the `\r`: a cut cannot tell a new field from a continuation of the value (`SSN=078-05\r  -1120`),
