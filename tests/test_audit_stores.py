@@ -555,6 +555,13 @@ class FileKindTests(unittest.TestCase):
     is named, and a file that cannot be opened is named under "Not scanned"."""
 
     def test_fifos_links_and_unreadable_files(self):
+        root = getattr(os, "geteuid", lambda: -1)() == 0   # root reads a file of mode 000 (CI runs as root)
+        self.kinds(readable=root)
+
+    def test_the_same_layout_as_root_reads_it_names_the_links_next_to_a_finding(self):
+        self.kinds(readable=True)   # the closed file readable, as root reads it: the summary has a finding
+
+    def kinds(self, readable: bool):
         if not hasattr(os, "mkfifo"):
             self.skipTest("no FIFO on this system")
         base = Path(tempfile.mkdtemp(prefix="maisecrets-audit-stores-kinds-"))
@@ -569,23 +576,29 @@ class FileKindTests(unittest.TestCase):
         tok = _tokens.gitlab_pat()
         _put(outside / "snapshot-zsh-1.sh", f"export GITLAB_TOKEN={tok}\n")
         (claude / "shell-snapshots").symlink_to(outside, target_is_directory=True)
-        closed = _put(claude / "paste-cache" / "closed.txt", f"GITLAB_TOKEN={_tokens.gitlab_pat()}\n")
-        os.chmod(closed, 0)
-        self.addCleanup(os.chmod, closed, 0o600)
+        inner = _tokens.gitlab_pat()
+        closed = _put(claude / "paste-cache" / "closed.txt", f"GITLAB_TOKEN={inner}\n")
+        if not readable:
+            os.chmod(closed, 0)
+            self.addCleanup(os.chmod, closed, 0o600)
         report = base / "report.txt"
         r = subprocess.run([sys.executable, str(SCRIPTS / "audit_transcripts.py"), "--workers", "1", "--out",
                             str(report)], capture_output=True, text=True, encoding="utf-8", env=_env(base), timeout=60)
         full = report.read_text(encoding="utf-8")
         self.assertNotIn(tok, r.stdout + r.stderr + full)
-        self.assertIn("Not read: 1 link(s) in the client folders (Claude shell snapshot)", full)
-        self.assertIn("Not read: 1 link(s)", r.stdout, "a summary without a finding names the links")
-        if os.geteuid() != 0:   # root reads a file of mode 000 (CI runs as root)
-            self.assertIn("Not scanned: 1 file(s) or folder(s) that could not be opened or listed.", full)
-            self.assertIn("Not scanned: 1 file(s)", r.stdout)
-            self.assertIn("none of the 1 file(s) could be read; nothing was checked.", r.stdout)
+        self.assertNotIn(inner, r.stdout + r.stderr + full)
+        link = "Not read: 1 link(s) in the client folders (Claude shell snapshot); a link is never followed."
+        self.assertEqual(full.count(link), 1, full)
+        self.assertIn(link, r.stdout, "the summary names the links, with a finding or without one")
         self.assertIn("Full report:", r.stdout)
-        self.assertEqual(_stores(full), {}, full)
-
+        if readable:
+            self.assertEqual(_stores(full), {"Claude paste cache": 1}, full)
+            self.assertIn("Also kept on this computer: 1 value(s)", r.stdout)
+            self.assertNotIn("could not be opened", full)
+        else:
+            self.assertEqual(_stores(full), {}, full)
+            self.assertIn("Not scanned: 1 file(s) or folder(s) that could not be opened or listed.", r.stdout)
+            self.assertIn("none of the 1 file(s) could be read; nothing was checked.", r.stdout)
 
 def _long_pem(seed: int, body_bytes: int, width: int = 64) -> str:
     """A synthetic RSA key block of about body_bytes * 4 / 3 characters in lines of `width`, built at run time

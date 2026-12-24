@@ -1286,8 +1286,9 @@ def _providers(clients) -> str:
 def summary(per_id: dict, n_files: int, days: int, report: str, store_note: str, table: dict,
             clients_scanned, n_other: int = 0, skipped: list | None = None) -> list[str]:
     """The lines the skill shows as they are: the verdict, at most ROWS_MAX real tokens, a line on the copies in the
-    other stores, one line on the rest. Without a finding, the lines on what could not be read follow the verdict,
-    with the report: "no secret found" then holds only for what was read."""
+    other stores, the lines on what could not be read (`skipped`), one line on the rest. Without a finding, the lines
+    on what could not be read follow the verdict, with the report: "no secret found" then holds only for what was
+    read. Each branch names them: a found value does not make the rest complete."""
     period = f"last {days} days" if days else "all sessions"
     if not per_id:
         other = f" and {n_other} other file(s) of the clients" if n_other else ""
@@ -1344,8 +1345,7 @@ def summary(per_id: dict, n_files: int, days: int, report: str, store_note: str,
     shown = "Not shown: " + (", ".join(parts) if parts else "nothing") + f". Full report: {report}"
     if store_note.startswith("not compared"):
         shown += f" (your maisecrets store was {store_note})"
-    lines.append(shown)
-    return lines
+    return lines + list(skipped or []) + [shown]
 
 
 def by_store(per_id: dict) -> list[str]:
@@ -1567,8 +1567,6 @@ def main(argv: list[str]) -> int:
         lines.append(f"Not scanned: {notes['unread']} record(s) that could not be read.")
     if binary:
         lines.append(f"Not scanned: {len(binary)} binary file(s).")
-    if per_id or not skipped:
-        lines += skipped   # a summary without a finding names them already
     lines.append(f"Your maisecrets store: {store_note}.")
     sent = {k: v for k, v in per_id.items() if SENT & set(v["kinds"])}
     local = {k: v for k, v in per_id.items() if k not in sent}
