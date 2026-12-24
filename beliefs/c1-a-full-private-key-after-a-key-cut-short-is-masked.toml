@@ -793,7 +793,7 @@ replace = '''0, a)'''
 [[proof]]
 path = "a key as a list of its lines is not read joined (#256)"
 file = "maisecrets/detection/leaves.py"
-find = '''        found = _key_lists(detector, found, every, channel, kwargs)   # a key as a list of its lines (#256)
+find = '''            found = _key_lists(detector, found, every, channel, kwargs)   # a key as a list of its lines (#256)
 '''
 replace = ''
 
@@ -808,11 +808,45 @@ replace = ''
 [[proof]]
 path = "a run of a key list adds every finding of the joined text (#256)"
 file = "maisecrets/detection/leaves.py"
-find = ''' if m.kind == "private-key"]'''
-replace = ''']'''
+find = ''' if m.kind == "private-key"),'''
+replace = '''),'''
 
 [[proof]]
 path = "a run of a key list adds parts that a finding covers (#256)"
 file = "maisecrets/detection/leaves.py"
-find = '''                for s, e in _uncovered(a, b, have.get(id(x), [])):'''
-replace = '''                for s, e in ([(a, b)] if a < b else []):'''
+find = '''_uncovered(max(m.start, at) - at, min(m.end, end) - at, cover)'''
+replace = '''[(max(m.start, at) - at, min(m.end, end) - at)]'''
+
+[[proof]]
+path = "the strings of a key list are looked at past the deadline (#256)"
+file = "maisecrets/detection/leaves.py"
+find = '''            if not n % 256 and _deadline.passed(deadline):'''
+replace = '''            if False:'''
+
+[[proof]]
+path = "a key list is joined and scanned past the deadline (#256)"
+file = "maisecrets/detection/leaves.py"
+find = '''            if _deadline.passed(dl):
+                raise ScanIncomplete([], "deadline")
+'''
+replace = ''
+
+[[proof]]
+path = "each string of a key list reads every finding of the run before it (#256)"
+file = "maisecrets/detection/leaves.py"
+find = '''            while k < len(got) and got[k].end <= at:
+                k += 1
+'''
+replace = ''
+
+[[proof]]
+path = "the parts outside the spans of a string are searched from its first span (#256)"
+file = "maisecrets/detection/leaves.py"
+find = '''    i = bisect.bisect_right(ends, a)'''
+replace = '''    i = 0'''
+
+[[proof]]
+path = "a step that stops at its deadline names the strings of a key list as read (#256)"
+file = "maisecrets/detection/leaves.py"
+find = '''                    held = {id(x) for run in _key_runs(every) for x in run}'''
+replace = '''                    held = set()'''

@@ -26,6 +26,7 @@ import json
 import re
 import time
 
+from . import deadline as _deadline
 from . import enclosing as _enclosing
 from . import normalise as _norm
 from . import timing as _timing
@@ -781,12 +782,18 @@ def findings_by_leaf(detector, obj, channel: str = "tool", layout: str = "lines"
                               and not (wait and wait(x))]
             raise
         try:
-            found = _late_last(detector, found, every, channel, kwargs, _layout_place(jtext, lab))
+            try:
+                found = _late_last(detector, found, every, channel, kwargs, _layout_place(jtext, lab))
+            except ScanIncomplete as e:
+                if e.read:   # a string of a key list waits for _key_lists (#256)
+                    held = {id(x) for run in _key_runs(every) for x in run}
+                    e.read = [x for x in e.read if id(x) not in held]
+                raise
+            found = _key_lists(detector, found, every, channel, kwargs)   # a key as a list of its lines (#256)
         except ScanIncomplete as e:
             if wait and e.read:
                 e.read = [x for x in e.read if not wait(x)]
             raise
-        found = _key_lists(detector, found, every, channel, kwargs)   # a key as a list of its lines (#256)
         if jtext is not None or run is None:   # a detector of your own that wraps one: no last step (#245)
             return found
         # last: a string with a line break after its label read alone, as at a line start; its new values spread (#245)
@@ -810,12 +817,16 @@ def findings_by_leaf(detector, obj, channel: str = "tool", layout: str = "lines"
         return out
 
 
-
-def _key_runs(every: list) -> list:
+def _key_runs(every: list, deadline=None) -> list:
     """The runs of strings that write one private key as a list, one string per line: a string that is a private
-    BEGIN line alone, then the strings after it in the same list, up to and with the first that holds an END line."""
-    runs, i = [], 0
+    BEGIN line alone, then the strings after it in the same list, up to and with the first that holds an END line.
+    Each string is looked at once; the deadline is checked every 256 strings. A deadline that passes here raises
+    ScanIncomplete with no new finding, and the strings looked at that are in no run as read whole."""
+    runs, i, n = [], 0, 0
     while i < len(every):
+        n += 1
+        if not n % 256 and _deadline.passed(deadline):
+            raise _key_runs_stop(every, runs, i)
         if not _pem.header_alone(every[i].value):
             i += 1
             continue
@@ -823,12 +834,22 @@ def _key_runs(every: list) -> list:
         while j + 1 < len(every) and _next_in_list(every[j], every[j + 1]) \
                 and not _pem.header_alone(every[j + 1].value):
             j += 1
+            n += 1
+            if not n % 256 and _deadline.passed(deadline):
+                raise _key_runs_stop(every, runs, i)
             if "-----END" in every[j].value:
                 break
         if j > i:
             runs.append(every[i:j + 1])
         i = j + 1
     return runs
+
+
+def _key_runs_stop(every: list, runs: list, i: int) -> ScanIncomplete:
+    """The ScanIncomplete of a deadline in _key_runs before string i: no new finding; read whole are the strings
+    before i that are in no run found so far."""
+    held = {id(x) for run in runs for x in run}
+    return ScanIncomplete([], "deadline", [x for x in every[:i] if id(x) not in held])
 
 
 def _next_in_list(a, b) -> bool:
@@ -842,8 +863,14 @@ def _key_lists(detector, found: list, every: list, channel: str, kwargs: dict) -
     """The findings with the private key of each run of _key_runs: the run's strings joined with line breaks are
     scanned as one text, and each private-key finding there gives its part in each string that no finding of that
     string covers. Each string alone is a line of the key, which no scan of a string or a record reads as a key: the
-    records of layout lines put each item of a list apart, and layout json ends a key with its string (#256)."""
-    runs = _key_runs(every)
+    records of layout lines put each item of a list apart, and layout json ends a key with its string (#256).
+    The deadline is checked before each run is joined; a deadline raises ScanIncomplete with the findings of the
+    runs before, and as read whole every string that is in no run left."""
+    dl = kwargs.get("deadline")
+    try:
+        runs = _key_runs(every, dl)
+    except ScanIncomplete as e:
+        raise _timing.attach(ScanIncomplete(found, e.reason, e.read)) from None
     if not runs:
         return found
     have: dict = {}
@@ -852,31 +879,58 @@ def _key_lists(detector, found: list, every: list, channel: str, kwargs: dict) -
             have.setdefault(id(leaf), []).append((m.start, m.end))
     out = list(found)
     for r, run in enumerate(runs):
-        text = "\n".join(x.value for x in run)
         try:
-            got = [m for m in detector.findings(text, channel=channel, **kwargs) if m.kind == "private-key"]
+            if _deadline.passed(dl):
+                raise ScanIncomplete([], "deadline")
+            text = "\n".join(x.value for x in run)
+            got = sorted((m for m in detector.findings(text, channel=channel, **kwargs) if m.kind == "private-key"),
+                         key=lambda m: m.start)
         except ScanIncomplete as e:
             later = {id(x) for rest in runs[r:] for x in rest}
             raise _timing.attach(ScanIncomplete(out, e.reason, [x for x in every if id(x) not in later])) from None
-        at = 0
+        k, at = 0, 0   # got[k] is the first finding that ends after the string at `at`: each string reads only its own
         for x in run:
-            for m in got:
-                a, b = max(m.start, at) - at, min(m.end, at + len(x.value)) - at
-                for s, e in _uncovered(a, b, have.get(id(x), [])):
+            end = at + len(x.value)
+            while k < len(got) and got[k].end <= at:
+                k += 1
+            cover = None
+            for q in range(k, len(got)):
+                m = got[q]
+                if m.start >= end:
+                    break
+                if m.end <= at:
+                    continue
+                if cover is None:
+                    cover = _merged(have.get(id(x), []))
+                for s, e in _uncovered(max(m.start, at) - at, min(m.end, end) - at, cover):
                     out.append((x, dataclasses.replace(m, start=s, end=e, value=x.value[s:e])))
-            at += len(x.value) + 1
+            at = end + 1
     return out
 
 
-def _uncovered(a: int, b: int, spans: list) -> list:
-    """The parts of [a, b) outside the spans."""
-    out = []
+def _merged(spans: list) -> tuple:
+    """The spans sorted and merged: (starts, ends) of disjoint spans in order."""
+    starts, ends = [], []
     for s, e in sorted(spans):
-        if e <= a or s >= b:
-            continue
-        if s > a:
-            out.append((a, s))
-        a = max(a, e)
+        if ends and s <= ends[-1]:
+            ends[-1] = max(ends[-1], e)
+        else:
+            starts.append(s)
+            ends.append(e)
+    return starts, ends
+
+
+def _uncovered(a: int, b: int, cover: tuple) -> list:
+    """The parts of [a, b) outside the merged spans `cover` (_merged): a binary search for the first span that ends
+    after a, then only the spans that start before b."""
+    starts, ends = cover
+    out = []
+    i = bisect.bisect_right(ends, a)
+    while a < b and i < len(starts) and starts[i] < b:
+        if starts[i] > a:
+            out.append((a, starts[i]))
+        a = max(a, ends[i])
+        i += 1
     if a < b:
         out.append((a, b))
     return out

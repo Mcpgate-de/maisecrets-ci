@@ -458,7 +458,8 @@ for leaf, m in findings_by_leaf(detector, response):     # layout "lines", the d
   placeholder, as before. A key written as a list, one string per line, is read as one key: findings_by_leaf joins
   a string that is a private BEGIN line alone and the strings after it in the same list, up to the first with an
   END line, scans them as one text, and adds the key's part in each string that no finding covers (#256). Only
-  the private key of that text is added.
+  the private key of that text is added. The step checks the deadline every 256 strings and before each run;
+  a deadline names no string of a key list as read.
   Some exclusions read past their field on purpose: record context that marks a value as no person's or as no
   secret. A scan of the field alone does not see that context and reports the value (#195, #198):
   - a Figma file, component or style key (22 to 24 letters and digits, or 40 hex) after `key` or `file_key` when a

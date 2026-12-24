@@ -750,6 +750,8 @@ def keyed_value(text: str, a: int, e: int) -> bool:
 def header_alone(value: str) -> bool:
     """Whether the string is a private BEGIN line alone (blank characters around it): the first string of a key
     written as a list of its lines (leaves._key_runs, #256)."""
+    if len(value) > 200:   # a BEGIN line has at most 140 characters: a long string costs no copy
+        return False
     v = value.strip()
     return len(v) <= 140 and bool(_PRIVATE_RE.fullmatch(v))
 

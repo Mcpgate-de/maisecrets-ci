@@ -14,11 +14,15 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import itertools
 import json
 import os
 import random
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 import textwrap
 import unittest
 from unittest import mock
@@ -2232,6 +2236,57 @@ def body_clear(k: str, found: list, at: int = 0) -> int:
     return n
 
 
+def real_keys() -> dict:
+    """Throwaway keys that the tools of the system make now, in a temp dir that is deleted after: the structure of
+    each body is real, not only its armor label (codex on #254/#256). A key whose tool is absent is left out; the
+    tests skip when none is there. Each key has no use outside this test run."""
+    keys: dict = {}
+    with tempfile.TemporaryDirectory() as tmp:
+        def run(*cmd, **kw):
+            try:
+                return subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=True, **kw).stdout
+            except (OSError, subprocess.SubprocessError):
+                return ""
+        if shutil.which("openssl"):
+            for name, cmd in (("RSA PKCS#1", ("genrsa", "-traditional", "2048")),
+                              ("EC", ("ecparam", "-name", "prime256v1", "-genkey", "-noout")),
+                              ("PKCS#8 RSA", ("genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048")),
+                              ("PKCS#8 EC", ("genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256")),
+                              ("PKCS#8 Ed25519", ("genpkey", "-algorithm", "ed25519"))):
+                out = run("openssl", *cmd)
+                if out.startswith(DASHES + "BEGIN") and "PRIVATE KEY" in out:
+                    keys[name] = out
+        if shutil.which("ssh-keygen"):
+            f = os.path.join(tmp, "id")
+            run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "a test key", "-f", f)
+            if os.path.exists(f):
+                keys["OpenSSH Ed25519"] = Path(f).read_text()
+        if shutil.which("gpg"):
+            home = tempfile.mkdtemp(prefix="g", dir="/tmp" if os.path.isdir("/tmp") else None)
+            try:
+                os.chmod(home, 0o700)
+                g = ("gpg", "--homedir", home, "--batch", "--pinentry-mode", "loopback", "--passphrase", "")
+                run(*g, "--quick-gen-key", "a test key <test@example.com>", "ed25519", "default", "never")
+                out = run(*g, "--armor", "--export-secret-keys")
+                if "PGP PRIVATE KEY BLOCK" in out:
+                    keys["PGP"] = out
+            finally:
+                if shutil.which("gpgconf"):
+                    run("gpgconf", "--homedir", home, "--kill", "all")
+                shutil.rmtree(home, ignore_errors=True)
+    return keys
+
+
+_REAL: dict = {}
+
+
+def real() -> dict:
+    """real_keys(), made once per test run."""
+    if not _REAL:
+        _REAL.update(real_keys() or {"": ""})
+    return {k: v for k, v in _REAL.items() if k}
+
+
 class Issue254Tests(unittest.TestCase):
     """#254: a whole private key whose base64 body holds a placeholder word (/fake, +dummy, a line that starts with
     sample) was dropped as a placeholder: every body character stayed clear, on next too."""
@@ -2252,6 +2307,25 @@ class Issue254Tests(unittest.TestCase):
                     with self.subTest(word=name, channel=channel, layout=layout):
                         found = by_leaf({"key": v + " (sample)"}, channel, layout)
                         self.assertEqual(body_clear(v, found.get(("key",), [])), 0)
+
+    def test_a_real_key_with_a_placeholder_word_in_its_body_is_masked(self):
+        keys = real()
+        if not keys:
+            self.skipTest("no key tool (openssl, ssh-keygen, gpg) on this system")
+        for name, k in keys.items():
+            k = k.strip()
+            # a word in the random part of the body: the middle body line, past the fixed first bytes of a short key
+            lines = [i for i, ln in enumerate(k.split("\n")) if len(ln) >= 40 and ":" not in ln and DASHES not in ln]
+            line = lines[len(lines) // 2]
+            for word in ("/fake", "+dummy"):
+                v = with_word(k, word, line, 8 if len(lines) > 1 else 40)
+                for channel in CHANNELS:
+                    with self.subTest(key=name, word=word, channel=channel):
+                        self.assertEqual(body_clear(v, D.findings(v, channel=channel)), 0)
+                    for layout in ("lines", "json"):
+                        with self.subTest(key=name, word=word, channel=channel, layout=layout):
+                            found = by_leaf({"key": v + " (sample)"}, channel, layout)
+                            self.assertEqual(body_clear(v, found.get(("key",), [])), 0)
 
     def test_a_key_with_a_placeholder_word_after_a_cut_key_is_masked(self):
         """The late key pass judges the body after its BEGIN line as a piece of its own: the BEGIN line before it
@@ -2296,17 +2370,23 @@ class Issue256Tests(unittest.TestCase):
     the lines that another rule took. findings_by_leaf now scans such a run of strings joined (leaves._key_lists)."""
 
     def keys(self) -> dict:
+        """Real keys of each kind (real_keys), and the seeded ones of this file where a tool is absent."""
         ed = Round8Tests.ed25519(7)
-        return {"RSA": FULL, "EC": key(3, "EC PRIVATE KEY"), "PKCS#8": key(4, "PRIVATE KEY"),
-                "OpenSSH": key(5), "PKCS#8 Ed25519": f"{DASHES}BEGIN PRIVATE KEY{DASHES}\n{ed}\n"
-                                                    f"{DASHES}END PRIVATE KEY{DASHES}\n", "PGP": pgp(6)}
+        pk8 = f"{DASHES}BEGIN PRIVATE KEY{DASHES}\n{ed}\n{DASHES}END PRIVATE KEY{DASHES}\n"
+        seeded = {"RSA seeded": FULL, "OpenSSH seeded": key(5), "PGP seeded": pgp(6), "PKCS#8 Ed25519 seeded": pk8}
+        return {**seeded, **real()}
 
     def test_a_key_as_a_list_of_lines_is_masked_in_both_layouts(self):
-        for name, k in self.keys().items():
-            lines = k.rstrip("\n").split("\n")
+        keys = self.keys()
+        self.assertGreaterEqual(len(keys), 4)
+        for name, k in keys.items():
+            lines = k.strip().split("\n")
             body = [(i, ln) for i, ln in enumerate(lines) if ln and not ln.startswith(DASHES) and ":" not in ln]
-            for where, obj, base in (("top", {"key": lines, "after": "ok"}, ("key",)),
-                                     ("in a row", {"rows": [{"key": lines, "n": "x"}]}, ("rows", 0, "key"))):
+            for where, obj, base, near in (
+                    ("top", {"key": lines, "after": "ok"}, ("key",), ("after",)),
+                    ("in a row", {"rows": [{"key": lines, "n": "ok"}]}, ("rows", 0, "key"), ("rows", 0, "n"))):
+                paths = [x.path for x in L.json_text(obj)[1]]
+                self.assertIn(near, paths)
                 for layout in ("lines", "json"):
                     for channel in CHANNELS:
                         with self.subTest(key=name, where=where, layout=layout, channel=channel):
@@ -2317,7 +2397,7 @@ class Issue256Tests(unittest.TestCase):
                                 self.assertEqual(clear(ln, got), [], (i, ln))
                                 # each part only where no finding of the string is: no character twice
                                 self.assertEqual(sum(m.end - m.start for m in got), len(ln), (i, ln))
-                            self.assertEqual(found.get(("after",), []), [])
+                            self.assertEqual(found.get(near, []), [])
 
     def test_a_run_is_one_list_from_a_begin_line_alone_to_its_end_line(self):
         k = FULL.rstrip("\n").split("\n")
@@ -2339,6 +2419,115 @@ class Issue256Tests(unittest.TestCase):
         for layout in ("lines", "json"):
             with self.subTest(layout=layout):
                 self.assertEqual(by_leaf(obj, "tool", layout).get(("a", 2), []), [])
+
+    @staticmethod
+    def runs_of(n: int, other: int = 0) -> tuple:
+        """n key lists (full RSA keys, one line per string) after `other` lists of two words, a password field, and
+        the strings."""
+        obj: dict = {f"o{i}": ["one", "two"] for i in range(other)}
+        obj.update({f"k{i}": key(30 + i, "RSA PRIVATE KEY").strip().split("\n") for i in range(n)})
+        obj["pw"] = "password=" + PASSWORD
+        return obj, L.json_text(obj)[1]
+
+    def test_a_deadline_that_passes_while_the_runs_are_found_stops_the_scan(self):
+        """A step clock (no wall time): the deadline passes at the first string _key_runs looks at. The scan stops
+        within 256 strings, keeps the findings of the steps before and names as read only strings in no key list."""
+        from maisecrets.detection import deadline
+        long = {"k0": [f"{DASHES}BEGIN RSA PRIVATE KEY{DASHES}"] + ["QUJD" * 16] * 1000, "pw": "password=" + PASSWORD}
+        calls, real_alone, real_passed = [], PM.header_alone, deadline.passed
+
+        def alone(v):
+            calls.append(1)
+            return real_alone(v)
+        for (case, obj), layout in itertools.product((("many lists", self.runs_of(1, 1000)[0]), ("a long list", long)),
+                                                     ("lines", "json")):
+            calls.clear()
+            with self.subTest(case=case, layout=layout), mock.patch.object(PM, "header_alone", alone), \
+                    mock.patch.object(deadline, "passed", lambda d=None: bool(calls) or real_passed(d)):
+                with self.assertRaises(deadline.ScanIncomplete) as got:
+                    L.findings_by_leaf(D, obj, channel="tool", layout=layout, deadline=10 ** 9)
+                self.assertLessEqual(len(calls), 300, "the strings after the deadline were looked at")
+                self.assertTrue([x for x, m in got.exception.findings if x and x.path == ("pw",)], "the findings stay")
+                self.assertFalse([x for x in got.exception.read if x.path[0].startswith("k")])
+
+    def test_a_deadline_that_passes_after_a_run_stops_before_the_next_join(self):
+        """The deadline passes once the first run is scanned and placed: no later run is joined or scanned, the
+        parts of the first stay, and its strings are read whole, the strings of the later runs not."""
+        from maisecrets.detection import deadline
+        obj, every = self.runs_of(5)
+        placed, joins, real_merged, real_passed = [], [], L._merged, deadline.passed
+        real_findings = Detector.findings
+
+        def merged(spans):
+            placed.append(1)
+            return real_merged(spans)
+
+        def findings(self_, text, *a, **kw):
+            if placed:
+                joins.append(text[:40])
+            return real_findings(self_, text, *a, **kw)
+        for layout in ("lines", "json"):
+            placed.clear(), joins.clear()
+            with self.subTest(layout=layout), mock.patch.object(L, "_merged", merged), \
+                    mock.patch.object(Detector, "findings", findings), \
+                    mock.patch.object(deadline, "passed", lambda d=None: bool(placed) or real_passed(d)):
+                with self.assertRaises(deadline.ScanIncomplete) as got:
+                    L.findings_by_leaf(D, obj, channel="tool", layout=layout, deadline=10 ** 9)
+                self.assertEqual([j for j in joins if j.startswith(DASHES + "BEGIN")], [])
+                # the strings after the first two of a list: only _key_lists reads a key there (json reads the first)
+                lists = {x.path[0] for x, m in got.exception.findings
+                         if x is not None and m.kind == "private-key" and x.path[-1] >= 2}
+                self.assertEqual(lists, {"k0"})
+                read = {x.path for x in got.exception.read}
+                self.assertTrue({x.path for x in every if x.path[0] == "k0"} <= read)
+                self.assertFalse([p for p in read if p[0] in ("k1", "k2", "k3", "k4")])
+
+    def test_a_deadline_in_the_late_step_leaves_the_strings_of_a_key_list_unread(self):
+        """A step before _key_lists that stops at its deadline names its strings as read: those of a key list are not
+        read whole yet, since their key comes in _key_lists."""
+        from maisecrets.detection import deadline
+        obj, every = self.runs_of(2, 3)
+
+        def late(detector, found, every, *a, **kw):
+            raise deadline.ScanIncomplete(found, "deadline", list(every))
+        for layout in ("lines", "json"):
+            with self.subTest(layout=layout), mock.patch.object(L, "_late_last", late):
+                with self.assertRaises(deadline.ScanIncomplete) as got:
+                    L.findings_by_leaf(D, obj, channel="tool", layout=layout, deadline=10 ** 9)
+                read = {x.path[0] for x in got.exception.read}
+                self.assertEqual(read & {"k0", "k1"}, set())
+                self.assertTrue({"o0", "pw"} <= read)
+
+    def test_the_parts_of_many_findings_in_one_run_cost_linear_time(self):
+        """A run of n strings whose joined text holds n findings, and one string with n spans that n findings cross:
+        each string reads only the findings over it (a cursor), and the spans of a string are merged once."""
+        class Fake:   # a detector that gives one private-key finding per line of the joined text, or per 8 characters
+            def __init__(self, step):
+                self.step = step
+
+            def findings(self, text, channel="tool", **kw):
+                if self.step:
+                    return [core.Match("private-key", "SECRET", text[i:i + 8], i, min(i + 8, len(text)))
+                            for i in range(0, len(text), self.step)]
+                out, at = [], 0
+                for ln in text.split("\n"):
+                    out.append(core.Match("private-key", "SECRET", ln, at, at + len(ln)))
+                    at += len(ln) + 1
+                return out
+        head = f"{DASHES}BEGIN RSA PRIVATE KEY{DASHES}"
+
+        def many_lines(n):
+            every = L.json_text({"a": [head] + ["QUJD" * 4] * n})[1]
+            return Fake(0), [], every
+
+        def many_spans(n):
+            every = L.json_text({"a": [head, "QUJD" * (n // 4)]})[1]
+            long = every[1]
+            found = [(long, core.Match("email", "EMAIL", "x", i, i + 2)) for i in range(0, len(long.value), 4)]
+            return Fake(8), found, every
+        for name, make in (("many lines", many_lines), ("many spans", many_spans)):
+            with self.subTest(case=name):
+                assert_linear(self, lambda a: L._key_lists(a[0], a[1], a[2], "tool", {}), make, 40_000)
 
     def test_a_list_of_strings_with_no_key_gives_nothing_new(self):
         obj = {"a": [f"{DASHES}BEGIN PRIVATE KEY{DASHES}", "your key here", f"{DASHES}END PRIVATE KEY{DASHES}"]}
