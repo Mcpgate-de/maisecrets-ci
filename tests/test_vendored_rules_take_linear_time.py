@@ -1,10 +1,11 @@
-"""Each loaded vendored betterleaks rule searches adversarial texts built from its own keyword in linear time (#248).
+"""A regression screen: each loaded vendored betterleaks rule, on adversarial texts after each of its keywords (#248).
 
 Run: python3 -m unittest tests.test_vendored_rules_take_linear_time -v
 betterleaks runs its rules on RE2, which never backtracks; the detector runs them on Python's re. A sync brought
 maptiler-api-key-url, whose host run `(?:[a-z0-9-]+\\.)*` before maptiler.com was quadratic on a long dotted run
-(40 KB: 9.5 s). This test tries every loaded rule on fourteen text shapes after its keywords, so the next such
-upstream rule goes red here. Only a slow search is measured again at four times the size; when the bare regex grows
+(40 KB: 9.5 s). This test tries every loaded rule on fourteen text shapes after each of its keywords, so the next
+such upstream rule goes red here. It is a screen, not a guarantee: a shape it does not build can still be slow. A
+search over 1 ms is measured again from batches of CPU time, also at four times the size; when the bare regex grows
 faster than the text, the scan of the same texts decides (it may never run the rule on such a text).
 """
 from __future__ import annotations
@@ -17,12 +18,13 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import _isolate  # noqa: E402,F401  first: a temp vault home, never the real one
-from _timing import assert_linear, cpu_best  # noqa: E402
+from _timing import assert_linear, cpu_per_call  # noqa: E402
 
 from maisecrets import detect  # noqa: E402
 
-SMALL = 1500        # characters of the run; a slow search is measured again at four times the size
-SLOW = 0.01         # seconds: a search below this at SMALL is not measured again
+SMALL = 1500        # characters of the run; a search over FLOOR is measured again, also at four times the size
+FLOOR = 0.001       # seconds of one search at SMALL (wall clock, a screen only: the CPU clock of Windows moves in
+                    # steps of 15.6 ms); the growth is then judged from batches of CPU time, on any machine speed
 MOST = 8.0          # four times the text: linear is 4 times the time, quadratic 16 times
 
 
@@ -46,6 +48,12 @@ def shapes(kw: str, n: int) -> dict:
     }
 
 
+def _growth(fn, small: str, big: str) -> tuple:
+    """CPU seconds of one call of fn on small and on big, each from batches of at least 20 ms."""
+    return (cpu_per_call(fn, small, runs=2, batch=0.02, most=64),
+            cpu_per_call(fn, big, runs=2, batch=0.02, most=64))
+
+
 def _scan(text: str) -> None:
     # a new object with the same text: the scan keeps the index of the last text it saw, by identity
     detect.scan(text[:1] + text[1:], channel="tool")
@@ -57,22 +65,27 @@ class VendoredRulesTakeLinearTimeTests(unittest.TestCase):
         self.assertGreater(len(rules), 400)
         slow = []
         for r in rules:
-            for kw in list(r.keywords or ["token"])[:3]:
-                for name in shapes(kw, SMALL):
-                    small = shapes(kw, SMALL)[name]
-                    t0 = time.process_time()
+            for kw in list(r.keywords or ["token"]):
+                for name, small in shapes(kw, SMALL).items():
+                    t0 = time.perf_counter()
                     r.regex.search(small)
-                    if time.process_time() - t0 < SLOW:
+                    one = time.perf_counter() - t0
+                    if one < FLOOR:
                         continue
                     big = shapes(kw, 4 * SMALL)[name]
-                    a, b = cpu_best(r.regex.search, small), cpu_best(r.regex.search, big)
-                    if b <= SLOW or b <= MOST * a:
+                    t0 = time.perf_counter()
+                    r.regex.search(big)
+                    if time.perf_counter() - t0 < 6 * one:          # a first look; quadratic is 16 times
+                        continue
+                    a, b = _growth(r.regex.search, small, big)
+                    if b <= MOST * a:
                         continue
                     # the bare regex grows: the scan may still never run it on such a text (curl-auth-header, the
                     # same on v1.10.1, waits for -H or --header). What counts is the scan of the text
-                    a, b = cpu_best(_scan, small), cpu_best(_scan, big)
-                    if b > SLOW and b > MOST * a:
-                        slow.append(f"{r.id} {name}: {a * 1000:.1f} ms, then {b * 1000:.1f} ms for 4 times the text")
+                    a, b = _growth(_scan, small, big)
+                    if b > MOST * a:
+                        slow.append(f"{r.id} {name} ({kw}): {a * 1000:.2f} ms, then {b * 1000:.2f} ms for 4 times "
+                                    "the text")
         self.assertEqual(slow, [])
 
     def test_a_long_dotted_run_after_maptiler_com_takes_linear_time(self):
