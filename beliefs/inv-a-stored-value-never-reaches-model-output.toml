@@ -31,8 +31,8 @@ replace = "*escaped]"
 [[proof]]
 path = "the fingerprint match of a live value"
 file = "maisecrets/tool_output.py"
-find = "            if key is None:\n                continue\n            from .vault import Entry"
-replace = "            if True:\n                continue\n            from .vault import Entry"
+find = "            if key is not None:\n                # a URL-decoded or JSON-unescaped candidate"
+replace = "            if False:\n                # a URL-decoded or JSON-unescaped candidate"
 
 [[proof]]
 path = "the Codex block reason carries the redacted output"

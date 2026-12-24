@@ -37,6 +37,16 @@ a to-do.
   such a finding at the `\r`: a cut cannot tell a new field from a continuation of the value (`SSN=078-05\r  -1120`),
   a shorter value no longer spreads to its copies in other fields, and with nested field spans a later hit could take
   the place of a longer one.
+- **A value from a server that holds half a surrogate pair withholds the result (#268).** The encoded forms of a value
+  a server gave the session (base64, hex, URL) need its UTF-8 bytes, and half a pair has none. In a PostToolUse
+  result that holds such a value, the hook fails closed and withholds the whole result. Nothing leaks. In the
+  payload of PostToolUse, PostToolUseFailure, UserPromptSubmit and the mod's rewrite, half a pair is written as its
+  escape text first; a result with no hit then passes as the client sent it, and a prompt with no hit goes through.
+  A PreToolUse call is not changed: its arguments run, and they keep the client's form.
+- **A stored value that held half a surrogate pair resolves to its escape text (#268).** The hook stores it as the
+  six characters of its escape, so its placeholder gives the escape text back, not the original character.
+- **The PreToolUse hook has no escape step for half a surrogate pair (#268).** No path to a raise was found there; if
+  one is found, the hook fails closed.
 - **A scheme word in another case outside an Authorization header (#243).** `Bearer` and `Basic` mark the value
   after them anywhere (rule auth-scheme). `bearer`, `BASIC` and the other cases mark it only after an
   `Authorization:` or `Proxy-Authorization:` label (also quoted, in curl -H, as a JSON key or an assignment, or after

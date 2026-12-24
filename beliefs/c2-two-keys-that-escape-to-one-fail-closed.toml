@@ -1,0 +1,13 @@
+# c2-two-keys-that-escape-to-one-fail-closed: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c2-two-keys-that-escape-to-one-fail-closed"
+control = "C2"
+serves = ["M1.2"]
+statement = "When two keys of one object are the same once half a surrogate pair is written as its escape text, the hook fails closed: no field goes unchecked because the other key took its place (#268)."
+runner = ["tests/test_lone_surrogate_escape.py::LoneCharacterTests::test_a_key_that_becomes_the_same_as_another_fails_closed"]
+
+[proof]
+file = "maisecrets/tool_output.py"
+find = '''        if len({k for k, _ in pairs}) < len(pairs):
+'''
+replace = '''        if False:
+'''
