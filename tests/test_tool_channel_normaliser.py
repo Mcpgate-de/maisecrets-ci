@@ -11,10 +11,12 @@ Every value is built at run time from parts, so no literal sits in the tree and 
 from __future__ import annotations
 
 import base64
+import contextlib
 import gzip
 import json
 import os
 import random
+import re
 import string
 import sys
 import unittest
@@ -247,15 +249,16 @@ class RecordGzipPoolTests(unittest.TestCase):
 
     def _inflated(self, obj) -> tuple:
         """The bytes every gzip inflate of one record scan made (also those of a broken stream or a refused output),
-        the number of inflates, and the findings."""
+        the number of inflates, and the findings. An inflate is one that the pool charges, also one that zlib's memo
+        answers (#250: the same run in every record is unpacked by zlib once)."""
         got = []
-        real = normalise._inflate
+        real = normalise._inflate_once
 
         def spy(*a):
             out = real(*a)
             got.append(out[1])
             return out
-        with mock.patch.object(normalise, "_inflate", spy):
+        with mock.patch.object(normalise, "_inflate_once", spy):
             found = leaves.findings_by_leaf(self.detector, obj, channel="tool")
         return sum(got), len(got), found
 
@@ -292,10 +295,12 @@ class RecordGzipPoolTests(unittest.TestCase):
     def test_a_run_whose_output_is_refused_does_not_inflate(self):
         """63 text runs take the candidates of a record; the gzip run then takes the last for its bytes, and the take
         of its output would refuse it. The inflate must not run, or each record inflates without paying the pool. The
-        count is zlib's own output, not the charge the code reports."""
+        count is zlib's own output, not the charge the code reports. Each record has a run of its own: zlib's memo
+        unpacks equal runs once (#250)."""
         texts = " ".join([b64("abcdefghijklmnopqr")] * (normalise.MAX_CANDIDATES - 1))
-        cases = {"refused": [{"f": texts + " " + self.BOMB} for _ in range(100)],
-                 "plain": [{"f": self.BOMB} for _ in range(100)]}
+        bombs = [base64.b64encode(gz(b"a" * 70000 + str(i).encode())).decode() for i in range(100)]
+        cases = {"refused": [{"f": texts + " " + bomb} for bomb in bombs],
+                 "plain": [{"f": bomb} for bomb in bombs]}
         real = normalise.zlib.decompressobj
         for name, obj in cases.items():
             made = []
@@ -499,8 +504,10 @@ class ResultGzipPoolTests(unittest.TestCase):
         return out["hookSpecificOutput"]["updatedToolOutput"]["items"]
 
     def test_many_gzip_bombs_cost_one_pool_and_the_strings_past_it_are_withheld(self):
+        """Each string has a bomb of its own: zlib's memo unpacks equal runs once (#250), which would hide work past
+        the pool."""
         from maisecrets import hooks
-        items = ["KEY=" + self.BOMB for _ in range(100)]
+        items = ["KEY=" + base64.b64encode(gz(b"a" * 60000 + str(i).encode())).decode() for i in range(100)]
         inflated = []
         real = normalise._inflate
 
@@ -510,7 +517,7 @@ class ResultGzipPoolTests(unittest.TestCase):
             return got
         with mock.patch.object(normalise, "_inflate", spy):
             out = hooks.post_tool(self._payload(items))
-        self.assertLessEqual(sum(inflated), hooks.GZIP_POOL + normalise.GZIP_OWN * len(self.BOMB) * 100,
+        self.assertLessEqual(sum(inflated), hooks.GZIP_POOL + normalise.GZIP_OWN * sum(len(s) - 4 for s in items),
                              "the whole result inflates one pool and each run's own part")
         held = [s for s in self._items(out) if s == hooks.GZIP_HELD]
         self.assertGreater(len(held), 50, "the strings past the pool are withheld")
@@ -546,7 +553,7 @@ class ResultGzipPoolTests(unittest.TestCase):
             return got
         with mock.patch.object(normalise, "_inflate", spy):
             out = hooks.post_tool(self._payload([blob] * 8 + [key]))
-        self.assertEqual(len(inflated), 9, "each run is inflated once")
+        self.assertEqual(len(inflated), 2, "each distinct run is inflated once: the eight blobs are one (#250)")
         self.assertLess(8 * normalise.MAX_DECODED + inflated[-1], hooks.GZIP_POOL, "premise: inside the pool")
         last = self._items(out)[-1]
         self.assertNotEqual(last, hooks.GZIP_HELD)
@@ -587,6 +594,204 @@ class ResultGzipPoolTests(unittest.TestCase):
                 self.assertNotEqual(last, key)
                 self.assertNotIn(token, json.dumps(out))
                 self.assertNotIn(key[:40], json.dumps(out))
+
+    @staticmethod
+    def _hinted_runs(seed: int) -> tuple:
+        """A gzip blob and a gzip key whose base64 holds the late rules' hint (the header time, #249), and the token."""
+        token = "gh" + "p_" + "".join("abcdefghijklmnopqrstuvwxyz0123456789"[(i * seed) % 36] for i in range(36))
+        log = "".join(f"2026-11-29 10:{i % 60:02d}:00 INFO request served in 12 ms\n" for i in range(220))
+        key = base64.b64encode(gz((log + f"GITHUB_TOKEN={token}\n").encode(), 1797818816)).decode()
+        blob = base64.b64encode(gz(b"0" * 76000, 1797818816)).decode()
+        return blob, key, token
+
+    @staticmethod
+    def _der_body() -> str:
+        """The base64 of a synthetic Ed25519 PKCS#8 body (its key bytes 0 to 31)."""
+        return base64.b64encode(bytes.fromhex("302e020100300506032b657004220420") + bytes(range(32))).decode()
+
+    @staticmethod
+    def _without_memo():
+        """The inflate of next (8d845f94): each call runs zlib."""
+        return mock.patch.object(normalise, "_inflate_once", lambda raw, cap, pool: normalise._inflate(raw, cap))
+
+    @staticmethod
+    def _counted(inflated: list):
+        real = normalise._inflate
+
+        def spy(*a):
+            got = real(*a)
+            inflated.append(got[1])
+            return got
+        return mock.patch.object(normalise, "_inflate", spy)
+
+    @staticmethod
+    def _plain_json(out) -> str:
+        """The answer with the numbers of its placeholders taken out."""
+        return re.sub("(\u27e6[A-Z_]+)_c[0-9]+", r"\1", json.dumps(out, sort_keys=True, ensure_ascii=False))
+
+    def test_a_memo_inflate_answers_as_zlib_for_every_cap(self):
+        """#250: _inflate_once gives what _inflate gives for the same bytes and cap, in any order of caps: a stream
+        read whole, one cut by its cap, a cut stream, a broken trailer and a second member."""
+        data = gz(b"line of a log\n" * 3000)
+        cases = {"whole": data, "cut": data[:len(data) // 2], "trailer": data[:-8] + b"\x00" * 8,
+                 "members": data + gz(b"second member\n")}
+        caps = [10, 11, 41_999, 42_000, 1, 0x10000, 42_000, 42_001, 42_014, 5, 100_000, 42_000]
+        for name, raw in cases.items():
+            for order in (caps, caps[::-1]):
+                with self.subTest(case=name, first=order[0]), normalise.one_gzip_pool(1_048_576):
+                    pool = normalise._POOL.get()
+                    for cap in order:
+                        self.assertEqual(normalise._inflate_once(raw, cap, pool), normalise._inflate(raw, cap), cap)
+
+    def test_the_memo_falls_back_to_zlib_where_it_does_not_hold_the_answer(self):
+        """#250: zlib runs again after a smaller first cap and for a stream that breaks within the cap; the memo
+        answers a smaller cap after a larger one and any cap after the whole output."""
+        data = gz(b"line of a log\n" * 3000)   # 42,000 bytes
+        broken = data[:-8] + b"\x00" * 8      # a wrong trailer: it breaks only at the end
+        for name, raw, caps, runs in (("smaller first cap, then larger", data, [10, 20_000, 42_000], 3),
+                                      ("larger first cap, then smaller", data, [20_000, 10, 19_999], 1),
+                                      ("whole output first", data, [100_000, 10, 42_000, 5], 1),
+                                      ("a stream that breaks within the cap", broken, [100_000, 100_000], 2),
+                                      ("a broken stream read before its break", broken, [20_000, 10, 100_000], 2)):
+            inflated: list = []
+            with self.subTest(case=name), normalise.one_gzip_pool(1_048_576), self._counted(inflated):
+                pool = normalise._POOL.get()
+                for cap in caps:
+                    normalise._inflate_once(raw, cap, pool)
+                self.assertEqual(len(inflated), runs, "zlib runs")
+
+    def test_the_memo_lives_only_in_its_pool(self):
+        """#250: outside a pool, and after a pool closed, each inflate runs zlib."""
+        blob = base64.b64encode(gz(b"0" * 30000)).decode()
+        inflated: list = []
+        with self._counted(inflated):
+            normalise.normalise("K=" + blob, ("decode",))
+            normalise.normalise("K=" + blob, ("decode",))
+            self.assertEqual(len(inflated), 2, "no pool: zlib runs for each read")
+            with normalise.one_gzip_pool(1_048_576):
+                normalise.normalise("K=" + blob, ("decode",))
+                normalise.normalise("K=" + blob, ("decode",))
+            self.assertEqual(len(inflated), 3, "in a pool: once")
+            normalise.normalise("K=" + blob, ("decode",))
+            self.assertEqual(len(inflated), 4, "after the pool: zlib runs again")
+
+    def test_a_repeated_run_leaves_the_pool_as_next_after_each_read(self):
+        """#250: the same gzip run read again and again, in a pool that runs out: after each read the pool's balance and
+        cuts are those of next; a read in read_again() takes nothing from the pool, as on next."""
+        blob = base64.b64encode(gz(b"0" * 76000)).decode()   # each read takes the text's whole budget
+        small = base64.b64encode(gz(b"1" * 20000)).decode()   # read whole while the pool lasts
+        seen = {}
+        for name in ("next", "head"):
+            steps = []
+            with normalise.one_gzip_pool(200_000), \
+                    (self._without_memo() if name == "next" else contextlib.nullcontext()):
+                for _ in range(5):
+                    for run in (blob, small):
+                        text = normalise.normalise("K=" + run, ("decode",)).text
+                        steps.append((normalise._POOL.get()[0], normalise.pool_cuts(), len(text)))
+                with normalise.read_again():
+                    text = normalise.normalise("K=" + blob, ("decode",)).text
+                    steps.append((normalise._POOL.get()[0], normalise.pool_cuts(), len(text)))
+            seen[name] = steps
+        self.assertEqual(seen["head"], seen["next"])
+        self.assertEqual(seen["head"][-1][:2], seen["head"][-2][:2], "read_again() takes nothing from the pool")
+        self.assertLess(seen["head"][-2][0], seen["head"][0][0], "premise: the pool runs out over the reads")
+
+    def test_a_hinted_string_inflates_each_gzip_run_once_and_scans_as_before(self):
+        """#250: the late rules scan a hinted string again; that scan takes the gzip output of the first one from the
+        pool's memo, not from zlib. It is charged and counted as before, so the findings, the pool and its cuts are
+        those of next."""
+        _blob, key, _token = self._hinted_runs(29)
+        blob = base64.b64encode(gz(b"0" * 30000, 1797818816)).decode()   # the text keeps budget for the key
+        text = "A=" + blob + "\nB=" + key
+        self.assertTrue(late_rules.hinted(text), "premise: the hinted path")
+        got = {}
+        for name in ("next", "head"):
+            inflated: list = []
+            with normalise.one_gzip_pool(1_048_576), self._counted(inflated), \
+                    (self._without_memo() if name == "next" else contextlib.nullcontext()):
+                found = [(m.kind, m.type, m.start, m.end) for m in detect.scan(text, channel="tool")]
+                got[name] = (found, normalise._POOL.get()[0], normalise.pool_cuts(), len(inflated))
+        self.assertEqual(got["next"][3], 4, "premise: next inflates each run twice")
+        self.assertEqual(got["head"][3], 2, "each run is inflated once")
+        self.assertEqual(got["head"][:3], got["next"][:3], "the same findings, pool and cuts as next")
+        key_at = text.index(key)
+        self.assertIn(key_at, [a for _k, _t, a, b in got["head"][0] if b == key_at + len(key)],
+                      "the key run is one hit, whole")
+
+    def test_a_hinted_result_near_the_pool_inflates_once_and_answers_as_before(self):
+        """#250: 15 hinted blobs and a hinted key: zlib runs once per distinct run, and the answer is the one of next
+        (the late scan still charges the pool, so the key is withheld as on next)."""
+        from maisecrets import hooks
+        blob, key, token = self._hinted_runs(31)
+        self.assertTrue(late_rules.hinted(blob) and late_rules.hinted(key), "premise: the hinted path")
+        items = [blob] * 15 + [key]
+        got = {}
+        for name in ("next", "head"):
+            inflated: list = []
+            with self._counted(inflated), (self._without_memo() if name == "next" else contextlib.nullcontext()):
+                got[name] = (self._plain_json(hooks.post_tool(self._payload(items))), len(inflated))
+        self.assertEqual(got["next"][1], 32, "premise: next inflates each run twice")
+        self.assertEqual(got["head"][1], 2, "each distinct run is inflated once: the 15 blobs are one")
+        self.assertEqual(got["head"][0], got["next"][0], "the same answer as next")
+        self.assertEqual(json.loads(got["head"][0])["hookSpecificOutput"]["updatedToolOutput"]["items"][-1],
+                         hooks.GZIP_HELD)
+        self.assertNotIn(token, got["head"][0])
+        self.assertNotIn(key[:40], got["head"][0])
+
+    def test_a_hex_key_after_a_hinted_gzip_run_keeps_its_whole_hit(self):
+        """#250, Gate A of 4cc29bc3: a memo that gave the late scan more gzip output than next's second inflate used up
+        the text's budget, and a later hex-encoded private key body was no hit. Its hit is the whole hex run, as on
+        next, alone and with the same gzip run in an earlier string of the record."""
+        blob = base64.b64encode(gz(b"0" * 76000, 1797818816)).decode()
+        run = self._der_body().encode().hex()
+        s = blob + " " + run
+        self.assertTrue(late_rules.hinted(s), "premise: the hinted path")
+        from maisecrets.detection import Active, Detector
+        det = Detector(regions=Active(regions=("generic", "de"), languages=("en", "de"), source="pool test"))
+        for obj in ({"data": s}, {"a": blob, "data": s}):
+            with self.subTest(keys=list(obj)):
+                got = {}
+                for name in ("next", "head"):
+                    with self._without_memo() if name == "next" else contextlib.nullcontext():
+                        got[name] = sorted((x.path, m.kind, m.start, m.end)
+                                           for x, m in leaves.findings_by_leaf(det, obj, channel="tool"))
+                want = (("data",), "private-key-der-base64", len(blob) + 1, len(s))
+                self.assertIn(want, [(tuple(p), k, a, b) for p, k, a, b in got["next"]], "premise: next finds it")
+                self.assertEqual(got["head"], got["next"])
+
+    def test_an_unhinted_gzip_key_after_hinted_blobs_is_withheld_as_before(self):
+        """#250, Gate A of 4cc29bc3: a late scan that paid nothing left pool for an unhinted gzip run with a private key
+        body inside, which the late rules never read; next withholds that string (its pool is spent), and so does
+        head."""
+        from maisecrets import hooks
+        blob, _key, _token = self._hinted_runs(31)
+        der = self._der_body()
+        key = next(k for k in (base64.b64encode(gz(b"line\n" * (2000 + i) + der.encode() + b"\n", i)).decode()
+                               for i in range(200)) if not late_rules.hinted(k))
+        items = [blob] * 15 + [key]
+        got = {}
+        for name in ("next", "head"):
+            with self._without_memo() if name == "next" else contextlib.nullcontext():
+                got[name] = self._plain_json(hooks.post_tool(self._payload(items)))
+        self.assertEqual(json.loads(got["next"])["hookSpecificOutput"]["updatedToolOutput"]["items"][-1],
+                         hooks.GZIP_HELD, "premise: next withholds it")
+        self.assertEqual(got["head"], got["next"])
+        self.assertNotIn(key[:40], got["head"])
+
+    def test_a_run_read_again_takes_its_text_budget(self):
+        """#245, Gate B of #250: a run that the last step of a record scan reads again (read_again) gives its output cut
+        to what its text may still decode, and that text's budget pays for it, as a new inflate would."""
+        blob = base64.b64encode(gz(b"0" * 30000)).decode()
+        raw = base64.b64decode(blob)
+        with normalise.one_gzip_pool(1_048_576):
+            self.assertEqual(normalise.decode_run(blob), "0" * 30000, "premise: the pool holds the whole output")
+            with normalise.read_again():
+                budget = normalise.Budget()
+                budget.decoded = 10_000
+                out = normalise.decode_run(blob, budget=budget)
+        self.assertEqual(out, "0" * (10_000 - len(raw)), "the output is cut to the text's budget")
+        self.assertEqual((budget.decoded, budget.candidates), (0, normalise.MAX_CANDIDATES - 2), "the budget pays")
 
     def test_the_pool_closes_on_an_error_inside_it(self):
         """Gate A M1: the pool of a result ends with the hook call, also when a step inside it raises."""

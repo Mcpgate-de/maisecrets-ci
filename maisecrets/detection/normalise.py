@@ -262,7 +262,8 @@ def one_gzip_pool(size: int = MAX_DECODED):
     if _POOL.get() is not None:
         yield
         return
-    token = _POOL.set([size, 0, {}, False])   # the pool, its cuts, the output of each run, read again
+    # the pool, its cuts, the output of each run, read again, the inflates (_inflate_once)
+    token = _POOL.set([size, 0, {}, False, {}])
     try:
         yield
     finally:
@@ -325,6 +326,25 @@ def _inflate(raw: bytes, cap: int):
     return bytes(out), len(out), d.eof, d.eof and _member_follows(d.unused_data)
 
 
+def _inflate_once(raw: bytes, cap: int, pool):
+    """_inflate(raw, cap), from the pool's longest inflate of the same bytes whenever that output decides the answer
+    for the new cap exactly: the late rules scan a hinted string again (#250). zlib runs again after a smaller first
+    cap, and for a stream that breaks within the cap (no output to keep). The caller charges and counts it as an
+    inflate, so what is withheld and what each scan decodes stay as before; only zlib's work is not done twice."""
+    memo = None if pool is None else pool[4]
+    got = None if memo is None else memo.get(raw)
+    if got is not None:
+        out, done, more = got
+        if done and cap >= len(out):
+            return out, len(out), True, more
+        if cap <= len(out):
+            return out[:cap], cap, False, False   # zlib fills its cap when more output follows
+    res = _inflate(raw, cap)
+    if memo is not None and res[0] is not None and (raw not in memo or len(res[0]) >= len(memo[raw][0])):
+        memo[raw] = (res[0], res[2], res[3])
+    return res
+
+
 def _gunzip(raw: bytes, budget: Budget, own: int):
     if raw[:2] != b"\x1f\x8b":
         return None
@@ -338,7 +358,7 @@ def _gunzip(raw: bytes, budget: Budget, own: int):
         if pool is not None:
             pool[1] += 1   # a gzip run no limit lets inflate is a text read in part too (Gate B of #214)
         return None   # no candidate left: the take after the inflate would refuse its output
-    out, n, done, more = _inflate(raw, cap)
+    out, n, done, more = _inflate_once(raw, cap, pool)
     if pool is not None:   # the work, also of a broken stream (its trailer fails after the inflate)
         pool[0] -= max(0, n - own)
         if out is not None and not done:
