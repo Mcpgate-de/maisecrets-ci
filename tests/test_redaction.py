@@ -895,9 +895,30 @@ class PlacesTests(unittest.TestCase):
             return clock[0]
         with mock.patch.object(redaction, "_ONE_WAY", None), mock.patch.object(redaction, "_SLOW", 1.0), \
                 mock.patch.object(redaction, "_clock", tick), \
-                mock.patch.object(redaction, "_first_to_end", lambda runs: turns.append(1) or real(runs)):
+                mock.patch.object(redaction, "_first_to_end", lambda runs: turns.append(clock[0]) or real(runs)):
             self.assertEqual(redaction.occurrences(text, needles), redaction._by_finds(text, needles))
-        self.assertEqual(turns, [1])
+        self.assertEqual(len(turns), 1)
+        # the finds had 1 ms alone, and the readings at its start and its end (codex confirm of #260: a test without
+        # this bound passed with 100 ms alone)
+        self.assertLessEqual(turns[0], 0.001 + 3 * 0.0001)
+
+    def test_the_turns_take_the_wall_clock_where_the_cpu_clock_moves_in_coarse_steps(self):
+        # MR !980: Windows moves process_time in steps of 15.6 ms; the turns and the speed measure then read nothing
+        import time
+        for step, chosen in ((1e-6, time.process_time), (0.015625, time.perf_counter)):
+            with self.subTest(step=step):
+                now, calls = [0.0], []
+
+                def cpu():
+                    calls.append(1)
+                    now[0] += step
+                    return now[0]
+                with mock.patch.object(redaction, "_TIMER", None), mock.patch.object(time, "process_time", cpu):
+                    first = redaction._timer()
+                    made = len(calls)
+                    self.assertIs(redaction._timer(), first)
+                    self.assertEqual(len(calls), made)      # chosen once and kept
+                self.assertIs(first, cpu if chosen is time.process_time else time.perf_counter)
 
     def test_no_automaton_for_more_needle_characters_than_the_text(self):
         # codex review of #260, round 9: long needles gave an automaton far larger than the text
