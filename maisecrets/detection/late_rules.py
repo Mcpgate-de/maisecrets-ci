@@ -254,6 +254,16 @@ def leaf_hinted(leaf, channel: str) -> bool:
 
 
 @contextlib.contextmanager
+def deadline(until):
+    """A block whose hints and scans stop at the deadline `until` (a time.monotonic() value, or None: unchanged)."""
+    token = _deadline.set_for(until)
+    try:
+        yield
+    finally:
+        _deadline.reset(token)
+
+
+@contextlib.contextmanager
 def held():
     """A block whose scans add no late hits: the entry point around it adds them last (final)."""
     token = IN_SCAN.set(True)
@@ -379,10 +389,14 @@ def _outer(found: list) -> list:
 def keys(text: str, hits: list, channel: str, path: str, deadline=None, auth=()) -> list:
     """The key parts that final() adds to `hits`."""
     ch = "tool" if channel == "tool" else "prompt"
-    if not hinted(text, list(auth or ()), ch):
-        return []
-    have = {(m.start, m.end, m.kind) for m in hits}
-    return [m for m in final(text, hits, channel, path, deadline, auth) if (m.start, m.end, m.kind) not in have]
+    token = _deadline.set_for(deadline)   # the hint makes no copy past it (#258)
+    try:
+        if not hinted(text, list(auth or ()), ch):
+            return []
+        have = {(m.start, m.end, m.kind) for m in hits}
+        return [m for m in final(text, hits, channel, path, deadline, auth) if (m.start, m.end, m.kind) not in have]
+    finally:
+        _deadline.reset(token)
 
 
 def takes_hide(remote) -> bool:

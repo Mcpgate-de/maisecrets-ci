@@ -1,7 +1,8 @@
 """Composite texts for #258: a Gitea or Forgejo value inside a password, a URL credential, an Authorization value, a
-quoted value. tests/forgejo_base_spans.json holds the masked spans of 8d845f94 for each text (written by this module
-in a git-archive copy of that commit: `python3 tests/_forgejo_corpus.py tests/forgejo_base_spans.json`), so the test
-compares with the base itself, not with the head without its last step. Every value is built at run time from a seed.
+quoted value. tests/forgejo_base_spans.json holds the masked spans of the base for each text and the base's commit
+(`source`), written by this module in a git-archive copy of that commit (`python3 tests/_forgejo_corpus.py
+tests/forgejo_base_spans.json <commit>`), so the test compares with the base itself, not with the head without its
+last step. Every value is built at run time from a seed.
 """
 from __future__ import annotations
 
@@ -58,5 +59,5 @@ if __name__ == "__main__":
     import _isolate  # noqa: F401  a temp vault home
     from maisecrets import detect
     with open(sys.argv[1], "w", encoding="utf-8") as f:
-        json.dump(spans(detect), f, separators=(",", ":"), sort_keys=True)
+        json.dump({"source": sys.argv[2], "spans": spans(detect)}, f, separators=(",", ":"), sort_keys=True)
         f.write("\n")

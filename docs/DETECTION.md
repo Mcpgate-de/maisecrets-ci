@@ -466,7 +466,8 @@ the response. A deadline that has passed at the call stops there, with no findin
 `lines` this holds also for an object with no string, which returned `[]` before. The step of the personal data
 checks it at each hit of each of its regular expressions too, and a cut step frees no number of a company (since the
 next release, #203). The last step (the late rules) makes no copy of a text without its disguise characters past the
-deadline (since the next release, #258): in the tool channel, a text with a character that the copy takes out or
+deadline (since the next release, #258), in `findings()`, `findings_with()` and `findings_by_leaf()` alike, also in
+the hints before it and in the strings that a cut scan reports as read: in the tool channel, a text with a character that the copy takes out or
 changes (any non-ASCII character, `&` or ESC) then stops with ScanIncomplete, also when the copy would hold no word
 that starts a late rule (`Grüße aus München`, `a=1&b=2`). How far past the deadline a scan can run is the time of the step that is running then; a regular
 expression of one rule always runs over the whole text. Measured on the reference host (`bench/`, a quiet Zen 5 core)

@@ -103,26 +103,28 @@ class ClientSecretTests(unittest.TestCase):
 
 
 class BaseSpanTests(unittest.TestCase):
-    """The comparison with the base itself (codex review of 6f8b7fad): tests/forgejo_base_spans.json holds the spans
-    that 8d845f94 masked in each composite text (tests/_forgejo_corpus.py); every one stays masked."""
+    """The comparison with the base itself (codex reviews of 6f8b7fad and 741f03fb): tests/forgejo_base_spans.json
+    holds the spans that the base (its `source` commit, next at the last merge) masked in each composite text
+    (tests/_forgejo_corpus.py); every one stays masked."""
 
     def test_every_character_that_the_base_masked_stays_masked(self):
         with open(ROOT / "tests" / "forgejo_base_spans.json", encoding="utf-8") as f:
-            base = json.load(f)
+            fixture = json.load(f)
+        base, source = fixture["spans"], fixture["source"]
         texts = _forgejo_corpus.texts()
-        self.assertEqual(len(base), 2 * len(texts), "the corpus changed: write the file again from 8d845f94")
+        self.assertEqual(len(base), 2 * len(texts), f"the corpus changed: write the file again from {source}")
         head = _forgejo_corpus.spans(detect)
         lost = {k: sorted({i for a, b in base[k] for i in range(a, b)} - {i for a, b in head[k] for i in range(a, b)})
                 for k in base}
         lost = {k: v for k, v in lost.items() if v}
-        self.assertEqual(lost, {}, "characters that 8d845f94 masked went clear")
+        self.assertEqual(lost, {}, f"characters that {source} masked went clear")
         added = set()
         for k, text in texts.items():
             for ch in _forgejo_corpus.CHANNELS:
                 covered = {i for a, b in base[f"{ch}|{k}"] for i in range(a, b)}
                 added |= {m.kind for m in detect.scan(text, channel=ch)
                           if m.kind in LATE and not set(range(m.start, m.end)) <= covered}
-        self.assertEqual(added, set(LATE), "each of the four rules masks characters that 8d845f94 left clear")
+        self.assertEqual(added, set(LATE), f"each of the four rules masks characters that {source} left clear")
 
 
 class AddOnlyTests(unittest.TestCase):
@@ -377,6 +379,92 @@ class AccessTokenTests(unittest.TestCase):
         self.assertEqual(late_rules.last_field(("a", "A" * 53 + "_FORGEJO_PAT")), "")
         self.assertEqual(late_rules.last_field(("a", "FORGEJO_\u212aEY")), "")
 
+    def test_findings_by_leaf_past_the_deadline_makes_no_copy_and_stops(self):
+        """codex review of 741f03fb: the hints of findings_by_leaf ran outside the deadline of the late step; past it,
+        text with a non-ASCII character, & or ESC was copied twice and the call returned as complete. The deadline
+        passes between the scan of the layout and the late step here."""
+        import time
+        for layout in ("json", "lines"):
+            for text in ("Grüße aus München", "a=1&b=2", "\x1b[1mbold"):
+                det = detect.Detector()
+                real, until, after = det.findings, time.monotonic() + 0.2, []
+
+                def slow(t, *a, **k):
+                    got = real(t, *a, **k)
+                    while time.monotonic() <= until:
+                        time.sleep(0.01)
+                    return got
+                plain = late_rules._plain
+
+                def counted(x):
+                    after.append(time.monotonic() > until)
+                    return plain(x)
+                obj = {"note": text, "mail": "jane.roe@mailbox.org"}
+                with self.subTest(layout=layout, text=text), mock.patch.object(det, "findings", slow), \
+                        mock.patch.object(late_rules, "_plain", counted):
+                    with self.assertRaises(late_rules._deadline.ScanIncomplete) as got:
+                        leaves.findings_by_leaf(det, obj, "tool", layout, deadline=until)
+                    self.assertEqual([m.kind for _l, m in got.exception.findings], ["email"])
+                    self.assertEqual([x.path for x in got.exception.read], [("mail",)])
+                    self.assertFalse(any(after))
+
+    def test_findings_with_past_the_deadline_makes_no_copy_and_stops(self):
+        """Gate B review of 741f03fb: findings_with checked the hint of its key step outside the deadline."""
+        import time
+        real_keys, until, after = late_rules.keys, time.monotonic() + 0.2, []
+
+        def late_keys(*a, **k):
+            while time.monotonic() <= until:
+                time.sleep(0.01)
+            return real_keys(*a, **k)
+        plain = late_rules._plain
+
+        def counted(x):
+            after.append(time.monotonic() > until)
+            return plain(x)
+        text = "Grüße aus München, mail jane.roe@mailbox.org"
+        with mock.patch.object(late_rules, "keys", late_keys), mock.patch.object(late_rules, "_plain", counted):
+            with self.assertRaises(late_rules._deadline.ScanIncomplete) as got:
+                detect.Detector().findings_with(text, "tool", deadline=until)
+        self.assertEqual([m.kind for m in got.exception.findings], ["email"])
+        self.assertFalse(any(after))
+
+    def test_a_disguised_authorization_word_past_the_deadline_stops_the_auth_rule_alone(self):
+        """Gate B review of 741f03fb: with only the auth rule on, a disguised authorization word past the deadline
+        stops the scan; the hint does not read it as absent."""
+        import time
+        text = "Authori\u200bzation: bearer " + "Zk3" + "Qp9" + "Lm2Xv7Rt5Wn8Yb4Hc6Jd"
+        token = late_rules._deadline.set_for(time.monotonic() - 1)
+        try:
+            with self.assertRaises(late_rules._deadline.ScanIncomplete):
+                late_rules.added(text, [], {late_rules.AUTH_ID}, None, "tool", "")
+        finally:
+            late_rules._deadline.reset(token)
+
+    def test_a_cut_layout_scan_past_the_deadline_reads_its_strings_with_no_copy(self):
+        """codex review of 741f03fb: the read of a cut layout scan (ScanIncomplete.read) checked each string's hint
+        outside the deadline, with a copy of a string with a non-ASCII character."""
+        import time
+        real_scan = leaves._scan_layout
+        until, after = time.monotonic() + 0.2, []
+
+        def cut(*a, **k):
+            found, every, _jtext = real_scan(*a, **k)
+            while time.monotonic() <= until:
+                time.sleep(0.01)
+            raise late_rules._deadline.ScanIncomplete(found, "deadline", list(every))
+        plain = late_rules._plain
+
+        def counted(x):
+            after.append(time.monotonic() > until)
+            return plain(x)
+        obj = {"note": "Grüße aus München", "mail": "jane.roe@mailbox.org"}
+        with mock.patch.object(leaves, "_scan_layout", cut), mock.patch.object(late_rules, "_plain", counted):
+            with self.assertRaises(late_rules._deadline.ScanIncomplete) as got:
+                leaves.findings_by_leaf(detect.Detector(), obj, "tool", "json", deadline=until)
+        self.assertEqual([x.path for x in got.exception.read], [("mail",)])   # the note may hold a late hit
+        self.assertFalse(any(after))
+
     def test_a_camel_prefix_gives_no_name(self):
         """Gate B review of 241d2f03: a known gap (docs/KNOWN-GAPS.md), pinned so that a change is seen."""
         tok = access_token(2615)
@@ -448,6 +536,9 @@ class AccessTokenTests(unittest.TestCase):
                   few):
             with self.subTest(fixture=v[:10]):
                 self.assertNotIn("gitea-access-token-label", [m.kind for m in detect.scan(f"FORGEJO_PAT={v}\n")])
+        from maisecrets.detection import value_checks
+        for v in ("0/8", "999.1.1.1", "", tok.upper() + "g"):   # the full suite's odd shapes: no exception
+            self.assertFalse(value_checks._pat_hex(v), v)
 
     def test_the_api_answer_in_json_in_json_in_json_is_masked(self):
         tok = access_token(2604)
@@ -553,7 +644,9 @@ class CommitIdTests(unittest.TestCase):
                      # Gate B review of 8f1a40ad: no digest word
                      "HMAC_FORGEJO_PAT", "CRC32_FORGEJO_PAT", "BLAKE2_FORGEJO_PAT",
                      # a prefix that is not ASCII: only the name from the provider on must be
-                     "café_FORGEJO_PAT", "МОЙ_FORGEJO_PAT", "x\u00a0FORGEJO_PAT"):
+                     "café_FORGEJO_PAT", "МОЙ_FORGEJO_PAT", "x\u00a0FORGEJO_PAT",
+                     # codex review of 741f03fb: a plural and a digest word in parts are no digest word (KNOWN-GAPS)
+                     "HASHES_FORGEJO_PAT", "SHA_256_SUM_FORGEJO_PAT"):
             self.assert_name_masked(name, tok)
 
     def test_a_hash_word_outside_the_name_refuses_nothing(self):
