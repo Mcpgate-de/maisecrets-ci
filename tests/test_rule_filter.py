@@ -24,9 +24,15 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _isolate  # noqa: E402,F401  first: a temp vault home, never the real one
 
 from maisecrets import detect, rule_filter  # noqa: E402
+from maisecrets.detection.vendored_patches import BETTERLEAKS_KEPT  # noqa: E402
 
 RNG = random.Random(18)
 VENDORED = json.loads((RULES / "betterleaks.json").read_text(encoding="utf-8"))
+# the vendored filters that are programs rule_filter does not read: their rules stay out (betterleaks v2 adds the
+# github-legacy and upstash ones, #248)
+PROGRAMS = ("generic-api-key", "generic-credential-uri", "generic-password", "generic-username",
+            "github-legacy-oauth-client-id", "github-legacy-oauth-client-secret", "upstash-developer-api-key.1",
+            "upstash-redis-rest-url.1")
 
 
 def tok(n: int, alphabet: str = string.ascii_letters + string.digits) -> str:
@@ -42,9 +48,9 @@ def kinds(text: str) -> list[tuple[str, str]]:
 
 
 class FilterReaderTests(unittest.TestCase):
-    def test_every_vendored_filter_compiles_except_the_four_programs(self):
+    def test_every_vendored_filter_compiles_except_the_programs(self):
         # with the corrections applied: a program that a correction rewrites in the subset (box-api-access-token,
-        # betterleaks v1.10.0) compiles
+        # betterleaks v1.10.0; the mapbox tokens, v2) compiles
         refused = []
         for r in filter(None, map(detect._patched, VENDORED["rules"])):
             if r.get("filter"):
@@ -52,8 +58,7 @@ class FilterReaderTests(unittest.TestCase):
                     rule_filter.compile_filter(r["filter"])
                 except rule_filter.Unsupported:
                     refused.append(r["id"])
-        self.assertEqual(sorted(refused), ["generic-api-key", "generic-credential-uri", "generic-password",
-                                           "generic-username"])
+        self.assertEqual(sorted(refused), sorted(PROGRAMS))
         rule_filter.compile_filter(VENDORED["filter"])
 
     def test_each_loaded_rule_drops_what_its_own_filter_and_the_global_one_drop(self):
@@ -63,9 +68,10 @@ class FilterReaderTests(unittest.TestCase):
         loaded = detect._load_betterleaks()
         ids = [r.id for r in loaded]
         self.assertTrue({"generic-api-key", "generic-password"}.isdisjoint(ids))
+        kept = [k["id"] for k in detect._with_kept(VENDORED["rules"])[len(VENDORED["rules"]):]]   # removed upstream
         self.assertEqual(len(ids), len([r for r in by_id.values() if "regex" in r and not r.get("skipReport")
-                                        and r["id"] not in ("generic-api-key", "generic-credential-uri",
-                                                            "generic-password", "generic-username")]))
+                                        and r["id"] not in PROGRAMS]) + len(kept))
+        by_id.update({r["id"]: r for r in map(detect._patched, BETTERLEAKS_KEPT)})
         glob = rule_filter.compile_filter(detect._patched_global_filter(VENDORED["filter"]))   # #138
         samples = [env(v, line) for v in ("aaaaaaaaaaaaaaaa", tok(24), tok(40, string.hexdigits.lower()),
                                           "example-" + tok(12), "${API_TOKEN}", "true", tok(20) + "null")
