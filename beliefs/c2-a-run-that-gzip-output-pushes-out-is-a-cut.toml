@@ -3,7 +3,7 @@ belief = "c2-a-run-that-gzip-output-pushes-out-is-a-cut"
 kind = "invariant"
 control = "C2"
 serves = ["M1.2"]
-statement = "The output of a gzip run takes bytes of its text's decode budget, no candidate (its run took one). Inside a gzip pool, a text that misses a base64 or hex run of text (refused by the budget, or after a spent budget, also inside a decoded run) after a gzip run was inflated is read again with the gzip runs that would be inflated taking nothing; if that read misses no run of text, the text is a cut, so the result hook withholds the string and a key in the run never reaches the model unread (#263). A text whose runs of text pass the budget also without its gzip is no cut, whatever the gzip size; gzip inside a decoded run is never inflated and counts as ordinary bytes in both reads; runs of bytes that are no text, runs over MAX_RUN and runs after the last candidate are not looked at for it; outside a pool nothing is read again; the read without gzip counts no cut of its own."
+statement = "The output of a gzip run takes bytes of its text's decode budget, no candidate (its run took one). Inside a gzip pool, a text that misses a base64 or hex run of text (refused by the budget, or after a spent budget, also inside a decoded run) after a gzip run was inflated is read again with the gzip runs that would be inflated taking nothing; if that read misses no run of text, the text is a cut, so the result hook withholds the string and a key in the run never reaches the model unread (#263). A text whose runs of text pass the budget also without its gzip is no cut, whatever the gzip size; gzip inside a decoded run is never inflated and counts as ordinary bytes in both reads; a run of bytes that are no text is decoded once to tell, and counts as no missed run of text; runs over MAX_RUN and runs after the last candidate are not decoded for it; outside a pool nothing is read again; the read without gzip counts no cut of its own."
 runner = ["tests/test_tool_channel_normaliser.py::GzipPushesOutARunTests::test_a_key_body_in_a_run_after_gzip_is_withheld",
           "tests/test_tool_channel_normaliser.py::GzipPushesOutARunTests::test_a_run_after_gzip_and_the_exact_rest_is_a_cut",
           "tests/test_tool_channel_normaliser.py::GzipPushesOutARunTests::test_a_run_inside_a_decoded_run_after_the_exact_rest_is_a_cut",
@@ -12,7 +12,7 @@ runner = ["tests/test_tool_channel_normaliser.py::GzipPushesOutARunTests::test_a
           "tests/test_tool_channel_normaliser.py::GzipPushesOutARunTests::test_a_run_past_64_runs_after_gzip_is_no_cut",
           "tests/test_tool_channel_normaliser.py::GzipPushesOutARunTests::test_runs_after_the_last_candidate_are_not_decoded",
           "tests/test_tool_channel_normaliser.py::GzipPushesOutARunTests::test_no_check_outside_a_pool",
-          "tests/test_tool_channel_normaliser.py::GzipPushesOutARunTests::test_runs_after_a_spent_budget_with_gzip_are_decoded_at_most_three_times",
+          "tests/test_tool_channel_normaliser.py::GzipPushesOutARunTests::test_runs_after_a_spent_budget_with_gzip_are_decoded_at_most_twice",
           "tests/test_tool_channel_normaliser.py::GzipPushesOutARunTests::test_bytes_that_are_no_text_after_gzip_are_no_cut",
           "tests/test_tool_channel_normaliser.py::GzipPushesOutARunTests::test_the_bytes_of_a_gzip_run_push_out_a_run_too",
           "tests/test_tool_channel_normaliser.py::GzipPushesOutARunTests::test_a_run_too_large_without_gzip_is_no_cut",

@@ -1255,18 +1255,23 @@ class GzipPushesOutARunTests(unittest.TestCase):
                 self.assertEqual(len(calls), 232, "each of the 232 runs once")
                 self.assertEqual(len(set(calls)), 232)
 
-    def test_runs_after_a_spent_budget_with_gzip_are_decoded_at_most_three_times(self):
+    def test_runs_after_a_spent_budget_with_gzip_are_decoded_at_most_twice(self):
         """Cost: a gzip run and a plain run that take the exact rest spend the bytes. Inside a pool the look after them
         decodes each later run once and stops at the first run of text; outside a pool it decodes none. Only a run of
-        text there reads the text again without gzip: 2 + 201 up to the token, then the 403 runs and the token's own
-        inner run (607); no run more than three times."""
+        text there reads the text again without gzip. The read and the look decode different runs, so with the read
+        without gzip each run is decoded at most twice: A, B, the first tail and K twice, the second tail once (after
+        K the look stops), and the token inside K once (607 in all)."""
         blob = self._blob()
-        noise = [base64.b64encode(random.Random(i).randbytes(30)).decode() for i in range(200)]
-        head = "A=" + blob + "\nB=" + b64(self._words(self._rest_after(blob))) + "\n"
-        tail = "\n".join("N%d=%s" % (i, s) for i, s in enumerate(noise)) + "\n"
-        token = "K=" + b64("GITHUB_TOKEN=" + TOKEN) + "\n"
-        for text, pooled, want, cut in ((head + tail, True, 202, 0), (head + tail, False, 2, 0),
-                                        (head + tail + token + tail, True, 607, 1)):
+
+        def tail(seed: int) -> list:
+            return ["N%d=%s" % (seed + i, base64.b64encode(random.Random(seed + i).randbytes(30)).decode())
+                    for i in range(200)]
+        first, second = tail(0), tail(1000)
+        a, b = "A=" + blob, "B=" + b64(self._words(self._rest_after(blob)))
+        k = "K=" + b64("GITHUB_TOKEN=" + TOKEN)
+        plain = "\n".join([a, b] + first) + "\n"
+        keyed = "\n".join([a, b] + first + [k] + second) + "\n"
+        for text, pooled, want, cut in ((plain, True, 202, 0), (plain, False, 2, 0), (keyed, True, 607, 1)):
             with self.subTest(pool=pooled, cut=cut):
                 calls = []
                 real = normalise._bytes
@@ -1279,8 +1284,14 @@ class GzipPushesOutARunTests(unittest.TestCase):
                     normalise.normalise(text, ("decode",))
                     cuts = normalise.pool_cuts()
                 self.assertEqual(len(calls), want)
-                self.assertLessEqual(max(collections.Counter(calls).values()), 3 if cut else 1)
                 self.assertEqual(cuts, cut)
+                got = collections.Counter(calls)
+                if not cut:
+                    self.assertEqual(max(got.values()), 1, "no run twice")
+                    continue
+                for line, times in ([(a, 2), (b, 2), (k, 2)] + [(n, 2) for n in first] + [(n, 1) for n in second]):
+                    self.assertEqual(got[line.split("=", 1)[1]], times, line[:8])
+                self.assertEqual(got[TOKEN], 1, "the token inside K: the read without gzip only")
 
     def test_runs_after_the_last_candidate_are_not_decoded(self):
         """Cost (codex round 2): a gzip run and 63 runs of text take the 64 candidates. No later run can be pushed out
