@@ -43,7 +43,8 @@ def _put(path: Path, text, mtime: float = OLD) -> Path:
     if isinstance(text, bytes):
         path.write_bytes(text)
     else:
-        path.write_text(text, encoding="utf-8")
+        with open(path, "w", encoding="utf-8", newline="") as fh:   # no CRLF on Windows: the offsets stay as built
+            fh.write(text)
     os.utime(path, (mtime, mtime))
     return path
 
@@ -722,6 +723,8 @@ class CodexRound2Tests(unittest.TestCase):
         self.assertIn("Not read: 2 link(s)", report.read_text(encoding="utf-8"))
 
     def test_a_folder_that_cannot_be_listed_is_named_with_the_report_in_the_summary(self):
+        if os.name == "nt":
+            self.skipTest("Windows: chmod sets only the read-only flag, a folder of mode 000 can still be listed")
         if os.geteuid() == 0:
             self.skipTest("root lists a folder of mode 000")
         claude = self.base / "claude"
@@ -936,6 +939,17 @@ class CodexRound3Tests(unittest.TestCase):
                 mock.patch("sys.stdout", new=__import__("io").StringIO()) as shown:
             self.assertFalse(at.save_report(out, "x", False))
         self.assertIn("could not be written (UnicodeEncodeError)", shown.getvalue())
+
+    def test_a_key_in_a_file_with_crlf_line_ends_is_found_once_whole_at_an_edge_in_both_modes(self):
+        key = _long_pem(5, 13_600, width=100)
+        line = "2026-12-20T10:00:00.000Z [DEBUG] step ok, nothing to report here at all\n"
+        head = line * ((at.JOB_BYTES - 40) // len(line))
+        head += "x" * (at.JOB_BYTES - 40 - len(head) - 1) + "\n"
+        f = _put(self.base / "debug" / "crlf.txt", (head + key + "\n" + line * 20).replace("\n", "\r\n").encode())
+        for mode in ("fast", "full"):
+            values = _raw_values(f, "claude:debug", mode)
+            self.assertEqual(values.count(key.replace("\n", "\r\n")), 1, mode)   # the value as the file holds it
+            self.assertEqual(len([v for v in values if "PRIVATE" in v]), 1, f"{mode}: no piece of it")
 
     def test_a_history_record_with_an_invalid_offset_counts_by_its_files_time(self):
         for bad in ("+01:99", "+24:00", "-99:00", "+0160"):
