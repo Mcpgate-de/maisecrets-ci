@@ -1317,32 +1317,31 @@ def _shared_values(n: int) -> list:
 
 
 def _least_times(*fns, rounds: int = 3, batch: float = 0.2) -> list:
-    """Seconds of one call of each fn: the least of `rounds` batches of wall time (perf_counter), each batch at least
-    `batch` seconds, the fns in turns, so that a wave of load meets each of them. A reading of CPU time of a few ms was
-    0 or one step of a coarse clock (Windows: 15.6 ms), and a ratio of two such readings failed in CI. Two steps of
-    such a clock are under 16 % of a batch."""
+    """Seconds of one call of each fn: the least of `rounds` batches of wall time (perf_counter), the fns in turns, so
+    that a wave of load meets each of them. Only a batch of at least `batch` seconds counts: a shorter one doubles its
+    count of calls (or grows it by at most 4 times from a reading over 0) and runs again, so a reading of 0 or of one
+    step of a coarse clock (Windows: 15.6 ms) is never taken. Two steps of such a clock are under 16 % of a batch."""
     import math
     import time
-    calls = []
     for fn in fns:
         fn()   # a first call compiles what a first call compiles
-        n = 1
-        while True:
-            t = time.perf_counter()
-            for _ in range(n):
-                fn()
-            took = time.perf_counter() - t
-            if took >= batch or n >= 1024:
-                break
-            n = min(1024, max(2 * n, math.ceil(1.2 * batch / max(took, 1e-6) * n)))
-        calls.append(n)
-    best = [math.inf] * len(fns)
-    for _ in range(rounds):
+    calls, done, best = [1] * len(fns), [0] * len(fns), [math.inf] * len(fns)
+    while min(done) < rounds:
         for i, fn in enumerate(fns):
+            if done[i] >= rounds:
+                continue
             t = time.perf_counter()
             for _ in range(calls[i]):
                 fn()
-            best[i] = min(best[i], (time.perf_counter() - t) / calls[i])
+            took = time.perf_counter() - t
+            if took >= batch:
+                best[i], done[i] = min(best[i], took / calls[i]), done[i] + 1
+            elif calls[i] >= 4096:
+                raise AssertionError(f"4096 calls took {took} s, under the batch of {batch} s")
+            elif took <= 0:
+                calls[i] *= 2
+            else:
+                calls[i] = min(4096, max(calls[i] + 1, min(4 * calls[i], math.ceil(1.2 * batch / took * calls[i]))))
     return best
 
 

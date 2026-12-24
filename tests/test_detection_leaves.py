@@ -515,9 +515,9 @@ class SpreadIndexTests(unittest.TestCase):
     def test_a_rare_short_run_that_many_strings_hold_costs_no_search_of_each(self):
         # Gate B of #227: a digit run unique among the values stands in almost every string of numbers; a value is
         # searched only where all of its runs stand. Counted with no clock (a time check failed on loaded CI runners):
-        # each read of a value in a string of numbers (str.find, str.startswith), and the steps of the spread (it reads
-        # its clock once per 512 steps). 8 times the input: linear is 8 times the steps, a search of each value in each
-        # string 64 times
+        # each read of a value in a string of numbers (find, startswith, in, index, rfind, count), and the reads of the
+        # spread's clock (one per string, and one per 512 steps of its work at most). 8 times the input: linear is 8
+        # times the reads, a search of each value in each string 64 times
         import dataclasses
         import time
         from unittest import mock
@@ -532,6 +532,22 @@ class SpreadIndexTests(unittest.TestCase):
             def startswith(self, *a):
                 Counted.reads += 1
                 return str.startswith(self, *a)
+
+            def __contains__(self, other):
+                Counted.reads += 1
+                return str.__contains__(self, other)
+
+            def index(self, *a):
+                Counted.reads += 1
+                return str.index(self, *a)
+
+            def rfind(self, *a):
+                Counted.reads += 1
+                return str.rfind(self, *a)
+
+            def count(self, *a):
+                Counted.reads += 1
+                return str.count(self, *a)
 
         @dataclasses.dataclass
         class M:
