@@ -18,6 +18,19 @@ a to-do.
   clear beside an address where the row is not taken: a cell with a space in it after CR CR LF, a bar table in the
   next field, and a row behind spaces whose cell does not read as a password. A row whose name cell starts with `password:` can leave the part
   before the comma in the clear (as in 0.9.64).
+- **The middle of three `password=` values on one line.** In a line of three `password=<value>` pairs (each value of 30
+  characters) the keyword rules read the first and the last value, not the middle one, also when no token is in it. A token inside the middle
+  value keeps its own hit, and the rest of that value stays in the clear (#262 adds only what such a value would get).
+  Two pairs can also leave a rest: in `password=abc, pwd=-LEUA<token>;` #262 masks `-LEUA` for 291 of 300 random
+  runner tokens. For the other 9 the copy with the neutral value gets no hit there, and `-LEUA` stays in the clear.
+- **A name beside the rest of a password, with a name service of the caller that has no `hide`.** findings_with
+  sends the rest around a token as occupied spans to such a service, and it drops a name that touches one: in
+  `password: abc.<token>.x%-Ada Lovelace` the name stays in the clear (as for any other finding there). The
+  built-in RemoteDetector takes the rest as `hide` and keeps the name.
+- **A token inside a password in a string of a structured tool result read alone.** Where the hook scans each string
+  of a dict result on its own, without its key, the string `abc.<token>.xyz` under the key `password` has no label:
+  the token keeps its hit and `abc.` and `.xyz` stay in the clear (as before #262). The library's findings_by_leaf
+  reads a string after its key and masks the whole value.
 - **A Gitea or Forgejo access token without its name (#258).** A personal access token is 40 hex digits, the shape
   of a git commit id, so it is masked only where its context names it: after a key name with forgejo, codeberg or
   gitea (also the key of a structured field), after `Authorization: token`, in the line of `admin user
@@ -37,6 +50,16 @@ a to-do.
   such a finding at the `\r`: a cut cannot tell a new field from a continuation of the value (`SSN=078-05\r  -1120`),
   a shorter value no longer spreads to its copies in other fields, and with nested field spans a later hit could take
   the place of a longer one.
+- **A value from a server that holds half a surrogate pair withholds the result (#268).** The encoded forms of a value
+  a server gave the session (base64, hex, URL) need its UTF-8 bytes, and half a pair has none. In a PostToolUse
+  result that holds such a value, the hook fails closed and withholds the whole result. Nothing leaks. In the
+  payload of PostToolUse, PostToolUseFailure, UserPromptSubmit and the mod's rewrite, half a pair is written as its
+  escape text first; a result with no hit then passes as the client sent it, and a prompt with no hit goes through.
+  A PreToolUse call is not changed: its arguments run, and they keep the client's form.
+- **A stored value that held half a surrogate pair resolves to its escape text (#268).** The hook stores it as the
+  six characters of its escape, so its placeholder gives the escape text back, not the original character.
+- **The PreToolUse hook has no escape step for half a surrogate pair (#268).** No path to a raise was found there; if
+  one is found, the hook fails closed.
 - **A scheme word in another case outside an Authorization header (#243).** `Bearer` and `Basic` mark the value
   after them anywhere (rule auth-scheme). `bearer`, `BASIC` and the other cases mark it only after an
   `Authorization:` or `Proxy-Authorization:` label (also quoted, in curl -H, as a JSON key or an assignment, or after
@@ -47,8 +70,9 @@ a to-do.
   (`X-Authorization:`), and a HAR header pair (`{"name": "authorization", "value": "bearer <value>"}`). There, and at
   the start of a text or in a sentence, the value after a scheme word in another case stays in the clear unless another
   rule finds it. Where another rule finds a part of the value first (a DER key body, a GitHub token), that hit keeps
-  its span and kind, and the rest of the value is added only with 16 characters and more: `bearer <DER body>abcd`
-  leaves `abcd` in the clear, where `Bearer` covers the whole value with one hit. A rest that the name service leaves
+  its span and kind. Beside a token the rest of the value is added whole (#262); beside a DER key body only with 16
+  characters and more: `bearer <DER body>abcd` leaves `abcd` in the clear, where `Bearer` covers the whole value with
+  one hit. A rest that the name service leaves
   needs the same 16 characters. Also not read as a label: a key in backticks (`` `Authorization`: bearer <value> ``).
   A label or a scheme word in another case inside a base64, hex or gzip run is not read, also in the value of an
   Authorization field; the exact word is read there. A field (fields=) that ends inside the value gives a hit up to the field end only; the

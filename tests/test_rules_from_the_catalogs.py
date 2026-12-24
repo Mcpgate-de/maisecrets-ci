@@ -184,6 +184,9 @@ TOKENS = {
     "oak-api-key": lambda r: (J(["o", "ak_"]) + rd(r, 1, D) + rd(r, 18, B64U) + rd(r, 1, U),
                                        J(["o", "ak_"]) + rd(r, 20, r.choice((L + D, string.ascii_letters + "_-")))),
     "composio-user-api-key": lambda r: (J(["u", "ak_"]) + rd(r, 43, B64U), J(["u", "ak_"]) + rd(r, 20, AN)),
+    # mcpgate service-account secret: svc_secret_ and token_urlsafe(32), 43 base64url (#269); the look-alike has 39
+    "mcpgate-service-account-secret": lambda r: (J(["svc_", "secret_"]) + _b64url(r, 32),
+                                                 J(["svc_", "secret_"]) + rd(r, 39, B64U)),
     # the legacy Office 365 connector URL of Microsoft Teams; the look-alike lacks the last id
     "microsoft-teams-webhook-legacy": lambda r: (
         J(["https://outlook.of", "fice.com/webhook/"]) + _uuid(r) + "@" + _uuid(r) + "/IncomingWebhook/"

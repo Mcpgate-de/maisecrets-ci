@@ -480,6 +480,7 @@ class RemoteDetector:
             conn.close()
 
     def _body(self, text: str, kind: str | None = None) -> bytes:
+        text = re.sub("[\ud800-\udfff]", "\ufffd", text)   # no UTF-8 form; one code point (#268)
         doc = {"inputs": text} if self.format == "hf" else {"text": text, "language": self.language}
         if self.format == "hf" and kind in KINDS:
             doc["kind"] = kind      # top level: a service that does not know it ignores it (the gateway's parse)
