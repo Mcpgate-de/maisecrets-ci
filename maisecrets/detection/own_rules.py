@@ -176,6 +176,12 @@ OWN_RULES: list[dict] = [
     {"id": "label-redis-cli-a", "type": "SECRET", "secret_group": 2, "validator": "word_value",
      "regex": r"(?<![\w-])redis-cli(?![\w-])[^\n|;&]{0,400}?[ \t]-a[ \t]+"
               r"(['\"]?)([^\s'\"<>]{1,256}?)\1(?=$|[\s;|&)\]])"},
+    # redis.conf `requirepass <value>` and `masterauth <value>` (#237): the keyword starts the line (also behind a grep
+    # prefix or a grep context line), and the value is the one word that ends it. A comment or prose is no match
+    {"id": "label-redis-conf-password", "type": "SECRET", "secret_group": 2, "validator": "word_value",
+     "regex": r"(?m)^(?:[^\s:]{1,256}:(?:[0-9]{1,7}:)?|[^\s:]{1,256}-[0-9]{1,7}-)?[ \t]*"
+              r"(?i:requirepass|masterauth)[ \t]+"
+              r"(['\"]?)([^\s'\"<>]{1,256})\1[ \t]*\r?$"},
     # .netrc: `machine <host> login <user> password <value>`, on one line or on several. The host has a dot, a colon
     # or a digit (or is localhost): "on my dev machine the password changed" is prose. `default` starts an entry at a
     # line start, or anywhere before `login` (a second entry on the line, a grep prefix); "the default password

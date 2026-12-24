@@ -31,6 +31,11 @@ a to-do.
   of a dict result on its own, without its key, the string `abc.<token>.xyz` under the key `password` has no label:
   the token keeps its hit and `abc.` and `.xyz` stay in the clear (as before #262). The library's findings_by_leaf
   reads a string after its key and masks the whole value.
+- **A Redis password outside a redis.conf line (#237).** The password after `requirepass` or `masterauth` is masked
+  when the keyword starts the line (also behind a grep prefix) and one word ends the line. A quoted password with a
+  space in it, a password of letters alone (`foobared`), a comment after the value, `CONFIG SET requirepass`,
+  `redis-server --requirepass` and the sentinel keywords (`sentinel auth-pass`) stay in the clear unless another
+  rule finds the value.
 - **A Gitea or Forgejo access token without its name (#258).** A personal access token is 40 hex digits, the shape
   of a git commit id, so it is masked only where its context names it: after a key name with forgejo, codeberg or
   gitea (also the key of a structured field), after `Authorization: token`, in the line of `admin user

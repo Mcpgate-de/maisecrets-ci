@@ -1935,6 +1935,14 @@ false
 "mercury_sandbox_",
 false
 ],
+"a7a2861fe0fd03316953e7bf": [
+"",
+false,
+[
+"masterauth",
+"requirepass"
+]
+],
 "a8f03e9942ede9723d816add": [
 "persona_sandbox_",
 false

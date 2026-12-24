@@ -598,7 +598,8 @@ Four sources, one scanner (`maisecrets/detection/core.py`):
   key pair within a few lines after its `AKIA…` id (at most 4 lines on, and at most
   400 characters into its line, so a long line scans in linear time; the `-p` of mysql and
   the `-a` of redis-cli count only within 400 characters after the command word, for the same
-  reason), and full-length GitLab
+  reason), the password after `requirepass` or `masterauth` in a redis.conf line (the
+  keyword starts the line and the one word after it ends the line), and full-length GitLab
   runner and deploy tokens.
 - Keys that a label names in a form the label rules do not read (0.6.16): each key in a list
   after a label that names secrets and nothing else (`"api_keys": ["…", "…"]`, `passwords =
