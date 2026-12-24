@@ -75,8 +75,8 @@ SENT = {"prompt", "tool result", "model output"}
 ACTIVE_SECONDS = 600
 JOB_BYTES = 512_000         # a job ends at this size too: a file of few long lines balanced badly over the pool, and
 #                             the progress counts finished jobs only (2 MB jobs hid up to 2 MB per worker)
-TEXT_OVERLAP = 16_384       # a job of a text store reads this much of each neighbour too, and keeps only the hits that
-#                             start in its own bytes: a value across a job edge is found whole and once
+TEXT_OVERLAP = 16_384       # a job of a text store reads this much of each neighbour too; a value across a job edge
+#                             is found whole and once (_text_rows)
 TEXT_SNIFF = 8192           # the first bytes of a text store file: a NUL there makes it a binary file, not read
 SAMPLE_JOB_BYTES = 256_000  # --estimate: smaller jobs, so the short sample counts what it scanned
 SMALL = 512                 # the strings of a record shorter than this are joined and scanned as one text
@@ -113,10 +113,12 @@ def split_client(client: str) -> tuple[str, str]:
     return base, store
 
 
-def _files(root: Path, cutoff: float, keep=None, linked: list | None = None, failed: list | None = None):
+def _files(root: Path, cutoff: float, keep=None, linked: list | None = None, failed: list | None = None,
+           keep_dir=None):
     """The regular files under root (that `keep` takes, asked before any stat), changed since cutoff. A link is never
     followed, at the root or below it: debug/latest links to a log that is read anyway, and a link could point out of
-    the client's folder; each one goes to `linked` (for a link to a folder, `keep` asks with the folder). A path that
+    the client's folder; each one goes to `linked` (a link to a folder when keep_dir takes it, else when `keep` takes
+    a file in it). A path that
     cannot be listed or checked goes to `failed`. Only a regular file is opened: a FIFO would block the read."""
     linked = [] if linked is None else linked
     failed = [] if failed is None else failed
@@ -133,7 +135,7 @@ def _files(root: Path, cutoff: float, keep=None, linked: list | None = None, fai
         here = Path(dirpath)
         for name in dirnames:
             d = here / name
-            if d.is_symlink() and (keep is None or keep(d / "x")):   # os.walk does not walk into it
+            if d.is_symlink() and (keep_dir(d) if keep_dir is not None else keep is None or keep(d / "x")):
                 linked.append(d)
         for name in filenames:
             f = here / name
@@ -215,8 +217,9 @@ def sources(claude: bool, codex: bool, days: int, now: float | None = None,
             linked: list | None = None, failed: list | None = None) -> list[tuple[str, Path]]:
     """(client, file) of each file the audit reads, each file once and in one class: a file in a tool-results/ folder
     is saved tool output, also when its name ends in .jsonl (Gate A of #267). Codex moves an archived session, the
-    same rollout file, to archived_sessions/: it is a transcript too, read once when both folders hold its name. A store
-    folder that is a link goes to `linked`."""
+    same rollout file, to archived_sessions/: it is a transcript too, read once when both folders hold the same file. No
+    link is followed (_files): a folder or file that is a link goes to `linked`, a path that cannot be read to
+    `failed`."""
     home = Path.home()
     roots = []
     claude_dir = Path(os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude") if claude else None
@@ -228,28 +231,32 @@ def sources(claude: bool, codex: bool, days: int, now: float | None = None,
         roots.append(("codex", codex_dir / "archived_sessions"))
     cutoff = (time.time() if now is None else now) - days * 86400 if days else 0
     out = []
-    names: set = set()
+    active: dict = {}
     for client, root in roots:
-        if not root.is_dir():
-            continue
+        seen: list = []
         archived = root.name == "archived_sessions"
-        for f in root.rglob("*.jsonl"):
-            if f.parent.name == "tool-results":
-                continue
+        for f in _files(root, cutoff, lambda f: f.name.endswith(".jsonl") and f.parent.name != "tool-results",
+                        linked=seen, failed=failed, keep_dir=lambda d: True):
             if client == "codex":
-                # a rollout name holds the session id: the same session in sessions/ and archived_sessions/ once
-                if archived and f.name in names:
+                # a rollout name holds the session id: the same session in sessions/ and archived_sessions/ is read
+                # once, when both copies are in the period and equal; copies that differ are both read
+                if not archived:
+                    active[f.name] = f
+                elif f.name in active and _same_file(active[f.name], f):
                     continue
-                names.add(f.name)
-            try:
-                if f.is_file() and f.stat().st_mtime >= cutoff:
-                    out.append((client, f))
-            except OSError:
-                if failed is not None:
-                    failed.append(f)
-                continue
+            out.append((client, f))
+        if linked is not None:
+            linked.extend((client, x) for x in seen)
     out += store_files(claude_dir, codex_dir, cutoff, linked, failed)
     return spread(out)
+
+
+def _same_file(a: Path, b: Path) -> bool:
+    import filecmp
+    try:
+        return filecmp.cmp(a, b, shallow=False)
+    except OSError:
+        return False
 
 
 def spread(files: list) -> list:
@@ -600,21 +607,41 @@ def worker_jsonl(job: tuple) -> tuple:
     return tag, rows, notes
 
 
+_ISO_TIME = re.compile(r"(\d{4})-(\d\d)-(\d\d)(?:[T ](\d\d):(\d\d)(?::(\d\d)(?:[.,]\d+)?)?)?"
+                       r"[ ]*(Z|[+-]\d\d(?::?\d\d)?)?")
+
+
+def _iso_utc(v) -> str:
+    """A record's time as YYYY-MM-DDTHH:MM:SSZ in UTC, built from parsed numbers only, or "" when it is no time. A
+    number is seconds (milliseconds from 1e11 on); a string is an ISO time, its offset honoured, none read as UTC.
+    Nothing of the record's text is copied: a timestamp field that holds other text (a password, a lone surrogate)
+    gives "" (codex round 3 of #267: its first ten characters reached the report and broke its write)."""
+    import datetime as _dt
+    try:
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0:
+            return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(v / 1000 if v > 1e11 else v))
+        m = _ISO_TIME.fullmatch(v.strip()) if isinstance(v, str) and len(v) <= 64 else None
+        if m is None:
+            return ""
+        y, mo, d, h, mi, sec, off = m.groups()
+        tz = _dt.timezone.utc
+        if off and off != "Z":
+            hh, mm = int(off[1:3]), int(off[-2:]) if len(off) > 3 else 0
+            delta = _dt.timedelta(hours=hh, minutes=mm)
+            tz = _dt.timezone(delta if off[0] == "+" else -delta)
+        t = _dt.datetime(int(y), int(mo), int(d), int(h or 0), int(mi or 0), int(sec or 0), tzinfo=tz)
+        return t.astimezone(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except (OverflowError, OSError, ValueError):
+        return ""
+
+
 def _stamp(rec: dict, store: str) -> str:
-    """The date of a record, YYYY-MM-DD. A prompt history record has a number (Claude Code writes `timestamp` in
-    milliseconds, Codex `ts` in seconds), or an ISO time string (read as UTC): its time, YYYY-MM-DDTHH:MM:SSZ, which
-    main compares with the start of the period and then cuts to the date."""
+    """The time of a record (_iso_utc). A prompt history record: its full time, YYYY-MM-DDTHH:MM:SSZ (Claude Code
+    writes `timestamp` in milliseconds, Codex `ts` in seconds), which main compares with the start of the period and
+    then cuts to the date; "" when it has none (main then takes the file's). Any other record: its date, YYYY-MM-DD."""
     if store == "history":
-        n = rec.get("timestamp", rec.get("ts"))
-        if isinstance(n, (int, float)) and not isinstance(n, bool) and n > 0:
-            try:
-                return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(n / 1000 if n > 1e11 else n))
-            except (OverflowError, OSError, ValueError):
-                return ""
-        if isinstance(n, str) and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d.*", n):
-            return n[:19] + "Z"   # an ISO time, as UTC
-        return ""   # no time: main takes the file's
-    return str(rec.get("timestamp") or "")[:10]
+        return _iso_utc(rec.get("timestamp", rec.get("ts")))
+    return _iso_utc(rec.get("timestamp"))[:10]
 
 
 _ESCAPE = re.compile(r'\\(?:[bfnrt"\\/]|u[0-9a-fA-F]{4})')
@@ -654,10 +681,12 @@ def _unescaped(value: str, text: str = "", start: int | None = None) -> str:
 def _text_rows(detect, enabled, text: str, notes: dict, own: tuple = (0, None)) -> list:
     """The rows of a part of a plain text store: its text cut at blank lines (_cut), each part and each border scanned
     as a tool result (record_hits); --full scans the part whole. Only a hit that starts in `own` (the job's own
-    characters, between the bytes it read of its neighbours) counts. Binary or not is decided per file, by its first
-    bytes (_text_jobs); a NUL later in a file is read as a character. A value inside a JSON string (a key with \\n
-    for its line ends in a debug line) gets its escapes decoded (_unescaped), so it keeps the id of the same value in
-    a transcript."""
+    characters, between the bytes it read of its neighbours) counts, or one that starts in the bytes before them and
+    ends after the text the job before read (own[2]): that job could not find it whole (codex round 3 of #267: a key
+    of 18 KB in lines of 100 characters, its header just before an edge, was found by neither job).
+    Binary or not is decided per file, by its first bytes (_text_jobs); a NUL later in a file is read as a
+    character. A value inside a JSON string (a key with \\n for its line ends in a debug line) gets its escapes
+    decoded (_unescaped), so it keeps the id of the same value in a transcript."""
     if not text:
         return []
     try:
@@ -667,9 +696,10 @@ def _text_rows(detect, enabled, text: str, notes: dict, own: tuple = (0, None)) 
             bodies = _cut(text)
             segs = [(b, "\n\n" if j + 1 < len(bodies) else "\n", False) for j, b in enumerate(bodies)]
         lo, hi = own[0], len(text) if own[1] is None else own[1]
+        reach = own[2] if len(own) > 2 else 0
         return [(0, "local record", "", typ, rule, _unescaped(value, text, start), inner, test)
                 for start, typ, rule, value, inner, test in record_hits(detect, segs, enabled, "tool", positions=True)
-                if start is None or lo <= start < hi]
+                if start is None or lo <= start < hi or (start < lo and start + len(value) > reach)]
     except Exception:   # a part that breaks a step must not end the audit
         notes["unread"] = notes.get("unread", 0) + 1
         return []
@@ -753,9 +783,10 @@ def _jobs(files: list[tuple[str, Path]], job_bytes: int = 0, max_line: int = 0, 
 def _text_jobs(client: str, f: Path, job_bytes: int, stop=None):
     """The jobs of a text store file: parts of at most job_bytes, never more, also in a line of gigabytes (Gate A of
     #267: a long line was one job, read and joined whole). A part ends after the last line end in its last 64 KB, else
-    at the last letter boundary before job_bytes. Each job reads TEXT_OVERLAP bytes of each neighbour too: more than
-    the longest value the detector gives back from a text of a part's size (codex round 2 of #267, measured: a key
-    block of 8,191 characters in --full, of _fast.PEM_LINES lines in the fast scan). A file with a NUL in its first
+    at the last letter boundary before job_bytes. Each job reads TEXT_OVERLAP bytes of each neighbour too: a value
+    across an edge is found whole by the job before it when it ends at most TEXT_OVERLAP bytes after the edge, else by
+    the job after it when it starts at most TEXT_OVERLAP bytes before the edge (_text_rows); only a value of more than
+    2 * TEXT_OVERLAP bytes can stand across both. A file with a NUL in its first
     TEXT_SNIFF bytes is one "binary" job that reads nothing."""
     size = f.stat().st_size
     with open(f, "rb") as fh:
@@ -788,15 +819,18 @@ def _text_jobs(client: str, f: Path, job_bytes: int, stop=None):
 
 
 def _read_text(path: str, start: int, length: int, head: int, tail: int) -> tuple:
-    """(text, (first, end)): the job's bytes with `head` bytes before and `tail` after, decoded, and where its own
-    characters stand in that text."""
+    """(text, (first, end, reach)): the job's bytes with `head` bytes before and `tail` after, decoded; where its own
+    characters stand in that text; and where the text the job before it read ends (its tail), or 0 for the first
+    job."""
     with open(path, "rb") as fh:
         fh.seek(start - head)
         data = fh.read(head + length + tail)
     a = data[:head].decode("utf-8", errors="replace")
     b = data[head:head + length].decode("utf-8", errors="replace")
     c = data[head + length:].decode("utf-8", errors="replace")
-    return a + b + c, (len(a), len(a) + len(b))
+    reach = len(a) + len(data[head:head + min(TEXT_OVERLAP, length + tail)].decode("utf-8", errors="replace")) \
+        if head else 0
+    return a + b + c, (len(a), len(a) + len(b), reach)
 
 
 def _read_range(path: str, start: int, length: int) -> list:
@@ -1360,7 +1394,7 @@ def save_report(path: Path, text: str, new: bool) -> bool:
     """write_report, or one line that names the error class and no path (the path can hold a token)."""
     try:
         write_report(path, text, new)
-    except OSError as exc:
+    except (OSError, UnicodeError) as exc:
         print(f"The report file could not be written ({type(exc).__name__}).")
         return False
     return True
@@ -1379,7 +1413,7 @@ def write_report(path: Path, text: str, new: bool = False) -> None:
     fd = os.open(path, flags, 0o600)
     if hasattr(os, "fchmod"):
         os.fchmod(fd, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+    with os.fdopen(fd, "w", encoding="utf-8", errors="replace") as fh:   # a lone surrogate becomes "?"
         fh.write(text)
 
 

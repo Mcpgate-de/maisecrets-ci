@@ -374,7 +374,7 @@ class BoundedTextJobTests(unittest.TestCase):
         jobs = list(at._jobs([("claude:debug", f)]))
         self.assertGreater(len(jobs), 2)
         for job, _sizes in jobs:
-            text, (lo, hi) = at._read_text(str(f), *job[2][1:])
+            text, (lo, hi, _reach) = at._read_text(str(f), *job[2][1:])
             self.assertNotIn("\ufffd", text[lo:hi], f"a part cut inside a letter at byte {job[2][1]}")
 
     def test_a_file_with_a_nul_in_its_first_bytes_is_one_binary_job(self):
@@ -586,13 +586,14 @@ class FileKindTests(unittest.TestCase):
         self.assertEqual(_stores(full), {}, full)
 
 
-def _long_pem(seed: int, body_bytes: int) -> str:
-    """A synthetic RSA key block of about body_bytes * 4 / 3 characters, built at run time (scan_tree)."""
+def _long_pem(seed: int, body_bytes: int, width: int = 64) -> str:
+    """A synthetic RSA key block of about body_bytes * 4 / 3 characters in lines of `width`, built at run time
+    (scan_tree)."""
     import base64
     import random
     r = random.Random(seed)
     body = base64.b64encode(b"\x30\x82" + bytes(r.randrange(256) for _ in range(body_bytes))).decode()
-    lines = "\n".join(body[i:i + 64] for i in range(0, len(body), 64))
+    lines = "\n".join(body[i:i + width] for i in range(0, len(body), width))
     dashes, kind = "-" * 5, "RSA " + "PRIVATE " + "KEY"
     return f"{dashes}BEGIN {kind}{dashes}\n{lines}\n{dashes}END {kind}{dashes}"
 
@@ -868,6 +869,125 @@ class GateBRound2Tests(unittest.TestCase):
     def test_an_iso_time_in_a_history_record_counts(self):
         self.assertEqual(at._stamp({"timestamp": "2026-12-20T10:11:12.345Z"}, "history"), "2026-12-20T10:11:12Z")
         self.assertEqual(at._stamp({"timestamp": "yesterday"}, "history"), "")
+
+
+def _transcript_row(ts, text: str) -> str:
+    """One Claude Code transcript line with a user prompt; `ts` is put in as given (a str is JSON text)."""
+    stamp = ts if isinstance(ts, str) else json.dumps(ts)
+    return '{"type": "user", "timestamp": ' + stamp + ', "message": {"content": ' + json.dumps(text) + '}}\n'
+
+
+class CodexRound3Tests(unittest.TestCase):
+    """Codex round 3 of #267: a transcript time that is no time (a lone surrogate escape, a password) neither ends the
+    audit nor reaches the report; an ISO offset counts; no link under the transcript folders is followed; an expired
+    active Codex session does not hide its archived copy; a key that only the job after an edge reads whole."""
+
+    def setUp(self):
+        self.base = Path(tempfile.mkdtemp(prefix="maisecrets-audit-stores-r3-"))
+        self.addCleanup(shutil.rmtree, self.base, True)
+        self.addCleanup(at._detector._worker_init, None, "fast")
+
+    def run_audit(self, *extra) -> tuple:
+        report = self.base / f"report-{len(list(self.base.glob('report-*')))}.txt"
+        r = subprocess.run([sys.executable, str(SCRIPTS / "audit_transcripts.py"), "--workers", "1", "--out",
+                            str(report), *extra], capture_output=True, text=True, encoding="utf-8",
+                           env=_env(self.base), timeout=180)
+        return r, report.read_text(encoding="utf-8") if report.exists() else ""
+
+    def test_a_transcript_time_with_a_lone_surrogate_never_ends_the_audit(self):
+        lone = chr(92) + "u" + "d8" + "00"
+        tok = _tokens.gitlab_pat()
+        proj = self.base / "claude" / "projects" / "-p"
+        _put(proj / f"{UUID}.jsonl", _transcript_row('"2026-11-1' + lone + 'T10:00:00Z"', f"GITLAB_TOKEN={tok}")
+             + _transcript_row('"2026-11-12T10:00:00Z"', "hello"), time.time() - 3600)
+        for mode in ((), ("--full",)):
+            r, full = self.run_audit("--all", *mode)
+            self.assertNotIn("Traceback", r.stderr, f"{mode}: {r.stderr[-2000:]}")
+            self.assertEqual(r.returncode, 1, f"{mode}: {r.stdout}")
+            self.assertEqual(len([ln for ln in full.splitlines() if ln.startswith("  S")]), 1, full)
+            self.assertNotIn(tok, r.stdout + r.stderr + full)
+
+    def test_a_transcript_time_that_holds_other_text_is_not_shown(self):
+        word = "Kv7r" + "Q2x9mP" + "zzAb"
+        tok = _tokens.gitlab_pat()
+        _put(self.base / "claude" / "projects" / "-p" / f"{UUID}.jsonl",
+             _transcript_row(json.dumps(word), f"GITLAB_TOKEN={tok}"))
+        r, full = self.run_audit("--all")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertNotIn(word[:10], r.stdout + r.stderr + full)
+        self.assertNotIn(word[:6], r.stdout + full)
+
+    def test_a_time_is_built_from_its_numbers_and_honours_its_offset(self):
+        self.assertEqual(at._stamp({"timestamp": "2026-12-20T23:30:00-05:00"}, "history"), "2026-12-21T04:30:00Z")
+        self.assertEqual(at._stamp({"timestamp": "2026-12-20T23:30:00.123+0100"}, ""), "2026-12-20")
+        self.assertEqual(at._stamp({"timestamp": "2026-12-20T10:00:00Z"}, ""), "2026-12-20")
+        self.assertEqual(at._stamp({"timestamp": "2026-12-20"}, ""), "2026-12-20")
+        self.assertEqual(at._stamp({"ts": 1766000000}, "history"), "2025-12-17T19:33:20Z")
+        for bad in ("Kv7rQ2x9mPzz", "2026-13-40T10:00:00Z", "2026-11-1" + chr(0xD800), "", None, True, ["x"]):
+            self.assertEqual(at._stamp({"timestamp": bad}, ""), "", repr(bad)[:12])
+            self.assertEqual(at._stamp({"timestamp": bad}, "history"), "")
+
+    def test_the_report_writer_never_fails_on_a_character_with_no_utf8_form(self):
+        out = self.base / "r.txt"
+        self.assertTrue(at.save_report(out, "a" + chr(0xD800) + "b\n", False))
+        self.assertEqual(out.read_text(encoding="utf-8"), "a?b\n")
+        boom = UnicodeEncodeError("utf-8", "x", 0, 1, "no form")
+        with mock.patch.object(at, "write_report", side_effect=boom), \
+                mock.patch("sys.stdout", new=__import__("io").StringIO()) as shown:
+            self.assertFalse(at.save_report(out, "x", False))
+        self.assertIn("could not be written (UnicodeEncodeError)", shown.getvalue())
+
+    def test_no_link_under_the_transcript_folders_is_followed(self):
+        outside = self.base / "outside"
+        _put(outside / "-q" / f"{UUID}.jsonl", "{}\n")
+        _put(outside / "rollout-x.jsonl", "{}\n")
+        claude, codex = self.base / "claude", self.base / "codex"
+        _put(claude / "projects" / "-p" / f"{UUID}.jsonl", "{}\n")
+        (claude / "projects" / "-p" / "linked.jsonl").symlink_to(outside / "rollout-x.jsonl")
+        (claude / "projects" / "linked-project").symlink_to(outside / "-q", target_is_directory=True)
+        codex.mkdir()
+        (codex / "sessions").symlink_to(outside, target_is_directory=True)
+        (codex / "archived_sessions").symlink_to(outside, target_is_directory=True)
+        linked: list = []
+        with mock_env(_env(self.base)):
+            files = at.sources(True, True, 0, linked=linked)
+        self.assertEqual([(c, f.name) for c, f in files], [("claude", f"{UUID}.jsonl")])
+        self.assertEqual(sorted((c, p.name) for c, p in linked), [
+            ("claude", "linked-project"), ("claude", "linked.jsonl"), ("codex", "archived_sessions"),
+            ("codex", "sessions")])
+        r, _full = self.run_audit("--all")
+        self.assertIn("Not read: 4 link(s) in the client folders (Claude session transcript, Codex session "
+                      "transcript); a link is never followed.", r.stdout)
+
+    def test_an_expired_active_codex_session_does_not_hide_its_archived_copy(self):
+        def row(text):
+            return json.dumps({"type": "response_item", "timestamp": "2026-12-01T10:00:00Z", "payload": {
+                "type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]}}) + "\n"
+        codex = self.base / "codex"
+        _put(codex / "sessions" / "old.jsonl", row("a"), time.time() - 90 * 86400)
+        _put(codex / "archived_sessions" / "old.jsonl", row("a"))
+        _put(codex / "sessions" / "same.jsonl", row("b"))
+        _put(codex / "archived_sessions" / "same.jsonl", row("b"))
+        _put(codex / "sessions" / "differ.jsonl", row("c"))
+        _put(codex / "archived_sessions" / "differ.jsonl", row("c") + row("d"))
+        with mock_env(_env(self.base)):
+            files = sorted((f.parent.name, f.name) for _c, f in at.sources(False, True, 30))
+        self.assertEqual(files, [("archived_sessions", "differ.jsonl"), ("archived_sessions", "old.jsonl"),
+                                 ("sessions", "differ.jsonl"), ("sessions", "same.jsonl")])
+
+    def test_a_key_that_only_the_job_after_an_edge_reads_whole_is_found_once_in_both_modes(self):
+        key = _long_pem(5, 13_600, width=100)              # 18,379 bytes in lines of 100 characters
+        self.assertGreater(len(key), at.TEXT_OVERLAP)
+        line = "2026-12-20T10:00:00.000Z [DEBUG] step ok, nothing to report here at all\n"
+        head = line * ((at.JOB_BYTES - 40) // len(line))
+        head += "x" * (at.JOB_BYTES - 40 - len(head) - 1) + "\n"
+        short = _put(self.base / "debug" / "short.txt", head + key + "\n" + line * 20)
+        long_ = _put(self.base / "debug" / "long.txt", head + key + "\n" + line * 4000)
+        for f, modes in ((short, ("fast", "full")), (long_, ("fast",))):
+            for mode in modes:
+                values = _raw_values(f, "claude:debug", mode)
+                self.assertEqual(values.count(key), 1, f"{mode} {f.name}")
+                self.assertEqual([v for v in values if v != key and "PRIVATE" in v], [], f"{mode}: no piece")
 
 
 class FullModeTests(unittest.TestCase):
