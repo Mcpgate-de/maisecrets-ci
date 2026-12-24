@@ -30,6 +30,11 @@ a to-do.
   `MD5_`) and a digest word elsewhere (`FP_GROWTH_FORGEJO_PAT`) do not; nor a digest word after another provider
   (`GITEA_HASH_FORGEJO_PAT`: the name starts at `GITEA`). Before `key` only `public` and `pub` refuse the name (`FORGEJO_PUBLIC_KEY`); before
   token, secret, access or pat no word does (`FORGEJO_PUBLIC_PAT`, `FORGEJO_HASH_PAT`).
+- **A value past a lone carriage return in a record field stays masked (#257).** A finding of the record scan can run
+  past a lone `\r` into the next line, so more text is masked than the value. Nothing leaks. maisecrets does not cut
+  such a finding at the `\r`: a cut cannot tell a new field from a continuation of the value (`SSN=078-05\r  -1120`),
+  a shorter value no longer spreads to its copies in other fields, and with nested field spans a later hit could take
+  the place of a longer one.
 - **A scheme word in another case outside an Authorization header (#243).** `Bearer` and `Basic` mark the value
   after them anywhere (rule auth-scheme). `bearer`, `BASIC` and the other cases mark it only after an
   `Authorization:` or `Proxy-Authorization:` label (also quoted, in curl -H, as a JSON key or an assignment, or after
@@ -248,7 +253,35 @@ a to-do.
   left), or with bytes after its first gzip member (#214), is withheld with a
   note. So is a gzip run that is not read in full for another reason: over
   16,384 characters, after 64 other runs or a spent budget, or cut into lines
-  (wrapped base64); a stray byte after the member counts too. Not covered, as
+  (wrapped base64); a stray byte after the member counts too. A gzip run that
+  takes the 64th run of its text is not inflated and is withheld, also when
+  bytes of the 64 KB remain: this is intentional, its output has no run left.
+  A string is also withheld when its gzip keeps a plain base64 or hex run
+  of text out of the check (#263). The check then reads the string a second
+  time, with no bytes of the 64 KB and no run of the 64 for the gzip runs
+  that are inflated, and compares the first run that each read misses. If
+  the second read misses no run, or its first missed run comes more than one
+  run after the first missed run of the first read, the string is withheld.
+  The distance counts every run, also a run of bytes that are no text.
+  In the first read, a gzip run that is inflated takes its own bytes and its
+  output from the 64 KB. The output takes no run of the 64; the gzip run
+  takes one and keeps it, while a run of bytes that are no text gives its
+  run back (#113). Gzip inside a decoded run is not inflated and counts as
+  ordinary bytes in both reads. Known gaps, where a run of text that only
+  the gzip kept out reaches the model as base64 or hex, unread (#263; the
+  same strings were not withheld before #263 either):
+  the run right before the first run that the second read misses (a small
+  gzip moves that edge by one run on ordinary data);
+  a run after that edge: a large run of text is refused in both reads, and
+  a smaller run after it would fit without the gzip (for example 3 KB of
+  gzip output, six runs of 10 KB of prose, a run of 9 KB, then a run of
+  4 KB with a key, in base64 or hex);
+  a run after the 64th run: the first read notes no missed run once the
+  64 runs are taken, so k gzip runs, 64 - k other runs and then a run with
+  a token are not withheld, although without the gzip runs all of them
+  would be read. A string without gzip whose
+  runs of text pass 64 KB or 64 runs is not withheld: the runs past that
+  bound reach the model as base64 or hex, unread. Not covered, as
   before: gzip inside a decoded run or inside gzip output is not inflated a
   second time (a Helm release secret is base64 of base64 gzip), a text over
   1 MB is not decoded, a zlib stream without the gzip header is not inflated,
@@ -260,7 +293,10 @@ a to-do.
   shares 64 KB of gzip output across the records of one call. After that, each
   gzip run is read to 4 bytes per encoded character: a key file (about 1 byte)
   is read whole, but a token at the end of a log that compresses more than 4:1
-  is not found.
+  is not found. The record scan gives no signal either for a plain base64 or
+  hex run that gzip in its string pushes out of the string's 64 KB: it reads
+  the string without that run (#263). Only the result hook withholds such a
+  string.
 - **`@file` mentions** inline a file outside the hook pipeline. The prompt
   hook blocks them when the path exists; ask Claude to read the file instead.
   An `@` before slashes alone, as in the sed expression `s/=.*@/x/`, names no
