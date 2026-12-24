@@ -33,10 +33,12 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual([k for k, n in collections.Counter(keys).items() if n > 1], [])
         self.assertEqual(len({s.priority for s, _ in self.specs}), len(self.specs))
 
-    def test_three_ids_are_loaded_twice_and_keep_their_id(self):
-        # the id is stored data (the vault index, the event log); the key tells the two rules apart
+    def test_five_ids_are_loaded_twice_and_keep_their_id(self):
+        # the id is stored data (the vault index, the event log); the key tells the two rules apart. betterleaks v2
+        # brings tavily and tuist rules that find forms the own rules do not (#248)
         twice = {i for i, n in collections.Counter(s.id for s, _ in self.specs).items() if n > 1}
-        self.assertEqual(twice, {"mailchimp-api-key", "new-relic-insert-key", "flutterwave-secret-key"})
+        self.assertEqual(twice, {"mailchimp-api-key", "new-relic-insert-key", "flutterwave-secret-key",
+                                 "tavily-api-key", "tuist-api-token"})
         for rid in twice:
             self.assertEqual(len({s.key for s, _ in self.specs if s.id == rid}), 2)
 
