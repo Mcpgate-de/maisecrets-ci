@@ -47,26 +47,27 @@ SHAPES = {
 D = Detector()
 
 
-def found(ms, text) -> set:
-    return {text[m.start:m.end] for m in ms if m.type == "SECRET"} & SECRETS
+def found(ms, text) -> list:
+    """The values of every finding, in order: no other finding, and each password once."""
+    return [text[m.start:m.end] for m in ms]
 
 
 class DisguisedHeaderTests(unittest.TestCase):
     def test_a_disguised_header_behind_a_label_with_fields(self):
         for name, body in SHAPES.items():
             with self.subTest(name):
-                self.assertEqual(found(D.findings(body, "tool"), body), SECRETS, "premise: alone every cell is found")
+                self.assertCountEqual(found(D.findings(body, "tool"), body), SECRETS, "premise: alone every cell")
                 text = "id: 7\nnotes: " + body + "\nstatus: ok"
                 a = text.index(body)
                 ms = D.findings(text, "tool", fields=[(4, 5, ("id",)), (a, a + len(body), ("notes",))])
-                self.assertEqual(found(ms, text), SECRETS)
+                self.assertCountEqual(found(ms, text), SECRETS)
 
     def test_a_disguised_header_in_a_string_of_a_record(self):
         for name, body in SHAPES.items():
             with self.subTest(name):
-                got = [m for leaf, m in leaves.findings_by_leaf(D, {"id": "7", "notes": body, "status": "ok"}, "tool")
-                       if leaf.path == ("notes",)]
-                self.assertEqual(found(got, body), SECRETS)
+                got = leaves.findings_by_leaf(D, {"id": "7", "notes": body, "status": "ok"}, "tool")
+                self.assertCountEqual([(leaf.path, leaf.value[m.start:m.end]) for leaf, m in got],
+                                      [(("notes",), v) for v in SECRETS])
 
     def test_a_disguised_header_with_no_rows_stays_text(self):
         """The same header before prose: alone it is no export, and in a field it is none either."""
@@ -80,6 +81,46 @@ class DisguisedHeaderTests(unittest.TestCase):
                 self.assertEqual([m for m in ms if m.type == "SECRET"], [])
                 got = [m for leaf, m in leaves.findings_by_leaf(D, {"notes": prose}, "tool") if m.type == "SECRET"]
                 self.assertEqual(got, [])
+
+
+
+class SpanReadTests(unittest.TestCase):
+    """The export step reads each fields= span alone (core._span_export_hits). Identical spans and spans with one start
+    are read once (the longest), and all its reads together take at most what export_cells.Budget allows: many
+    identical or nested spans cost no more than the text (codex on #210). Counted reads, no clock. findings() with
+    fields= also scans each labelled field once more (fields.added): that cost is the caller's, not this step's."""
+
+    def reads(self, text: str, spans: list) -> tuple:
+        from unittest import mock
+        from maisecrets.detection import core
+        from maisecrets.detection.text_index import field_spans
+        real, seen = core._export_hits, []
+
+        def counted(t, low, path, extra):
+            seen.append(len(t))
+            return real(t, low, path, extra)
+        extra: list = []
+        with mock.patch.object(core, "_export_hits", counted), field_spans(text, spans):
+            got = list(core._span_export_hits(text, extra))
+        return seen, sorted(text[m.start:m.end] for m in got + extra)
+
+    def test_identical_spans_and_spans_with_one_start_are_read_once(self):
+        indented = "    username,password\n" + "\n".join("    " + r for r in BODY_ROWS.split("\n"))
+        for name, body in (("plain", "username,password\n" + BODY_ROWS), ("indented", indented)):
+            text = "notes: " + body
+            with self.subTest(name):
+                one, want = self.reads(text, [(7, len(text))])
+                self.assertEqual(want, sorted(SECRETS), "premise: one span gives every password")
+                many, got = self.reads(text, [(7, len(text))] * 500 + [(7, 7 + k) for k in range(20, len(body))])
+                self.assertEqual((many, got), (one, want))
+
+    def test_nested_spans_read_at_most_the_budget(self):
+        from maisecrets.detection.export_cells import Budget
+        text = "notes: username,password\n" + BODY_ROWS + "\n" + "x" * 20_000
+        seen, got = self.reads(text, [(k, len(text)) for k in range(7, 407)])
+        self.assertEqual(set(got), SECRETS, "the first span is read whole (a later span may find a row again)")
+        self.assertLessEqual(sum(seen), Budget(text).left)
+        self.assertLess(len(seen), 400)
 
 
 if __name__ == "__main__":
