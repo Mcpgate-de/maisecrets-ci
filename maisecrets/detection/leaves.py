@@ -756,8 +756,7 @@ def findings_by_leaf(detector, obj, channel: str = "tool", layout: str = "lines"
         lf, changed = obj, False
     if not changed:
         return _by_leaf(detector, obj, channel, layout, numbers, label, kwargs)
-    if label is not None:   # one call per path for both reads
-        label = _once(label)
+    # one call of a caller's label per path for both reads: enclosing.for_leaves wraps it (#262)
     token = _BOTH.set(True)
     try:
         found = _by_leaf(detector, obj, channel, layout, numbers, label, kwargs)
@@ -787,16 +786,6 @@ def findings_by_leaf(detector, obj, channel: str = "tool", layout: str = "lines"
         return both.union(found, added, deadline)
     finally:
         _BOTH.reset(token)
-
-
-def _once(label):
-    seen: dict = {}
-
-    def lab(path):
-        if path not in seen:
-            seen[path] = label(path)
-        return seen[path]
-    return lab
 
 
 def _by_leaf(detector, obj, channel: str, layout: str, numbers: bool, label, kwargs: dict) -> list:

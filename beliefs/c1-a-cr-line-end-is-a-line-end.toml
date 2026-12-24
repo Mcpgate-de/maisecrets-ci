@@ -193,14 +193,6 @@ find = '''        except Exception:   # the second read only adds'''
 replace = '''        except ZeroDivisionError:   # the second read only adds'''
 
 [[proof]]
-path = "a caller's label is asked once per path"
-file = "maisecrets/detection/leaves.py"
-find = '''        label = _once(label)
-'''
-replace = '''        pass
-'''
-
-[[proof]]
 path = "the LF form adds the characters no hit covers"
 file = "maisecrets/detection/line_ends.py"
 find = '''        while at < m.end:
@@ -491,3 +483,13 @@ path = "a cut of a record's conversion keeps the first read"
 file = "maisecrets/detection/leaves.py"
 find = "            raise ScanIncomplete(both.cut(found, e.findings, rec), \"deadline\", []) from None\n"
 replace = "            raise ScanIncomplete(e.findings, \"deadline\", []) from None\n"
+
+[[proof]]
+path = "a caller's label is asked once per path, for both reads"
+file = "maisecrets/detection/enclosing.py"
+find = '''    def once(path):
+        if path not in seen:
+'''
+replace = '''    def once(path):
+        if True:
+'''
