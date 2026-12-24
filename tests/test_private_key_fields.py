@@ -1938,11 +1938,12 @@ class CostTests(unittest.TestCase):
             with self.subTest(shape=name):
                 assert_linear(self, lambda t: detect.scan(t, enabled=rule, channel="tool"),
                               lambda n, u=unit: (u * (n // len(u) + 1))[:n], 400_000)
-        # codex H1 round 9: armor chains share one lead before one long run; the run is read once per lead
+        # codex H1 round 9: armor chains share one lead before one long run; the run is read once per lead. 800,000
+        # characters: next itself scans 1,600,000 in 1.3 s on a quiet laptop, and a CI runner passed the 3 s cap
         lead_unit = f"Cx: {FULL.splitlines()[0]}\nDx: " + "y" * 70 + "\n"
         with self.subTest(shape="armor chain before a long run"):
             assert_linear(self, lambda t: detect.scan(t, enabled=rule, channel="tool"),
-                          lambda n: lead_unit * (n // 231 + 1) + "Ma2b" * (30 * (n // 231 + 1)), 1_600_000)
+                          lambda n: lead_unit * (n // 231 + 1) + "Ma2b" * (30 * (n // 231 + 1)), 800_000)
         tail = f"{DASHES}BEGIN RSA PRIVATE KEY{DASHES}\n" + "QUJD" * 20 + "\n" + "word " * 100_000
         assert_linear(self, lambda t: detect.scan(t, enabled=rule, channel="tool"),
                       lambda n: tail[:n], 400_000)
