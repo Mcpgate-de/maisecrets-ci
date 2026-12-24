@@ -417,33 +417,55 @@ class OneDiscoveryTests(_Base):
         Vault().put("Zq9 " + "x7\u00df", "SECRET", "manual", session="S2")
         self.assertIn("Zq9 x7\u00df", self.bash("x\nZq9 x7\u00df\n"))
 
-    def copies(self):
-        """A value stored before, and a maker of an output with one URL-encoded copy of it on each wide line."""
+    def copies(self, shape: str):
+        """A value stored before, and a maker of an output with n copies of it: one URL-encoded copy on each wide line
+        (`lines`), or plain and URL-encoded copies in turn in one token (`token`)."""
         from urllib.parse import quote
-        value = "Lp4Zx" + "@" + "Vm8Qn2Kt"
+        value = "Lp4Zx" + "!" + "Vm8Qn2Kt"
+        enc = quote(value, safe="")
         Vault().put(value, "SECRET", "manual", session="S2")
-        line = f"GET https://h.example/?t={quote(value, safe='')}&z=1\n"
+        line = f"GET https://h.example/?t={enc}&z=1\n"
 
         def make(n):
+            if shape == "token":
+                return "/".join(value if i % 2 else enc for i in range(n)) + "\n"
             # wide lines: a scan of the whole text per line is far above the work of the line itself
             return "".join(f"{i:06d}{' ' * 240}{line}" for i in range(n))
-        return value, make
+        return value, enc, make
 
     def test_many_encoded_copies_are_found_in_linear_time(self):
-        # Gate B H1 of #260, round 3: each token with the value scanned the whole text for the plain value again
-        _value, make = self.copies()
-        vault = Vault()
-        assert_linear(self, lambda text: redaction.places(text, vault, [], hits=[]), make, 4096)
+        # Gate B H1 of #260, round 3: each token with the value scanned the whole text for the plain value again;
+        # codex round 5: in one token each copy worked out the encoded forms of the whole token again
+        for shape in ("lines", "token"):
+            with self.subTest(shape=shape):
+                self.clean()
+                value, enc, make = self.copies(shape)
+                vault = Vault()
+                text = make(64)
+                found = redaction.places(text, vault, [], hits=[])
+                self.assertEqual(sorted(text[p.start:p.end] for p in found),
+                                 sorted([enc] * text.count(enc) + [value] * text.replace(enc, "").count(value)))
+                self.assertEqual(len(found), 64)
+                assert_linear(self, lambda text: redaction.places(text, vault, [], hits=[]), make, 4096)
 
     def test_the_second_search_finds_many_encoded_copies_in_linear_time(self):
         # the same in the second search: the rule hit stores the value, and only the second search finds its copies
-        value, make = self.copies()
-        vault = Vault()
-        head = f"password: {value}\n"
-        hits = [detect.Match("password", "SECRET", value, 10, 10 + len(value))]
-        with mock.patch.object(Vault, "live_fingerprints", lambda self, prompt=False: {}):
-            assert_linear(self, lambda text: redaction.redact(head + text, hits, vault, "S1", [], tool=True), make,
-                          4096)
+        for shape in ("lines", "token"):
+            with self.subTest(shape=shape):
+                self.clean()
+                value, enc, make = self.copies(shape)
+                vault = Vault()
+                head = f"password: {value}\n"
+                hits = [detect.Match("password", "SECRET", value, 10, 10 + len(value))]
+
+                def run(text):
+                    return redaction.redact(head + text, hits, vault, "S1", [], tool=True)[0]
+                with mock.patch.object(Vault, "live_fingerprints", lambda self, prompt=False: {}):
+                    out = run(make(64))
+                    self.assertNotIn(enc, out)
+                    self.assertNotIn(value, out)
+                    self.assertEqual(out.count("\u27e6SECRET_c"), 65)    # the hit and each copy
+                    assert_linear(self, run, make, 4096)
 
 class PlacesTests(unittest.TestCase):
     def test_a_short_value_next_to_a_rule_hit_is_found(self):
@@ -553,6 +575,15 @@ class OneStoreWriteTests(_Base):
             redaction.redact(text, [detect.Match("remote:ner", "NAME", word, 3, 3 + len(word))], Vault(), "S1", [],
                              tool=True, hit=hit)
         self.assertEqual(hit.get("unkeyed", 0), 0)
+        # one value that two rules find is one value, as the store counts it (codex review of #260, round 5)
+        hit = {"n": 0}
+        text = f"password: {first}\napi_key: {first}\n"
+        a, b = text.index(first), text.rindex(first)
+        two = [detect.Match("password", "SECRET", first, a, a + len(first)),
+               detect.Match("api-key-label", "SECRET", first, b, b + len(first))]
+        with mock.patch.object(Vault, "put_many", lambda vault, items, *a, **k: [None] * len(items)):
+            redaction.redact(text, two, Vault(), "S1", [], tool=True, hit=hit)
+        self.assertEqual(hit.get("unkeyed", 0), 1)
 
     def test_a_hit_inside_a_shown_value_is_not_counted_above_the_budget(self):
         # Gate B M6 of #260, round 3: the hits inside a shown value get their own entries after it; the count is of

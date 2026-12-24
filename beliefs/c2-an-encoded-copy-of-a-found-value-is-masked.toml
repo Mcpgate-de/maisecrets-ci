@@ -13,37 +13,37 @@ runner = ["tests/test_redaction.py::OneDiscoveryTests::test_an_encoded_copy_of_a
 [[proof]]
 path = "the search of the stored values takes the plain value for an encoded candidate"
 file = "maisecrets/redaction.py"
-find = "            enc = _encoded_form(token, cand)\n            if enc is not None:\n                raws.setdefault(enc, (key, ref))\n"
+find = "            enc = encodings.form(cand)\n            if enc is not None:\n                raws.setdefault(enc, (key, ref))\n"
 replace = ""
 
 [[proof]]
 path = "the search of the stored values passes over a copy in the token of the plain value"
 file = "maisecrets/redaction.py"
-find = "            enc = _encoded_form(token, cand)\n            if enc is not None:\n                raws.setdefault(enc, (key, ref))\n"
-replace = "            enc = None if cand in token else _encoded_form(token, cand)\n            if enc is not None:\n                raws.setdefault(enc, (key, ref))\n"
+find = "            enc = encodings.form(cand)\n            if enc is not None:\n                raws.setdefault(enc, (key, ref))\n"
+replace = "            enc = None if cand in token else encodings.form(cand)\n            if enc is not None:\n                raws.setdefault(enc, (key, ref))\n"
 
 [[proof]]
 path = "the second search takes the plain value for an encoded candidate"
 file = "maisecrets/redaction.py"
-find = "            enc = _encoded_form(token, cand)\n            if enc is not None:\n                raws.setdefault(enc, needles[v])\n"
+find = "            enc = encodings.form(cand)\n            if enc is not None:\n                raws.setdefault(enc, needles[v])\n"
 replace = ""
 
 [[proof]]
 path = "the second search passes over a copy in the token of the plain value"
 file = "maisecrets/redaction.py"
-find = "            enc = _encoded_form(token, cand)\n            if enc is not None:\n                raws.setdefault(enc, needles[v])\n"
-replace = "            enc = None if cand in token else _encoded_form(token, cand)\n            if enc is not None:\n                raws.setdefault(enc, needles[v])\n"
+find = "            enc = encodings.form(cand)\n            if enc is not None:\n                raws.setdefault(enc, needles[v])\n"
+replace = "            enc = None if cand in token else encodings.form(cand)\n            if enc is not None:\n                raws.setdefault(enc, needles[v])\n"
 
 [[proof]]
 path = "the URL-encoded piece not found"
 file = "maisecrets/redaction.py"
-find = "        if \"%\" in p and unquote(p) == cand:\n            return p\n"
+find = "            if \"%\" in p:\n                self.by_value.setdefault(unquote(p), p)\n"
 replace = ""
 
 [[proof]]
 path = "a base64 copy with the punctuation after it"
 file = "maisecrets/redaction.py"
-find = "    if cand in _decoded(token):\n        return token.rstrip(\".,;:)\")\n"
+find = "        for d in _decoded(token):\n            self.by_value.setdefault(d, token.rstrip(\".,;:)\"))\n"
 replace = ""
 
 [[proof]]

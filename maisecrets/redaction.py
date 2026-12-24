@@ -223,25 +223,43 @@ def _short(s: str, folds) -> bool:
     return len(s) < _EXACT_MIN_LEN and not (folds and " " in s and len(s.casefold()) >= _EXACT_MIN_LEN)
 
 
-def _encoded_form(token: str, cand: str) -> str | None:
-    """The piece of `token` that is an encoded copy of `cand`: URL-encoded or JSON-escaped (shortest first), or the
-    whole token as base64 or hex. None when the token holds `cand` only as it is; the whole token when `cand` is a
-    decoded candidate and no piece is found, so that no encoded copy stays in the text."""
-    pieces = [token, token.rstrip(".,;:)")] + ([token.split("=", 1)[1]] if "=" in token else [])
-    pieces += _FINE_SPLIT_RE.split(token)
-    from urllib.parse import unquote
-    for p in sorted(dict.fromkeys(pieces), key=len):
-        if "%" in p and unquote(p) == cand:
-            return p
-        if "\\" in p:
-            try:
-                if json.loads('"' + p + '"') == cand:
-                    return p
-            except ValueError:
-                pass
-    if cand in _decoded(token):
-        return token.rstrip(".,;:)")
-    return None if cand in token else token
+class _Encodings:
+    """The encoded copies in one token, worked out once for the token and not once per candidate: a token of many
+    pieces made the search quadratic (codex review of #260, round 5)."""
+
+    def __init__(self, token: str) -> None:
+        self.token = token
+        self.by_value: dict | None = None
+        self.plain: set = set()
+
+    def _build(self) -> None:
+        from urllib.parse import unquote
+        token = self.token
+        pieces = [token, token.rstrip(".,;:)")] + ([token.split("=", 1)[1]] if "=" in token else [])
+        pieces += _FINE_SPLIT_RE.split(token)
+        self.plain = set(pieces)
+        self.by_value = {}
+        for p in sorted(self.plain, key=len):      # the shortest piece that encodes a value
+            if "%" in p:
+                self.by_value.setdefault(unquote(p), p)
+            if "\\" in p:
+                try:
+                    self.by_value.setdefault(json.loads('"' + p + '"'), p)
+                except ValueError:
+                    pass
+        for d in _decoded(token):
+            self.by_value.setdefault(d, token.rstrip(".,;:)"))
+
+    def form(self, cand: str) -> str | None:
+        """The piece of the token that is an encoded copy of `cand`: URL-encoded or JSON-escaped (shortest first), or
+        the whole token as base64 or hex. None when the token holds `cand` only as it is; the whole token when `cand`
+        is a decoded candidate and no piece is found, so that no encoded copy stays in the text."""
+        if self.by_value is None:
+            self._build()
+        enc = self.by_value.get(cand)
+        if enc is not None and enc != cand:
+            return enc
+        return None if cand in self.plain or cand in self.token else self.token
 
 
 def _fingerprint_places(text: str, vault, prompt: bool, guard: _Guard) -> list:
@@ -261,7 +279,8 @@ def _fingerprint_places(text: str, vault, prompt: bool, guard: _Guard) -> list:
     for token in tokens:
         if _short(token, folds):
             continue
-        for cand in _candidates(token):
+        encodings = _Encodings(token)
+        for cand in dict.fromkeys(_candidates(token)):      # each candidate once per token
             if _short(cand, folds):
                 continue
             if cand not in seen:
@@ -276,7 +295,7 @@ def _fingerprint_places(text: str, vault, prompt: bool, guard: _Guard) -> list:
             # stands in the same token or elsewhere (Gate B of #260, rounds 2 and 3); the plain value is searched
             # where it stands
             ref = Entry.from_meta(vault._index["entries"][key]).ref
-            enc = _encoded_form(token, cand)
+            enc = encodings.form(cand)
             if enc is not None:
                 raws.setdefault(enc, (key, ref))
             if cand not in present:          # one scan of the text per candidate, not one per token
@@ -483,7 +502,7 @@ def redact(text: str, matches: list, vault, session: str | None, resolved: list 
             if e is not None:
                 entries.append(e)
             elif vault is not None and _over_budget(what):
-                unkeyed.add((what.value, what.type, what.kind))     # masked as ⟦TYPE⟧ without a key
+                unkeyed.add(what.value)     # masked as ⟦TYPE⟧ without a key; one value, as the store counts it
             hit["n"] += 1
             add(what.value)
     if unkeyed:
@@ -615,12 +634,13 @@ def _again(text: str, pieces: list, kept: list, prompt: bool) -> list:
     for token in _tokens(rest_text):
         if _short(token, folds):
             continue
-        for cand in _candidates(token):
+        encodings = _Encodings(token)
+        for cand in dict.fromkeys(_candidates(token)):
             v = cand if cand in needles else folds.get(cand.casefold()) if folds and " " in cand else None
             if v is None:
                 continue
             # the encoded copy and the plain value, as above
-            enc = _encoded_form(token, cand)
+            enc = encodings.form(cand)
             if enc is not None:
                 raws.setdefault(enc, needles[v])
             if cand not in present:

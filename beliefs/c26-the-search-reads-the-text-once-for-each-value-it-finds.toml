@@ -2,7 +2,7 @@
 belief = "c26-the-search-reads-the-text-once-for-each-value-it-finds"
 control = "C26"
 serves = ["M1.3"]
-statement = "The search of the stored values and the search of the values a result stores look for each candidate value in the text once, not once for each token that holds it: an output with one encoded copy of a value on each line is redacted in linear time."
+statement = "The search of the stored values and the search of the values a result stores look for each candidate value in the text once, not once for each token that holds it, and work out the encoded copies of a token once, not once for each candidate: an output with one encoded copy of a value on each line, and one token of many copies, are redacted in linear time."
 kind = "invariant"
 runner = ["tests/test_redaction.py::OneDiscoveryTests::test_many_encoded_copies_are_found_in_linear_time",
           "tests/test_redaction.py::OneDiscoveryTests::test_the_second_search_finds_many_encoded_copies_in_linear_time"]
@@ -18,3 +18,15 @@ path = "the second search reads the text for each token"
 file = "maisecrets/redaction.py"
 find = "            if cand not in present:\n                present[cand] = cand in rest_text"
 replace = "            if True:\n                present[cand] = cand in rest_text"
+
+[[proof]]
+path = "the search of the stored values works out the encoded copies for each candidate"
+file = "maisecrets/redaction.py"
+find = "        encodings = _Encodings(token)\n        for cand in dict.fromkeys(_candidates(token)):      # each candidate once per token\n"
+replace = "        for cand in _candidates(token):\n            encodings = _Encodings(token)\n"
+
+[[proof]]
+path = "the second search works out the encoded copies for each candidate"
+file = "maisecrets/redaction.py"
+find = "        encodings = _Encodings(token)\n        for cand in dict.fromkeys(_candidates(token)):\n            v = cand"
+replace = "        for cand in _candidates(token):\n            encodings = _Encodings(token)\n            v = cand"
