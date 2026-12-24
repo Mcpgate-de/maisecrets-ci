@@ -185,7 +185,8 @@ class FilterTests(unittest.TestCase):
                 self.assert_text("Kx7" + c + "pQ2!vR9m")
         for name, first in (("markup around it", "**Deploy" + "1**"), ("markup in it", "**Step7" + "**!"),
                             ("code marks", "`Kx7#pQ2" + "!vR9m`"), ("URL encoding", "Cache%20" + "Login9"),
-                            ("URL encoding last", "Kx7!pQ2v" + "R9m%3D"), ("a short run in one case", "Build-qzx" + "9!"),
+                            ("URL encoding last", "Kx7!pQ2v" + "R9m%3D"),
+                            ("a short run in one case", "Build-qzx" + "9!"),
                             ("no small letter", "KXQZ7#P2!VR9M"), ("no capital", "kxqz7#p2!vr9m"),
                             ("no digit", "Kxq#pQz!vRwm"), ("7 characters", "Kx7#pQ!"), ("a flag", "-Kx7#pQ2!vR9m"),
                             ("a comment", "#Kx7#pQ2!vR9m"), ("++ last", "Kx7#pQ2!vR9m++"),
@@ -405,7 +406,8 @@ class ReviewTests(unittest.TestCase):
         with mock.patch.object(dl, "passed", side_effect=[False, True]):   # the check at span 0, then at span 256
             with self.assertRaises(ScanIncomplete) as cut:
                 lone_added(text, [], spans, "tool", (), 1.0)
-        self.assertEqual([(m.start, m.end) for m in cut.exception.findings][:2], [(0, len(pw)), (len(unit), len(unit) + len(pw))])
+        self.assertEqual([(m.start, m.end) for m in cut.exception.findings][:2],
+                         [(0, len(pw)), (len(unit), len(unit) + len(pw))])
         self.assertEqual(len(cut.exception.findings), 256)
 
     def test_a_label_reads_as_the_label_of_its_field(self):
