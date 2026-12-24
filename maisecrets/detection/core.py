@@ -1816,7 +1816,7 @@ def is_public_test_value(value: str, kind: str) -> bool:
     v = value.strip("\"'` ")
     if _DIGITS_ONLY_RE.fullmatch(v):
         v = re.sub(r"\D", "", v)
-    return (kind, hashlib.sha256(v.encode("utf-8")).hexdigest()) in _PUBLIC_TEST_VALUES[0]
+    return (kind, hashlib.sha256(v.encode("utf-8", "surrogatepass")).hexdigest()) in _PUBLIC_TEST_VALUES[0]
 
 
 # ------------------------------------------------------------- test fixtures --

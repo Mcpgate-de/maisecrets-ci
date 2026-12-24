@@ -23,6 +23,17 @@ _RESOLVED_MIN_LEN = 4      # a value this session resolved is masked as it is fr
 
 
 def _candidates(token: str):
+    """_some_candidates, without a piece that has no UTF-8 form: a JSON escape of half a surrogate pair, decoded, is a
+    lone surrogate, and its fingerprint stopped the whole result (#268). No stored value has one."""
+    for cand in _some_candidates(token):
+        try:
+            cand.encode("utf-8")
+        except UnicodeEncodeError:
+            continue
+        yield cand
+
+
+def _some_candidates(token: str):
     """The token and the pieces a value usually sits in: after KEY=, inside user:pass@host, in
     a URL path or query, without trailing punctuation, JSON-unescaped and URL-decoded. A base64
     value keeps its '=' padding because the split at '=' is a second candidate, not a
