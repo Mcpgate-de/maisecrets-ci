@@ -18,6 +18,11 @@ a to-do.
   clear beside an address where the row is not taken: a cell with a space in it after CR CR LF, a bar table in the
   next field, and a row behind spaces whose cell does not read as a password. A row whose name cell starts with `password:` can leave the part
   before the comma in the clear (as in 0.9.64).
+- **A value past a lone carriage return in a record field stays masked (#257).** A finding of the record scan can run
+  past a lone `\r` into the next line, so more text is masked than the value. Nothing leaks. maisecrets does not cut
+  such a finding at the `\r`: a cut cannot tell a new field from a continuation of the value (`SSN=078-05\r  -1120`),
+  a shorter value no longer spreads to its copies in other fields, and with nested field spans a later hit could take
+  the place of a longer one.
 - **A scheme word in another case outside an Authorization header (#243).** `Bearer` and `Basic` mark the value
   after them anywhere (rule auth-scheme). `bearer`, `BASIC` and the other cases mark it only after an
   `Authorization:` or `Proxy-Authorization:` label (also quoted, in curl -H, as a JSON key or an assignment, or after
