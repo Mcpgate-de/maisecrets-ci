@@ -808,7 +808,7 @@ replace = ''
 [[proof]]
 path = "a run of a key list adds every finding of the joined text (#256)"
 file = "maisecrets/detection/leaves.py"
-find = ''' if m.kind == "private-key"),'''
+find = ''' if m.kind in _KEY_KINDS),'''
 replace = '''),'''
 
 [[proof]]
@@ -850,3 +850,9 @@ path = "a step that stops at its deadline names the strings of a key list as rea
 file = "maisecrets/detection/leaves.py"
 find = '''                    held = {id(x) for run in _key_runs(every) for x in run}'''
 replace = '''                    held = set()'''
+
+[[proof]]
+path = "a key list with no END item adds only a private-key finding (Gate B of #256)"
+file = "maisecrets/detection/leaves.py"
+find = '''_KEY_KINDS = frozenset({"private-key", "private-key-base64", "private-key-der-base64"})'''
+replace = '''_KEY_KINDS = frozenset({"private-key"})'''

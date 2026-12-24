@@ -2399,6 +2399,33 @@ class Issue256Tests(unittest.TestCase):
                                 self.assertEqual(sum(m.end - m.start for m in got), len(ln), (i, ln))
                             self.assertEqual(found.get(near, []), [])
 
+    def test_a_key_list_with_no_end_item_is_masked_as_its_text(self):
+        """A list cut before its END item, or after its first three items: the joined text holds a key body with no
+        END line, which the base64 key rules read (private-key-der-base64, private-key-base64), not private-key. Gate B
+        of #256: json left 1,528 of 1,592 body characters of a real RSA key clear, lines 64. Each string is masked at
+        least where the joined text is; a real key whose body the text masks is masked whole. A PGP block or a seeded
+        body with no END line is not a key in a text either (its structure is not read), so a list of it is not."""
+        for name, k in self.keys().items():
+            lines = k.strip().split("\n")
+            for cut, items in (("no END", lines[:-1]), ("three items", lines[:3])):
+                text = "\n".join(items)
+                cov = {p for m in D.findings(text, channel="tool") if m.type == "SECRET" for p in range(m.start, m.end)}
+                at, want = 0, []
+                for i, ln in enumerate(items):
+                    want.append((i, ln, {p - at for p in range(at, at + len(ln)) if p in cov}))
+                    at += len(ln) + 1
+                whole = name in real() and not name.startswith("PGP")
+                for layout in ("lines", "json"):
+                    for channel in CHANNELS:
+                        with self.subTest(key=name, cut=cut, layout=layout, channel=channel):
+                            found = by_leaf({"key": items, "n": "ok"}, channel, layout)
+                            for i, ln, w in want:
+                                left = set(clear(ln, found.get(("key", i), [])))
+                                self.assertEqual(left & w, set(), (i, ln))
+                                if whole and i and len(ln) >= 40:
+                                    self.assertEqual(left, set(), (i, ln))
+                            self.assertEqual(found.get(("n",), []), [])
+
     def test_a_run_is_one_list_from_a_begin_line_alone_to_its_end_line(self):
         k = FULL.rstrip("\n").split("\n")
         cases = {"two lists": ({"a": ["x", k[0]], "b": k[1:]}, []),

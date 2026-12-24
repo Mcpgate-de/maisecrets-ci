@@ -458,7 +458,8 @@ for leaf, m in findings_by_leaf(detector, response):     # layout "lines", the d
   placeholder, as before. A key written as a list, one string per line, is read as one key: findings_by_leaf joins
   a string that is a private BEGIN line alone and the strings after it in the same list, up to the first with an
   END line, scans them as one text, and adds the key's part in each string that no finding covers (#256). Only
-  the private key of that text is added. The step checks the deadline every 256 strings and before each run;
+  the key of that text is added: a private key, or the body of one with no END line that the base64 key rules
+  read (a list cut before its END item). The step checks the deadline every 256 strings and before each run;
   a deadline names no string of a key list as read.
   Some exclusions read past their field on purpose: record context that marks a value as no person's or as no
   secret. A scan of the field alone does not see that context and reports the value (#195, #198):

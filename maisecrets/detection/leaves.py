@@ -859,11 +859,17 @@ def _next_in_list(a, b) -> bool:
             and pb[-1] == pa[-1] + 1)
 
 
+# the findings of a key in the joined text of a run: a key with its END line, and the body of one with none (a list cut
+# at its end, a BEGIN line with no END item) that the base64 key rules read (Gate B of #256)
+_KEY_KINDS = frozenset({"private-key", "private-key-base64", "private-key-der-base64"})
+
+
 def _key_lists(detector, found: list, every: list, channel: str, kwargs: dict) -> list:
     """The findings with the private key of each run of _key_runs: the run's strings joined with line breaks are
-    scanned as one text, and each private-key finding there gives its part in each string that no finding of that
-    string covers. Each string alone is a line of the key, which no scan of a string or a record reads as a key: the
-    records of layout lines put each item of a list apart, and layout json ends a key with its string (#256).
+    scanned as one text, and each finding of a key there (_KEY_KINDS) gives its part in each string that no
+    finding of that string covers. Each string alone is a line of the key, which no scan of a string or a record
+    reads as a key: the records of layout lines put each item of a list apart, and layout json ends a key with its
+    string (#256).
     The deadline is checked before each run is joined; a deadline raises ScanIncomplete with the findings of the
     runs before, and as read whole every string that is in no run left."""
     dl = kwargs.get("deadline")
@@ -883,7 +889,7 @@ def _key_lists(detector, found: list, every: list, channel: str, kwargs: dict) -
             if _deadline.passed(dl):
                 raise ScanIncomplete([], "deadline")
             text = "\n".join(x.value for x in run)
-            got = sorted((m for m in detector.findings(text, channel=channel, **kwargs) if m.kind == "private-key"),
+            got = sorted((m for m in detector.findings(text, channel=channel, **kwargs) if m.kind in _KEY_KINDS),
                          key=lambda m: m.start)
         except ScanIncomplete as e:
             later = {id(x) for rest in runs[r:] for x in rest}
