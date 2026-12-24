@@ -65,6 +65,7 @@ from .deadline import ScanIncomplete  # noqa: F401  the library's name: maisecre
 from . import registry as _registry
 from . import fields as _fields
 from . import late_rules as _late
+from . import enclosing as _enclosing
 from .late_rules import LATE_IDS as _LATE_IDS, LATE_PASS as _LATE_PASS, IN_SCAN as _IN_SCAN
 from . import regions as _regions
 from .label_number import LabelNumbers as _LabelNumbers
@@ -1726,15 +1727,20 @@ class Detector(_LabelNumbers):
             if fields:   # #245
                 from .field_lines import after_keys
                 found = self._run(after_keys, text, found, keys, fields, channel, path, deadline)
+            # a token inside a longer password: the rest goes out as filler, as a finding, and comes last (#262)
+            wide = self._run(_enclosing.key_parts, self, text, _late.last(text, found, keys), channel, path, fields,
+                             deadline)
             if remote is None:
-                return Result(_late.last(text, found, keys), done(len(text)) or OFF)
-            spans, status = _late.ask(remote, text, found, keys, deadline)
+                return Result(_enclosing.merge(text, _late.last(text, found, keys), wide), done(len(text)) or OFF)
+            hide = bool(wide) and _late.takes_hide(remote)   # as filler, as the key parts: a name beside one stays
+            spans, status = _late.ask(remote, text, sorted(found + ([] if hide else wide), key=lambda m: m.start),
+                                      keys + wide if hide else keys, deadline)
             done(getattr(status, "checked_to", 0))   # a remote of the caller may give its own status
         allowed = self.allow_list()[0] if spans else ()   # an exact value of the allow list, as for a rule
         extra = [Match("remote:" + remote.format, t, text[s:e], s, e, score) for s, e, t, score in spans
                  if text[s:e] not in allowed]
-        return Result(_late.last(text, sorted(found + extra, key=lambda m: (m.start, m.end)) if extra else found,
-                                 keys), status)
+        return Result(_enclosing.merge(text, _late.last(
+            text, sorted(found + extra, key=lambda m: (m.start, m.end)) if extra else found, keys), wide), status)
 
     def rules(self) -> list[Rule]:
         """The rule list of this detector, sorted by rank (detect.rules)."""
@@ -2403,7 +2409,8 @@ _STOPWORDS_UP_TO = {"generic-api-key": 150}
 def _allowed(rule: Rule, text: str, m: re.Match, secret: str) -> bool:
     """True when an allowlist says this hit is fine (i.e. skip it)."""
     long_run = len(secret) > _STOPWORDS_UP_TO.get(rule.id, len(secret))
-    if (rule.stopwords and any(s in secret.lower() for s in rule.stopwords)
+    low = secret.lower()   # once, not once per stop word
+    if (rule.stopwords and any(s in low for s in rule.stopwords)
             and (not long_run or _wordlike(secret) >= 0.5 or _pem_banner(secret))):
         return True
     whole = m.group(0)
@@ -2487,6 +2494,7 @@ def _containers_are_no_label(rule_list) -> bool:
     return not (rs and _runs_after_personal(rs[-1]))
 
 
+@_enclosing.for_scan   # last: the rest of a password around a token (#262)
 def scan(text: str, enabled: set[str] | None = None, channel: str = "prompt", path: str = "",
          rule_list: list[Rule] | None = None, *, fields=None) -> list[Match]:
     """Return non-overlapping matches, leftmost first; the first rule to claim a span wins. channel "tool" (a tool
@@ -3292,6 +3300,7 @@ def user_rule(id: str, type: str, pattern: str, keywords=(), secret_group: int =
 re2_to_python = _re2_to_python   # a pattern in RE2 syntax, as Python's re reads it
 
 
+@_enclosing.for_findings
 def findings(text: str, channel: str = "prompt", path: str = "", *, fields=None, deadline=None) -> list[Match]:
     """The hits of scan() without the fixtures of a pasted test (is_fixture). The scan runs in the channel of the
     caller; is_fixture runs after it, and its own check of a value scans in the prompt channel, as before.
