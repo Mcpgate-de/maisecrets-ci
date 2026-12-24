@@ -82,16 +82,60 @@ SENTENCE_END = r"""(?:\\?['"\x60]|[\s;]|\\[nr]|$|(?<!['"\x60])[.,:!?)](?=\s|$)(?
 # the start of the block and name forms of a v2 label (a client, a TOML section, a YAML block; `name: …` then
 # `value: …`), which _patched() cuts out up to the group of the value (#248)
 LABEL_FORMS = '|(?i:(?:(?:(?:(?m:^)|[^=!\\s"\'\\x60]|[^=!]=)'
-VALUE_GROUP = '["\']?))('
 LABEL_FORM_RUNS = (r"[^\n(){}\[\];,]*", r"(?m:^)[ \t]*\[\[?", "\\b(?:name|key)[\"']?")
 
 
+def _group_alternatives(rx: str, open_at: int) -> tuple[int, list]:
+    """(index of the ")" that closes the group opened at rx[open_at], the spans of its top-level alternatives), read by
+    nesting depth: an escape and a character class open no group."""
+    head = next((len(h) for h in ("(?:", "(?i:", "(?") if rx.startswith(h, open_at)), 1)
+    depth, i, start, spans = 0, open_at, open_at + head, []
+    while i < len(rx):
+        c = rx[i]
+        if c == "\\":
+            i += 2
+            continue
+        if c == "[":
+            i += 2 if rx[i + 1:i + 2] == "^" else 1
+            i += 1                                          # a "]" first in a class is a member
+            while rx[i] != "]":
+                i += 2 if rx[i] == "\\" else 1
+        elif c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0:
+                return i, spans + [(start, i)]
+        elif c == "|" and depth == 1:
+            spans.append((start, i))
+            start = i + 1
+        i += 1
+    raise ValueError("unbalanced group")
+
+
 def without_label_forms(rx: str) -> str:
-    """rx with the block and name forms of a v2 label cut out, written here apart from vendored_patches."""
-    if LABEL_FORMS not in rx:
-        return rx
-    start = rx.index(LABEL_FORMS)
-    return rx[:start] + rx[rx.index(VALUE_GROUP, start) + len(VALUE_GROUP) - 2:]
+    """rx without the block and name forms of a v2 label: in the first group (in the order the groups open) with an
+    alternative that holds a line start "(?m:^)" and one that does not (the label group), the first kind goes.
+    Derived by nesting depth, apart from the text search of vendored_patches."""
+    i = 0
+    while i < len(rx):
+        if rx[i] == "\\":
+            i += 2
+            continue
+        if rx[i] == "[":                                    # a class as a whole; a "]" first in it is a member
+            i += 3 if rx[i + 1:i + 2] == "^" else 2
+            while rx[i] != "]":
+                i += 2 if rx[i] == "\\" else 1
+        elif rx[i] == "(":                                  # groups in the order they open: the outer one first
+            end, spans = _group_alternatives(rx, i)
+            parts = [rx[s:e] for s, e in spans]
+            keep = [x for x in parts if "(?m:^)" not in x]
+            if rx.startswith("(?:", i) and keep and len(keep) < len(parts):
+                return rx[:i + 3] + "|".join(keep) + rx[end:]
+        i += 1
+    return rx
+
+
 DATA = ROOT / "tests" / "data"
 # betterleaks v2 ends these loaded rules with no form of the assignment terminator. Each starts with a literal of its
 # own, so a "," or "|" after the token is no list of code: the end stays upstream's (#248)
@@ -243,7 +287,17 @@ class UpstreamEndFormTests(unittest.TestCase):
                 elif r.id in REVIEWED_ENDS:
                     self.assertTrue(pat.endswith(REVIEWED_ENDS[r.id]))
         # the vendored rules of v2 with the block and name forms, each loaded without them
-        self.assertEqual(sum(LABEL_FORMS in raw[r.id]["regex"] for r in loaded), 127)
+        cut = [r for r in loaded if without_label_forms(raw[r.id]["regex"]) != raw[r.id]["regex"]]
+        self.assertEqual(len(cut), 127)
+        # each loads as the alternatives the nesting depth keeps, with the sentence end (a rule with a correction of
+        # its own is checked by its own test)
+        for r in cut:
+            if r.id in detect.BETTERLEAKS_PATCHES:
+                continue
+            body = without_label_forms(raw[r.id]["regex"])
+            end = next(e for e in ends if body.endswith(e))
+            with self.subTest(rule=r.id):
+                self.assertEqual(r.regex.pattern, detect._re2_to_python(body[:-len(end)] + SENTENCE_END))
 
     def test_a_reviewed_upstream_end_ends_a_token_at_punctuation(self):
         vendored = {r["id"]: r for r in detect.betterleaks_config()["rules"]}

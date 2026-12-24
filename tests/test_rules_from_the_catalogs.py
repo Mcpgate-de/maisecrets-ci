@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import os
 import random
+import re
 import string
 import sys
 import time
@@ -763,6 +764,27 @@ class BetterleaksPatchTests(unittest.TestCase):
                     v = value()
                     with self.subTest(rule=rule_id, text=fmt.format(l=label, v="…")):
                         m = rules[rule_id].regex.search(fmt.format(l=label, v=v))
+                        self.assertIsNotNone(m)
+                        self.assertEqual(m.group(1), v)
+        # the label of v2 stays too: a label with ":" inside is no label of v1.10.1 (its label run takes no ":"), so
+        # only the v2 branch finds these values. v1 holds the rule of v1.10.1, written out here
+        assign = r"""[\s'"]{0,3}(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}"""
+        v1 = {"pinecone-api-key.1": r"(?i:(?:pinecone(?:[_. -]*(?:api))?[_. -]*(?:secret|key|token))(?:[ \t\w.-]{0,20})"
+                                    + assign + r")([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
+                                    r"[0-9a-fA-F]{12})",
+              "plaid-client-id": r"(?i)(?:plaid)(?:[ \t\w.-]{0,20})" + assign + r"([a-z0-9]{24})",
+              "dropbox-api-token": r"(?i)(?:dropbox)(?:[ \t\w.-]{0,20})" + assign + r"([a-z0-9]{15})"}
+        v2_only = {"pinecone-api-key.1": ("pinecone:api_key", "pinecone:api.key", "PINECONE:API-KEY"),
+                   "plaid-client-id": ("plaid:client_id", "plaid:client.id", "PLAID:CLIENTID"),
+                   "dropbox-api-token": ("dropbox:app_secret", "dropbox:token", "dropbox:api.secret")}
+        for rule_id, labels in v2_only.items():
+            for label in labels:
+                for fmt in ("{l} = {v}\n", "{l}: {v}\n", '"{l}": "{v}"\n'):
+                    v = cases[rule_id][1]()
+                    text = fmt.format(l=label, v=v)
+                    with self.subTest(rule=rule_id, v2_label=fmt.format(l=label, v="…")):
+                        self.assertIsNone(re.search(v1[rule_id], text))
+                        m = rules[rule_id].regex.search(text)
                         self.assertIsNotNone(m)
                         self.assertEqual(m.group(1), v)
 
