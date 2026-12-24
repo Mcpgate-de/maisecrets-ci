@@ -268,9 +268,15 @@ INLINE_LINE_BYTES = 1 << 20     # a longer line is left to the watcher: decoding
 
 def _scrub_transcript(path: str, values: list[str], refs: list[str]) -> bool:
     """Whether a pass masked anything (_scrub_pass). It runs inside a hook, whose watchdog blocks the prompt after
-    7 s: on a long session it stops after INLINE_SECONDS, and the watcher every caller starts reads the whole file."""
+    7 s: on a long session it stops after INLINE_SECONDS, and the watcher every caller starts reads the whole file.
+    In a hook it also ends STORE_MARGIN before the watchdog: detection and the name service ran before it (#189)."""
     import time
-    return bool(_scrub_pass(path, values, refs, until=time.monotonic() + INLINE_SECONDS))
+    from .vault import STORE_MARGIN, hook_window
+    until = time.monotonic() + INLINE_SECONDS
+    window = hook_window()
+    if window is not None:
+        until = min(until, window[0] + window[1] - STORE_MARGIN)
+    return bool(_scrub_pass(path, values, refs, until=until))
 
 
 def _scrub_pass(path: str, values: list[str], refs: list[str], tail_waits: bool = True,

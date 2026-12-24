@@ -667,6 +667,35 @@ class ScrubKeepsTheStructureTests(unittest.TestCase):
             hooks._scrub_transcript(str(path), [TOOL], [])
             self.assertIn("a ****", path.read_text(encoding="utf-8"))
 
+    def test_the_inline_pass_ends_before_the_hook_watchdog_answers(self):
+        # #189: detection and the name service run before the scrub; its 3 s counted from the call could pass the
+        # watchdog, which then withheld a result that was masked already
+        from maisecrets import transcript_scrub as ts
+        from maisecrets import vault
+        rec = json.dumps({"type": "user", "message": {"content": "a Read"}}) + "\n"
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d, "t.jsonl")
+            path.write_text(rec, encoding="utf-8")
+            seen = []
+            real = ts._scrub_pass
+            with mock.patch.object(ts, "_scrub_pass", lambda *a, **k: seen.append(k["until"]) or real(*a, **k)):
+                try:
+                    vault.hook_deadline(2.0)        # the watchdog answers in 2 s: less than the 3 s of the pass
+                    end = vault.hook_window()[0] + 2.0
+                    hooks._scrub_transcript(str(path), [TOOL], [])
+                    self.assertLessEqual(seen[-1], end - vault.STORE_MARGIN, "ends before the hook must answer")
+                    path.write_text(rec, encoding="utf-8")
+                    vault.hook_deadline(0.5)        # the time is spent: the watcher scrubs it, the hook does not
+                    hooks._scrub_transcript(str(path), [TOOL], [])
+                    self.assertEqual(rec, path.read_text(encoding="utf-8"))
+                finally:
+                    vault.hook_deadline(None)
+                import time
+                before = time.monotonic()
+                hooks._scrub_transcript(str(path), [TOOL], [])      # outside a hook: its own 3 s as before
+                self.assertGreaterEqual(seen[-1], before + ts.INLINE_SECONDS)
+                self.assertIn("a ****", path.read_text(encoding="utf-8"))
+
     def test_a_kept_name_spelled_with_an_escape_does_not_hide_the_value_in_the_content(self):
         raw = ('{"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "R\\u0065ad",'
                ' "input": {"x": "c Read"}}]}}\n')
