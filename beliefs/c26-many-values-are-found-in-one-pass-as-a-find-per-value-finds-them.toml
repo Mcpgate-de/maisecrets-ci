@@ -11,7 +11,7 @@ runner = ["tests/test_redaction.py::PlacesTests::test_eight_and_nine_values_give
           "tests/test_redaction.py::PlacesTests::test_a_deep_tree_of_branches_is_read_in_linear_time",
           "tests/test_redaction.py::PlacesTests::test_a_place_keeps_the_value_not_a_copy_of_it",
           "tests/test_redaction.py::PlacesTests::test_a_few_starts_are_found_by_a_pattern_and_more_by_a_lookup",
-          "tests/test_redaction.py::PlacesTests::test_a_run_of_one_character_is_read_in_linear_time",
+          "tests/test_redaction.py::PlacesTests::test_eight_values_take_the_finds_alone_and_nine_take_turns",
           "tests/test_redaction.py::PlacesTests::test_no_way_costs_much_more_than_a_find_per_value",
           "tests/test_redaction.py::PlacesTests::test_a_long_chain_cut_by_a_limit_costs_no_more_than_the_finds",
           "tests/test_redaction.py::PlacesTests::test_no_automaton_for_more_needle_characters_than_the_text"]
@@ -99,3 +99,9 @@ path = "the automaton for more needle characters than the text has"
 file = "maisecrets/redaction.py"
 find = "    if chars <= len(text) + 65536:"
 replace = "    if True:"
+
+[[proof]]
+path = "nine values with the finds alone"
+file = "maisecrets/redaction.py"
+find = "    if len(needles) <= 8 or _ONE_WAY == \"finds\":"
+replace = "    if len(needles) <= 9 or _ONE_WAY == \"finds\":"
