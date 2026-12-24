@@ -1367,6 +1367,17 @@ def _config_key_value_ok(v: str) -> bool:
     return _norm_entropy(v) >= 0.8 and _wordlike(_deleet(v)) < 0.5
 
 
+def _pat_hex(v: str) -> bool:
+    """A 40-hex token after a credential name (#258) that is no fixture: not a run that steps by one value over its
+    whole length, not a short unit repeated (aaaa..., deadbeef...). A random token passes; an inner run of eight
+    ascending digits is no reason to drop it. A value of few digits is a fixture for the label checks already."""
+    h = v.lower()
+    if h.strip("0123456789abcdef"):   # not hex: no token of this rule (the rule takes [a-f0-9]{40} only)
+        return False
+    d = {(int(b, 16) - int(a, 16)) % 16 for a, b in zip(h, h[1:])}
+    return len(d) > 1 and not any(h == (h[:k] * (len(h) // k + 1))[:len(h)] for k in range(1, 9))
+
+
 def _random_hex(v: str) -> bool:
     """A hex id that is no counted fixture: AC0123456789abcdef… or one repeated digit is a test value."""
     h = v[2:].lower()

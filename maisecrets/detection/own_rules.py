@@ -68,6 +68,26 @@ _SENTENCE_VALUE = (r"(?:\*\*|[\"'`\u201e\u201c\u201a\u2018\u00ab\u00bb\u300c\u30
 _MAIL_END = r"(?!(?!_|-+(?![A-Za-z0-9])|\d{4,}(?![\dA-Za-z.])|[" + _CJK + r"])[\w-])"
 
 
+# a word that names a digest as the segment right before the provider (SHA256_FORGEJO_PAT, SHA_256_FORGEJO_PAT,
+# sha224sum_FORGEJO_PAT, CHECKSUM_FORGEJO_PAT), or
+# a digest word with of between them (SHA_OF_FORGEJO_PAT, SHA256OF_FORGEJO_PAT, shaOf_FORGEJO_PAT): the name is of a
+# digest, not of a token. A short word alone may be a prefix of a company or a team (SHA_, FP_, MD5_): it masks. Only
+# after a separator; FP_GROWTH_FORGEJO_PAT names a token
+_DIGEST_WORDS = ("hash", "digest", "checksum", "fingerprint", "sha3", "md5sum") + tuple(
+    f"sha{sep}{n}{end}" for n in (1, 224, 256, 384, 512) for sep, end in (("", ""), ("", "sum"), ("_", ""), ("-", "")))
+_SHORT_DIGEST_WORDS = ("sha", "fp", "md5")
+_NOT_A_DIGEST = "".join(r"(?<!(?<![A-Za-z0-9])(?i:" + w + r")" + of + r"[_.-])"
+                        for w in _DIGEST_WORDS for of in ("", r"[_.-](?i:of)", "(?i:of)")) + "".join(
+    r"(?<!(?<![A-Za-z0-9])(?i:" + w + r")" + of + r"[_.-])" for w in _SHORT_DIGEST_WORDS
+    for of in (r"[_.-](?i:of)", "(?i:of)"))
+# a key name of a Gitea or Forgejo token (#258): the rule gitea-access-token-label, and a field of that name
+# (late_rules.last_field). Up to two words, then token, secret, access, pat or key; not a public key (public or pub
+# right before key: FORGEJO_PUBLIC_KEY, forgejoPubKey, ForgejoPublic_Key, forgejo_publicKey)
+GITEA_NAME = (r"(?<![A-Za-z0-9])(?:(?<![_.-])|" + _NOT_A_DIGEST + r")(?i:forgejo|codeberg|gitea)"
+              r"(?:[_.-][A-Za-z0-9]{1,12}|[A-Z][a-z0-9]{1,11}){0,2}"
+              r"(?:[_.-](?i:token|secret|access|pat)|Token|Secret|Access|Pat"
+              r"|(?<![_.-](?i:public))(?<![_.-](?i:pub))(?<!Public)(?<!Pub)(?:[_.-](?i:key)|Key))")
+
 OWN_RULES: list[dict] = [
     # ?token=… / &api_key=… in a URL
     {"id": "url-query-secret", "type": "SECRET", "secret_group": 2,
@@ -396,6 +416,35 @@ OWN_RULES: list[dict] = [
     {"id": "sonarqube-analysis-token", "type": "SECRET", "context": ("sonar", "sonarqube", "sonarcloud"),
      "require_context": True,
      "regex": r"sq[ap]_(?:(?<![A-Za-z0-9_]sq[ap]_)|(?<=\\[nrt]sq[ap]_))[0-9a-f]{40}(?![A-Za-z0-9_])"},
+    # #258, Gitea and Forgejo. `late: last`: each only adds where no hit is, after the other late rules too
+    # (late_rules.last_added), so a password, a URL credential or an Authorization value around one keeps its whole
+    # span. An OAuth2 client secret: gto_ and 32 random bytes in lower-case base32 without padding
+    # (GenerateClientSecret, models/auth/oauth2.go), so the last character holds 1 bit and 4 zero bits (a or q). An
+    # access token is 40 hex digits, the shape of a git commit id, so only where the server names it: the line of
+    # `admin user generate-access-token`, and the API answer that creates a token ("sha1" right before the field
+    # "token_last_eight"; JSON or a Python print with ' quotes). The white space, also escaped inside a JSON string, is
+    # one run of disjoint alternatives
+    {"id": "gitea-oauth2-client-secret", "type": "SECRET", "late": "last",
+     "regex": r"gto_(?:(?<![A-Za-z0-9_-]gto_)|(?<=\\[nrt]gto_))[a-z2-7]{51}[aq](?![A-Za-z0-9_-])"},
+    {"id": "gitea-access-token-created", "type": "SECRET", "secret_group": 1, "late": "last",
+     "regex": r"(?:(?<![A-Za-z0-9_])|(?<=\\[nrt]))Access token was successfully created: ([0-9a-f]{40})"
+              r"(?![0-9A-Za-z_])"},
+    # a key name with forgejo, codeberg (its largest host) or gitea, up to two words, then token, secret, access, pat
+    # or key as the last word before the separator. A word ends at _ . - or at a capital (forgejoToken), never inside a
+    # word: FORGEJO_KEY, FORGEJO_PUBLIC_PAT and GITEA_PAT are names; FORGEJO_MONKEY, FORGEJO_COMPAT,
+    # FORGEJO_ACCESSIBILITY_SHA and forgejo-pat-rev (a commit id) are not, nor a public key or a digest name
+    # (FORGEJO_PUBLIC_KEY, SHA256_OF_FORGEJO_PAT, see GITEA_NAME). Quotes, escaped quotes and white space
+    # (also escaped by 1 or 3 backslashes: JSON in JSON in JSON; a level more has 7, not read) around the separator are
+    # one run of disjoint alternatives. Gitea writes the token in lower case
+    {"id": "gitea-access-token-label", "type": "SECRET", "secret_group": 1, "late": "last", "validator": "pat_hex",
+     "regex": GITEA_NAME + r"(?:\\{0,5}[\"'`]|[ \t\r\n]|\\{1,5}[nrt]){0,6}(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)"
+              r"(?:\\{0,5}[\"'`]|[ \t\r\n=]|\\{1,5}[nrt]){0,12}([a-f0-9]{40})"
+              r"(?:\\{0,5}['\"`]|[\s;&]|\\{1,5}[nrt]|$|(?<!['\"`])[.,:!?)](?=\s|$)(?!\s*['\"`]))"},
+    {"id": "gitea-access-token-api", "type": "SECRET", "secret_group": 1, "late": "last",
+     "regex": r"[\"']sha1\\{0,5}[\"'](?:[ \t\r\n]|\\{1,5}[nrt])*:(?:[ \t\r\n]|\\{1,5}[nrt])*"
+              r"\\{0,5}[\"']([0-9a-f]{40})\\{0,5}[\"']"
+              r"(?=(?:[ \t\r\n]|\\{1,5}[nrt])*,(?:[ \t\r\n]|\\{1,5}[nrt])*\\{0,5}[\"']token_last_eight\\{0,5}[\"']"
+              r"(?:[ \t\r\n]|\\{1,5}[nrt])*:)"},
 ]
 
 

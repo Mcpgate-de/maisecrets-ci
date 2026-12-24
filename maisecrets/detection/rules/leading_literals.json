@@ -490,6 +490,15 @@ false
 "tgp_v1_",
 false
 ],
+"24c99474676942cc9f483607": [
+"",
+false,
+[
+"codeberg",
+"forgejo",
+"gitea"
+]
+],
 "25c94707a4452f62a718095f": [
 "",
 false,
@@ -555,6 +564,13 @@ false
 "2b0437c97ff25656808e365e": [
 "IGQVJ",
 false
+],
+"2b5ef0ae1836d42183f2b98e": [
+"",
+false,
+[
+"access token was successfully created: "
+]
 ],
 "2bf10c74840f20aa73819032": [
 "",
@@ -637,6 +653,14 @@ false
 "329caedd4db424026d43aa82": [
 "gcntfy-",
 false
+],
+"32d0d32edb6ffb7d2f76e4fd": [
+"",
+false,
+[
+"\"token_last_eight",
+"'token_last_eight"
+]
 ],
 "32d494a0ea265f50b10b35d2": [
 "",
@@ -955,6 +979,10 @@ false,
 [
 "fw_"
 ]
+],
+"4c39bc789290e3348857faca": [
+"gto_",
+false
 ],
 "4c8a402576561551551b8e93": [
 "",
