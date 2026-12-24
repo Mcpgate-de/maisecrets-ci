@@ -238,7 +238,12 @@ a to-do.
   16,384 characters, after 64 other runs or a spent budget, or cut into lines
   (wrapped base64); a stray byte after the member counts too. So is a string
   with a plain base64 or hex run of text that the string's 64 KB refuses only
-  because its gzip output took a part of them (#263). Not covered, as
+  because its gzip took a part of them: the gzip run's own bytes and its
+  output (#263). The output takes bytes of the 64 KB but no run of the 64:
+  its gzip run took one, as any run does. A string
+  without gzip output whose runs of text pass 64 KB or 64 runs is not
+  withheld: the runs past that bound reach the model as base64 or hex,
+  unread. Not covered, as
   before: gzip inside a decoded run or inside gzip output is not inflated a
   second time (a Helm release secret is base64 of base64 gzip), a text over
   1 MB is not decoded, a zlib stream without the gzip header is not inflated,
@@ -250,7 +255,10 @@ a to-do.
   shares 64 KB of gzip output across the records of one call. After that, each
   gzip run is read to 4 bytes per encoded character: a key file (about 1 byte)
   is read whole, but a token at the end of a log that compresses more than 4:1
-  is not found.
+  is not found. The record scan gives no signal either for a plain base64 or
+  hex run that gzip in its string pushes out of the string's 64 KB: it reads
+  the string without that run (#263). Only the result hook withholds such a
+  string.
 - **`@file` mentions** inline a file outside the hook pipeline. The prompt
   hook blocks them when the path exists; ask Claude to read the file instead.
   An `@` before slashes alone, as in the sed expression `s/=.*@/x/`, names no

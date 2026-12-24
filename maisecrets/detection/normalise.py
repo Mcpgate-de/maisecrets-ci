@@ -205,13 +205,15 @@ def _entity(m) -> str:
 
 class Budget:
     """What one text may still spend on decoding: candidates and decoded bytes. No clock: the copy must be the same
-    on a busy machine. gz and gz_n: the bytes and candidates that gzip output took (take_gzip)."""
-    __slots__ = ("candidates", "decoded", "gz", "gz_n")
+    on a busy machine. gz: the bytes that gzip took, the run's own bytes and its output (#263); held: a run that gzip
+    kept out of the copy was counted as a cut."""
+    __slots__ = ("candidates", "decoded", "gz", "held")
 
     def __init__(self) -> None:
         self.candidates = MAX_CANDIDATES
         self.decoded = MAX_DECODED
-        self.gz = self.gz_n = 0
+        self.gz = 0
+        self.held = False
 
     def spent(self) -> bool:
         return self.candidates <= 0 or self.decoded <= 0
@@ -228,16 +230,24 @@ class Budget:
         self.decoded += n_bytes
 
     def take_gzip(self, n_bytes: int) -> bool:
-        """take() for the output of an inflate."""
-        if not self.take(n_bytes):
+        """take() for the output of an inflate: its bytes, no candidate. The run took one already, with its base64 or
+        hex bytes; a second one made a few small gzip runs use up the candidates of a later run of text (#263)."""
+        if n_bytes > self.decoded:
             return False
+        self.decoded -= n_bytes
         self.gz += n_bytes
-        self.gz_n += 1
         return True
 
+    def took_gzip(self, n_bytes: int) -> None:
+        """A gzip run took n_bytes with its own base64 or hex bytes (take)."""
+        self.gz += n_bytes
+
     def pushed_out(self, n_bytes: int) -> bool:
-        """Whether take(n_bytes) would pass if no gzip output had taken a part of the budget."""
-        return self.gz_n > 0 and self.candidates + self.gz_n > 0 and n_bytes <= self.decoded + self.gz
+        """Whether take(n_bytes) would pass if gzip had taken none of the bytes. Only the first refused run that this
+        holds for counts (held), so the budget without gzip needs no count of its own: until that run, it took what the
+        budget took. The candidate of a gzip run counts as that of any run: past 64 runs a text is read in part, gzip
+        or not (docs/KNOWN-GAPS.md)."""
+        return self.candidates > 0 and n_bytes <= self.decoded + self.gz
 
 
 def _bytes(run: str):
@@ -370,7 +380,7 @@ def _gunzip(raw: bytes, budget: Budget, own: int):
     if budget.candidates <= 0 or cap <= 0:
         if pool is not None:
             pool[1] += 1   # a gzip run no limit lets inflate is a text read in part too (Gate B of #214)
-        return None   # no candidate left: the take after the inflate would refuse its output
+        return None   # no candidate left after its own: not inflated, as before take_gzip (#263)
     out, n, done, more = _inflate_once(raw, cap, pool)
     if pool is not None:   # the work, also of a broken stream (its trailer fails after the inflate)
         pool[0] -= max(0, n - own)
@@ -398,15 +408,20 @@ def _cut() -> None:
 
 
 def _pushed_out(raw: bytes, budget: Budget) -> bool:
-    """Whether the decoded bytes of a run that the budget refused are text that the budget would take without the
-    text's gzip output: the gzip output kept them out of the copy (#263). Gzip bytes are no text (0x8b starts no
-    UTF-8 character)."""
-    return budget.pushed_out(len(raw)) and _text(raw) is not None
+    """Inside a pool: whether the decoded bytes of a run that the budget refused are text that the budget would take
+    without the text's gzip, so the gzip kept them out of the copy (#263). After the first such run of a budget, the
+    rest is not looked at: one cut withholds the string. Gzip bytes are no text (0x8b starts no UTF-8 character)."""
+    if budget.held or _POOL.get() is None or not budget.pushed_out(len(raw)) or _text(raw) is None:
+        return False
+    budget.held = True
+    return True
 
 
 def _pushed_out_after(text: str, pos: int, budget: Budget) -> bool:
-    """Whether a run at or after pos, which a spent budget no longer looks at, is _pushed_out."""
-    if not budget.gz_n:
+    """Inside a pool, after gzip: whether a run at or after pos, which the spent budget no longer looks at, is
+    _pushed_out. Each run is decoded once, and the first such run ends the look. A run over MAX_RUN is never decoded,
+    with or without gzip; a gzip run there is a cut of its own (#214)."""
+    if budget.held or _POOL.get() is None or not budget.gz:
         return False
     for m in RUN_RE.finditer(text, pos):
         raw = _bytes(m.group(0)) if len(m.group(0)) <= MAX_RUN else None
@@ -431,6 +446,8 @@ def decode_run(run: str, depth: int = MAX_DEPTH, budget=None):
         if raw is not None and (raw[:2] == b"\x1f\x8b" or _pushed_out(raw, budget)):
             _cut()
         return None
+    if raw[:2] == b"\x1f\x8b":
+        budget.took_gzip(len(raw))
     if depth > 1:
         inner = _gunzip(raw, budget, GZIP_OWN * len(run))
         if inner is not None:
@@ -451,13 +468,11 @@ def decode_run(run: str, depth: int = MAX_DEPTH, budget=None):
 def _decode_text(text: str, depth: int, budget: Budget) -> str:
     out: list = []
     pos = 0
-    looked = 0
     for m in RUN_RE.finditer(text):
         if budget.spent():
-            if _pushed_out_after(text, looked, budget):
+            if _pushed_out_after(text, m.start(), budget):
                 _cut()
             break
-        looked = m.end()
         got = decode_run(m.group(0), depth, budget)
         if got is not None:
             out += [text[pos:m.start()], got]
