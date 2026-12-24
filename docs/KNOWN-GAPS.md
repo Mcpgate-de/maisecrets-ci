@@ -44,12 +44,20 @@ a to-do.
   plugin's own hook scans a tool result without `fields=`, so it does not run this step: in Claude Code and Codex a
   password without a label stays in the clear, as before. The step masks a token of 8 to 32 ASCII characters with
   small and capital letters, a digit and a sign other than `- _ +`, and no code sign, path or address
-  (`" ' ( ) [ ] { } < > = , ; / \ : @ .`). Measured on 300 generated passwords for each alphabet: all of ASCII 3
-  to 11, the default signs of a password manager (`!@#$%^&*`) 132 to 174, letters and digits with `- _` 0, letters
-  and digits only 0. It also leaves in the clear a word with a number and a sign that reads as a name of parts or
-  as words in camelCase (`Update7!Queue`, `isCronEnabled3?`), a first line after a blank line, a string without a
-  label (the root, an item of a list), a line break other than LF or CR (U+2028), a tab and text on the first line,
-  and a field of one line. A word with a number and a sign (`Gamma152*`) is masked, also when it is an id.
+  (`" ' ( ) [ ] { } < > = , ; / \ : @ .`). Measured on 300 generated passwords for each alphabet and the lengths
+  12, 16 and 20: all of ASCII 9, 11 and 2; the default signs of a password manager (`!@#$%^&*`) 125, 160 and 168;
+  letters and digits with `- _` 0; letters and digits only 0. The order of a word, a number and a sign decides, on
+  300 each: a word, a number, a sign (`Sommer2024!`) 300; a number, a word, a sign 300; a sign, a word, a number
+  about 200; a word, a sign, a number (`Tiger$1978`, `Word!2024`) 0; two words, a number, a sign (`WordWord7!`) 0;
+  a word, a sign, a word and a number (`Word#Word7`) 0. These read as a name of parts or camelCase words, as
+  `Update7!Queue` and `isCronEnabled3?` do. To count a number alone as no part of a name found 273 of 300 of the
+  `Tiger$1978` form, but it also masked 395 of 3,170 branch names such as `User#526`: it is not in. The step also leaves
+  in the clear a token with markup or URL encoding, a first line after a blank line, a string without a label (the
+  root, an item of a list at the root), a line break other than LF or CR (U+2028), a tab and text on the first line,
+  a field of one line, and a token where the name service of findings_with() covers a part of it. In test code its
+  hit is a fixture. A word with one number and a sign has the form of the passwords it finds: it is masked, also when
+  it is an id or a word of a chat (`Gamma152*`, `Thanks42!`), and so are some ids and words of other forms
+  (`Charge!O84O9P`, `Updated!Export73`, `Plan!3Add3`, `Duration46m55s!`).
 - **Terminal escapes in a tool result (#213).** The text of a window title (OSC 0,
   1 or 2) is scanned on its own, up to 512 characters and the first 64 distinct
   titles of a text; a value found there is masked at its place in the title. The text of other terminal commands (a link target of OSC 8, OSC 7, 9, 777, 1337,

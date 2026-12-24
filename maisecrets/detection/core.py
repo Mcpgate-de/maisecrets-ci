@@ -1715,10 +1715,10 @@ class Detector(_LabelNumbers):
         own timeout (one budget for several texts); for a long text the one end of all its pieces, each of which waits
         at most the detector's timeout."""
         from .remote import OFF, Result
-        from .field_lines import _LONE_HELD, after_keys, lone_added
-        held = _LONE_HELD.set(True)   # #240 runs after the remote answer: its hits never hide a span from the service
-        try:
-            with _timing.counted(text) as done:   # where the time went (#114)
+        from .field_lines import _LONE_HELD, after_keys, lone_after
+        with _timing.counted(text) as done:   # where the time went (#114)
+            held = _LONE_HELD.set(True)   # #240 runs after the remote answer: its hits never hide a span from it
+            try:
                 with _late.held():   # the answer is read against these, as before the key rule; the key parts come last
                     found = self.findings(text, channel, path, fields=fields, deadline=deadline)
                 keys = self._run(_late.keys, text, found, channel, path, deadline, _late.auth_spans(fields))
@@ -1729,14 +1729,15 @@ class Detector(_LabelNumbers):
                 else:
                     spans, status = _late.ask(remote, text, found, keys, deadline)
                     done(getattr(status, "checked_to", 0))   # a remote of the caller may give its own status
-        finally:
-            _LONE_HELD.reset(held)
-        if remote is not None:
-            allowed = self.allow_list()[0] if spans else ()   # an exact value of the allow list, as for a rule
-            extra = [Match("remote:" + remote.format, t, text[s:e], s, e, score) for s, e, t, score in spans
-                     if text[s:e] not in allowed]
-            found = sorted(found + extra, key=lambda m: (m.start, m.end)) if extra else found
-        found = self._run(lone_added, text, found, fields, channel, keys) if fields else found
+            finally:
+                _LONE_HELD.reset(held)
+            if remote is not None:
+                allowed = self.allow_list()[0] if spans else ()   # an exact value of the allow list, as for a rule
+                extra = [Match("remote:" + remote.format, t, text[s:e], s, e, score) for s, e, t, score in spans
+                         if text[s:e] not in allowed]
+                found = sorted(found + extra, key=lambda m: (m.start, m.end)) if extra else found
+            if fields:
+                found = self._run(lone_after, text, found, fields, channel, keys, deadline, path)
         return Result(_late.last(text, found, keys), status)
 
     def rules(self) -> list[Rule]:

@@ -489,14 +489,16 @@ def _keeps(leaf) -> bool:
     return (words == ["key"] or fields.names_no_secret(words) or fields.is_a_revision(words, leaf.value))
 
 
-def _spread(out: list, every: list, source=None, deadline=None) -> list:
+def _spread(out: list, every: list, source=None, deadline=None, exact: bool = False) -> list:
     """A value found in one string of the response is masked in the other strings that hold it as a whole word: Slack
     writes a message's value once in text, after its cue, and once in a bold or code element of its blocks, where no
-    cue stands before it (gateway review, 2026-11-04). `source`: the findings whose values spread (default: all)."""
+    cue stands before it (gateway review, 2026-11-04). `source`: the findings whose values spread (default: all).
+    `exact`: each value spreads as it was found, with its marks (#240: a sign is part of a password)."""
     values: dict = {}
     for leaf, m in (out if source is None else source):
         # without the marks of Slack's mrkdwn around it (*bold*, `code`): the blocks hold the value without them
-        value = leaf.value[m.start:m.end].strip("*_~`") if leaf is not None else ""
+        value = (leaf.value[m.start:m.end] if exact else leaf.value[m.start:m.end].strip("*_~`")) \
+            if leaf is not None else ""
         if _spreads(value, m.type):
             values.setdefault(value, m)
     if not values:
@@ -793,18 +795,31 @@ def findings_by_leaf(detector, obj, channel: str = "tool", layout: str = "lines"
                 raise _timing.attach(e) from None
         if read is not None:
             raise _timing.attach(ScanIncomplete(out, "deadline", [x for x in every if id(x) in read]))
-        return _lone_last(run, out, every, lab, channel, kwargs.get("deadline"))
+        return _lone_last(run, out, every, lab, channel, kwargs.get("deadline"), kwargs.get("path", ""))
 
 
-def _lone_last(run, out: list, every: list, lab, channel: str, deadline) -> list:
-    """#240, after the step of #245 and its spread: a password alone on a string's first line, spread only into free
-    characters. A cut drops the new hits and keeps `out`."""
+def _lone_last(run, out: list, every: list, lab, channel: str, deadline, path: str = "") -> list:
+    """#240, after the step of #245 and its spread: a password alone on a string's first line, spread as found
+    (exact) only into free characters. Past the deadline it raises ScanIncomplete with `out` and the new hits so far,
+    spread before it raises; `read` holds the strings read to their end, as for the step of #245."""
     from .field_lines import record_lone
+    read = None
     try:
-        lone = run(record_lone, out, every, lab, channel)
-        return _spread(out + lone, every, lone, deadline) if lone else out
-    except ScanIncomplete:
-        return out
+        lone = run(record_lone, out, every, lab, channel, deadline, path)
+    except ScanIncomplete as e:
+        if len(e.findings) == len(out):
+            raise _timing.attach(e) from None
+        lone, read = e.findings[len(out):], {id(x) for x in e.read}
+    res = out
+    if lone:
+        try:
+            res = _spread(out + lone, every, lone, deadline, exact=True)
+        except ScanIncomplete as e:
+            e.read = [x for x in e.read if read is None or id(x) in read]
+            raise _timing.attach(e) from None
+    if read is not None:
+        raise _timing.attach(ScanIncomplete(res, "deadline", [x for x in every if id(x) in read]))
+    return res
 
 
 def _layout_place(jtext, lab):
