@@ -203,10 +203,11 @@ def _label(path: tuple) -> str:
     role = _role_label(path)
     if role:
         return role
+    from .field_lines import label_path
     from .fields import named_key
     # a list index the caller gave as a string (phones.0 split at the dots) is no key: the key above it names the value,
     # as for an int index (Opus review of #1795)
-    return _key_label(named_key([part for part in path if isinstance(part, str) and not part.isdigit()]))
+    return _key_label(named_key(label_path(path)))
 
 
 # a response repeats its keys in each record: the label of a key is worked out once per process. 65,536 keys: a cache
@@ -756,11 +757,12 @@ def findings_by_leaf(detector, obj, channel: str = "tool", layout: str = "lines"
             pool.enter_context(one_gzip_pool())   # the last step reads it again from there (#245)
         # the work before the first scan checks the deadline too (#152), and its time is prepare_ms
         prep = _timing.Preparation(rec, kwargs.get("deadline"))
+        counted_from = rec.chars_scanned if rec is not None else 0
         prep.check()
         if numbers:
             obj = _numbers_as_text(obj)
         lab = _label if label is None else _caller_label(label)
-        from .field_lines import record_added, waits
+        from .field_lines import waits
         run = getattr(detector, "_run", None)
         wait = waits(lab) if layout == "lines" and run else None   # a string the last step reads is not read whole yet
         try:
@@ -779,25 +781,49 @@ def findings_by_leaf(detector, obj, channel: str = "tool", layout: str = "lines"
             raise
         if jtext is not None or run is None:   # a detector of your own that wraps one: no last step (#245)
             return found
-        # last: a string with a line break after its label read alone, as at a line start; its new values spread (#245)
-        read = None
+        held = _hold_count(rec, outer, counted_from)   # a string is scanned to its end after the last step only
         try:
-            with read_again():
-                new = run(record_added, found, every, lab, channel, kwargs)
+            out = _added_last(run, found, every, lab, channel, kwargs)
+        except ScanIncomplete as e:   # the step of #240 did not run: no string that it reads is read to its end
+            from .field_lines import lone_waits
+            waiting = lone_waits(lab)
+            e.read = [x for x in e.read or () if not waiting(x)]
+            raise
+        res = _lone_last(run, out, every, lab, channel, kwargs.get("deadline"), kwargs.get("path", ""))
+        if held:
+            rec.add(chars_scanned=held)
+        return res
+
+
+def _hold_count(rec, outer: bool, counted_from: int) -> int:
+    """The characters that the scan of the records counted as scanned, taken back until the last step ran."""
+    if rec is None or not outer:
+        return 0
+    held, rec.chars_scanned = rec.chars_scanned - counted_from, counted_from
+    return held
+
+
+def _added_last(run, found: list, every: list, lab, channel: str, kwargs: dict) -> list:
+    """A string with a line break after its label read alone, as at a line start; its new values spread (#245)."""
+    from .field_lines import record_added
+    read = None
+    try:
+        with read_again():
+            new = run(record_added, found, every, lab, channel, kwargs)
+    except ScanIncomplete as e:
+        if len(e.findings) == len(found):
+            raise _timing.attach(e) from None
+        new, read = e.findings[len(found):], {id(x) for x in e.read}   # the new values spread before it raises
+    out = found
+    if new:
+        try:
+            out = _spread(found + new, every, new, kwargs.get("deadline"))
         except ScanIncomplete as e:
-            if len(e.findings) == len(found):
-                raise _timing.attach(e) from None
-            new, read = e.findings[len(found):], {id(x) for x in e.read}   # the new values spread before it raises
-        out = found
-        if new:
-            try:
-                out = _spread(found + new, every, new, kwargs.get("deadline"))
-            except ScanIncomplete as e:
-                e.read = [x for x in e.read if read is None or id(x) in read]
-                raise _timing.attach(e) from None
-        if read is not None:
-            raise _timing.attach(ScanIncomplete(out, "deadline", [x for x in every if id(x) in read]))
-        return _lone_last(run, out, every, lab, channel, kwargs.get("deadline"), kwargs.get("path", ""))
+            e.read = [x for x in e.read if read is None or id(x) in read]
+            raise _timing.attach(e) from None
+    if read is not None:
+        raise _timing.attach(ScanIncomplete(out, "deadline", [x for x in every if id(x) in read]))
+    return out
 
 
 def _lone_last(run, out: list, every: list, lab, channel: str, deadline, path: str = "") -> list:

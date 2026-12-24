@@ -57,11 +57,13 @@ a to-do.
   a field of one line, and a token where the name service of findings_with() covers a part of it. In test code its
   hit is a fixture. A word with one number and a sign has the form of the passwords it finds: it is masked, also when
   it is an id or a word of a chat (`Gamma152*`, `Thanks42!`), and so are some ids and words of other forms
-  (`Charge!O84O9P`, `Updated!Export73`, `Plan!3Add3`, `Duration46m55s!`), product and version names
+  (`Charge!O84O9P`, `Updated!Export73`, `Duration46m55s!`), product and version names
   (`iPhone15Pro!`, `Pixel8Pro!`, `Win10x64Pro!`, `Covid19!`, `Py311!Django4`, `Build#1641rc1`, `Release#42rc2`),
   codes after a word (`DBG#005d3f`, `ERR#4f3a2b`, `SKU#AB12cd34`), chords (`Cmaj7#11`, `A#m7add9`) and cell
   references (`Sheet1!R1C1`). The other way, two words with two numbers (`Dragon19Moon81*`, `coffee42Shadow65%`) and a
-  word beside a code of hex digits (`Sommer*20e944`, `Green#b58b1`) read as names and stay in the clear.
+  word beside a code of hex digits (`Sommer*20e944`, `Green#b58b1`) read as names and stay in the clear. A test
+  marker in the 40 lines before the field (an indented `test(api): ...` line too) makes the hit a fixture, as it does
+  for a label rule.
 - **Terminal escapes in a tool result (#213).** The text of a window title (OSC 0,
   1 or 2) is scanned on its own, up to 512 characters and the first 64 distinct
   titles of a text; a value found there is masked at its place in the title. The text of other terminal commands (a link target of OSC 8, OSC 7, 9, 777, 1337,

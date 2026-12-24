@@ -377,16 +377,30 @@ def _lone_token(v: str) -> bool:
     return core.bare_value_is_a_credential(v)
 
 
+def label_path(path) -> list:
+    """The keys of a path that name a value: its strings that are no list index. leaves._label and label_keeps read
+    the label from these."""
+    return [p for p in path if isinstance(p, str) and not p.isdigit()]
+
+
 def lone_keeps(lab):
     """A function of a leaf: its label in findings_by_leaf (`lab`, the caller's label too) names no secret."""
     return lambda leaf: label_keeps((lab(leaf.path),))
 
 
+def lone_waits(lab):
+    """A function of a leaf: the step of #240 reads it (record_lone), so it is not read to its end before that step."""
+    wait, keeps = waits(lab), lone_keeps(lab)
+    return lambda leaf: wait(leaf) and not keeps(leaf)
+
+
 def spread_keeps(lab):
-    """A function of a leaf: an exact spread (#240) masks nothing there, as its own label (label_keeps, of the path and
-    of `lab`) or the label of the spread (leaves._keeps) keeps the value."""
-    from .leaves import _keeps
-    return lambda leaf: _keeps(leaf) or label_keeps(leaf.path) or label_keeps((lab(leaf.path),))
+    """A function of a leaf: an exact spread (#240) masks nothing there, as its label keeps the value (label_keeps).
+    The caller's label (findings_by_leaf(label=...)) decides alone; else the label of its path."""
+    from .leaves import _label
+    if lab is not _label:
+        return lambda leaf: label_keeps((lab(leaf.path),))
+    return lambda leaf: label_keeps(leaf.path)
 
 
 def label_keeps(path) -> bool:
@@ -397,8 +411,7 @@ def label_keeps(path) -> bool:
     from . import fields as fl
     if not isinstance(path, (tuple, list)):
         return False
-    words = fl.label_words(fl.named_key([p for p in path if isinstance(p, str) and p.strip()
-                                         and not p.strip().isdigit()]))
+    words = fl.label_words(fl.named_key(label_path(path)))
     return words == ["key"] or fl.names_no_secret(words) or fl.is_cursor(words, field=True)
 
 
@@ -430,37 +443,113 @@ def lone_added(text: str, hits: list, fields, channel: str, also=(), deadline=No
     if core.switched_off(KIND, ids):
         return hits
     kept = _label_kept(fields)
-    breaks = [m.start() for m in _BREAK_RE.finditer(text)]
-    toks = [(m.start(), m.end()) for m in _TOKEN.finditer(text)] if breaks else []
-    ends = [e for _s, e in toks]
     found, judged = [], set()   # spans that share a first line judge its token once
+
+    def cut():
+        raise core.ScanIncomplete(_lone_merge(text, hits, also, found))
+    index, budget = _Index(text, deadline, cut), [len(text) // 8]
     for n, (a, b) in enumerate(spans):
-        if n and not n & 255 and core._deadline.passed(deadline):   # not at the first: a call that reached the step
-            raise core.ScanIncomplete(_lone_merge(text, hits, also, found))
+        if not n & 255 and core._deadline.passed(deadline):
+            cut()
         if a and text[a - 1] in _LONE_GLUE or (a, b) in kept:
             continue   # a span that starts inside a token, or under a label that names no secret
-        j = bisect.bisect_right(ends, a)   # the first token that ends after a
-        i = bisect.bisect_left(breaks, a)
-        if j + 1 >= len(toks) or i == len(breaks):
+        tok, after = index.tokens(a)   # the first token that ends after a, and the token after it
+        brk = index.line_break(a)   # the first line break at or after a
+        if after is None or brk is None:
             continue
-        x, y = max(toks[j][0], a), toks[j][1]
+        x, y = max(tok[0], a), tok[1]
         # the token ends inside the span, before the first line break, and a token follows that break in the span
-        if not (8 <= y - x <= 32 and y <= breaks[i] < toks[j + 1][0] < b) or (x, y) in judged:
+        if not (8 <= y - x <= 32 and y <= brk < after[0] < b) or (x, y) in judged:
             continue   # the length first: no copy of a long first line per span
         judged.add((x, y))
         v = text[x:y]
         if v not in values and _lone_token(v):
             m = core.Match(KIND, "SECRET", v, x, y, 1.0, None)
-            if not _fixture(m, text, path):
+            if not _fixture(m, text, path, budget):
                 found.append(m)
     return _lone_merge(text, hits, also, found)
 
 
-def _fixture(m, text: str, path: str) -> bool:
+class _Index:
+    """The line breaks and the tokens of a text, found only as far as the spans ask, in pieces of 64 KB: past the
+    deadline (checked at each piece) `cut` raises. A record string reads its first line and the token after it."""
+    STEP = 65536
+
+    def __init__(self, text: str, deadline, cut) -> None:
+        self.text, self.deadline, self.cut = text, deadline, cut
+        self.breaks: list = []
+        self.toks: list = []
+        self.ends: list = []
+        self.at_break = self.at_tok = 0   # where the next search starts
+
+    def _search(self, rx, pos: int):
+        """The first match of rx at or after pos, searched piece by piece, the deadline checked before each piece."""
+        from . import core
+        while pos < len(self.text):
+            if core._deadline.passed(self.deadline):
+                self.cut()
+            m = rx.search(self.text, pos, pos + self.STEP)
+            if m:
+                return m
+            pos += self.STEP
+        return None
+
+    def line_break(self, a: int):
+        while (not self.breaks or self.breaks[-1] < a) and self.at_break is not None:
+            m = self._search(_BREAK_RE, max(self.at_break, a))
+            self.at_break = m.end() if m else None
+            if m:
+                self.breaks.append(m.start())
+        i = bisect.bisect_left(self.breaks, a)
+        return self.breaks[i] if i < len(self.breaks) else None
+
+    def _next_token(self) -> bool:
+        if self.at_tok is None:
+            return False
+        m = self._search(_NOT_SPACE, self.at_tok)
+        if not m:
+            self.at_tok = None
+            return False
+        end = self._search(_SPACE, m.start())
+        e = end.start() if end else len(self.text)
+        self.toks.append((m.start(), e))
+        self.ends.append(e)
+        self.at_tok = e
+        return True
+
+    def tokens(self, a: int) -> tuple:
+        while (not self.ends or self.ends[-1] <= a) and self._next_token():
+            pass
+        j = bisect.bisect_right(self.ends, a)
+        if j >= len(self.toks):
+            return None, None
+        if j + 1 >= len(self.toks):
+            self._next_token()
+        return self.toks[j], (self.toks[j + 1] if j + 1 < len(self.toks) else None)
+
+
+_NOT_SPACE = re.compile(r"\S")
+_SPACE = re.compile(r"\s")
+
+
+def _fixture(m, text: str, path: str, budget=None) -> bool:
     """core.is_fixture for a hit of this step, which has no label rule: in test code it is a fixture. A value that a
-    shape rule finds is a hit of the scan already, so the step never adds it."""
-    from .text_index import in_test_code
-    return in_test_code(text, m.start, path)
+    shape rule finds is a hit of the scan already, so the step never adds it. In a text the scan did not index,
+    in_test_code gets only the lines it reads (40 above the hit, from its field start), until these windows hold
+    `budget` characters (lone_added: an eighth of the text, so that many hits cost at most that eighth more): then it
+    indexes the whole text once. That index of a record string of 20 MB took 0.9 s."""
+    from . import text_index as ti
+    start = m.start
+    if budget and budget[0] > 0 and getattr(ti._TEXT_INDEX, "text", None) is not text:
+        a = text.rfind("\n", 0, start) + 1
+        for _ in range(ti._TEST_LOOKBACK_LINES):
+            if not a:
+                break
+            a = text.rfind("\n", 0, a - 1) + 1
+        a, e = max(a, ti.field_start(text, start)), text.find("\n", start)
+        text, start = text[a:len(text) if e < 0 else e + 1], start - a
+        budget[0] -= len(text)
+    return ti.in_test_code(text, start, path)
 
 
 def _lone_merge(text: str, hits: list, also, found: list) -> list:
@@ -472,10 +561,14 @@ def _lone_merge(text: str, hits: list, also, found: list) -> list:
     return sorted(hits + new, key=lambda m: (m.start, m.end)) if new else hits
 
 
-def lone_after(text: str, found: list, fields, channel: str, keys: list, deadline, path: str = "") -> list:
+def lone_after(text: str, found: list, fields, channel: str, keys: list, deadline, path: str = "",
+               status=None) -> list:
     """findings_with(): lone_added after the answer of the name service, with the key parts as taken. A ScanIncomplete
-    carries the findings so far with the key parts (as after_keys) and the timing record."""
+    carries the findings so far with the key parts (as after_keys) and the timing record. After a name service that
+    timed out, or past the deadline, it adds nothing: findings_with() returns its Result, as without this step."""
     from . import core, timing
+    if getattr(status, "reason", None) == "timeout" or core._deadline.passed(deadline):
+        return found
     with timing.rules(text, deadline):
         try:
             return lone_added(text, found, fields, channel, keys, deadline, path)
@@ -490,18 +583,15 @@ def record_lone(out: list, every: list, lab, channel: str, deadline=None, path: 
     deadline it raises ScanIncomplete with `out` and the new hits so far; its `read` holds the strings that this step
     does not read or read to their end."""
     from . import core
-    wait = waits(lab)
     mine: dict = {}
     for leaf, m in out:
         if leaf is not None:
             mine.setdefault(id(leaf), []).append(m)
-    keeps = lone_keeps(lab)
-    todo = [leaf for leaf in every if wait(leaf) and not keeps(leaf)]
+    waiting = lone_waits(lab)
+    todo = [leaf for leaf in every if waiting(leaf)]
     new, seen = [], {}
     for i, leaf in enumerate(todo):
-        try:   # not at the first string, as lone_added: a call that reached the step gets its result
-            if i and core._deadline.passed(deadline):
-                raise core.ScanIncomplete([])
+        try:   # lone_added checks the deadline at the string's first span
             if leaf.value not in seen:
                 seen[leaf.value] = lone_added(leaf.value, [], [(0, len(leaf.value))], channel, (), deadline, path)
         except core.ScanIncomplete:   # also one of lone_added on its text: the cut is the record's, at this string

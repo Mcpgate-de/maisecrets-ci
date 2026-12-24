@@ -221,8 +221,9 @@ d.findings("0171 4829173", channel="tool")                                      
   allow list holds back its exact value, and the rule id `lone-first-line` switches it off. In test code (the path,
   or a test marker before the field: `in_test_code`) its hit is a fixture, as a label rule's hit is. Past the
   deadline of the call (it wins over a deadline around it) it raises ScanIncomplete with the findings so far, in all
-  three calls, but not at its first span or string: a call whose name service took the whole deadline gets its
-  Result with the status of the service; in a record its hits so far spread first, and `read` holds the strings read to their end. A field of one line is not read: an id looks the same. The form is narrow: the limits and the measured share
+  three calls; it checks the deadline also while it reads a long string, and a record string it reads only to the
+  token after its first line. After a name service that timed out, or past the deadline when the step starts,
+  findings_with() adds nothing and returns its Result, as without the step; in a record its hits so far spread first, and `read` holds the strings read to their end. A field of one line is not read: an id looks the same. The form is narrow: the limits and the measured share
   of generated passwords are in KNOWN-GAPS.md.
 - **Without `fields`** (or with an empty list) a scan is the one of before: `scripts/detection_fingerprint.py` gives
   the same bytes. Each field costs two scans of its value, one with the label and one bare. In `findings()` with no
