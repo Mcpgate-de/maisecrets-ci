@@ -12,14 +12,14 @@ runner = ["tests/test_redaction.py::OneDiscoveryTests::test_many_encoded_copies_
 [[proof]]
 path = "the search of the stored values reads the text for each value"
 file = "maisecrets/redaction.py"
-find = "            if _plain_needle(cand, token):\n                raws.setdefault(cand, found[cand])\n    out = []"
-replace = "            if _plain_needle(cand, token) and cand in text:\n                raws.setdefault(cand, found[cand])\n    out = []"
+find = "            for form in _plain_forms(cand, token):\n                raws.setdefault(form, found[cand])\n    out = []"
+replace = "            for form in (_plain_forms(cand, token) if cand in text else []):\n                raws.setdefault(form, found[cand])\n    out = []"
 
 [[proof]]
 path = "the second search reads the text for each value"
 file = "maisecrets/redaction.py"
-find = "            if _plain_needle(cand, token):\n                raws.setdefault(cand, found[cand])\n    needles = raws\n"
-replace = "            if _plain_needle(cand, token) and cand in rest_text:\n                raws.setdefault(cand, found[cand])\n    needles = raws\n"
+find = "            for form in _plain_forms(cand, token):\n                raws.setdefault(form, found[cand])\n    needles = raws\n"
+replace = "            for form in (_plain_forms(cand, token) if cand in rest_text else []):\n                raws.setdefault(form, found[cand])\n    needles = raws\n"
 
 [[proof]]
 path = "the search of the stored values works out the encoded copies for each candidate"
@@ -30,5 +30,5 @@ replace = "        for cand, encs in [(c, _Encodings(token).forms([c])[c]) for c
 [[proof]]
 path = "the second search works out the encoded copies for each candidate"
 file = "maisecrets/redaction.py"
-find = "        for cand, encs in encodings.forms(list(found)).items():\n            for enc in encs:\n                raws.setdefault(enc, found[cand])\n            if _plain_needle"
-replace = "        for cand, encs in [(c, _Encodings(token).forms([c])[c]) for c in found]:\n            for enc in encs:\n                raws.setdefault(enc, found[cand])\n            if _plain_needle"
+find = "        for cand, encs in encodings.forms(list(found)).items():\n            for enc in encs:\n                raws.setdefault(enc, found[cand])\n            for form in _plain_forms"
+replace = "        for cand, encs in [(c, _Encodings(token).forms([c])[c]) for c in found]:\n            for enc in encs:\n                raws.setdefault(enc, found[cand])\n            for form in _plain_forms"

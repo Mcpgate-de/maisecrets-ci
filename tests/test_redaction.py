@@ -819,6 +819,27 @@ class JoinedValueTests(_Base):
         self.assertTrue(got[0].startswith("\u27e6SECRET_c"), got)
         self.assertEqual(got[1], value[:-1])
 
+    def test_a_value_with_a_quote_at_an_edge_keeps_the_json_whole(self):
+        # Gate B of #265: `"<v>` passed as a raw copy because it is a substring of the escaped `\\"<v>`, and took the
+        # opening quote of a later string `"<v>"`
+        import json
+        a, b = "Tq4" + "Wz9", "Lm8" + "Rp2"
+        shapes = (('"' + a + b, [a + b]), ('":' + a + b, [":" + a + b]), (a + b + '"', ["x" + a + b]),
+                  ('"' + a + b, ["x", a + b]), (a + b + '"', [a + b]), ('"' + a + b, []))
+        for value, others in shapes:
+            for doc in ([value] + others, {"a": value, "b": others[-1] if others else "z"}):
+                with self.subTest(value=value, doc=type(doc).__name__, others=others):
+                    self.clean()
+                    Vault().put(value, "SECRET", "manual", session="S2")
+                    out = self.bash(json.dumps(doc) + "\n")
+                    try:
+                        got = json.loads(out)
+                    except ValueError:
+                        self.fail(repr(out))
+                    first, rest = (got[0], got[1:]) if isinstance(doc, list) else (got["a"], [got["b"]])
+                    self.assertTrue(first.startswith("\u27e6SECRET_c"), got)
+                    self.assertEqual(rest, others if isinstance(doc, list) else [doc["b"]])
+
     def test_the_filler_covers_a_percent_encoded_joined_value_exactly(self):
         # codex review of 2addde57: no piece decoded to the value, and the filler took the whole token
         value = "Tq4Wz" + "+" + "Lm8" + "+" + "Rp2"

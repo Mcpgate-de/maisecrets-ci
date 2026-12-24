@@ -24,14 +24,14 @@ replace = "            for enc in ([] if cand in token else encs):\n            
 [[proof]]
 path = "the second search takes the plain value for an encoded candidate"
 file = "maisecrets/redaction.py"
-find = "            for enc in encs:\n                raws.setdefault(enc, found[cand])\n            if _plain_needle(cand, token):\n                raws.setdefault(cand, found[cand])\n    needles = raws\n"
-replace = "            if _plain_needle(cand, token):\n                raws.setdefault(cand, found[cand])\n    needles = raws\n"
+find = "            for enc in encs:\n                raws.setdefault(enc, found[cand])\n            for form in _plain_forms(cand, token):\n                raws.setdefault(form, found[cand])\n    needles = raws\n"
+replace = "            for form in _plain_forms(cand, token):\n                raws.setdefault(form, found[cand])\n    needles = raws\n"
 
 [[proof]]
 path = "the second search passes over a copy in the token of the plain value"
 file = "maisecrets/redaction.py"
-find = "            for enc in encs:\n                raws.setdefault(enc, found[cand])\n            if _plain_needle(cand, token):\n                raws.setdefault(cand, found[cand])\n    needles = raws\n"
-replace = "            for enc in ([] if cand in token else encs):\n                raws.setdefault(enc, found[cand])\n            if _plain_needle(cand, token):\n                raws.setdefault(cand, found[cand])\n    needles = raws\n"
+find = "            for enc in encs:\n                raws.setdefault(enc, found[cand])\n            for form in _plain_forms(cand, token):\n                raws.setdefault(form, found[cand])\n    needles = raws\n"
+replace = "            for enc in ([] if cand in token else encs):\n                raws.setdefault(enc, found[cand])\n            for form in _plain_forms(cand, token):\n                raws.setdefault(form, found[cand])\n    needles = raws\n"
 
 [[proof]]
 path = "no percent-encoded copy found"

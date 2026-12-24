@@ -636,12 +636,24 @@ class _Encodings:
 _LOOSE_QUOTE = re.compile(r'(?<![^\W_])"|"(?![^\W_])')     # a quote without a letter or digit on each side
 
 
-def _plain_needle(cand: str, token: str) -> bool:
-    """Whether a candidate is searched as it is everywhere: not a decoded one with a quote that the token does not
-    hold as it is, unless each of its quotes stands between letters or digits, where valid JSON never writes a quote
-    of its own. `<v>"` decoded from `<v>\\"` took the closing quote of a later string `"<v>"` and broke the JSON
-    (codex review of #265)."""
-    return '"' not in cand or cand in token or not _LOOSE_QUOTE.search(cand)
+def _plain_forms(cand: str, token: str) -> list:
+    """The forms of a candidate that are searched as they are everywhere. A candidate with a quote that valid JSON
+    could write as its own (at an edge, or next to a character that is no letter or digit) only as it stands in the
+    token: `<v>"` decoded from `<v>\\"` took the closing quote of a later string `"<v>"` (codex review of #265). Where
+    a backslash run before the candidate escapes its first quote, the form takes that run: `"<v>` stands in `\\"<v>`
+    and took the opening quote of a later string `"<v>"` (Gate B of #265)."""
+    if '"' not in cand or not _LOOSE_QUOTE.search(cand):
+        return [cand]
+    lead = len(cand) - len(cand.lstrip("\\"))
+    out: dict = {}
+    at = token.find(cand)
+    while at >= 0:
+        j = at
+        while j > 0 and token[j - 1] == "\\":
+            j -= 1
+        out[token[j:at] + cand if (at - j) % 2 and cand[lead:lead + 1] == '"' else cand] = None
+        at = token.find(cand, at + 1)
+    return list(out)
 
 
 def _fingerprint_places(text: str, vault, prompt: bool, guard: _Guard, resolved: list = ()) -> list:
@@ -684,8 +696,8 @@ def _fingerprint_places(text: str, vault, prompt: bool, guard: _Guard, resolved:
                 raws.setdefault(enc, found[cand])
             # the plain value where it stands; one that is absent from the text is found nowhere, at no scan of its
             # own (codex review of #260, round 6: a scan per distinct value was quadratic in their number)
-            if _plain_needle(cand, token):
-                raws.setdefault(cand, found[cand])
+            for form in _plain_forms(cand, token):
+                raws.setdefault(form, found[cand])
     out = []
     for at, raw in occurrences(text, raws, guard.limit if guard.spans else None):
         key, ref = raws[raw]
@@ -1033,8 +1045,8 @@ def _again(text: str, pieces: list, kept: list, prompt: bool) -> list:
         for cand, encs in encodings.forms(list(found)).items():
             for enc in encs:
                 raws.setdefault(enc, found[cand])
-            if _plain_needle(cand, token):
-                raws.setdefault(cand, found[cand])
+            for form in _plain_forms(cand, token):
+                raws.setdefault(form, found[cand])
     needles = raws
     if not needles:
         return []
