@@ -20,7 +20,7 @@ text as it came:
    after `=` or `:`, or a run of a JSON string body that holds an escaped quote (#265); its candidates include each
    part of a path or a query, also before trailing punctuation and after `k=` or `k:` in that part, so a value keeps
    its own `@`, `:` or `+` there (#266). A decoded value with a quote is searched as it is only where its token holds
-   it so, so it never takes a quote of the JSON around it. The filler for a name service is the places of this step.
+   it so, or where each of its quotes stands between letters or digits, so it never takes a quote of the JSON around it. The filler for a name service is the places of this step.
    All candidates
    are looked for in one walk over the text through a tree of their characters, and the encoded copies of a token
    are worked out once. At each place the longest candidate that touches no trusted reference and crosses no

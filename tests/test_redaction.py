@@ -683,7 +683,8 @@ class JoinedValueTests(_Base):
                  "in a sentence": '{"msg": "the key ' + esc + ' is set"}\n',
                  "after a line break": '{"log": "line one\\n' + esc + '\\tend"}\n',
                  "in a list": '[{"a": 1, "v": "' + esc + '"}, "x"]\n',
-                 "unicode escape": '{"v": "' + esc.replace('\\"', "\\u0022") + '"}\n'}
+                 "unicode escape": '{"v": "' + esc.replace('\\"', "\\u0022") + '"}\n',
+                 "beside the plain value": '{"v": "' + esc + '"} ' + value + "\n"}
         # no rule finds a value with a quote, so each is stored before and found by its fingerprint; `cut`: the
         # Gate B shape with a password line before (a rule hit there must not cut the value)
         for (name, text), how in ((t, h) for t in texts.items() for h in ("stored", "cut", "prompt")):

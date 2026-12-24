@@ -2,7 +2,7 @@
 belief = "c2-a-value-with-a-quote-or-a-separator-is-masked-where-it-stands"
 control = "C2"
 serves = ["M1.2"]
-statement = "A stored value with a quote is masked in a JSON string, written as \\\" or as \\u0022, and a stored value with @, : or + is masked as a part of a path or a query, also before trailing punctuation and after k: or k= in that part. A decoded value with a quote never takes a quote of the JSON around it. The filler for a name service covers exactly these places, by the same search."
+statement = "A stored value with a quote is masked in a JSON string, written as \\\" or as \\u0022, and a stored value with @, : or + is masked as a part of a path or a query, also before trailing punctuation and after k: or k= in that part. A decoded value with a quote never takes a quote of the JSON around it, and one whose quotes stand between letters or digits is masked also where it stands in plain text. The filler for a name service covers exactly these places, by the same search."
 kind = "invariant"
 runner = ["tests/test_redaction.py::JoinedValueTests::test_a_stored_value_with_a_quote_in_a_json_string_is_masked",
           "tests/test_redaction.py::JoinedValueTests::test_a_stored_value_with_a_separator_in_a_slash_path_is_masked",
@@ -40,5 +40,11 @@ replace = "(part,)"
 [[proof]]
 path = "a decoded value with a quote is searched everywhere"
 file = "maisecrets/redaction.py"
-find = "    return '\"' not in cand or cand in token"
+find = "    return '\"' not in cand or cand in token or not _LOOSE_QUOTE.search(cand)"
 replace = "    return True"
+
+[[proof]]
+path = "a decoded value with a quote between letters is not searched where it stands in plain text"
+file = "maisecrets/redaction.py"
+find = "    return '\"' not in cand or cand in token or not _LOOSE_QUOTE.search(cand)"
+replace = "    return '\"' not in cand or cand in token"

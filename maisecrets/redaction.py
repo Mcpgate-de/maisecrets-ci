@@ -633,11 +633,15 @@ class _Encodings:
         return out
 
 
+_LOOSE_QUOTE = re.compile(r'(?<![^\W_])"|"(?![^\W_])')     # a quote without a letter or digit on each side
+
+
 def _plain_needle(cand: str, token: str) -> bool:
     """Whether a candidate is searched as it is everywhere: not a decoded one with a quote that the token does not
-    hold as it is. `<v>"` decoded from `<v>\\"` took the closing quote of a later string `"<v>"` and broke the JSON
+    hold as it is, unless each of its quotes stands between letters or digits, where valid JSON never writes a quote
+    of its own. `<v>"` decoded from `<v>\\"` took the closing quote of a later string `"<v>"` and broke the JSON
     (codex review of #265)."""
-    return '"' not in cand or cand in token
+    return '"' not in cand or cand in token or not _LOOSE_QUOTE.search(cand)
 
 
 def _fingerprint_places(text: str, vault, prompt: bool, guard: _Guard, resolved: list = ()) -> list:
