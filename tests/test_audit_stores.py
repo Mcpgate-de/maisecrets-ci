@@ -937,6 +937,18 @@ class CodexRound3Tests(unittest.TestCase):
             self.assertFalse(at.save_report(out, "x", False))
         self.assertIn("could not be written (UnicodeEncodeError)", shown.getvalue())
 
+    def test_a_history_record_with_an_invalid_offset_counts_by_its_files_time(self):
+        for bad in ("+01:99", "+24:00", "-99:00", "+0160"):
+            self.assertEqual(at._stamp({"timestamp": "2026-12-20T10:00:00" + bad}, "history"), "", bad)
+        tok = _tokens.gitlab_pat()
+        inside = time.gmtime(time.time() - 30 * 86400 + 3600)   # an hour inside the period, before the offset
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%S", inside) + "+01:99"
+        _put(self.base / "claude" / "history.jsonl", json.dumps({"display": f"x {tok}", "timestamp": stamp}) + "\n",
+             time.time() - 3600)
+        r, full = self.run_audit("--claude")
+        self.assertEqual(_stores(full).get("Claude prompt history"), 1, r.stdout + r.stderr)
+        self.assertNotIn(tok, r.stdout + r.stderr + full)
+
     def test_no_link_under_the_transcript_folders_is_followed(self):
         outside = self.base / "outside"
         _put(outside / "-q" / f"{UUID}.jsonl", "{}\n")

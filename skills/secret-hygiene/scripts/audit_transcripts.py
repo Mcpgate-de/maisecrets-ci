@@ -627,6 +627,8 @@ def _iso_utc(v) -> str:
         tz = _dt.timezone.utc
         if off and off != "Z":
             hh, mm = int(off[1:3]), int(off[-2:]) if len(off) > 3 else 0
+            if hh > 23 or mm > 59:
+                return ""   # no offset (+01:99): main takes the file's time, never a time moved by it
             delta = _dt.timedelta(hours=hh, minutes=mm)
             tz = _dt.timezone(delta if off[0] == "+" else -delta)
         t = _dt.datetime(int(y), int(mo), int(d), int(h or 0), int(mi or 0), int(sec or 0), tzinfo=tz)
