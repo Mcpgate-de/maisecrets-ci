@@ -2908,7 +2908,7 @@ def _hits(text: str, channel: str, regions: tuple, company: list | None = None) 
         have = {h[:2] for h in out}
         for a, b in spans_of(text):        # each fields= span alone, as a scan of its string (#208)
             seg = text[a:b]
-            if "\n" in seg and ("|" in seg or "\t" in seg):
+            if ("\n" in seg or "\r" in seg) and ("|" in seg or "\t" in seg):     # CR alone: old Mac tools
                 for s, e, kind, typ in secret_table_hits(seg):
                     if (s + a, e + a) not in have:
                         have.add((s + a, e + a))
