@@ -88,8 +88,8 @@ _TREE_MAX = 20000      # needle characters: above, the pattern took longer to bu
 def _by_start(text: str, needles: list) -> list:
     """occurrences() for many needles without a pattern: the first characters of each place looked up in a table of
     the needles' starts, then the lengths of the needles with that start, the longest first. One lookup per place,
-    and one per length of a needle that starts there (codex review of #260, round 6: the pattern of 4,000 resolved values
-    took 1.8 s to build in each hook)."""
+    and one per length of a needle that starts there (codex review of #260, round 6: the pattern of 4,000 resolved
+    values took 1.8 s to build in each hook)."""
     want = set(needles)
     m = min(8, min(map(len, want)))
     starts: dict = {}
