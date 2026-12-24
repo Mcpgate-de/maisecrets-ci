@@ -9,15 +9,20 @@ from __future__ import annotations
 
 
 # betterleaks v2 adds rules that an own rule already has (own_rules.py, rules/prefixes.txt): the vendored id and the own
-# rule's id. Each own rule finds every value of the vendored one (a stricter edge, or the vendored rule is one of its
+# rule's id. The own rule finds the values of the vendored one (a stricter edge, or the vendored rule is one of its
 # forms), so the vendored copy is left out, as for nuget-api-key. jina: the own rule wants a digit, so a name of 60
-# letters stays text; discord: the own rule masks the whole URL, the vendored one only the token after the id (#248)
+# letters stays text. discord: the own rule masks the whole https:// URL, the vendored one only the token after the
+# id; an http:// webhook URL stays clear, as before v2 (no rule of v1.10.1 had it) (#248)
 BETTERLEAKS_COVERED_BY_OWN = {
     "cal-api-key": "cal-api-key", "daytona-api-key": "daytona-api-key", "discord-webhook-url": "discord-webhook-url",
     "e2b-api-key": "e2b-api-key", "firecrawl-api-key": "firecrawl-api-key", "jina-ai-api-key": "jina-api-key",
     "labelbox-api-key": "labelbox-api-key", "labelbox-recursion-api-key": "labelbox-recursion-api-key",
     "mapbox-secret-token": "mapbox-secret-token", "tailscale-key": "tailscale-key",
 }
+
+
+# the assignment after a label in the rules of v1.10.1, up to the value
+_V1_ASSIGN = r"""[\s'"]{0,3}(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}"""
 
 
 # Corrections to vendored betterleaks rules. scripts/sync_betterleaks.py overwrites rules/betterleaks.json, so they
@@ -52,6 +57,15 @@ BETTERLEAKS_PATCHES = {
         "replace": (r"(waka_[a-z0-9]{36,64})",
                     r"(waka_(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[a-z0-9]{36,64}))"),
         "reason": "the key is waka_ and a UUID; the upstream regex took no hyphen (0.6.20)"},
+    # betterleaks v2 narrowed the label of these three rules to a list of words: PINECONE_API_KEY_PROD,
+    # PLAID_SANDBOX_CLIENT_ID and DROPBOX_CLIENT_ID were no hit any more. The label of v1.10.1 comes first again, the
+    # label of v2 stays after it (#248)
+    **{rule_id: {"replace": ("(?i)(?:(?i:", "(?i)(?:" + v1_label + _V1_ASSIGN + "|(?i:"),
+                 "reason": "betterleaks v2 narrowed the label; the label of v1.10.1 stays next to it (#248)"}
+       for rule_id, v1_label in (
+           ("pinecone-api-key.1", r"(?:pinecone(?:[_. -]*(?:api))?[_. -]*(?:secret|key|token))(?:[ \t\w.-]{0,20})"),
+           ("plaid-client-id", r"(?:plaid)(?:[ \t\w.-]{0,20})"),
+           ("dropbox-api-token", r"(?:dropbox)(?:[ \t\w.-]{0,20})"))},
     # its own terminator refused "." and ":", so "the client secret is <value>." was no hit at all (13 catalog
     # examples, 0.7.13); a full stop or colon before a space or the end of the text now ends the value, as for the
     # 336 rules with the gitleaks terminator (_SENTENCE_END)
@@ -220,13 +234,14 @@ _UPSTREAM_ENDS = (
     r"""(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])""",
 )
 _SENTENCE_END = r"""(?:\\?['"\x60]|[\s;]|\\[nr]|$|(?<!['"\x60])[.,:!?)](?=\s|$)(?!\s*['"\x60]))"""
-# betterleaks v2 gives 128 keyword rules a second label form: the key of a client or config block of the provider
-# (`coveralls:` then `  token: …`, `new CoverallsClient({ token: … })`). After the provider's name it takes the rest of
-# the line up to an opening bracket, unbounded, so each name on one long line read to the line's end: 250 KB of names
-# with no bracket took 8 s, four times the text 11 times the time. 256 characters is longer than any call name; the
-# run is outside the value group, so no value changes (#248)
-_UNBOUNDED_RUN = r"[^\n(){}\[\];,]*"
-_BOUNDED_RUN = r"[^\n(){}\[\];,]{0,256}"
+# betterleaks v2 gives 127 keyword rules two more label forms after the label of v1: the key of a client, a TOML section
+# or a YAML block of the provider (`new CoverallsClient({ token: … })`, `[coveralls]`, `coveralls:` then `  token: …`),
+# and `name: COVERALLS_TOKEN` then `value: …`. Upstream runs them on RE2. Python's backtracking re pays for them at each
+# position of a text: a log or a config file took 75 to 90 % longer, and two runs of the block form were quadratic or
+# worse (a YAML line with many "#", a "[" after each name). _patched() cuts both forms out; the label of the rule stays
+# (#248). _LABEL_FORMS is where they start, _VALUE_GROUP_START where the value group starts after them
+_LABEL_FORMS = '|(?i:(?:(?:(?:(?m:^)|[^=!\\s"\'\\x60]|[^=!]=)'
+_VALUE_GROUP_START = '["\']?))('
 
 
 # Corrections to the global filter of the vendored rules, as (upstream text, corrected text). None now: the one of #138
@@ -245,8 +260,8 @@ def _patched_global_filter(text: str) -> str:
 
 def _patched(r: dict):
     """The rule with its BETTERLEAKS_PATCHES entry applied, then the sentence terminator, or None for a rule that is
-    left out. A regex or filter correction applies only to the text it expects; the run after a provider's name in the
-    label form of v2 is bounded (_BOUNDED_RUN). betterleaks v2 names the group of the
+    left out. A regex or filter correction applies only to the text it expects; the block and name forms of v2 are cut
+    out (_LABEL_FORMS). betterleaks v2 names the group of the
     value valueGroup (secretGroup before); without it the first group that matched is the value, which for
     sonar-api-token is the word `token` of its label (#248)."""
     patch = BETTERLEAKS_PATCHES.get(r.get("id"))
@@ -264,8 +279,11 @@ def _patched(r: dict):
         r["regex"] = patch["regex"]
     if patch and patch.get("replace") and r.get("regex", "").count(patch["replace"][0]) == 1:
         r["regex"] = r["regex"].replace(*patch["replace"])
-    if _UNBOUNDED_RUN in r.get("regex", ""):
-        r["regex"] = r["regex"].replace(_UNBOUNDED_RUN, _BOUNDED_RUN)
+    rx = r.get("regex", "")
+    if _LABEL_FORMS in rx:
+        start = rx.index(_LABEL_FORMS)
+        end = rx.index(_VALUE_GROUP_START, start) + len(_VALUE_GROUP_START) - 2   # the ")" that closes the labels
+        r["regex"] = rx[:start] + rx[end:]
     for end in _UPSTREAM_ENDS:
         if r.get("regex", "").endswith(end):
             r["regex"] = r["regex"][:-len(end)] + _SENTENCE_END

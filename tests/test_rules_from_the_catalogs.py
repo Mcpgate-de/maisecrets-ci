@@ -747,6 +747,25 @@ class BetterleaksPatchTests(unittest.TestCase):
                 self.assertEqual(canonical_sha256(kept), v1101[kept["id"]])
                 self.assertEqual(specs[f"betterleaks:{kept['id']}"].upstream.sha256, v1101[kept["id"]])
 
+    def test_a_label_of_v1_that_v2_narrowed_still_finds_its_value(self):
+        # betterleaks v2 narrowed these labels to a list of words; the label of v1.10.1 stays next to it (#248)
+        r = random.Random(251)
+        rules = {x.id: x for x in detect._load_betterleaks()}
+        cases = {
+            "pinecone-api-key.1": (("PINECONE_API_KEY_PROD", "pinecone_api_key_old", "pineconeApiKeyProd"),
+                                   lambda: "-".join(rd(r, k, "0123456789abcdef") for k in (8, 4, 4, 4, 12))),
+            "plaid-client-id": (("PLAID_SANDBOX_CLIENT_ID", "PLAID_CLIENT", "PLAID_ID"), lambda: rd(r, 24, L + D)),
+            "dropbox-api-token": (("DROPBOX_CLIENT_ID", "DROPBOX_APP_KEY_2"), lambda: rd(r, 15, L + D)),
+        }
+        for rule_id, (labels, value) in cases.items():
+            for label in labels:
+                for fmt in ("{l}={v}\n", "{l}: {v}\n", '"{l}": "{v}"\n', "export {l}='{v}'\n"):
+                    v = value()
+                    with self.subTest(rule=rule_id, text=fmt.format(l=label, v="…")):
+                        m = rules[rule_id].regex.search(fmt.format(l=label, v=v))
+                        self.assertIsNotNone(m)
+                        self.assertEqual(m.group(1), v)
+
     def test_a_vendored_rule_left_out_for_an_own_rule_names_one_that_exists(self):
         # betterleaks v2 rules that an own rule covers stay out; the own rule must exist (jina: another id, #248)
         own = {s.key.split(":", 1)[1] for s, _r in detect.rule_specs()
@@ -794,20 +813,25 @@ class BetterleaksPatchTests(unittest.TestCase):
                 self.assertNotIn(rule, [k for k, _t, _v in found(text, "tool")])
 
     def test_a_long_line_of_provider_names_takes_linear_time(self):
-        # betterleaks v2: the label form of a client block read the rest of the line after each provider name, so a
-        # long line of names was quadratic (250 KB: 8 s, #248). The run is bounded now
+        # betterleaks v2: the label forms of a client block read the rest of the line after each provider name (250 KB:
+        # 8 s), and the run after a "[" was unbounded ("coveralls[ " 2,000 times: 10 s). _patched() cuts these forms
+        # out (#248); a regression of either goes red here
         words = ("airtable", "coveralls", "plaid", "linear", "sentry")
         assert_linear(self, lambda text: found(text, "tool"),
                       lambda n: " ".join(words[i % 5] + "_" + "x" * 200 for i in range(n)), 400, hang=7.0, wall=20.0)
-        # the client block itself is still a label: a token after `token:` in a block of the provider (in a whole scan a
-        # keyword rule of detect-secrets takes these values first)
-        rule = next(x for x in detect._load_betterleaks() if x.id == "coveralls-personal-api-token")
-        r = random.Random(250)
-        tok = rd(r, 37, AN)
-        for text in ("coveralls:\n  client:\n    region: eu\n  token: " + tok + "\n",
-                     "Coveralls.configure({\n  token: '" + tok + "'\n})\n"):
-            with self.subTest(text=text[:12]):
-                self.assertEqual(rule.regex.search(text).group(1), tok)
+        assert_linear(self, lambda text: found(text, "tool"),
+                      lambda n: " ".join(words[i % 5] + "[ " for i in range(n)), 2000, hang=7.0, wall=20.0)
+
+    def test_a_yaml_block_with_many_comment_signs_takes_no_time(self):
+        # the YAML block form of v2 split each line at every "#": 8 lines of `key: value  # note # more` under
+        # `sentry:` took 6 s, with 3 "#" a line 38 s (#248). The block form is cut out; such a block takes 2 ms
+        lines = "".join(f"  key_{i}: value_{i}  # note # more\n" for i in range(8))
+        for provider in ("sentry", "coveralls"):
+            text = f"{provider}:\n{lines}  debug: false\n"
+            with self.subTest(provider=provider):
+                t0 = time.process_time()
+                found(text, "tool")
+                self.assertLess(time.process_time() - t0, 1.0)
 
     def test_the_own_coveralls_rule_takes_36_or_37_characters_and_no_uuid(self):
         rx = {x.id: x.regex for x in detect.rules()}["provider-coveralls-personal-api-token"]

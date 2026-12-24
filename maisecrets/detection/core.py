@@ -73,8 +73,7 @@ from .prefilter import lacks_required as _lacks_required, response_rules as _res
 from . import prefilter as _prefilter
 from .prefilter import prefix_line  # noqa: F401  detect.prefix_line
 from .vendored_patches import (BETTERLEAKS_PATCHES, BETTERLEAKS_GLOBAL_FILTER_PATCHES, _VENDORED_END,  # noqa: F401
-                               _SENTENCE_END, _patched, _patched_global_filter, _with_kept, KEPT_FROM,
-                               _UNBOUNDED_RUN, _BOUNDED_RUN)
+                               _SENTENCE_END, _patched, _patched_global_filter, _with_kept, KEPT_FROM)
 # The value checks, the own rules and the text index live in modules of their own, so that each file stays readable.
 # The core imports each of their names: `core.<name>` stays the same object. A patch must go to the module that
 # defines it.

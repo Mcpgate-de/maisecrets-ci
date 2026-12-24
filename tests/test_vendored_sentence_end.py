@@ -79,8 +79,19 @@ UPSTREAM_TOKEN_END = r"""(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])"""
 # read from vendored_patches: a change of the production text goes red in the tests below
 VENDORED_V1_END = r"""(?:\\?['"\x60]|[\s;]|\\[nr]|$)"""
 SENTENCE_END = r"""(?:\\?['"\x60]|[\s;]|\\[nr]|$|(?<!['"\x60])[.,:!?)](?=\s|$)(?!\s*['"\x60]))"""
-UNBOUNDED_RUN = r"[^\n(){}\[\];,]*"   # the label run of v2 after the provider's name
-BOUNDED_RUN = r"[^\n(){}\[\];,]{0,256}"
+# the start of the block and name forms of a v2 label (a client, a TOML section, a YAML block; `name: …` then
+# `value: …`), which _patched() cuts out up to the group of the value (#248)
+LABEL_FORMS = '|(?i:(?:(?:(?:(?m:^)|[^=!\\s"\'\\x60]|[^=!]=)'
+VALUE_GROUP = '["\']?))('
+LABEL_FORM_RUNS = (r"[^\n(){}\[\];,]*", r"(?m:^)[ \t]*\[\[?", "\\b(?:name|key)[\"']?")
+
+
+def without_label_forms(rx: str) -> str:
+    """rx with the block and name forms of a v2 label cut out, written here apart from vendored_patches."""
+    if LABEL_FORMS not in rx:
+        return rx
+    start = rx.index(LABEL_FORMS)
+    return rx[:start] + rx[rx.index(VALUE_GROUP, start) + len(VALUE_GROUP) - 2:]
 DATA = ROOT / "tests" / "data"
 # betterleaks v2 ends these loaded rules with no form of the assignment terminator. Each starts with a literal of its
 # own, so a "," or "|" after the token is no list of code: the end stays upstream's (#248)
@@ -174,7 +185,7 @@ class UpstreamEndFormTests(unittest.TestCase):
             fix = detect.BETTERLEAKS_PATCHES.get(x["id"], {}).get("replace")
             if fix:                     # a correction of the body (wakatime, coveralls) applies here too
                 body = body.replace(*fix)
-            body = body.replace(UNBOUNDED_RUN, BOUNDED_RUN)   # the label run of v2, bounded
+            body = without_label_forms(body)
             with self.subTest(rule=x["id"]):
                 # the body stays as upstream wrote it; only the end changes
                 self.assertEqual(p["regex"], body + SENTENCE_END)
@@ -200,7 +211,7 @@ class UpstreamEndFormTests(unittest.TestCase):
                 rx = by_id[rule_id]["regex"]
                 self.assertIn(UPSTREAM_PAREN_END, rx)   # inside, not at the end
                 self.assertFalse(rx.endswith(UPSTREAM_ENDS))
-                self.assertEqual(detect._patched(by_id[rule_id])["regex"], rx.replace(UNBOUNDED_RUN, BOUNDED_RUN))
+                self.assertEqual(detect._patched(by_id[rule_id])["regex"], without_label_forms(rx))
 
     def test_a_vendored_rule_with_an_assignment_end_loads_with_the_sentence_end(self):
         # a loaded rule whose end names a line break (\\[nr]) ends an assignment; it must have the sentence end. A new
@@ -212,9 +223,9 @@ class UpstreamEndFormTests(unittest.TestCase):
         self.assertLessEqual(OWN_ENDS_NOT_LOADED, vendored)
         self.assertFalse(OWN_ENDS_NOT_LOADED & {r.id for r in loaded})
 
-    def test_every_loaded_vendored_rule_has_the_reviewed_end_and_a_bounded_label_run(self):
+    def test_every_loaded_vendored_rule_has_the_reviewed_end_and_no_block_label(self):
         # read from the compiled rules of the detector: no upstream end is left raw, each rule upstream ends with
-        # an assignment end has the sentence end, and no label run is unbounded
+        # an assignment end has the sentence end, and no rule keeps a block or name form of a v2 label
         raw = {}
         for r in detect._with_kept(detect.betterleaks_config()["rules"]):
             raw.setdefault(r["id"], r)
@@ -225,12 +236,14 @@ class UpstreamEndFormTests(unittest.TestCase):
             pat = r.regex.pattern
             with self.subTest(rule=r.id):
                 self.assertFalse(pat.endswith(ends))
-                self.assertNotIn(UNBOUNDED_RUN, pat)
+                for run in (LABEL_FORMS,) + LABEL_FORM_RUNS:
+                    self.assertNotIn(run, pat)
                 if raw[r.id]["regex"].endswith(ends):
                     self.assertTrue(pat.endswith(SENTENCE_END))
                 elif r.id in REVIEWED_ENDS:
                     self.assertTrue(pat.endswith(REVIEWED_ENDS[r.id]))
-        self.assertEqual(sum(BOUNDED_RUN in r.regex.pattern for r in loaded), 127)
+        # the vendored rules of v2 with the block and name forms, each loaded without them
+        self.assertEqual(sum(LABEL_FORMS in raw[r.id]["regex"] for r in loaded), 127)
 
     def test_a_reviewed_upstream_end_ends_a_token_at_punctuation(self):
         vendored = {r["id"]: r for r in detect.betterleaks_config()["rules"]}
