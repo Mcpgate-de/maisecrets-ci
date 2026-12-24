@@ -751,7 +751,7 @@ class ResultGzipPoolTests(unittest.TestCase):
         """#250, Gate A of 4cc29bc3: a memo that gave the late scan more gzip output than next's second inflate used up
         the text's budget, and a later hex-encoded private key body was no hit. Its hit is the whole hex run, as on
         next, alone and with the same gzip run in an earlier string of the record. Since #264 gzip output has a budget
-        of its own and cannot take the hex run's budget, so this stays a regression test, no proof of the memo belief."""
+        of its own and cannot take the hex run's budget: this stays a regression test, no proof of the memo belief."""
         blob = base64.b64encode(gz(b"0" * 76000, 1797818816)).decode()
         run = self._der_body().encode().hex()
         s = blob + " " + run
@@ -896,7 +896,8 @@ class ResultGzipPoolTests(unittest.TestCase):
     def test_a_gzip_run_past_a_bound_is_a_cut_and_past_a_bound_of_text_is_read(self):
         """Gate B round 2 of #214: a gzip run over the length bound is a cut, not passed unread, in base64 and in hex.
         Since #264 a gzip run after 64 runs of text or after a spent budget of text is read on its own budget; a run of
-        text past 64 runs in a text with gzip is a cut (Gate B of #264, as next). Gzip inside a decoded run is no cut (round 3: a Helm release secret, base64 of base64 gzip, would be
+        text past 64 runs in a text with gzip is a cut (Gate B of #264, as next). Gzip inside a decoded run is no cut
+        (round 3: a Helm release secret, base64 of base64 gzip, would be
         withheld whole)."""
         zipped = base64.b64encode(gz(f"GITHUB_TOKEN={GzipMembersTests.TOKEN}\n".encode())).decode()
 
@@ -1111,7 +1112,7 @@ class GzipHasItsOwnBudgetTests(unittest.TestCase):
         token in it is decoded into the copy."""
         zipped = base64.b64encode(gz(("GITHUB_TOKEN=" + TOKEN + "\n").encode())).decode()
         many = "\n".join("K%d=%s" % (i, b64("line %d of a config file, no value in it" % i)) for i in range(100))
-        # 64 KB exactly: five runs of 12,000 bytes and one of 5,536; the budget of text is then spent (codex on 6d76a654:
+        # 64 KB exactly: five runs of 12,000 bytes and one of 5,536; the budget of text is then spent (codex, 6d76a654:
         # 72 KB left 5,536 bytes, the sixth run was refused and the budget was never spent)
         sizes = (12000,) * 5 + (normalise.MAX_DECODED - 60000,)
         runs = [b64(self._prose(n, i)) for i, n in enumerate(sizes)]
@@ -1223,7 +1224,7 @@ class GzipHasItsOwnBudgetTests(unittest.TestCase):
 
     def test_runs_after_many_gzip_runs_are_each_decoded_once(self):
         """Cost: each encoded run is converted to bytes (_bytes) at most once, inside a pool and outside; no check reads
-        a text again. The retries of _inflate on a broken stream are bounded on their own (GzipMembersTests), not here."""
+        a text again. The retries of _inflate on a broken stream have bounds of their own (GzipMembersTests)."""
         noise = [base64.b64encode(random.Random(i).randbytes(30)).decode() for i in range(200)]
         plain = [b64(self._prose(9000, 80 + i)) for i in range(20)]
         text = (self._small_gzip_lines(32) + "\nA=" + self._blob() + "\n"
