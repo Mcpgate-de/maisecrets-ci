@@ -1,12 +1,13 @@
-"""A service-account secret of the mcpgate gateway (#269): svc_secret_ and secrets.token_urlsafe(32), 43 base64url
-characters. The rule mcpgate-service-account-secret (rules/prefixes.txt) takes svc_secret_ and 40 or more token
-characters, with no token character before the prefix.
+"""A service-account secret of the mcpgate gateway (#269): svc_secret_ and secrets.token_urlsafe(32), exactly 43
+base64url characters. The rule mcpgate-service-account-secret (rules/prefixes.txt) takes the prefix and 43 such
+characters whose last is one of the 16 that end 32 bytes, with a capital letter or a digit among them.
 
 Run: python3 -m unittest tests.test_mcpgate_service_account_secret -v
-Every value is built at run time from parts; no secret shape sits in the tree.
+Every value is built at run time from 32 bytes; no secret shape sits in the tree.
 """
 from __future__ import annotations
 
+import base64
 import os
 import random
 import sys
@@ -23,30 +24,41 @@ from maisecrets.detection import leaves  # noqa: E402
 
 RULE = "mcpgate-service-account-secret"
 PREFIX = "svc_" + "secret_"
-URLSAFE = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 CHANNELS = ("prompt", "tool")
+LAST = "AEIMQUYcgkosw048"     # the last character of 32 bytes in base64url: 4 bits, then two zero bits
 
 
-def tail(seed: int, n: int = 43, must: str = "") -> str:
-    """n random base64url characters (the alphabet of token_urlsafe) with each character of `must` inside."""
-    rng = random.Random(seed)
-    chars = [rng.choice(URLSAFE) for _ in range(n)]
-    for i, ch in enumerate(must):
-        chars[3 + 2 * i] = ch
-    return "".join(chars)
+def payload(raw: bytes) -> str:
+    """What token_urlsafe(32) gives for these 32 bytes."""
+    assert len(raw) == 32
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
 
 
-def secret(seed: int = 269, n: int = 43, must: str = "") -> str:
-    return PREFIX + tail(seed, n, must)
+def secret(seed: int = 269, first: int | None = None, last: int | None = None) -> str:
+    raw = bytearray(random.Random(seed).randrange(256) for _ in range(32))
+    if first is not None:
+        raw[0] = first
+    if last is not None:
+        raw[31] = (raw[31] & 0xF0) | last
+    return PREFIX + payload(bytes(raw))
 
 
 def hits(text: str, channel: str) -> list[tuple[str, int, int]]:
     return [(m.kind, m.start, m.end) for m in detect.scan(text, channel=channel)]
 
 
+def own(text: str, channel: str) -> list[tuple[int, int]]:
+    return [(s, e) for k, s, e in hits(text, channel) if k == RULE]
+
+
 class ServiceAccountSecretTests(unittest.TestCase):
     def test_the_rule_is_loaded(self):
         self.assertIn(RULE, [r.id for r in detect.rules()])
+
+    def test_a_payload_has_43_characters_and_one_of_16_last_ones(self):
+        for nibble in range(16):
+            tok = secret(nibble, last=nibble)
+            self.assertEqual((len(tok) - len(PREFIX), tok[-1]), (43, LAST[nibble]))
 
     def test_the_secret_is_found_whole_by_its_rule_in_each_context(self):
         tok = secret()
@@ -59,6 +71,7 @@ class ServiceAccountSecretTests(unittest.TestCase):
             "dotenv": f"MCPGATE_SVC_SECRET='{tok}'\n",
             "prose": f"the new account got {tok}. Keep it safe.",
             "escaped json line": "first\\n" + tok + "\\nnext",
+            "url query": f"https://gw.example.invalid/api/v1/whoami?x={tok}&y=1",
         }
         for label, text in texts.items():
             start = text.index(tok)
@@ -66,68 +79,90 @@ class ServiceAccountSecretTests(unittest.TestCase):
                 with self.subTest(context=label, channel=channel):
                     self.assertIn((RULE, start, start + len(tok)), hits(text, channel))
 
-    def test_the_secret_in_a_url_query_is_masked_whole(self):
-        tok = secret(2690)
-        text = f"https://gw.example.invalid/api/v1/whoami?token={tok}&x=1"
-        start = text.index(tok)
-        for channel in CHANNELS:
-            with self.subTest(channel=channel):
-                self.assertIn((start, start + len(tok)), [(s, e) for _k, s, e in hits(text, channel)])
-
-    def test_every_character_of_the_alphabet_stays_inside_the_span(self):
-        for must in ("-", "_", "7", "Q", "q", "-_-"):
-            tok = secret(26900 + len(must) + ord(must[0]), must=must)
+    def test_each_of_the_16_last_characters_and_a_leading_dash_or_underscore_is_found(self):
+        cases = {f"last {LAST[n]}": secret(100 + n, last=n) for n in range(16)}
+        cases["first -"] = secret(200, first=0xF9)
+        cases["first _"] = secret(201, first=0xFD)
+        self.assertEqual((cases["first -"][len(PREFIX)], cases["first _"][len(PREFIX)]), ("-", "_"))
+        for label, tok in cases.items():
             for channel in CHANNELS:
-                with self.subTest(must=must, channel=channel):
+                with self.subTest(case=label, channel=channel):
                     self.assertIn((RULE, 0, len(tok)), hits(tok, channel))
 
-    def test_one_capital_or_one_digit_anywhere_in_the_rest_is_enough(self):
-        rng = random.Random(2692)
-        lower = "".join(rng.choice("abcdefghijklmnopqrstuvwxyz_-") for _ in range(42))
-        rests = {"a digit at the end": lower + "7", "a capital at the end": lower + "K",
-                 "a digit first": "3" + lower, "a capital in the middle": lower[:20] + "M" + lower[20:]}
-        for label, rest in rests.items():
-            tok = PREFIX + rest
+    def test_a_value_in_a_unified_diff_is_found_on_each_kind_of_line(self):
+        old, new, ctx = secret(301), secret(302), secret(303)
+        diff = ("diff --git a/.env b/.env\n--- a/.env\n+++ b/.env\n@@ -1,3 +1,3 @@\n"
+                f" {ctx}\n-{old}\n+{new}\n  -{old}\n")
+        for channel in CHANNELS:
+            for tok in (old, new, ctx):
+                with self.subTest(channel=channel, line=diff[diff.index(tok) - 1]):
+                    want = {(i, i + len(tok)) for i in range(len(diff)) if diff.startswith(tok, i)}
+                    self.assertEqual(want & set(own(diff, channel)), want)
+            with self.subTest(channel=channel, escaped=True):
+                text = "@@ -1 +1 @@\\n-" + old + "\\n+" + new
+                i = text.index(old)
+                self.assertIn((i, i + len(old)), own(text, channel))
+
+    def test_a_dash_after_a_token_character_is_part_of_a_word(self):
+        tok = secret(7)
+        for before in ("a-", "9-", "_-", "--", "x", "my_", "A", "9"):
             for channel in CHANNELS:
-                with self.subTest(rest=label, channel=channel):
-                    self.assertIn((RULE, 0, len(tok)), hits(tok, channel))
+                with self.subTest(before=before, channel=channel):
+                    self.assertEqual(own(f"see {before}{tok} there", channel), [])
 
-    def test_a_rest_of_forty_characters_is_found_and_thirty_nine_is_not(self):
-        for channel in CHANNELS:
-            with self.subTest(channel=channel, n=40):
-                tok = secret(40, n=40)
-                self.assertIn((RULE, 0, len(tok)), hits(tok, channel))
-            with self.subTest(channel=channel, n=39):
-                self.assertEqual(hits(f"see {secret(39, n=39)} here", channel), [])
+    def test_a_dash_suffix_keeps_the_hit_and_a_stop_ends_it(self):
+        # the rule takes the 43 characters and lets a - follow; core.py then runs every SECRET hit to the end of the
+        # token characters, so value-backup is masked as one span (more, never less)
+        tok = secret(8)
+        for after, extra in (("-backup", 7), ("-old", 4), ("-", 1), (".", 0), (",", 0), ("&x=1", 0)):
+            text = f"key {tok}{after} here"
+            for channel in CHANNELS:
+                with self.subTest(after=after, channel=channel):
+                    self.assertEqual(own(text, channel), [(4, 4 + len(tok) + extra)])
 
-    def test_a_longer_rest_is_taken_whole(self):
-        tok = secret(64, n=64)
-        for channel in CHANNELS:
-            with self.subTest(channel=channel):
-                self.assertIn((RULE, 0, len(tok)), hits(tok, channel))
+    def test_no_hit_when_the_payload_goes_on_or_ends_wrong(self):
+        tok = secret(9, last=0)       # ends in A
+        texts = {"one more character": tok + "x", "a version": tok + "_v2", "two more": tok + "AB",
+                 "42 characters": tok[:-1], "a last character outside the 16": tok[:-1] + "B"}
+        for label, text in texts.items():
+            for channel in CHANNELS:
+                with self.subTest(text=label, channel=channel):
+                    self.assertEqual(own(f"see {text} there", channel), [])
 
     def test_no_hit_for_the_prefix_or_a_name(self):
         texts = {
             "prefix alone": f"set {PREFIX} here",
             "prefix at the end": f"the field is {PREFIX}",
             "identifier": PREFIX + "name = load()",
-            "identifier, long": PREFIX + "rotation_interval_seconds",
-            "snake_case name of 40 and more": PREFIX + "rotation_interval_in_seconds_for_every_account_key",
-            "kebab-case name of 40 and more": PREFIX + "rotation-interval-in-seconds-for-every-account-key",
-            "no underscore after the prefix word": "svc_" + "secret" + tail(5, must="Aa1").replace("-", "x")
-            .replace("_", "y"),
+            "snake_case name of 43": PREFIX + "rotation_interval_in_seconds_for_any_key_cs",
+            "kebab-case name of 43": PREFIX + "rotation-interval-in-seconds-for-any-key-cs",
+            "versioned name": PREFIX + "name_v2",
+            "versioned long name": PREFIX + "rotation_interval_in_seconds_for_every_account_key_v2",
+            "file name": PREFIX + "rotation.yaml",
+            "dated file name": PREFIX + "backup_2026-12-24.json",
+            "mixed-case name": PREFIX + "RotationPolicy",
+            "mixed-case long name": PREFIX + "ServiceAccountKeyRotationIntervalInSeconds2",
+            "no underscore after the prefix word": "svc_" + "secret" + payload(bytes(range(32))),
         }
+        self.assertEqual(len(texts["snake_case name of 43"]) - len(PREFIX), 43)
         for label, text in texts.items():
             for channel in CHANNELS:
                 with self.subTest(text=label, channel=channel):
-                    self.assertEqual(hits(text, channel), [])
+                    self.assertEqual(own(text, channel), [])
 
-    def test_no_hit_for_the_prefix_inside_a_longer_word(self):
-        tok = secret(7)
-        for before in ("x", "my_", "A", "9", "a-"):
+    def test_one_capital_or_one_digit_anywhere_in_the_payload_is_enough(self):
+        lower = "".join(random.Random(2692).choice("abcdefghijklmnopqrstuvwxyz_-") for _ in range(41))
+        rests = {"a digit last": lower + "a0", "a capital last": lower + "aQ", "a digit first": "3" + lower + "c",
+                 "a capital in the middle": lower[:20] + "M" + lower[20:] + "c"}
+        for label, rest in rests.items():
+            tok = PREFIX + rest
+            self.assertEqual(len(rest), 43)
             for channel in CHANNELS:
-                with self.subTest(before=before, channel=channel):
-                    self.assertEqual(hits(before + tok, channel), [])
+                with self.subTest(rest=label, channel=channel):
+                    self.assertIn((RULE, 0, len(tok)), hits(tok, channel))
+        for channel in CHANNELS:
+            with self.subTest(rest="none", channel=channel):
+                self.assertEqual(own(PREFIX + lower + "ac", channel), [])
 
     def test_every_library_entry_point_finds_it(self):
         det = detect.Detector()
@@ -155,7 +190,8 @@ class ServiceAccountSecretTests(unittest.TestCase):
         # 2,000 repeats: the scan of the whole detector on 100 KB takes about 1 s of CPU, the same on next (a larger
         # text passed the 7 s of wall time only on a quiet machine)
         from _timing import assert_linear
-        shapes = {"prefix": PREFIX, "short rest": PREFIX + "a" * 39 + " ", "in a word": "x" + PREFIX + "b" * 40}
+        shapes = {"prefix": PREFIX, "dash prefix": " -" + PREFIX, "short rest": PREFIX + "a" * 39 + " ",
+                  "in a word": "x" + PREFIX + "b" * 43}
         for label, unit in shapes.items():
             with self.subTest(shape=label):
                 assert_linear(self, lambda text: detect.scan(text, channel="tool"), lambda n, u=unit: u * n, 2000)
