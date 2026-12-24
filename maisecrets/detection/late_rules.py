@@ -10,8 +10,10 @@ from __future__ import annotations
 import bisect
 import contextlib
 import contextvars
+import functools
 import heapq
 
+from . import deadline as _deadline
 from .lazy_regex import LazyRx as _LazyRx
 from .own_rules import GITEA_NAME, OWN_RULES
 
@@ -31,10 +33,6 @@ _LAST_HINT_RE = _LazyRx(r"gto_[a-z2-7]{51}[aq]|successfully created: [0-9a-f]{40
                         r"|(?i:forgejo|codeberg|gitea)")
 _HEX40_RE = _LazyRx(r"[0-9a-f]{40}")
 _GITEA_NAME_RE = _LazyRx(GITEA_NAME + r"\Z")
-_GITEA_NAME_ANY_RE = _LazyRx(GITEA_NAME)
-# a word of a hash or a fingerprint, at a separator or a camel boundary on each side
-_HASH_WORD_RE = _LazyRx(r"(?:(?<![A-Za-z0-9])|(?<=[a-z0-9])(?=[A-Z]))(?i:hash|digest|checksum|fingerprint|fp|md5"
-                        r"|sha\d*)(?:(?![A-Za-z0-9])|(?=[A-Z][a-z]))")
 # an escaped line break or tab of JSON text: an odd run of 1, 3 or 5 backslashes before n, r or t (as the rule)
 _AUTH_ESC = r"(?<=(?<!\\)\\[nrt])|(?<=(?<!\\)\\\\\\[nrt])|(?<=(?<!\\)\\\\\\\\\\[nrt])"
 _AUTH_HINT_RE = _LazyRx(r"(?:(?<![A-Za-z0-9_])|" + _AUTH_ESC + r")(?ai:authorization)(?![A-Za-z0-9_])")
@@ -91,10 +89,25 @@ def auth_name(path) -> str:
 def last_field(path) -> str:
     """The name of a field that names a Gitea or Forgejo token (FORGEJO_PAT, MY_FORGEJO_PAT, app.forgejo.pat): its
     last str part, when it ends in such a name, or "". The value of such a field reads as the value after that name
-    (#258), as an Authorization value does. A hash word before it names no token (SHA256_OF_FORGEJO_PAT)."""
+    (#258), as an Authorization value does. A name with a disguise character in it is given as it is when its copy
+    without disguises is such a name: only the tool channel reads it (_named)."""
     name = auth_name(path)
-    m = _GITEA_NAME_RE.search(name) if name.isascii() and len(name) <= 64 else None
-    return name if m and not _HASH_WORD_RE.search(name, 0, m.start()) else ""
+    if len(name) > 64:
+        return ""
+    return name if _name_ok(name) or _DISGUISE_RE.search(name) and _name_ok(_plain_name(name)) else ""
+
+
+def _name_ok(name: str) -> bool:
+    return name.isascii() and bool(_GITEA_NAME_RE.search(name))
+
+
+@functools.lru_cache(maxsize=64)
+def _plain_name(name: str) -> str:
+    """A field name without its disguise characters, as the tool channel reads it."""
+    if not _DISGUISE_RE.search(name):
+        return name
+    n = _plain(name)
+    return n.text if n is not None else name
 
 
 def field_spans(path, n: int) -> list:
@@ -150,6 +163,8 @@ def _last_hinted(text: str, channel: str) -> bool:
     """Whether a start of a LAST_IDS rule is in the text, or in the tool channel in its copy without disguises."""
     if _LAST_HINT_RE.search(text):
         return True
+    if channel == "tool" and _DISGUISE_RE.search(text) and _deadline.passed():
+        return True   # no copy past the deadline: the scan after the hint stops there
     n = _plain(text) if channel == "tool" and _DISGUISE_RE.search(text) else None
     return n is not None and n.text is not text and bool(_LAST_HINT_RE.search(n.text))
 
@@ -157,31 +172,17 @@ def _last_hinted(text: str, channel: str) -> bool:
 def _named(text: str, auth, channel: str = "prompt") -> list:
     """(start, end, name) of each distinct field that last_field names and that holds 40 hex digits, in the tool
     channel also in its copy without disguises (a zero-width character inside the token), as the scan reads it:
-    identical fields are one scan, as auth_fields does for an Authorization field."""
-    return [f for f in sorted({f for f in auth or () if len(f) == 3})
-            if _HEX40_RE.search(text, f[0], f[1]) or _plain_hex(text[f[0]:f[1]], channel)]
+    identical fields are one scan, as auth_fields does for an Authorization field. Past the deadline no copy is made
+    (checked before each field): _last_hinted gives the hint for such a text then, and the scan after it stops."""
+    return [f for f in sorted({f for f in auth or () if len(f) == 3}) if (channel == "tool" or _name_ok(f[2]))
+            and (_HEX40_RE.search(text, f[0], f[1])
+            or channel == "tool" and _DISGUISE_RE.search(text, f[0], f[1]) and not _deadline.passed()
+            and _plain_hex(text[f[0]:f[1]]))]
 
 
-def _hashed_name(text: str, m) -> bool:
-    """Whether a hit of gitea-access-token-label follows a name with a hash word before the provider
-    (SHA256_OF_FORGEJO_PAT=<hex>), as last_field refuses such a field: the key run before the last name in the 120
-    characters before the value."""
-    if m.kind != "gitea-access-token-label":
-        return False
-    lo = max(0, m.start - 120)
-    names = list(_GITEA_NAME_ANY_RE.finditer(text, lo, m.start))
-    if not names:
-        return False
-    a = names[-1].start()
-    b = a
-    while b > lo and (text[b - 1].isalnum() or text[b - 1] in "_.-"):
-        b -= 1
-    return bool(_HASH_WORD_RE.search(text, b, a))
-
-
-def _plain_hex(field: str, channel: str) -> bool:
-    if channel != "tool" or not _DISGUISE_RE.search(field):
-        return False
+@functools.lru_cache(maxsize=4)
+def _plain_hex(field: str) -> bool:
+    """Whether the copy of a field without disguises holds 40 hex digits: once for the hint and the scan step."""
     n = _plain(field)
     return n is not None and bool(_HEX40_RE.search(n.text))
 
@@ -326,9 +327,9 @@ def added(text: str, hits: list, enabled, rule_list, channel: str, path: str, au
         late = []
         if lasts or last_on:
             if gitea:
-                late = [m for m in run(text, last_on, lasts) if not _hashed_name(text, m)]
+                late = run(text, last_on, lasts)
             for a, b, name in named:   # the value after its field name, as the rule reads a name before it
-                head = name + "="
+                head = name + "="   # a disguised name: the tool channel's scan reads its copy
                 late += [core.Match(m.kind, m.type, m.value, m.start - len(head) + a, m.end - len(head) + a)
                          for m in run(head + text[a:b], last_on, lasts) if m.start >= len(head)]
     except core.ScanIncomplete:

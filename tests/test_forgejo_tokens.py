@@ -335,6 +335,25 @@ class AccessTokenTests(unittest.TestCase):
                 leaves.findings_by_leaf(det, obj, "tool")
         self.assertEqual([leaf.path for leaf in got.exception.read], [(0, "name")])
 
+    def test_a_named_field_makes_no_copy_past_the_deadline(self):
+        """codex review of 7b08284a: an expired deadline and a long field of disguise characters returned normally after
+        the copy (130 ms)."""
+        import time
+        v = "a\u200b" * 50_000
+        auth = [(0, len(v), "MY_FORGEJO_PAT")]
+        late_rules._plain_hex.cache_clear()
+        # _auth_hinted (as on 8d845f94) is not under test here
+        with mock.patch.object(late_rules, "_plain", side_effect=AssertionError("a copy past the deadline")), \
+                mock.patch.object(late_rules, "_auth_hinted", return_value=False):
+            with self.assertRaises(late_rules._deadline.ScanIncomplete) as got:
+                late_rules.final(v, [], "tool", "", deadline=time.monotonic() - 1, auth=auth)
+            self.assertEqual(got.exception.findings, [])
+            token = late_rules._deadline.set_for(time.monotonic() - 1)
+            try:
+                self.assertTrue(late_rules.hinted(v, auth, "tool"))   # the scan after the hint stops at the deadline
+            finally:
+                late_rules._deadline.reset(token)
+
     def test_a_camel_prefix_gives_no_name(self):
         """Gate B review of 241d2f03: a known gap (docs/KNOWN-GAPS.md), pinned so that a change is seen."""
         tok = access_token(2615)
@@ -453,6 +472,19 @@ class CommitIdTests(unittest.TestCase):
             with self.subTest(channel=channel, text=text[:30]):
                 self.assertFalse(at & chars(detect.scan(text, channel=channel)))
 
+    def assert_name_masked(self, name: str, tok: str) -> None:
+        """The value under `name` is a hit of the label rule in the text and the value of a named field, both
+        channels."""
+        fields = ((0, 40, ("cfg", name)),)
+        for channel in CHANNELS:
+            with self.subTest(name=name, channel=channel):
+                self.assertIn(("gitea-access-token-label", tok),
+                              [(m.kind, m.value) for m in detect.scan(f"{name}={tok}\n", channel=channel)])
+                self.assertEqual([m.value for m in detect.findings(tok, channel=channel, fields=fields)], [tok])
+                for layout in ("lines", "json"):
+                    got = leaves.findings_by_leaf(detect.Detector(), {name: tok}, channel, layout)
+                    self.assertEqual([m.value for _l, m in got], [tok])
+
     def assert_name_clear(self, name: str, sha: str) -> None:
         """The value under `name` stays clear at every entry point: the text, a JSON key, fields=, findings_with and
         findings_by_leaf in both layouts, both channels."""
@@ -477,15 +509,66 @@ class CommitIdTests(unittest.TestCase):
             self.assert_name_clear(name, sha)
 
     def test_a_hash_word_before_the_provider_refuses_the_name(self):
-        """codex review of 241d2f03: SHA256_OF_FORGEJO_PAT names a hash of a token, not a token."""
+        """codex reviews of 241d2f03 and 7b08284a: a hash word as the segment right before the provider, or with of
+        between them, names a digest of a token, not a token."""
         sha = access_token(2612)
-        for name in ("HASH_OF_FORGEJO_PAT", "SHA256_OF_FORGEJO_PAT", "shaOfForgejoPat", "MY_FP_FORGEJO_PAT"):
+        for name in ("HASH_OF_FORGEJO_PAT", "SHA256_OF_FORGEJO_PAT", "shaOf_FORGEJO_PAT", "MY_FP_FORGEJO_PAT",
+                     "HASH_FORGEJO_PAT", "sha1.forgejo.pat"):
             # digest-gitea-token: a hit of ds-keyword-equal-signs on 8d845f94 too
             self.assert_name_clear(name, sha)
 
+    def test_a_hash_word_elsewhere_in_the_name_keeps_it(self):
+        """codex review of 7b08284a: FP_GROWTH_FORGEJO_PAT was clear, masked on 241d2f03."""
+        tok = access_token(2616)
+        for name in ("FP_GROWTH_FORGEJO_PAT", "HASH_TABLE_FORGEJO_PAT", "ownerOf_FORGEJO_PAT", "ALPHASHA_FORGEJO_PAT",
+                     "MY_FORGEJO_SHA256_PAT"):
+            self.assert_name_masked(name, tok)
+
+    def test_a_hash_word_outside_the_name_refuses_nothing(self):
+        """Gate B review of 7b08284a: a hash word before the name but not in it, and a refused name before a real one
+        on the same line, keep the token masked."""
+        tok = access_token(2620)
+        for text in (f"verified the sha256 sum; FORGEJO_PAT={tok}\n", f"HASH_OF_FORGEJO_PAT=abc FORGEJO_PAT={tok}\n",
+                     f"fp: 1\nFORGEJO_PAT={tok}\n", f"sha256 FORGEJO_PAT={tok}\n", f"md5;FORGEJO_PAT={tok}\n"):
+            for channel in CHANNELS:
+                with self.subTest(text=text[:24], channel=channel):
+                    self.assertIn(tok, [m.value for m in detect.scan(text, channel=channel)])
+                    self.assertIn(tok, [m.value for m in detect.findings(text, channel=channel)])
+                    got = leaves.findings_by_leaf(detect.Detector(), {"note": text}, channel, "json")
+                    self.assertIn(tok, [m.value for _l, m in got])
+
+    def test_each_digest_word_refuses_the_name(self):
+        """Gate B review of 7b08284a: one refusal test for each kind of digest word, and the sum words."""
+        sha = access_token(2621)
+        for name in ("DIGEST_FORGEJO_PAT", "CHECKSUM_FORGEJO_PAT", "FINGERPRINT_FORGEJO_PAT", "MD5_FORGEJO_PAT",
+                     "MD5SUM_FORGEJO_PAT", "SHA1SUM_FORGEJO_PAT", "sha.forgejo.pat", "fingerprintOf_FORGEJO_PAT",
+                     "SHA512_OF_GITEA_PAT"):
+            # SHA512_OF_GITEA_TOKEN: a hit of the generic keyword rules, as on 8d845f94
+            self.assert_name_clear(name, sha)
+
+    def test_a_disguised_field_name_is_read_in_the_tool_channel(self):
+        """Gate B review of 7b08284a: last_field needed an ASCII name, so FORGE<U+200B>JO_PAT was no name at fields= and
+        findings_by_leaf, while the tool channel reads the text FORGE<U+200B>JO_PAT=<token>."""
+        tok = access_token(2622)
+        name = "FORGE\u200bJO_PAT"
+        fields = ((0, 40, ("env", name)),)
+        self.assertEqual([m.value for m in detect.findings(tok, channel="tool", fields=fields)], [tok])
+        for layout in ("lines", "json"):
+            got = leaves.findings_by_leaf(detect.Detector(), {name: tok}, "tool", layout)
+            self.assertEqual([m.value for _l, m in got], [tok], layout)
+        self.assertEqual(detect.findings(tok, channel="prompt", fields=fields), [])   # as the text in the prompt channel
+
+    def test_a_hash_name_in_another_line_refuses_nothing(self):
+        """codex review of 7b08284a: the exclusion read the last provider name of the original text, which belonged
+        to another assignment; it is a part of the rule now, read where the rule reads."""
+        tok = access_token(2617)
+        text = f"HASH_OF_FORGEJO_PAT=abc\nFORGE\u200bJO_PAT={tok}\n"
+        self.assertEqual([m.value for m in detect.scan(text, channel="tool")], [tok])
+        self.assertEqual([m.value for m in detect.findings(text, channel="tool")], [tok])
+
     def test_a_word_before_pat_or_token_keeps_the_name(self):
         """codex review of 241d2f03: public names the scope of a token there (masked on 6f8b7fad, clear on
-        f49dc468). No word before token, secret, access or pat is refused; a name that ends in key is not read."""
+        f49dc468). No word before token, secret, access or pat is refused; before key only public and pub."""
         tok = access_token(2613)
         for name in ("FORGEJO_PUBLIC_PAT", "FORGEJO_PUBLIC_REPO_PAT", "GITEA_PUBLIC_PAT", "GITEA_PUBLIC_REPO_PAT",
                      "forgejoPublicToken", "HASHICORP_FORGEJO_PAT", "SHAPE_FORGEJO_PAT", "NATASHA_FORGEJO_PAT",
@@ -526,9 +609,33 @@ class CommitIdTests(unittest.TestCase):
         # Gitea writes the token in lower case: an upper-case value in the API shape is no token
         self.assert_clear(f'"sha1":"{sha.upper()}","token_last_eight":"1"\n', sha.upper())
 
+    def test_a_key_name_with_a_wide_separator_is_masked(self):
+        """codex review of 7b08284a: generic-api-key does not read these separators; 241d2f03 masked them."""
+        tok = access_token(2618)
+        for name in ("FORGEJO_KEY", "CODEBERG_KEY", "forgejoKey", "FORGEJO_DEPLOY_KEY", "FORGEJO_REPUBLIC_KEY"):
+            for sep in (" " * 6 + "=" + " " * 12, "\\n=\\n", '\\n:\\n\\"', "\t\t:=\t"):
+                text = f"{name}{sep}{tok}\n"
+                for channel in CHANNELS:
+                    with self.subTest(name=name, sep=sep, channel=channel):
+                        self.assertIn(tok, [m.value for m in detect.scan(text, channel=channel)])
+
+    def test_a_key_name_in_more_forms_is_masked(self):
+        """Gate B review of 7b08284a: forms that 241d2f03 masked and 7b08284a left clear."""
+        tok = access_token(2619)
+        for text in (f"FORGEJO_KEY={tok}, next\n", f"(FORGEJO_KEY: {tok})\n", f"FORGEJO_KEY={tok}&x=1\n",
+                     f"FORGEJO_KEY={tok}!\n", f'{{\\"FORGEJO_KEY\\":\\"{tok}\\"}}',
+                     f'{{\\\\\\"FORGEJO_KEY\\\\\\":\\\\\\"{tok}\\\\\\"}}', f"FORGEJO_KEY:\n      {tok}\n",
+                     f"FORGEJO_KEY:\\t {tok}\n"):
+            for channel in CHANNELS:
+                with self.subTest(text=text, channel=channel):
+                    self.assertIn(tok, [m.value for m in detect.scan(text, channel=channel)])
+        for channel in CHANNELS:
+            got = leaves.findings_by_leaf(detect.Detector(), {"env": f'FORGEJO_KEY="{tok}"'}, channel, "json")
+            self.assertIn(tok, [m.value for _l, m in got], channel)
+
     def test_a_gpg_or_signing_key_name_is_a_hit_of_generic_api_key(self):
-        """Gate B review of 6f8b7fad, codex review of 241d2f03: generic-api-key masks these names, on 8d845f94 as here;
-        the label rule reads no name that ends in key."""
+        """Gate B review of 6f8b7fad, codex review of 241d2f03: generic-api-key masks these names, on 8d845f94 as here,
+        before the label rule."""
         sha = access_token(2611)
         for name in ("giteaGpgKey", "giteaSigningKey", "FORGEJO_SIGN_KEY", "FORGEJO_GPG_KEY"):
             fields = ((0, 40, ("cfg", name)),)

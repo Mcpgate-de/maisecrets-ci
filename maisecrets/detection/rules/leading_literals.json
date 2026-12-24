@@ -2309,6 +2309,15 @@ false,
 "wave_",
 false
 ],
+"ccf6a431907123b125b1906e": [
+"",
+false,
+[
+"codeberg",
+"forgejo",
+"gitea"
+]
+],
 "cd65d17a75b553d66acfa62a": [
 "",
 false,
@@ -2839,15 +2848,6 @@ false
 "f6892a388d36109a1d11424d": [
 "esecret_",
 false
-],
-"f7281525fbf47da0582f48a8": [
-"",
-false,
-[
-"codeberg",
-"forgejo",
-"gitea"
-]
 ],
 "f77d8280614a9f53747b9116": [
 "client_secret$sandbox$",
