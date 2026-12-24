@@ -1,0 +1,239 @@
+# c2-a-run-that-gzip-output-pushes-out-is-a-cut: an invariant belief. Each mutation must turn at least one owning test red, and each owning test must be red under at least one mutation.
+belief = "c2-a-run-that-gzip-output-pushes-out-is-a-cut"
+kind = "invariant"
+control = "C2"
+serves = ["M1.2"]
+statement = "The output of a gzip run takes bytes of its text's decode budget, no candidate (its run took one). Inside a gzip pool, after a gzip run was inflated (or its inflate broke) and while a candidate is left, the first read notes the first run of the text in which a base64 or hex run of text is refused or comes after a spent budget (also inside a decoded run; a run of bytes that are no text is decoded once to tell and counts as no miss). The text is then read again with the gzip runs that would be inflated taking no bytes and no candidate; gzip inside a decoded run is not inflated and counts as ordinary bytes in both reads. The text is a cut, so the result hook withholds the string and a key in the run does not reach the model unread (#263), if the second read misses no run of text, or if its first missed run comes more than one run after the first read's (the distance counts every run of the text, also a run of bytes that are no text). The gaps that stay (docs/KNOWN-GAPS.md, not withheld before #263 either): a run that the gzip pushes out right before the first run that the second read misses (a small gzip moves that edge by one run on ordinary data); a run after that edge, when a larger run before it is refused in both reads; and a run after the 64th run, since the first read notes no miss once no candidate is left. Runs over MAX_RUN and runs after the last candidate are not decoded for it; outside a pool nothing is read again; the read without gzip counts no cut of its own."
+runner = ["tests/test_tool_channel_normaliser.py::GzipPushesOutARunTests::test_the_read_without_gzip_stops_at_its_first_miss",
+          "tests/test_tool_channel_normaliser.py::GzipPushesOutARunTests::test_a_run_of_bytes_that_are_no_text_counts_toward_the_distance_to_the_edge",
+          "tests/test_tool_channel_normaliser.py::GzipPushesOutARunTests::test_a_gzip_run_after_the_spent_budget_is_one_cut",
+          "tests/test_tool_channel_normaliser.py::GzipPushesOutARunTests::test_a_gzip_run_takes_no_candidate_in_the_read_without_gzip",
+          "tests/test_tool_channel_normaliser.py::GzipPushesOutARunTests::test_a_key_before_a_tail_that_passes_a_bound_is_withheld",
+          "tests/test_tool_channel_normaliser.py::GzipPushesOutARunTests::test_a_key_body_in_a_run_after_gzip_is_withheld",
+          "tests/test_tool_channel_normaliser.py::GzipPushesOutARunTests::test_a_list_of_helm_releases_is_no_cut",
+          "tests/test_tool_channel_normaliser.py::GzipPushesOutARunTests::test_a_read_again_counts_the_run_as_its_first_read",
+          "tests/test_tool_channel_normaliser.py::GzipPushesOutARunTests::test_a_read_again_gives_no_output_for_a_gzip_run_past_the_last_candidate",
+          "tests/test_tool_channel_normaliser.py::GzipPushesOutARunTests::test_a_run_after_gzip_and_the_exact_rest_is_a_cut",
+          "tests/test_tool_channel_normaliser.py::GzipPushesOutARunTests::test_a_run_inside_a_decoded_run_after_the_exact_rest_is_a_cut",
+          "tests/test_tool_channel_normaliser.py::GzipPushesOutARunTests::test_a_run_next_to_the_edge_of_the_read_without_gzip_is_no_cut",
+          "tests/test_tool_channel_normaliser.py::GzipPushesOutARunTests::test_a_run_of_max_run_after_the_exact_rest_is_a_cut",
+          "tests/test_tool_channel_normaliser.py::GzipPushesOutARunTests::test_a_run_past_64_runs_after_gzip_is_no_cut",
+          "tests/test_tool_channel_normaliser.py::GzipPushesOutARunTests::test_a_run_too_large_without_gzip_is_no_cut",
+          "tests/test_tool_channel_normaliser.py::GzipPushesOutARunTests::test_broken_gzip_runs_that_push_out_a_run_are_a_cut",
+          "tests/test_tool_channel_normaliser.py::GzipPushesOutARunTests::test_bytes_that_are_no_text_after_gzip_are_no_cut",
+          "tests/test_tool_channel_normaliser.py::GzipPushesOutARunTests::test_gzip_inside_a_decoded_run_counts_in_the_read_without_gzip",
+          "tests/test_tool_channel_normaliser.py::GzipPushesOutARunTests::test_no_check_outside_a_pool",
+          "tests/test_tool_channel_normaliser.py::GzipPushesOutARunTests::test_runs_after_a_spent_budget_with_gzip_are_decoded_at_most_twice",
+          "tests/test_tool_channel_normaliser.py::GzipPushesOutARunTests::test_runs_after_the_last_candidate_are_not_decoded",
+          "tests/test_tool_channel_normaliser.py::GzipPushesOutARunTests::test_runs_past_the_budget_without_gzip_are_no_cut",
+          "tests/test_tool_channel_normaliser.py::GzipPushesOutARunTests::test_text_runs_past_the_budget_with_a_small_gzip_are_no_cut",
+          "tests/test_tool_channel_normaliser.py::GzipPushesOutARunTests::test_the_bytes_of_a_gzip_run_push_out_a_run_too",
+          "tests/test_tool_channel_normaliser.py::GzipPushesOutARunTests::test_the_look_after_a_spent_budget_counts_the_runs_it_passes",
+          "tests/test_tool_channel_normaliser.py::GzipPushesOutARunTests::test_the_read_without_gzip_counts_no_cut_of_its_own"]
+
+[[proof]]
+path = "a run of MAX_RUN characters is not looked at after the spent budget"
+file = "maisecrets/detection/normalise.py"
+find = '''if len(m.group(0)) <= MAX_RUN else None
+        if raw is not None and _text(raw)'''
+replace = '''if len(m.group(0)) < MAX_RUN else None
+        if raw is not None and _text(raw)'''
+
+[[proof]]
+path = "a read again gives gzip output with no candidate left"
+file = "maisecrets/detection/normalise.py"
+find = '''out = None if out is None or budget.candidates <= 0 else'''
+replace = '''out = None if out is None else'''
+
+[[proof]]
+path = "gzip inside a decoded run is noted as inflated"
+file = "maisecrets/detection/normalise.py"
+find = '''    if depth > 1:
+        if raw[:2] == b"\x1f\x8b":
+            budget.gz = True'''
+replace = '''    if raw[:2] == b"\x1f\x8b":
+        budget.gz = True
+    if depth > 1:
+        if False:
+            budget.gz = True'''
+
+[[proof]]
+path = "an inflated gzip run is not noted"
+file = "maisecrets/detection/normalise.py"
+find = '''            budget.gz = True'''
+replace = '''            budget.gz = False'''
+
+[[proof]]
+path = "a gzip run is noted only when its inflate gives output"
+file = "maisecrets/detection/normalise.py"
+find = '''            budget.gz = True
+        inner = _gunzip(raw, budget, GZIP_OWN * len(run))
+        if inner is not None:
+'''
+replace = '''            pass
+        inner = _gunzip(raw, budget, GZIP_OWN * len(run))
+        if inner is not None:
+            budget.gz = True
+'''
+
+[[proof]]
+path = "runs after the last candidate are looked at"
+file = "maisecrets/detection/normalise.py"
+find = '''(budget.candidates > 0 and budget.gz and'''
+replace = '''(budget.gz and'''
+
+[[proof]]
+path = "a text is read again outside a pool"
+file = "maisecrets/detection/normalise.py"
+find = ''' and budget.gz and _POOL.get() is not None)'''
+replace = ''' and budget.gz)'''
+
+[[proof]]
+path = "a text without gzip is read again"
+file = "maisecrets/detection/normalise.py"
+find = '''budget.candidates > 0 and budget.gz and'''
+replace = '''budget.candidates > 0 and'''
+
+[[proof]]
+path = "a refused run of bytes that are no text counts as missed"
+file = "maisecrets/detection/normalise.py"
+find = '''if _notes_missed(budget) and _text(raw) is not None:'''
+replace = '''if _notes_missed(budget):'''
+
+[[proof]]
+path = "a run after the spent budget counts as missed whatever its bytes"
+file = "maisecrets/detection/normalise.py"
+find = '''        if raw is not None and _text(raw) is not None:
+            budget.missed = budget.cur if'''
+replace = '''        if raw is not None:
+            budget.missed = budget.cur if'''
+
+[[proof]]
+path = "the look after the spent budget notes the place of the first run it passes"
+file = "maisecrets/detection/normalise.py"
+find = '''budget.missed = budget.cur if index is None else index + k'''
+replace = '''budget.missed = budget.cur if index is None else index'''
+
+[[proof]]
+path = "the look after the spent budget notes the place of the last run looked at"
+file = "maisecrets/detection/normalise.py"
+find = '''budget.missed = budget.cur if index is None else index + k'''
+replace = '''budget.missed = budget.cur'''
+
+[[proof]]
+path = "the read without gzip misses nothing"
+file = "maisecrets/detection/normalise.py"
+find = '''    budget = Budget(nogz=True)
+    for i, run in enumerate(runs):'''
+replace = '''    return None
+    budget = Budget(nogz=True)
+    for i, run in enumerate(runs):'''
+
+[[proof]]
+path = "the read without gzip notes every miss at the first run"
+file = "maisecrets/detection/normalise.py"
+find = '''        budget.cur = i
+        decode_run(run, MAX_DEPTH, budget)'''
+replace = '''        decode_run(run, MAX_DEPTH, budget)'''
+
+[[proof]]
+path = "the read without gzip keeps the gzip runs"
+file = "maisecrets/detection/normalise.py"
+find = '''if raw is not None and budget.nogz and depth > 1 and'''
+replace = '''if False and'''
+
+[[proof]]
+path = "the read without gzip skips gzip inside a decoded run too"
+file = "maisecrets/detection/normalise.py"
+find = '''budget.nogz and depth > 1 and raw[:2]'''
+replace = '''budget.nogz and raw[:2]'''
+
+[[proof]]
+path = "a gzip run takes a candidate in the read without gzip"
+file = "maisecrets/detection/normalise.py"
+find = '''        return None   # read without gzip:'''
+replace = '''        budget.candidates -= 1
+        return None   # read without gzip:'''
+
+[[proof]]
+path = "the runs inside a decoded run after the spent budget are not looked at"
+file = "maisecrets/detection/normalise.py"
+find = '''            _note_missed_after(text, m.start(), budget)
+            break'''
+replace = '''            break'''
+
+[[proof]]
+path = "the runs after the spent budget are not looked at"
+file = "maisecrets/detection/normalise.py"
+find = '''                _note_missed_after(text, looked[0], budget, looked[1])'''
+replace = '''                pass'''
+
+[[proof]]
+path = "the first read notes every miss at the first run"
+file = "maisecrets/detection/normalise.py"
+find = '''                budget.cur = looked[1]
+'''
+replace = ''''''
+
+[[proof]]
+path = "a text that misses a run of text is never a cut"
+file = "maisecrets/detection/normalise.py"
+find = '''                if edge is None or budget.missed < edge - 1:'''
+replace = '''                if False:'''
+
+[[proof]]
+path = "a cut only when the read without gzip misses nothing"
+file = "maisecrets/detection/normalise.py"
+find = '''                if edge is None or budget.missed < edge - 1:'''
+replace = '''                if edge is None:'''
+
+[[proof]]
+path = "the run right before the edge of the read without gzip is a cut"
+file = "maisecrets/detection/normalise.py"
+find = '''budget.missed < edge - 1:'''
+replace = '''budget.missed < edge:'''
+
+[[proof]]
+path = "a run two places before the edge of the read without gzip is no cut"
+file = "maisecrets/detection/normalise.py"
+find = '''budget.missed < edge - 1:'''
+replace = '''budget.missed < edge - 2:'''
+
+[[proof]]
+path = "a gzip run after the spent budget does not end the check"
+file = "maisecrets/detection/normalise.py"
+find = '''                    _cut()                    # a gzip run after the spent budget is not read (Gate B of #214)
+                    return out
+'''
+replace = '''                    _cut()                    # a gzip run after the spent budget is not read (Gate B of #214)
+'''
+
+[[proof]]
+path = "the read without gzip cuts a gzip run over MAX_RUN"
+file = "maisecrets/detection/normalise.py"
+find = '''if _is_gzip_run(run) and not budget.nogz:'''
+replace = '''if _is_gzip_run(run):'''
+
+[[proof]]
+path = "the read without gzip cuts a refused gzip run"
+file = "maisecrets/detection/normalise.py"
+find = '''            if not budget.nogz:
+                _cut()'''
+replace = '''            if True:
+                _cut()'''
+
+[[proof]]
+path = "the first read notes a refused run one place late"
+file = "maisecrets/detection/normalise.py"
+find = '''                budget.cur = looked[1]
+'''
+replace = '''                budget.cur = looked[1] + 1
+'''
+
+[[proof]]
+path = "the read without gzip reads every run after its first miss"
+file = "maisecrets/detection/normalise.py"
+find = '''        if budget.missed is not None:
+            return budget.missed
+    return None'''
+replace = '''    return budget.missed'''

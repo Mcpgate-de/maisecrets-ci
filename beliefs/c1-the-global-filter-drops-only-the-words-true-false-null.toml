@@ -2,10 +2,10 @@
 belief = "c1-the-global-filter-drops-only-the-words-true-false-null"
 control = "C1"
 serves = ["M1.3"]
-statement = "The global filter of the vendored betterleaks rules drops a value that is the word true, false or null, not a token that holds one of these words, so a bare provider token with false inside or null at its end is a hit."
+statement = "The global filter of the vendored betterleaks rules drops a value that is the word true, false or null, not a token that holds one of these words, so a bare provider token with false inside or null at its end is a hit. Since betterleaks v2 the group is upstream's own text, so the proof mutates the vendored filter."
 runner = ["tests/test_rules_from_the_catalogs.py::BetterleaksPatchTests::test_a_bare_provider_token_with_false_inside_or_null_at_its_end_is_found"]
 
 [proof]
-file = "maisecrets/detection/vendored_patches.py"
-find = '    ("`(?i)^true|false|null$`", "`(?i)^(?:true|false|null)$`"),'
-replace = ""
+file = "maisecrets/detection/rules/betterleaks.json"
+find = '`(?i)^(?:true|false|null)$`'
+replace = '`(?i)^true|false|null$`'

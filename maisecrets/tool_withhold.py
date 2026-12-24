@@ -100,8 +100,8 @@ def rest_only(payload: dict, new_response, codex: bool | None = None, held: bool
                 "reason": f"[maisecrets: the tool ran and finished; this is not an error.]\n\n{text}"}
     out = {"hookSpecificOutput": {"hookEventName": "PostToolUse", "updatedToolOutput": new_response}}
     if held:   # the person sees it too, not only the model (Gate B of #119)
-        out["systemMessage"] = ("maisecrets withheld a text of this tool result: its compressed data could not be "
-                                "unpacked in full, so it could not be checked.")
+        out["systemMessage"] = ("maisecrets withheld a text of this tool result: it holds compressed data, and the "
+                                "masking could not unpack and check all of it.")
     return out
 
 

@@ -74,7 +74,7 @@ from .prefilter import lacks_required as _lacks_required, response_rules as _res
 from . import prefilter as _prefilter
 from .prefilter import prefix_line  # noqa: F401  detect.prefix_line
 from .vendored_patches import (BETTERLEAKS_PATCHES, BETTERLEAKS_GLOBAL_FILTER_PATCHES, _VENDORED_END,  # noqa: F401
-                               _SENTENCE_END, _patched, _patched_global_filter)
+                               _SENTENCE_END, _patched, _patched_global_filter, _with_kept, KEPT_FROM)
 # The value checks, the own rules and the text index live in modules of their own, so that each file stays readable.
 # The core imports each of their names: `core.<name>` stays the same object. A patch must go to the module that
 # defines it.
@@ -666,7 +666,7 @@ def _load_betterleaks() -> list[Rule]:
         # 379 filters are 45 different texts: each text is read once. A filter is a pure function of its text, so the
         # rules with the same text share it (the parse of every filter was two thirds of rules(), 2026-10-16)
         read: dict = {}
-        for r in cfg.get("rules", []):
+        for r in _with_kept(cfg.get("rules", [])):
             if "regex" not in r or r.get("skipReport"):
                 continue
             r = _patched(r)
@@ -1268,6 +1268,8 @@ def _upstream_rules() -> dict:
         for r in cfg[key]:
             if "id" in r:
                 out[(source, r["id"])] = Upstream(source, v, r["id"], canonical_sha256(r), lic)
+        for r in (_with_kept(cfg[key])[len(cfg[key]):] if source == "betterleaks" else ()):   # removed upstream
+            out[(source, r["id"])] = Upstream(source, KEPT_FROM, r["id"], canonical_sha256(r), lic)
     return out
 
 
