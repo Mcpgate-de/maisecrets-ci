@@ -516,9 +516,21 @@ def places(text: str, vault, resolved: list | None, prompt: bool = False, hits: 
                 if _bounded(text, at, end, inside, _ALNUM) and not guard.hits(at, end):
                     found.append(Place(at, end, ref, None, ref.startswith("\u27e6sref:")))
                 at = text.find(value, at + 1)
-    found += _fingerprint_places(text, vault, prompt, guard)
+    found += _fingerprint_places(text, vault, prompt, guard, found)
     found.sort(key=lambda p: (p.start, -p.end))
     return found
+
+
+def _shown(text: str, resolved: list) -> str:
+    """`text` with the places of the resolved values replaced by their references, the leftmost longest first: the
+    text the fingerprint search of the release before read. Its line rule split a line at the first `:` or `=` after
+    a resolved value that held one (Gate B of #260, round 10: `user:pw-…: <stored value with a space>`)."""
+    parts, end = [], 0
+    for p in sorted(resolved, key=lambda p: (p.start, -p.end)):
+        if p.start >= end:
+            parts += [text[end:p.start], p.ref]
+            end = p.end
+    return "".join(parts) + text[end:] if parts else text
 
 
 def _tokens(text: str) -> list:
@@ -611,16 +623,18 @@ class _Encodings:
         return out
 
 
-def _fingerprint_places(text: str, vault, prompt: bool, guard: _Guard) -> list:
+def _fingerprint_places(text: str, vault, prompt: bool, guard: _Guard, resolved: list = ()) -> list:
     """The places of the live stored values found by the keyed fingerprint of each token (no value is read from the
-    store): every place of each, not only the token it was found in."""
+    store): every place of each, not only the token it was found in. The tokens are those of the text as it came and
+    of the text with the `resolved` places replaced (_shown); a candidate of the second is searched in the first."""
     if vault is None:
         return []
     live = vault.live_fingerprints(prompt)   # a typed prompt does not hunt a quiet entry (Entry.quiet)
     if not live:
         return []
     folds = vault.live_folds(prompt)
-    tokens = _tokens(text)
+    shown = _shown(text, resolved)
+    tokens = list(dict.fromkeys(_tokens(text) + (_tokens(shown) if shown != text else [])))
     raws: dict = {}
     seen: dict = {}            # candidate -> key: one fingerprint per candidate
     from .vault import Entry

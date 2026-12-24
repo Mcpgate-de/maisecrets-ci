@@ -464,6 +464,26 @@ class OneDiscoveryTests(_Base):
         self.assertNotIn("9Vx4Kd7M", out)
         self.assertEqual(out.count("\u27e6SECRET_c"), 2, out)
 
+    def test_a_stored_value_after_a_resolved_value_with_the_first_separator_is_masked(self):
+        # Gate B of #260, round 10: a resolved `user:pw-…` held the first `:` of the line, so the line rule gave
+        # `pw-…: <value>` and a value of another session with a space stayed in clear; the release before found it
+        value = "testpass-" + "ab cd12x"
+        quoted = "testpass-" + "Jk" + '"' + "q 9r"
+        Vault().put(value, "SECRET", "manual", session="S2")
+        Vault().put(quoted, "SECRET", "manual", session="S2")
+        v = Vault()
+        for resolved, text in (("user" + ":" + "pw-" + "Qz7Lm2Kx", "{r}: {s}\n"),
+                               ("user:" + "pw-" + "Qz7Lm2Kx", "{r} : {s}"),
+                               ("key=" + "pw-" + "Hn4Wt8Ra", "{r} = {s}"),
+                               ("https://h/" + "pw-" + "Vb3Np6Ty", "{r}: {s}")):
+            e = v.put(resolved, "SECRET", "manual", session="S1")
+            v.record_resolve(e.key, "S1", "Bash", "test")
+            for stored in (value, quoted):
+                with self.subTest(resolved=resolved[:5], stored=stored[-4:]):
+                    out = self.bash(text.format(r=resolved, s=stored))
+                    self.assertNotIn(stored[9:], out)
+                    self.assertNotIn("Qz7Lm2Kx", out)
+
     def test_a_labelled_value_with_a_real_nul_is_masked_at_its_second_place(self):
         # Gate B of #260, round 7: "password: <v> end\nagain <v> ok" with a "\0" in <v> left the second place in clear
         value = "Qm7" + "xV2pL" + "\0" + "Rt8" + "kW4nZ"
