@@ -721,17 +721,113 @@ class JoinedValueTests(_Base):
             return '"' + 'ab\\"' * n + "\n"
         assert_linear(self, lambda text: redaction.places(text, vault, [], hits=[]), make, 8192)
 
-    def test_a_long_path_of_joined_parts_is_read_in_linear_time(self):
-        # #266: each part of a path is one more candidate, never a join of several parts
-        value = "Hx7Kp" + "@" + "Wq3Zm9Rt"
+    def test_many_distinct_joined_parts_are_found_each_and_in_linear_time(self):
+        # #266: each part of a path is one more candidate, never a join of several parts; codex review of 2addde57:
+        # each part a value of its own (one value found once was a needle for all), and a percent escape in the token
+        # made each found value search the whole decoded token again
+        values = [f"Hq{i:05d}" + "@" + "Wz3Lm" for i in range(1024)]
         vault = Vault()
-        vault.put(value, "SECRET", "manual", session="S2")
+        vault.cfg = {**vault.cfg, "max_new_entries_per_result": 2048}     # every value, not the first 100
+        self.assertNotIn(None, vault.put_many([(v, "SECRET", "manual") for v in values], session="S2"))
 
         def make(n):
-            return "/".join(f"p{i}:{value}" if i % 2 else value for i in range(n)) + "\n"
-        found = redaction.places(make(64), vault, [], hits=[])
-        self.assertEqual(len(found), 64)
-        assert_linear(self, lambda text: redaction.places(text, vault, [], hits=[]), make, 4096)
+            return "ls /x%41/" + "/".join(f"p{i}:{values[i]}" for i in range(n)) + "/end\n"
+        text = make(64)
+        found = redaction.places(text, vault, [], hits=[])
+        self.assertEqual([(p.start, p.end) for p in found],
+                         [(text.index(v), text.index(v) + len(v)) for v in values[:64]])
+        assert_linear(self, lambda text: redaction.places(text, vault, [], hits=[]), make, 1024)
+
+        class Counted(bytes):
+            """The decoded token, with a count of its reads: a find per value is too fast for the time ratio."""
+            reads = 0
+
+            def find(self, *a):
+                Counted.reads += 1
+                return bytes.find(self, *a)
+
+            def decode(self, *a):
+                Counted.reads += 1
+                return bytes.decode(self, *a)
+        real = redaction._percent_decoded
+        with mock.patch.object(redaction, "_percent_decoded", lambda t: (Counted(real(t)[0]), real(t)[1])):
+            for k in (64, 1024):
+                Counted.reads = 0
+                self.assertEqual(len(redaction.places(make(k), vault, [], hits=[])), k)
+                self.assertLessEqual(Counted.reads, 4, f"{k} parts: the decoded token was read {Counted.reads} times")
+        self.assertEqual(sorted(set(redaction_filler(text, vault))), [(p.start, p.end) for p in found])
+        assert_linear(self, lambda text: redaction_filler(text, vault), make, 1024)
+        # the second search: a rule hit of this result stores each value, and the path holds them all
+        self.clean()
+        fresh = Vault()
+        fresh.cfg = {**fresh.cfg, "max_new_entries_per_result": 2048}
+
+        def made(k):
+            head, hits = "", []
+            for v in values[:k]:
+                hits.append(detect.Match("password", "SECRET", v, len(head) + 10, len(head) + 10 + len(v)))
+                head += f"password: {v}\n"
+            return head + make(k), hits
+        with mock.patch.object(Vault, "live_fingerprints", lambda self, prompt=False: {}), \
+                mock.patch.object(redaction, "_percent_decoded", lambda t: (Counted(real(t)[0]), real(t)[1])):
+            for k in (64, 1024):
+                Counted.reads = 0
+                out = redaction.redact(*made(k), fresh, "S1", [], tool=True)[0]
+                self.assertFalse([v for v in values[:k] if v in out])
+                self.assertLessEqual(Counted.reads, 4, f"{k} parts: the decoded token was read {Counted.reads} times")
+
+    def test_a_joined_value_before_sentence_punctuation_is_masked(self):
+        # codex review of 2addde57: the parts were cut from the token before its trailing punctuation was stripped
+        value = "Tq4Wz" + "+" + "Lm8Rp"
+        Vault().put(value, "SECRET", "manual", session="S2")
+        for text in (f"See /srv/{value}.\n", f"GET /a?u={value}.\n", f"open /a/{value}),\n"):
+            with self.subTest(text=text):
+                out = self.bash(text)
+                self.assertNotIn("Lm8Rp", out)
+                self.assertTrue(out.endswith("\u27e7" + text[text.index(value) + len(value):]), out)
+
+    def test_the_filler_covers_both_escapes_of_a_quote_in_either_order(self):
+        # codex review of 2addde57: the filler took one spelling per decoded value, and the second stayed readable
+        import json
+        value = "Tq4Wz" + '"' + "Lm8Rp"
+        e1, e2 = json.dumps(value)[1:-1], value.replace('"', "\\" + "u0022")
+        vault = Vault()
+        vault.put(value, "SECRET", "manual", session="S2")
+        for first, second in ((e1, e2), (e2, e1)):
+            with self.subTest(first=first):
+                text = '["' + first + '", "' + second + '"]\n'
+                spans = sorted(set(redaction_filler(text, vault)))
+                self.assertEqual([text[a:b] for a, b in spans], [first, second])
+                out = self.bash(text)
+                self.assertNotIn("Lm8Rp", out)
+
+    def test_a_value_that_ends_in_a_quote_never_takes_a_quote_of_the_json(self):
+        # codex review of 2addde57: the decoded `<v>"` was a needle everywhere and took the closing quote of the next
+        # string, so the JSON broke
+        import json
+        value = "Tq4Wz9Lm" + '"'
+        vault = Vault()
+        vault.put(value, "SECRET", "manual", session="S2")
+        text = json.dumps([value, value[:-1]]) + "\n"
+        out = self.bash(text)
+        try:
+            got = json.loads(out)
+        except ValueError:
+            self.fail(repr(out))
+        self.assertEqual(len(got), 2)
+        self.assertTrue(got[0].startswith("\u27e6SECRET_c"), got)
+        self.assertEqual(got[1], value[:-1])
+
+    def test_the_filler_covers_a_percent_encoded_joined_value_exactly(self):
+        # codex review of 2addde57: no piece decoded to the value, and the filler took the whole token
+        value = "Tq4Wz" + "+" + "Lm8" + "+" + "Rp2"
+        vault = Vault()
+        vault.put(value, "SECRET", "manual", session="S2")
+        enc = "Tq4Wz+Lm8%2BRp2"
+        text = f"ls /srv/{enc}/logs\n"
+        self.assertEqual([text[a:b] for a, b in sorted(set(redaction_filler(text, vault)))], [enc])
+        out = self.bash(text)
+        self.assertTrue(out.startswith("ls /srv/\u27e6SECRET_c") and out.endswith("\u27e7/logs\n"), out)
 
     def test_a_stored_value_with_a_separator_in_a_slash_path_is_masked(self):
         # #266: the fine split cut the value at its own `@`, `:` or `+`, so a value joined into a path was no candidate

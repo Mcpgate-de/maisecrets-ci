@@ -18,7 +18,10 @@ text as it came:
    the same token and with each character encoded when the decoded copy is a candidate of its own (KNOWN-GAPS.md),
    a base64 or hex copy only as a token of its own. A token is a run between separators, a line, the rest of a line
    after `=` or `:`, or a run of a JSON string body that holds an escaped quote (#265); its candidates include each
-   part of a path or a query, so a value keeps its own `@`, `:` or `+` there (#266). All candidates
+   part of a path or a query, also before trailing punctuation and after `k=` or `k:` in that part, so a value keeps
+   its own `@`, `:` or `+` there (#266). A decoded value with a quote is searched as it is only where its token holds
+   it so, so it never takes a quote of the JSON around it. The filler for a name service is the places of this step.
+   All candidates
    are looked for in one walk over the text through a tree of their characters, and the encoded copies of a token
    are worked out once. At each place the longest candidate that touches no trusted reference and crosses no
    component wins. A find per candidate, as the release before searched, is the floor. From 9 candidates there
