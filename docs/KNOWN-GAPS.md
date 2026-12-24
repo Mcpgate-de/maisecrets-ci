@@ -239,15 +239,22 @@ a to-do.
   (wrapped base64); a stray byte after the member counts too. A gzip run that
   takes the 64th run of its text is not inflated and is withheld, also when
   bytes of the 64 KB remain: this is intentional, its output has no run left.
-  So is a string whose 64 KB refuses a plain base64 or hex run of text only
-  because of its gzip (#263): the gzip runs that are inflated take a part of
-  the 64 KB (their own bytes and their output), and without them all runs of
-  text of the string fit. The output takes bytes but no run of the 64. The
-  gzip run takes one and keeps it; a run of bytes that are no text gives its
-  run back (#113). A run after the 64th run is not read, with or without
-  gzip, and is no reason to withhold. Gzip inside a decoded run is not
-  inflated and counts as ordinary bytes. A string whose runs of text pass
-  64 KB or 64 runs also without its gzip is not withheld: the runs past that
+  A string is also withheld when its gzip keeps a plain base64 or hex run
+  of text out of the check (#263). The check then reads the string a second
+  time, with no bytes of the 64 KB and no run of the 64 for the gzip runs
+  that are inflated, and compares the first run that each read misses. If
+  the second read misses no run, or its first missed run comes more than one
+  run after the first missed run of the first read, the string is withheld.
+  In the first read, a gzip run that is inflated takes its own bytes and its
+  output from the 64 KB. The output takes no run of the 64; the gzip run
+  takes one and keeps it, while a run of bytes that are no text gives its
+  run back (#113). Gzip inside a decoded run is not inflated and counts as
+  ordinary bytes in both reads. The first read notes no missed run after its
+  64th run. A known gap: a string is not withheld when its gzip pushes out
+  only the run right before the first run that the second read misses. A
+  small gzip moves that edge by one run on ordinary data, so this run
+  reaches the model as base64 or hex, unread. A string without gzip whose
+  runs of text pass 64 KB or 64 runs is not withheld: the runs past that
   bound reach the model as base64 or hex, unread. Not covered, as
   before: gzip inside a decoded run or inside gzip output is not inflated a
   second time (a Helm release secret is base64 of base64 gzip), a text over
