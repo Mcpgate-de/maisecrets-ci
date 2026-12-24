@@ -23,6 +23,10 @@ a to-do.
   value keeps its own hit, and the rest of that value stays in the clear (#262 adds only what such a value would get).
   Two pairs can also leave a rest: in `password=abc, pwd=-LEUA<token>;` #262 masks `-LEUA` for 291 of 300 random
   runner tokens. For the other 9 the copy with the neutral value gets no hit there, and `-LEUA` stays in the clear.
+- **A name beside the rest of a password, with a name service of the caller that has no `hide`.** findings_with
+  sends the rest around a token as occupied spans to such a service, and it drops a name that touches one: in
+  `password: abc.<token>.x%-Ada Lovelace` the name stays in the clear (as for any other finding there). The
+  built-in RemoteDetector takes the rest as `hide` and keeps the name.
 - **A token inside a password in a string of a structured tool result read alone.** Where the hook scans each string
   of a dict result on its own, without its key, the string `abc.<token>.xyz` under the key `password` has no label:
   the token keeps its hit and `abc.` and `.xyz` stay in the clear (as before #262). The library's findings_by_leaf

@@ -765,14 +765,18 @@ both layouts) now adds, as its last step, the parts of the wider value that no f
   colon or a blank does not end the value: the scan below decides where it ends.
 - **How:** the text around it is scanned once more, late rules included, with the token replaced by a neutral value
   of its length. The window is up to 200 characters on each side; a line start or end up to 200 characters further is
-  taken in. Joined windows stop at 1,600 characters; the next one reads back over the last, so a long line of tokens
-  costs a fixed amount per token. For findings_by_leaf the string is read after its key. A SECRET hit there that holds the token and more
+  taken in. Joined windows stop at 1,600 characters; the next one reads back over the last. Where the windows cover
+  more than a third of the text, one copy of the whole text is scanned instead, with each token neutral, and a wider
+  hit is clipped to the window of its token. Measured cost on 2,000 repeats of a shape, against the release before: 1.3 to 2.2 times base on long lines with
+  tokens and label words; about 4 times where every 40 characters hold a token in a password, because each such
+  password is a hit that the allow list checks; linear in the length of the text. For findings_by_leaf the string is read after its key. A SECRET hit there that holds the token and more
   is the wider hit, if a credential rule made it: a label or keyword rule, or a rule that reads a value from the
   structure of a credential (`enclosing.CREDENTIAL_SHAPES`: URL user parts, connection strings, curl options). Each
   of its parts that no finding covers and that holds a letter or digit becomes a finding of its rule. After `bearer`
   in another case a DER key body and its rest stay the late auth rule's own case (a rest of 16 characters and more).
-- **findings_with:** the parts are found before the name service is asked. They go out as filler, and no answer
-  span may overlap them. They come back whole: the 16 characters that a rest of auth-scheme-any-case needs after the
+- **findings_with:** the parts are found before the name service is asked. They go out as `hide`, as the key parts,
+  where the service's ask() names it, so a name beside a part keeps its span; any other service gets them as
+  occupied spans, and drops a name that touches one (docs/KNOWN-GAPS.md). They come back whole: the 16 characters that a rest of auth-scheme-any-case needs after the
   name service do not apply to them, so findings_with masks what findings masks.
 - **findings_by_leaf:** the wider value spreads to the other strings that hold it as a whole word, as the values of
   the other findings spread. The caller's label is asked once for each path.

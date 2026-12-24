@@ -34,7 +34,9 @@ TEMPLATES = ("password=abc.{t}.xyz", "password={t}!xyz", "password=abc.{t}", "ht
              'db_password: "x!{t}#y"', "PASSWORD='{t}~q'", '{{"password": "abc.{t}.xyz"}}',
              "postgres://app" + ":k.{t}.9@db.example.com:5432/app", 'password="{t},xyz"', 'password="{t}@xyz"',
              'password="{t}&xyz"', 'password="a:{t}"', 'password="{t} xyz"', "authorization: bearer abc.{t}.xyz",
-             "wachtwoord: abc.{t}.xyz", "пароль: abc.{t}.xyz")
+             "wachtwoord: abc.{t}.xyz", "пароль: abc.{t}.xyz",
+             # labels that only rules/labels/ knows (no keyword rule's password word)
+             "klienthemlighet: abc.{t}.xyz", "トークン: abc.{t}.xyz", "inloggegevens: abc.{t}.xyz")
 NEUTRAL = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
 
@@ -308,6 +310,51 @@ class TokenInsideAPasswordTests(unittest.TestCase):
             # without a deadline nothing is cut
             self.assertEqual(masked(detect.findings(text, "tool")), set(range(9, len(text))))
 
+    def test_many_tokens_close_together_give_what_each_one_gives_alone(self):
+        # windows that cover most of the text: one scan of the whole copy (enclosing._whole), the same parts as one
+        # window for each token; a token far from any label word adds nothing
+        from unittest import mock
+        from maisecrets.detection import enclosing
+        tok = runner_token()
+        pairs = [f"password=a{i}.{tok}.b{i}" for i in range(40)] + [f"x.{tok}.y"]
+        text = " ".join(pairs)
+        for ch in ("tool", "prompt"):
+            with self.subTest(channel=ch):
+                with mock.patch.object(enclosing, "_whole", wraps=enclosing._whole) as whole:
+                    got = masked(detect.findings(text, ch))
+                self.assertTrue(whole.called)
+                pos = 0
+                for p in pairs:
+                    a = text.index(p, pos)
+                    pos = a + len(p)
+                    alone = {a + k for k in masked(detect.findings(p, ch))}
+                    self.assertEqual(got & set(range(a, pos)), alone, p[:12])
+
+    def test_a_name_beside_the_rest_of_the_password_stays_masked(self):
+        # the service widens a name to its word and drops one that touches an occupied span (RemoteDetector._keep):
+        # the rest goes out as hide, where ask() names it, so `-Ada` beside the rest keeps its name
+        from maisecrets.detection.remote import RemoteDetector, RemoteStatus
+
+        class Keeper(RemoteDetector):
+            format = "hf"
+
+            def __init__(self):
+                pass
+
+            def ask(self, text, occupied, deadline=None, kind=None, cache=None, hide=()):
+                i = text.find("Ada Lovelace")
+                spans = RemoteDetector._keep(text, [(i, i + 12, "NAME", 0.99)] if i >= 0 else [], list(occupied),
+                                             float("inf"))
+                return spans, RemoteStatus(format="hf", state="ok", checked_to=len(text), total=len(text))
+        tok = runner_token()
+        for text in (f"password: abc.{tok}.x%-Ada Lovelace was here", f"password=abc.{tok}!-Ada Lovelace was here"):
+            j = text.index("Lovelace")
+            for ch in ("tool", "prompt"):
+                with self.subTest(text=text[:10], channel=ch):
+                    got = detect.Detector().findings_with(text, ch, remote=Keeper()).findings
+                    self.assertTrue(set(range(j, j + 8)) <= masked(got))
+                    self.assertTrue(masked(detect.findings(text, ch)) <= masked(got))
+
     def test_a_cut_in_the_scan_of_the_copy_gives_no_offset_of_the_copy(self):
         from maisecrets.detection import core, enclosing
         tok = runner_token()
@@ -420,15 +467,16 @@ class TokenInsideAPasswordTests(unittest.TestCase):
             return text, hits, rescan, fields
         assert_linear(self, lambda args: enclosing.added(args[0], args[1], args[2], fields=args[3]), make, 4000)
 
-        def crowded(n):   # one line of tokens close together, and a scan of the copy that is quadratic in its length
-            text, hits, _r, fields = make(n)
-
-            def quadratic(copy, _f):
-                k = len(copy) // 16
-                sum(1 for _i in range(k) for _j in range(k))
-                return []
-            return text, hits, quadratic, fields
-        assert_linear(self, lambda args: enclosing.added(args[0], args[1], args[2], fields=args[3]), crowded, 4000)
+        # the copies that the step scans hold at most twice the text, for tokens close together (one copy of the whole
+        # text) and far apart (a window for each): a scan of a copy then costs at most what the first scan cost twice
+        for gap in (1, 120, 500, 1700):
+            text = (" " * gap).join(f"p=a.{tok}.b" for _ in range(300))
+            hits = [m for m in (detect.Match("gitlab-runner-token", "SECRET", tok, x.start(), x.end())
+                                for x in re.finditer(re.escape(tok), text))]
+            read = []
+            enclosing.added(text, hits, lambda copy, _f: read.append(len(copy)) or [])
+            with self.subTest(gap=gap):
+                self.assertLessEqual(sum(read), 2 * len(text))
 
         def nested(n):   # disjoint windows, and n fields that all reach past every one: each reads a fixed number
             unit = f"p=a.{tok}.b"

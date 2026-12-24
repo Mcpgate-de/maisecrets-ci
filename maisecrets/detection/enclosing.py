@@ -4,7 +4,8 @@ was dropped, so the rest of the password stayed in the clear. Each public entry 
 Detector.findings_with, leaves.findings_by_leaf) adds, as its last step, each part of the wider hit that no finding
 covers: the text around a token is scanned once more, late rules included, with the token replaced by a neutral string
 of the same length, and a hit of a credential rule there that holds the token and more is the wider hit. No finding
-changes its span, rule or type. findings_with hides the parts from the name service as it hides the key parts."""
+changes its span, rule or type. findings_with sends the parts to the name service as `hide`, as the key parts, where
+its ask() names `hide`; any other service gets them as occupied spans."""
 from __future__ import annotations
 
 import bisect
@@ -77,12 +78,17 @@ def _neutral(s: str) -> str:
                    chr((ord(c) - 48 + 5) % 10 + 48) if "0" <= c <= "9" else "0123456789"[ord(c) % 10] for c in s)
 
 
+def _todo(text: str, hits) -> list:
+    """The token hits of `hits` that may lie inside a longer value, in order: none, and the step does nothing."""
+    return sorted((m for m in hits or () if _candidate(m, text)), key=lambda m: (m.start, m.end))
+
+
 def _hinted(text: str, fields=None, whole: bool = False) -> bool:
     """Whether the text or a field name holds a word of _hint(): else no window of it is scanned again (wide). `whole`:
     a text whose tokens are not yet neutral, where a / in a token can stand between `://` and `@`."""
-    hint = _hint()
-    return (bool(hint.search(text)) or (whole and "://" in text and "@" in text)
-            or any(hint.search(" ".join(map(str, f[2]))) for f in fields or ()))
+    hint = _hint()   # the short field names first: the search of the text costs about 1 us per character
+    return (any(hint.search(" ".join(map(str, f[2]))) for f in fields or ()) or bool(hint.search(text))
+            or (whole and "://" in text and "@" in text))
 
 
 def _late_now() -> None:
@@ -97,7 +103,7 @@ def wide(text: str, hits: list, rescan, lead: str = "", fields=None) -> list:
     scans a copy of a window; `lead` (a label) goes before a window that starts the text; `fields`, (start, end, name)
     of the caller, reach the copy in its offsets. Past the deadline of the scan: ScanIncomplete."""
     from . import core
-    todo = sorted((m for m in hits if _candidate(m, text)), key=lambda m: (m.start, m.end))
+    todo = _todo(text, hits)
     if not todo:
         return []
     _late_now()
@@ -117,6 +123,8 @@ def wide(text: str, hits: list, rescan, lead: str = "", fields=None) -> list:
     tstarts = [m.start for m in todo]
     fs = sorted(fields or (), key=lambda f: f[0])
     fstarts = [f[0] for f in fs]
+    if len(windows) > 1 and 3 * sum(w[1] - w[0] for w in windows) > n:
+        return _whole(text, todo, tstarts, windows, rescan, lead, fs, fstarts)
     out = []
     for a, b, toks in windows:   # a character is read again in at most two windows (_CAP)
         parts, pos, inner = [], a, []
@@ -129,9 +137,7 @@ def wide(text: str, hits: list, rescan, lead: str = "", fields=None) -> list:
                     inner.append(m)
         pre = lead if a == 0 else ""
         shift = a - len(pre)
-        last = bisect.bisect_left(fstarts, b)   # the fields that start before b, the last _MAXF of them: fixed cost
-        moved = [(max(f[0], a) - shift, min(f[1], b) - shift, f[2]) for f in fs[max(0, last - _MAXF):last]
-                 if f[1] > a] or None
+        moved = _moved(fs, fstarts, a, b, shift)
         copy = pre + "".join(parts) + text[pos:b]
         if not _hinted(copy, moved):
             continue
@@ -146,6 +152,49 @@ def wide(text: str, hits: list, rescan, lead: str = "", fields=None) -> list:
                     h.kind == _late.AUTH_ID and inner[i].kind == "private-key-der-base64"):
                 out.append(core.Match(h.kind, h.type, text[x:y], x, y))
         _late_now()
+    return out
+
+
+def _moved(fs, fstarts, a, b, shift):
+    last = bisect.bisect_left(fstarts, b)   # the fields that start before b, the last _MAXF of them: fixed cost
+    return [(max(f[0], a) - shift, min(f[1], b) - shift, f[2]) for f in fs[max(0, last - _MAXF):last]
+            if f[1] > a] or None
+
+
+def _whole(text, todo, tstarts, windows, rescan, lead, fs, fstarts) -> list:
+    """wide() where its windows cover more than a third of the text: one scan of a copy of the whole text, each token
+    neutral (the same length: the offsets stay), costs less than the windows. A hit counts as in wide(): it holds a
+    token and more, the window of that token has a word of _hint(), and it is clipped to that window."""
+    from . import core
+    parts, pos = [], 0
+    for m in todo:
+        if m.start >= pos:
+            parts += [text[pos:m.start], _neutral(m.value)]
+            pos = m.end
+    body = "".join(parts) + text[pos:]
+    hinted, home = [], {}
+    for k, (a, b, toks) in enumerate(windows):
+        pre = lead if a == 0 else ""
+        hinted.append(_hinted(pre + body[a:b], _moved(fs, fstarts, a, b, a - len(pre))))
+        home.update((id(m), k) for m in toks)
+    if not any(hinted):
+        return []
+    shift = -len(lead)
+    moved = [(f[0] - shift, f[1] - shift, f[2]) for f in fs] or None
+    out = []
+    for h in rescan(lead + body, moved):
+        x, y = max(0, h.start + shift), h.end + shift
+        if h.type != "SECRET" or not _credential(h.kind) or y <= x:
+            continue
+        i = bisect.bisect_left(tstarts, x)
+        if i == len(todo) or todo[i].end > y or y - x <= todo[i].end - todo[i].start or (
+                h.kind == _late.AUTH_ID and todo[i].kind == "private-key-der-base64"):
+            continue
+        k = home[id(todo[i])]
+        if hinted[k]:
+            x, y = max(x, windows[k][0]), min(y, windows[k][1])
+            out.append(core.Match(h.kind, h.type, text[x:y], x, y))
+    _late_now()
     return out
 
 
@@ -226,7 +275,7 @@ def for_scan(fn):
     def scan(text, enabled=None, channel="prompt", path="", rule_list=None, *, fields=None):
         outer = _outer()
         hits = fn(text, enabled, channel, path, rule_list, fields=fields)
-        if not outer or not hits or not _hinted(text, fields, True):
+        if not outer or not _todo(text, hits):
             return hits
         from . import core
         try:
@@ -246,7 +295,7 @@ def for_findings(fn):
         outer = _outer()
         with recorded(deadline if outer else None):
             hits = fn(text, channel, path, fields=fields, deadline=deadline)
-            if not outer or not hits or not _hinted(text, fields, True):
+            if not outer or not _todo(text, hits):
                 return hits
             from . import core
             try:
@@ -270,7 +319,7 @@ def _rescan(findings, channel, path, deadline):
 def key_parts(detector, text: str, hits: list, channel: str, path: str, fields, deadline) -> list:
     """For Detector.findings_with: the parts that the step adds to `hits`, before the name service is asked, so they
     go out as filler (`hide`) and come after its answer, as the key parts (#236)."""
-    if not _outer() or not hits or not _hinted(text, fields, True):
+    if not _outer() or not _todo(text, hits):
         return []
     from . import core
     with recorded(deadline):   # findings_with keeps no record of its own for a deadline: the cut gets one here
@@ -285,7 +334,7 @@ def for_leaves(fn):
     @functools.wraps(fn)
     def findings_by_leaf(detector, obj, channel="tool", layout="lines", *, numbers=False, label=None, **kwargs):
         outer = _outer()
-        if label is not None:   # one call of the caller's label per path, for the layout and for this step
+        if callable(label):   # one call of the caller's label per path, for the layout and for this step
             label = _memo(label)
         with recorded(kwargs.get("deadline") if outer else None):
             found = fn(detector, obj, channel, layout, numbers=numbers, label=label, **kwargs)

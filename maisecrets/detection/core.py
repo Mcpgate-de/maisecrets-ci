@@ -1730,7 +1730,9 @@ class Detector(_LabelNumbers):
                              deadline)
             if remote is None:
                 return Result(_enclosing.merge(text, _late.last(text, found, keys), wide), done(len(text)) or OFF)
-            spans, status = _late.ask(remote, text, sorted(found + wide, key=lambda m: m.start), keys, deadline)
+            hide = bool(wide) and _late.takes_hide(remote)   # as filler, as the key parts: a name beside one stays
+            spans, status = _late.ask(remote, text, sorted(found + ([] if hide else wide), key=lambda m: m.start),
+                                      keys + wide if hide else keys, deadline)
             done(getattr(status, "checked_to", 0))   # a remote of the caller may give its own status
         allowed = self.allow_list()[0] if spans else ()   # an exact value of the allow list, as for a rule
         extra = [Match("remote:" + remote.format, t, text[s:e], s, e, score) for s, e, t, score in spans
@@ -2405,7 +2407,8 @@ _STOPWORDS_UP_TO = {"generic-api-key": 150}
 def _allowed(rule: Rule, text: str, m: re.Match, secret: str) -> bool:
     """True when an allowlist says this hit is fine (i.e. skip it)."""
     long_run = len(secret) > _STOPWORDS_UP_TO.get(rule.id, len(secret))
-    if (rule.stopwords and any(s in secret.lower() for s in rule.stopwords)
+    low = secret.lower()   # once, not once per stop word
+    if (rule.stopwords and any(s in low for s in rule.stopwords)
             and (not long_run or _wordlike(secret) >= 0.5 or _pem_banner(secret))):
         return True
     whole = m.group(0)
