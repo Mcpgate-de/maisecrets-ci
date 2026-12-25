@@ -7,5 +7,5 @@ runner = ["tests/test_personal_after_its_label.py::BoldLabelTests::test_a_value_
 
 [proof]
 file = "maisecrets/detection/normalise.py"
-find = '''STAGES = ("lineend", "unfold", "entity", "ansi", "invisible", "fullwidth", "emphasis", "decode")'''
-replace = '''STAGES = ("lineend", "unfold", "entity", "ansi", "invisible", "fullwidth", "decode")'''
+find = '''STAGES = ("unfold", "entity", "ansi", "invisible", "fullwidth", "emphasis", "decode")'''
+replace = '''STAGES = ("unfold", "entity", "ansi", "invisible", "fullwidth", "decode")'''

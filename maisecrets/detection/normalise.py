@@ -34,7 +34,7 @@ from .text_index import field_end, field_start, in_record
 
 # entities first: `&#8203;` and `&#27;[1m` written as entities become a zero-width character and an ANSI code that the
 # next stages remove (`&#27;` by _ESCAPE_ENTITIES: html.unescape drops it)
-STAGES = ("lineend", "unfold", "entity", "ansi", "invisible", "fullwidth", "emphasis", "decode")
+STAGES = ("unfold", "entity", "ansi", "invisible", "fullwidth", "emphasis", "decode")
 
 # RFC 6350 3.2: a line break and one space or tab continue the line before it. Inside a vCard (BEGIN:VCARD to
 # END:VCARD) the copy joins the parts, so the vCard rules read the whole property and the mask covers both parts. The
@@ -53,8 +53,8 @@ _ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b\r\n]*(?:\x07|\x
 # marks and embeddings, word joiner and invisible operators, byte order mark. Tag characters and variation selectors
 # leave every tool result before the detector (hooks.strip_hidden)
 _INVISIBLE_RE = re.compile("[­​-‏‪-‮⁠-⁤⁦-⁩﻿]")
-# VT, FF, NEL, U+2028 and U+2029 end a line for str.splitlines and for a renderer, not for the rules: the copy reads
-# each as a line break, so an export or a table with such line ends is read as with LF (#275)
+# VT, FF, NEL, U+2028 and U+2029 end a line for str.splitlines and for a renderer, not for the rules: the export and
+# table readers read a copy with each as LF (core._scan_cleaned_copy, #275)
 _LINE_END_RE = re.compile("[\x0b\x0c\x85\u2028\u2029]")
 _ENTITY_RE = re.compile(r"&(?:#\d{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});")
 _FULLWIDTH_RE = re.compile("[！-～]")
@@ -489,8 +489,6 @@ def _decode_text(text: str, depth: int, budget: Budget) -> str:
 
 def _stage(name: str, text: str, field_of=None):
     """One stage as (text, starts, ends) relative to its input, or None when it changes nothing."""
-    if name == "lineend":
-        return _sub(text, _LINE_END_RE, lambda m: "\n") if _LINE_END_RE.search(text) else None
     if name == "unfold":
         return _unfold(text) if "VCARD" in text.upper() else None
     if name == "ansi":

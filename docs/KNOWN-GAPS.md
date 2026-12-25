@@ -47,7 +47,8 @@ a to-do.
 - **A password export or table in other spellings of a line (#208).** An export or a bar or tab table is found at
   the start of a text, after a line end (LF, CRLF or CR alone), at the start of a field and behind an indent. In a
   tool result it is also found when its lines end with VT, FF, NEL, U+2028 or U+2029, and behind a BOM or a
-  zero-width space at the start of a field (#275: the cleaned copy reads them). It is not found when its lines end with
+  zero-width space at the start of a field (#275: the export and table readers read a copy with such a line end as
+  LF; the other rules do not, so a label and its value split by such a line end stay as before). It is not found when its lines end with
   a literal `\n` or an HTML `<br>`, inside a JSON-encoded string (so not in layout json of findings_by_leaf), or in
   base64 or gzip (reported in #208; measured for `\n`, `<br>` and JSON, 2026-12-24). A typed prompt reads no table.
   It is not found either when Markdown bold wraps its header row or its header cells (`**username,password**`,

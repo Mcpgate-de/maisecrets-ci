@@ -7,5 +7,5 @@ runner = ["tests/test_tool_channel_normaliser.py::DisguiseTests::test_each_disgu
 
 [proof]
 file = "maisecrets/detection/normalise.py"
-find = '''STAGES = ("lineend", "unfold", "entity", "ansi", "invisible", "fullwidth", "emphasis", "decode")'''
-replace = '''STAGES = ("lineend", "unfold", "ansi", "invisible", "entity", "fullwidth", "emphasis", "decode")'''
+find = '''STAGES = ("unfold", "entity", "ansi", "invisible", "fullwidth", "emphasis", "decode")'''
+replace = '''STAGES = ("unfold", "ansi", "invisible", "entity", "fullwidth", "emphasis", "decode")'''

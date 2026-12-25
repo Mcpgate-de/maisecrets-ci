@@ -7,5 +7,5 @@ runner = ["tests/test_vcard_folded_lines.py::FoldedLineTests::test_a_folded_addr
 
 [proof]
 file = "maisecrets/detection/normalise.py"
-find = '''STAGES = ("lineend", "unfold", "entity",'''
-replace = '''STAGES = ("lineend", "entity",'''
+find = '''STAGES = ("unfold", "entity",'''
+replace = '''STAGES = ("entity",'''

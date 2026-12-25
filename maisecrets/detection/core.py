@@ -55,7 +55,7 @@ from .card_shape import _card_shaped
 from .lazy_regex import LazyRx as _LazyRx
 from .keyword_tail import _KeywordTail, _HeadTail, _QuoteFirst, _IdleBackticks, _curl_parts  # noqa: F401
 from .export_cells import _EXPORT_DELIMITERS, _csv_cells, _export_column, _not_a_cell_value  # noqa: F401
-from .export_cells import span_export_hits as _span_export_hits
+from .export_cells import copy_export_hits, lined_table_hits, span_export_hits as _span_export_hits
 from .presidio_regex import PRESIDIO_NOT_AFTER_PLUS, PRESIDIO_LEFT_SUBFIELD, PRESIDIO_CARD_FIRST  # noqa: F401
 from .presidio_regex import _label_consumed, _presidio_regex
 from . import deadline as _deadline
@@ -3135,8 +3135,7 @@ def _changed_windows_scan(text: str, norm, enabled, channel: str = "prompt", pat
         # its edges and a line that only deleted characters held count as a change (Gate A, round 2)
         oa = ends[a - 1] if a > 0 else 0
         ob = starts[b] if b < n else len(text)
-        moved = b < n and text[ob] != "\n"   # an end the copy reads as a line break: VT, FF, NEL, U+2028/9 (#275)
-        if (moved or ob - oa != b - a or text[oa:ob] != copy[a:b]) and (keep is None or keep(copy[a:b])):
+        if (ob - oa != b - a or text[oa:ob] != copy[a:b]) and (keep is None or keep(copy[a:b])):
             wa = copy.rfind("\n", 0, max(0, a - _WINDOW_BEFORE)) + 1 if a > _WINDOW_BEFORE else 0
             wb = copy.find("\n", min(n, b + _WINDOW_AFTER))
             wb = n if wb < 0 else wb
@@ -3164,29 +3163,25 @@ def _scan_cleaned_copy(text: str, enabled, found: list, taken_starts: list, take
     redacts its original range, hidden characters included. The raw text's own hits came first and keep their spans,
     except a part of a value that the copy sees whole: the whole replaces the part, or the rest reaches the model."""
     try:
-        from .normalise import decodes, normalise, without_decode
+        from .normalise import _LINE_END_RE, decodes, normalise, without_decode
     except ImportError:   # a copy of detect.py without its sibling modules: the raw scan alone
         return
     norm = normalise(text) if stages is None else normalise(text, stages)
-    if norm.text is text:
+    lined = _LINE_END_RE.search(norm.text) is not None
+    if norm.text is text and not lined:
         return
     by_start = {f.start: f for f in found}   # the taken spans never overlap, so a start names one
     # the record fields and the fields= spans in the offsets of the copy, once for its window scan and its export
-    starts = norm.starts
+    starts = norm.starts or range(len(text) + 1)
     fields = copy_fields(text, starts)
     spans = copy_spans(text, starts)
-    copy_hits = _changed_windows_scan(text, norm, enabled, channel, path, mapped=(fields, spans))
-    if enabled is None or EXPORT_RULE in enabled or EXPORT_KEY in enabled:
-        # a header in colour or in entities: the table is read whole in the copy, not only around changed lines; a
-        # header that starts a field there starts a line (#210)
-        extra: list = []
-        with window_fields(norm.text, fields, 0, len(norm.text)):
-            copy_hits = _export_hits(norm.text, _lower(norm.text), path, extra) + copy_hits
-        if spans:   # each fields= span of the copy alone, as in the raw scan: a header only the copy shows (#210)
-            with field_spans(norm.text, spans):
-                copy_hits += list(_span_export_hits(norm.text, extra))
-        copy_hits += extra
-    plain = without_decode(text, norm)
+    copy_hits = []
+    if norm.text is not text:
+        copy_hits = _changed_windows_scan(text, norm, enabled, channel, path, mapped=(fields, spans))
+        copy_hits += copy_export_hits(norm.text, enabled, path, fields, spans)
+    if lined:
+        copy_hits += lined_table_hits(norm.text, enabled, channel, path, fields, spans)
+    plain = without_decode(text, norm) if norm.text is not text else None
 
     def hits():   # lazy: a deadline in the second scan keeps the hits of the first
         yield from ((norm, m) for m in copy_hits)
