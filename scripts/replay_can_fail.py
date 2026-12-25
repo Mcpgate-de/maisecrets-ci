@@ -193,21 +193,83 @@ def _left_behind(pgid: int, wait: float = 0.3) -> bool:
     return False
 
 
-def run_tests(ids: list[str], root: Path = ROOT, belief: str = "", again: bool = True) -> tuple[int, dict[str, str]]:
-    """Run the owning tests once; return the exit code and each test's outcome.
+def run_tests(ids: list[str], root: Path = ROOT, belief: str = "") -> tuple[int, dict[str, str]]:
+    """Run the owning tests; return the verdict code and each test's outcome.
 
-    A run cut at RUN_TIMEOUT keeps the outcome of each test that ended before the cut (the runner writes it when
-    the test ends); the tests that did not end are "timeout", and they run once more with a time limit of their own
-    (`again`): the test that ran at the cut alone, the others together. A run that ends without its report otherwise
-    (a signal, a crash) gives "crash" to every test, and a test the runner did not collect or whose class set-up
-    failed is "broken", as before (#276).
+    Only a complete run gives a verdict, and only from the outcomes in its report: a red needs a failed test, never
+    an exit code alone, and a report that does not fit its exit code is a crash (#276, B2). A run cut at RUN_TIMEOUT
+    gives no verdict. It runs once more, the whole group as before (a test alone could fail for want of the state of
+    another), unless the cut run showed a failed import or fixture, which stays (#276). A test that failed before the
+    cut and passes in the second run makes the verdict unstable. The cut run's progress only names what happened.
 
     The runner starts in a process group of its own (POSIX), so a process a test left behind is found by its group.
     Every run of one tree shares one bytecode cache (_pyc_cache); each mutation has a time stamp of its own."""
-    import json
-    import tempfile
     if any(is_mod_test(t) for t in ids):
         return run_mod_tests(ids, root)
+    units = [unittest_id(t) for t in ids]
+    first = _run_once(ids, root, belief)
+    if not first["timeout"]:
+        _LAST_RUN[str(root)] = first
+        return _run_verdict(units, first)
+    cut = _cut_outcomes(units, first)
+    held = [k for k, v in first["done"].items() if (v != "pass" and not _under(k, units)) or v == "broken"]
+    if held or _STOP.is_set():
+        # a failed import, class set-up or teardown before the cut: no second run may hide it
+        _LAST_RUN[str(root)] = dict(first, held=held)
+        return (BROKEN if any(first["done"][k] == "broken" or "_FailedTest" in k or k.startswith("setUp")
+                              for k in held) else TIMED_OUT), cut
+    second = _run_once(ids, root, belief)
+    _LAST_RUN[str(root)] = dict(first, again=second)
+    if second["timeout"]:
+        return TIMED_OUT, cut
+    code, outcomes = _run_verdict(units, second)
+    flipped = [k for k, v in first["done"].items() if v == "fail" and outcomes.get(k) == "pass"]
+    if flipped and code >= 0:
+        _LAST_RUN[str(root)]["flipped"] = flipped
+        return UNSTABLE, {k: ("unstable" if k in flipped else v) for k, v in outcomes.items()}
+    return code, outcomes
+
+
+def _under(key: str, units: list) -> bool:
+    return any(key == u or key.startswith(u + ".") for u in units)
+
+
+def _cut_outcomes(units: list, run: dict) -> dict:
+    """For the note of a cut run: each concrete test that ended with its outcome, each requested test with a test
+    that did not end (by the list the runner wrote before it began, #276 B1) as "timeout"."""
+    done, collected = run["done"], run["collected"]
+    out = {}
+    for u in units:
+        mine = [c for c in collected if _under(c, [u])] or [u]
+        if all(c in done for c in mine):
+            out.update({c: done[c] for c in mine})
+        else:
+            out[u] = "timeout"
+    return out
+
+
+def _run_verdict(units: list, run: dict) -> tuple[int, dict]:
+    """The verdict of a complete run from its report; a signal, a missing or foreign report, an exit code other than 0
+    and 1, or exit code 1 with no failed or broken test is a crash."""
+    outcomes, rc = run["outcomes"], run["rc"]
+    if outcomes is None or rc not in (0, 1) or not all(any(_under(k, [u]) for k in outcomes) for u in units) or \
+            (rc == 1 and not any(v in ("fail", "broken") for v in outcomes.values())):
+        return CRASHED, {u: "crash" for u in units}
+    # a skipped owning test is no evidence either way: without git in the CI image the skill's
+    # tests were skipped, the replay read the skip as green and failed C17 for the wrong reason,
+    # and read it as "green before the mutation" too (2026-09-27)
+    if "skip" in outcomes.values():
+        return SKIPPED, outcomes
+    if "broken" in outcomes.values():
+        return BROKEN, outcomes
+    return (1 if "fail" in outcomes.values() else 0), outcomes
+
+
+def _run_once(ids: list[str], root: Path, belief: str) -> dict:
+    """One run of the runner: whether it was cut, its exit code, its report (None when it gave none or was ended by a
+    signal) and its progress."""
+    import json
+    import tempfile
     posix = os.name == "posix"
     if _STOP.is_set():
         raise SystemExit("the replay was stopped")
@@ -253,74 +315,38 @@ def run_tests(ids: list[str], root: Path = ROOT, belief: str = "", again: bool =
             print(f"[WARN] {belief or ', '.join(ids)}: a process of its tests still ran after the test runner ended; "
                   "a test leaves a child process behind", file=sys.stderr, flush=True)
         rc = proc.returncode
-        done, running = _progress(report + ".progress")
-        _LAST_RUN[str(root)] = {"rc": None if timed_out else rc, "timeout": timed_out, "limit": RUN_TIMEOUT,
-                                "lines": None, "tail": [], "what": "the Python tests", "running": running}
         outcomes = None
-        if timed_out:
-            # each test that ended before the cut keeps its outcome; the others did not end in time
-            outcomes = {}
-            for t in ids:
-                u = unittest_id(t)
-                own = {k: v for k, v in done.items() if k == u or k.startswith(u + ".")}
-                outcomes.update(own or {u: "timeout"})
-        elif rc is not None and rc >= 0:
+        if not timed_out and rc is not None and rc >= 0:
             try:
                 with open(report, encoding="utf-8") as fh:
                     outcomes = json.load(fh)
+                if not isinstance(outcomes, dict):
+                    outcomes = None
             except (OSError, ValueError):
                 outcomes = None
-        if outcomes is None:
-            # ended by a signal, or with no report: a report it wrote before proves nothing, and nor does a test that
-            # ended before; every test counts as crashed (a test the runner did not collect is "broken" in its report)
-            outcomes = {unittest_id(t): "crash" for t in ids}
-    late = [t for t in ids if outcomes.get(unittest_id(t)) == "timeout"]
-    if again and late and not _STOP.is_set():
-        # under load, or a test that is slow to fail under its mutation (#276): once more, with a limit of their
-        # own. A test that ended keeps its outcome; a second timeout stays a timeout, never a red
-        first = dict(_LAST_RUN[str(root)])
-        # the test that ran at the cut alone, and the tests that never started together: a slow test does not take
-        # the time of the others a second time
-        cut = [t for t in late if unittest_id(t) == first.get("running")]
-        runs = []
-        for label, group in (("the test at the cut, alone,", cut),
-                             ("the tests that had not ended", [t for t in late if t not in cut])):
-            if group and not _STOP.is_set():
-                _rc, more = run_tests(group, root, belief, again=False)
-                outcomes.update(more)
-                runs.append((label, dict(_LAST_RUN[str(root)])))
-        _LAST_RUN[str(root)] = dict(first, again=runs)
-    # a skipped owning test is no evidence either way: without git in the CI image the skill's
-    # tests were skipped, the replay read the skip as green and failed C17 for the wrong reason,
-    # and read it as "green before the mutation" too (2026-09-27)
-    if "skip" in outcomes.values():
-        return SKIPPED, outcomes
-    if "broken" in outcomes.values():
-        return BROKEN, outcomes
-    if "crash" in outcomes.values():
-        return CRASHED, outcomes
-    if "timeout" in outcomes.values():
-        # a test that failed before the cut is a red on its own evidence; a timeout alone is no evidence either way
-        return (1 if "fail" in outcomes.values() else TIMED_OUT), outcomes
-    # the exit code of a run cut at its timeout is the kill's; only the outcomes speak for it
-    return (1 if "fail" in outcomes.values() or (proc.returncode and not timed_out) else 0), outcomes
+        collected, done, running = _progress(report + ".progress")
+    return {"rc": None if timed_out else rc, "timeout": timed_out, "limit": RUN_TIMEOUT, "lines": None, "tail": [],
+            "what": "the Python tests", "outcomes": outcomes, "collected": collected, "done": done,
+            "running": running}
 
 
-def _progress(path: str) -> tuple[dict, str | None]:
-    """The outcomes of the tests that ended, and the test that ran last, from the runner's progress file."""
+def _progress(path: str) -> tuple[list, dict, str | None]:
+    """The concrete test ids, the outcomes of the tests and fixtures that ended, and the test that ran last, from the
+    runner's progress file."""
     import json
     try:
         with open(path, encoding="utf-8") as fh:
             data = json.load(fh)
-        return dict(data.get("done") or {}), data.get("running")
-    except (OSError, ValueError, AttributeError):
-        return {}, None
+        return list(data.get("collected") or []), dict(data.get("done") or {}), data.get("running")
+    except (OSError, ValueError, AttributeError, TypeError):
+        return [], {}, None
 
 
 SKIPPED = -1
 BROKEN = -2
 CRASHED = -3
 TIMED_OUT = -4
+UNSTABLE = -5
 _MOD_LINE = re.compile(r"^\((pass|fail|skip|todo)\) (.*?)(?: \[[0-9.]+m?s\])?$")
 
 
@@ -409,11 +435,13 @@ def run_note(root: Path, ids: list[str], outcomes: dict[str, str], green: bool =
 
     def of(kinds):
         return [t.partition("::")[2] or t for t in ids if outcomes.get(t, outcomes.get(outcome_id(t))) in kinds]
-    # each missing outcome by its cause (#276): not collected or its class set-up failed, the runner crashed or was
-    # ended by a signal, or the test did not end within RUN_TIMEOUT (also when it ran again)
+    # each missing outcome by its cause (#276): not collected or its class set-up failed, a run that crashed or was
+    # ended by a signal (its outcomes count for nothing), a test that did not end within RUN_TIMEOUT, a test that
+    # failed before a cut and passed when run again
     parts = [f"{label}: {'; '.join(names)[:300]}" for label, names in (
-        ("no outcome for", of(("broken", None))), ("the runner crashed before the end of", of(("crash",))),
-        ("did not end in time, also when run again", of(("timeout",)))) if names]
+        ("no outcome for", of(("broken", None))), ("outcomes invalidated by a runner crash", of(("crash",))),
+        ("did not end in time", of(("timeout",))),
+        ("failed before the cut and passed when run again", of(("unstable",)))) if names]
     head = "; ".join(parts) or "no outcome for: "
     if run is None:
         return f" ({head}; no run recorded)"
@@ -423,8 +451,11 @@ def run_note(root: Path, ids: list[str], outcomes: dict[str, str], green: bool =
         text = (f"timed out after {limit} s (scripts/replay_can_fail.py RUN_TIMEOUT)" if r["timeout"]
                 else f"ended with exit code {r['rc']}")
         return text + (f", in {r['running'].rpartition('.')[2]}" if r.get("timeout") and r.get("running") else "")
-    told = f"{run.get('what', 'the run')} {how(run)}" + "".join(
-        f"; run again, {label} {how(r)}" for label, r in run.get("again", ()))
+    told = f"{run.get('what', 'the run')} {how(run)}"
+    if run.get("held"):
+        told += f"; not run again: before the cut these failed: {'; '.join(run['held'])[:300]}"
+    if run.get("again"):
+        told += f"; the whole group run again {how(run['again'])}"
     lines = "" if run.get("lines") is None else f", {run['lines']} test lines"
     tail = " | ".join(run["tail"])[-1500:]
     end = f"; end of its output: {tail}" if tail else ""
@@ -627,12 +658,16 @@ def _replay_one(belief: dict, proof: dict, root: Path = ROOT) -> tuple[bool, str
         return False, ("the test runner crashed or was ended by a signal under the mutation; a red there proves "
                        "nothing" + run_note(root, belief["runner"], outcomes)), set()
     if rc == TIMED_OUT:
-        return False, ("an owning test did not end in time under the mutation, also when run again, and no "
-                       "owning test failed; a timeout is no evidence"
+        return False, ("the owning tests did not end in time under the mutation; a cut run is no evidence"
+                       + run_note(root, belief["runner"], outcomes)), set()
+    if rc == UNSTABLE:
+        return False, ("an owning test failed under the mutation and passed when run again; no evidence"
                        + run_note(root, belief["runner"], outcomes)), set()
     red = {tid for tid, o in outcomes.items() if o == "fail"}
     if rc == 0:
         return False, "the owning tests stayed GREEN under the mutation: they do not carry this belief", red
+    if not red:   # a red needs a failed test, never an exit code alone (#276)
+        return False, "no owning test failed under the mutation; no evidence", set()
     return True, "red", red
 
 
@@ -640,13 +675,13 @@ def _answered_by_green(belief: dict, green: dict[str, str] | None) -> bool:
     return green is not None and any(is_mod_test(t) for t in belief["runner"])
 
 
-def _green_run(belief: dict, root: Path, green: dict[str, str] | None) -> int:
-    """The exit code of the owning tests on the unmutated tree. The mod's suite runs every *.test.ts at once, so one
-    run of the unmutated tree (`green`) answers the baseline of every belief of the mod: each belief ran the same 229
-    tests again, 36 runs of about 40 s in the harness_claude job (#122)."""
+def _green_run(belief: dict, root: Path, green: dict[str, str] | None) -> tuple[int, dict[str, str]]:
+    """The verdict code and the outcomes of the owning tests on the unmutated tree. The mod's suite runs every
+    *.test.ts at once, so one run of the unmutated tree (`green`) answers the baseline of every belief of the mod:
+    each belief ran the same 229 tests again, 36 runs of about 40 s in the harness_claude job (#122)."""
     if green is not None and any(is_mod_test(t) for t in belief["runner"]):
-        return run_mod_tests(belief["runner"], root, suite=green)[0]
-    return run_tests(belief["runner"], root, belief["belief"])[0]
+        return run_mod_tests(belief["runner"], root, suite=green)
+    return run_tests(belief["runner"], root, belief["belief"])
 
 
 def replay(belief: dict, root: Path = ROOT, green: dict[str, str] | None = None) -> tuple[bool, str]:
@@ -656,16 +691,16 @@ def replay(belief: dict, root: Path = ROOT, green: dict[str, str] | None = None)
         n = anchor_count(_text(target), proof["find"])
         if n != 1:
             return False, f"anchor occurs {n} times in {proof['file']} (must be exactly once)"
-    first = _green_run(belief, root, green)
+    first, seen = _green_run(belief, root, green)
     if first == SKIPPED:
         return False, "an owning test was skipped here (a missing tool?); a skip is no evidence"
     if first == BROKEN:
         return False, "an owning test cannot run here (an import or a class set-up fails); no evidence" + \
-            run_note(root, belief["runner"], {}, green=_answered_by_green(belief, green))
-    if first in (CRASHED, TIMED_OUT):
-        cause = "a crash" if first == CRASHED else "a timeout"
-        return False, ("the owning tests did not end before the mutation (" + cause + "); no evidence"
-                + run_note(root, belief["runner"], {}, green=_answered_by_green(belief, green)))
+            run_note(root, belief["runner"], seen, green=_answered_by_green(belief, green))
+    if first in (CRASHED, TIMED_OUT, UNSTABLE):
+        cause = {CRASHED: "a crash", TIMED_OUT: "a timeout", UNSTABLE: "an unstable test"}[first]
+        return False, ("the owning tests gave no verdict before the mutation (" + cause + "); no evidence"
+                + run_note(root, belief["runner"], seen, green=_answered_by_green(belief, green)))
     if first != 0:
         return False, "the owning tests are red before the mutation; no evidence"
     killed: set[str] = set()
@@ -704,16 +739,16 @@ def _baseline(belief: dict, root: Path, green: dict[str, str] | None = None) -> 
         n = anchor_count(_text(root / proof["file"]), proof["find"])
         if n != 1:
             return f"anchor occurs {n} times in {proof['file']} (must be exactly once)"
-    first = _green_run(belief, root, green)
+    first, seen = _green_run(belief, root, green)
     if first == SKIPPED:
         return "an owning test was skipped here (a missing tool?); a skip is no evidence"
     if first == BROKEN:
         return "an owning test cannot run here (an import or a class set-up fails); no evidence" + \
-            run_note(root, belief["runner"], {}, green=_answered_by_green(belief, green))
-    if first in (CRASHED, TIMED_OUT):
-        cause = "a crash" if first == CRASHED else "a timeout"
-        return ("the owning tests did not end before the mutation (" + cause + "); no evidence"
-                + run_note(root, belief["runner"], {}, green=_answered_by_green(belief, green)))
+            run_note(root, belief["runner"], seen, green=_answered_by_green(belief, green))
+    if first in (CRASHED, TIMED_OUT, UNSTABLE):
+        cause = {CRASHED: "a crash", TIMED_OUT: "a timeout", UNSTABLE: "an unstable test"}[first]
+        return ("the owning tests gave no verdict before the mutation (" + cause + "); no evidence"
+                + run_note(root, belief["runner"], seen, green=_answered_by_green(belief, green)))
     if first != 0:
         return "the owning tests are red before the mutation; no evidence"
     return None

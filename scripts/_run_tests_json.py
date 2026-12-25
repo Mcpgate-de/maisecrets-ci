@@ -17,7 +17,11 @@ import unittest
 
 
 class _Recorder(unittest.TextTestResult):
-    progress = ""   # OUT.json.progress: the outcomes of the tests that ended, and the test that runs now (#276)
+    # OUT.json.progress, for the note of a run cut at its timeout (#276): every concrete test id before the first test
+    # runs, the outcomes of the tests and fixtures that ended, and the test that runs now. The replay takes no verdict
+    # from it: a cut run proves nothing
+    progress = ""
+    collected: list = []
 
     def __init__(self, *a, **kw):
         super().__init__(*a, **kw)
@@ -25,13 +29,13 @@ class _Recorder(unittest.TextTestResult):
         self.ended: set = set()
 
     def _write_progress(self, running) -> None:
-        # whole or not at all: a run cut at its timeout keeps the outcomes of the tests that ended before
+        # whole or not at all
         if not self.progress:
             return
         done = {k: v for k, v in self.outcomes.items() if k in self.ended}
         tmp = self.progress + ".tmp"
         with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump({"done": done, "running": running}, fh)
+            json.dump({"collected": self.collected, "done": done, "running": running}, fh)
         os.replace(tmp, self.progress)
 
     def startTest(self, test):
@@ -66,6 +70,8 @@ class _Recorder(unittest.TextTestResult):
             # tearDownClass the tests ran and the fixture's check is evidence too: c5's class finds a
             # value-serving child still alive there under its mutation.
             self.outcomes[test.id()] = "broken" if str(test).startswith(("setUpClass", "setUpModule")) else "fail"
+            self.ended.add(test.id())   # at once: a cut after it keeps it (#276)
+            self._write_progress(None)
             return
         self._set(test, "fail")
 
@@ -87,12 +93,21 @@ class _Recorder(unittest.TextTestResult):
             self._set(test, "skip" if issubclass(err[0], unittest.SkipTest) else "fail")
 
 
+def _ids(suite) -> list:
+    """The concrete test ids of a suite, in run order (a failed import is a test of its own there)."""
+    if isinstance(suite, unittest.TestSuite):
+        return [i for t in suite for i in _ids(t)]
+    return [suite.id()]
+
+
 def main(argv: list[str]) -> int:
     out, ids = argv[0], argv[1:]
     # `python -m unittest` puts the working directory first on sys.path; a script gets its own dir
     sys.path.insert(0, os.getcwd())
     suite = unittest.defaultTestLoader.loadTestsFromNames(ids)
     _Recorder.progress = out + ".progress"
+    _Recorder.collected = _ids(suite)
+    _Recorder(sys.stderr, True, 1)._write_progress(None)
     runner = unittest.TextTestRunner(resultclass=_Recorder, verbosity=1, stream=sys.stderr)
     result = runner.run(suite)
     outcomes = dict(result.outcomes)
