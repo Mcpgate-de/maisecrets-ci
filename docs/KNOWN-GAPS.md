@@ -394,7 +394,10 @@ a to-do.
   `gzip -dc` prints its data before the error. In a text with a gzip run, a
   run of text past 64 KB or 64 runs of text is withheld too. A string with no
   gzip run whose runs of text pass that bound is not withheld: the runs past
-  it reach the model as base64 or hex, unread. Not covered, as
+  it reach the model as base64 or hex, unread.
+  A private key body without its header inside a gzip run is found in the
+  inflated copy (#250); outside a gzip pool (a prompt) a gzip run is not read
+  for it. Not covered, as
   before: gzip whose output is not text (a .tar.gz, output with about 20 %
   binary bytes) joins no copy, and its text parts reach the model in gzip
   form; gzip inside a decoded run or inside gzip output is not inflated a

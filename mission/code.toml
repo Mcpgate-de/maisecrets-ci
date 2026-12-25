@@ -101,6 +101,7 @@
 "maisecrets/detection/phone_forms.py" = { controls = ["C1"] }
 "maisecrets/detection/prefilter.py" = { controls = ["C1"] }
 "maisecrets/detection/public_values.py" = { controls = ["C1"] }
+"maisecrets/detection/line_ends.py" = { controls = ["C1"] }
 "maisecrets/detection/regions.py" = { controls = ["C1"] }
 "maisecrets/detection/registry.py" = { controls = ["C1", "C26"] }
 "maisecrets/detection/remote.py" = { controls = ["C1", "C30"] }
