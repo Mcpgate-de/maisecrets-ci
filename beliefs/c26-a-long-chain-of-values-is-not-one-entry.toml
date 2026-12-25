@@ -1,0 +1,50 @@
+# c26-a-long-chain-of-values-is-not-one-entry: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c26-a-long-chain-of-values-is-not-one-entry"
+control = "C26"
+serves = ["M1.3"]
+statement = "A hit and a long chain of stored values that each overlap the next make no single entry of the whole chain: above 512 characters and twice its longest part, each union of the release before is its own value in the one write, with each hit inside it; the rest between shows the reference of each stored value there once, goes to the transcript clean of a failed call, and the keys found there join the session."
+kind = "invariant"
+runner = ["tests/test_redaction.py::OneStoreWriteTests::test_a_long_chain_of_stored_values_is_not_one_long_entry",
+          "tests/test_redaction.py::OneStoreWriteTests::test_a_long_chain_in_a_failed_call_names_and_cleans_every_value"]
+
+[[proof]]
+path = "no split"
+file = "maisecrets/redaction.py"
+find = "        if not one and b - a > max(_JOINED_MAX, 2 * max(x[1] - x[0] for x in members)):\n"
+replace = "        if False and not one and b - a > max(_JOINED_MAX, 2 * max(x[1] - x[0] for x in members)):\n"
+
+[[proof]]
+path = "a split only above eight times the longest part"
+file = "maisecrets/redaction.py"
+find = "max(_JOINED_MAX, 2 * max("
+replace = "max(_JOINED_MAX, 8 * max("
+
+[[proof]]
+path = "every place in each gap"
+file = "maisecrets/redaction.py"
+find = "                    outer = _outer([p for p in own if p.start < lo and pos < p.end])\n"
+replace = "                    outer = _outer(own)\n"
+
+[[proof]]
+path = "the first reference of a gap only"
+file = "maisecrets/redaction.py"
+find = "                    refs = list(dict.fromkeys(first.values()))\n                    pieces.append((pos, lo, \"\".join(refs)))\n"
+replace = "                    refs = list(dict.fromkeys(first.values()))[:1]\n                    pieces.append((pos, lo, \"\".join(refs)))\n"
+
+[[proof]]
+path = "the gap not cleaned"
+file = "maisecrets/redaction.py"
+find = "                    add(text[pos:lo])\n"
+replace = ""
+
+[[proof]]
+path = "the gap keys not admitted"
+file = "maisecrets/redaction.py"
+find = "                    admit += [p.key for p in outer if p.key and p.ref in refs]\n                    add(text[pos:lo])\n"
+replace = "                    add(text[pos:lo])\n"
+
+[[proof]]
+path = "the hits inside not stored"
+file = "maisecrets/redaction.py"
+find = "                if kind == 0 and not within(hits[i], server_reach):\n                    inner.append(hits[i])\n            continue\n        if one:\n"
+replace = "                pass\n            continue\n        if one:\n"

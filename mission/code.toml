@@ -143,6 +143,7 @@
 "maisecrets/placeholder.py" = { controls = ["C26", "C31"] }
 "maisecrets/prompt_commands.py" = { controls = ["C1", "C22", "C29"] }
 "maisecrets/prompt_values.py" = { controls = ["C22"] }
+"maisecrets/redaction.py" = { controls = ["C2", "C4", "C26", "C31", "I1"] }
 "maisecrets/regions.py" = { none = "an old module name: the same module object as maisecrets/detection/regions.py" }
 "maisecrets/registry.py" = { none = "an old module name: the same module object as maisecrets/detection/registry.py" }
 "maisecrets/rehydration.py" = { controls = ["C16"] }
@@ -172,7 +173,7 @@
 "maisecrets/terms.py" = { controls = ["C26"] }
 "maisecrets/terms_cli.py" = { controls = ["C26"] }
 "maisecrets/tips.py" = { none = "the welcome and the tip of the day at a session start" }
-"maisecrets/tool_output.py" = { controls = ["C2", "C4", "C20", "C28", "C31", "I1"] }
+"maisecrets/tool_output.py" = { controls = ["C2", "C20", "C28", "C31", "I1"] }
 "maisecrets/tool_withhold.py" = { controls = ["C30", "C30a"] }
 "maisecrets/transcript_scrub.py" = { controls = ["C3", "C33", "I4"] }
 "maisecrets/user_rules.py" = { controls = ["C25"] }

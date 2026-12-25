@@ -14,13 +14,14 @@ runner = [
   "tests/test_invariant_model_output.py::SessionStartTextTests::test_the_session_start_answer_carries_no_stored_value",
   "tests/test_invariant_model_output.py::PopulationTests::test_every_output_field_the_hooks_can_write_is_classified",
   "tests/test_invariant_model_output.py::PopulationTests::test_the_matrix_reaches_every_text_field_the_hooks_write",
+  "tests/test_redaction.py::OneDiscoveryTests::test_a_stored_value_after_a_resolved_value_with_the_first_separator_is_masked"
 ]
 
 [[proof]]
 path = "the encodings of a value this session resolved"
-file = "maisecrets/tool_output.py"
-find = "        for form in _resolved_forms(value):\n            at = out.find(form)\n"
-replace = "        for form in []:\n            at = out.find(form)\n"
+file = "maisecrets/redaction.py"
+find = "        for form in _resolved_forms(value):\n            by_form.setdefault(form, ref)\n"
+replace = "        for form in []:\n            by_form.setdefault(form, ref)\n"
 
 [[proof]]
 path = "JSON escaped twice (a JSON document in an MCP text)"
@@ -30,9 +31,9 @@ replace = "*escaped]"
 
 [[proof]]
 path = "the fingerprint match of a live value"
-file = "maisecrets/tool_output.py"
-find = "            if key is not None:\n                # a URL-decoded or JSON-unescaped candidate"
-replace = "            if False:\n                # a URL-decoded or JSON-unescaped candidate"
+file = "maisecrets/redaction.py"
+find = "            if key is None:\n                continue\n            # the encoded copy"
+replace = "            if True:\n                continue\n            # the encoded copy"
 
 [[proof]]
 path = "the Codex block reason carries the redacted output"
@@ -88,3 +89,10 @@ file = "maisecrets/tool_output.py"
 find = "    yield from _decoded(token)\n"
 replace = "    yield from ()\n"
 
+[[proof]]
+path = "another session's value after a resolved value that holds the first separator of the line"
+file = "maisecrets/redaction.py"
+find = '''    tokens = list(dict.fromkeys(_tokens(text) + (_tokens(shown) if shown != text else [])))
+'''
+replace = '''    tokens = _tokens(text)
+'''
