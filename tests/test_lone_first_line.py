@@ -217,6 +217,7 @@ class FilterTests(unittest.TestCase):
                             ("a word of the list", "Update7!Queue"), ("camelCase", "isCronEnabled3?"),
                             ("camelCase and a number", "UsersBuild#6570"), ("a device", "FRITZ!Box-7590"),
                             ("letters, digits and - _ + only", "9fKq-Lm2_xV7"), ("base64url", "Zqxvkt7-Wbrnmp9"),
+                            ("a hex error number", "Error!0x80004005"),
                             ("base64", "Kx7pQ2vR9m+Zt")):
             with self.subTest(filter=name):
                 self.assert_text(first)
