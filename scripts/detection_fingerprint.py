@@ -123,6 +123,21 @@ RECORDED_MODULES = ("test_core", "test_detect_rules", "test_rules_from_the_catal
 RECORD_MAX_CHARS = 20000     # the timing tests scan megabytes; their shapes are in the probes
 
 
+def recording_scan(real, seen: dict, tmp: str, env_values: list):
+    """detect.scan that notes each call in seen and returns what real returns. Keyword-only arguments of detect.scan
+    (fields=) pass through unchanged: a wrapper without them failed every test that used them, and the recording
+    refused to run. A call with fields= is noted by its text alone, so the replay scans the whole text."""
+    def scan(text, enabled=None, channel="prompt", path="", rule_list=None, **kw):
+        if rule_list is None and isinstance(text, str) and len(text) <= RECORD_MAX_CHARS and tmp not in text \
+                and "maisecrets-test-" not in text and tmp not in (path or "") \
+                and not any(v in text for v in env_values):
+            key = (text, channel if channel == "tool" else "prompt", path or "",
+                   None if enabled is None else tuple(sorted(enabled)))
+            seen.setdefault(key, None)
+        return real(text, enabled=enabled, channel=channel, path=path, rule_list=rule_list, **kw)
+    return scan
+
+
 def _record(out_path: str) -> int:
     """Run RECORDED_MODULES in this process with detect.scan wrapped, and write every distinct call (text, channel,
     path, enabled as a sorted list or null) to out_path. A call with rule_list, a text over RECORD_MAX_CHARS or a text
@@ -139,15 +154,7 @@ def _record(out_path: str) -> int:
     # a value of this machine's environment (a token in a variable) never goes into a recording
     env_values = [v for v in os.environ.values() if len(v) >= 12]
 
-    def scan(text, enabled=None, channel="prompt", path="", rule_list=None):
-        if rule_list is None and isinstance(text, str) and len(text) <= RECORD_MAX_CHARS and tmp not in text \
-                and "maisecrets-test-" not in text and tmp not in (path or "") \
-                and not any(v in text for v in env_values):
-            key = (text, channel if channel == "tool" else "prompt", path or "",
-                   None if enabled is None else tuple(sorted(enabled)))
-            seen.setdefault(key, None)
-        return real(text, enabled=enabled, channel=channel, path=path, rule_list=rule_list)
-    detect.scan = scan
+    detect.scan = recording_scan(real, seen, tmp, env_values)
     suite = unittest.defaultTestLoader.loadTestsFromNames(list(RECORDED_MODULES))
     result = unittest.TextTestRunner(stream=io.StringIO(), verbosity=0).run(suite)
     detect.scan = real
