@@ -35,8 +35,8 @@ replace = '''                    extra += []'''
 
 [[proof]]
 path = "the cleaned copy is scanned without the fields of the record"
-file = "maisecrets/detection/core.py"
-find = '''    fields = copy_fields(text, starts)'''
+file = "maisecrets/detection/copy_scan.py"
+find = '''    fields = core.copy_fields(text, starts)'''
 replace = '''    fields = None'''
 
 [[proof]]

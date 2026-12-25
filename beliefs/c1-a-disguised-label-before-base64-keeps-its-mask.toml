@@ -6,6 +6,6 @@ statement = "A value that only the cleaned copy shows (AUTH=<base64> in colour, 
 runner = ["tests/test_tool_channel_normaliser.py::DisguiseTests::test_a_disguised_label_before_base64_keeps_its_mask"]
 
 [proof]
-file = "maisecrets/detection/core.py"
+file = "maisecrets/detection/copy_scan.py"
 find = '''    if plain is not None:'''
 replace = '''    if False:'''

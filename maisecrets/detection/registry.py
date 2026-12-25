@@ -122,6 +122,7 @@ FILTERS = {
     "curl-auth-user": ("user-equals-password",),
     "aws-access-token": ("sigv4-scope",),                       # the key id of a SigV4 credential scope
     "label-cli-password": ("pg-password-switch",),              # psql --password <database>
+    "label-redis-conf-password": ("last-word",),                # a . or ; at the end is part of the value (#237)
     "url-password-no-user": ("url-password-value",),
     "hashicorp-tf-password": ("password-value", "derived-label"),               # detect-secrets' value check
     "email-percent-encoded": ("encoded-mail-context",),         # name%40host only where an address is expected

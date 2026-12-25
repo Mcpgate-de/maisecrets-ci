@@ -2900,15 +2900,14 @@ def _hits(text: str, channel: str, regions: tuple, company: list | None = None) 
                 out.append((s, e, kind, typ))
     if _deadline.passed():
         return out
-    if "secret-under-password-column" in want and (
-            "\t" in text or ("|" in text and ("\n" in text or "\r" in text))):
+    if "secret-under-password-column" in want and ("\t" in text or "|" in text):   # a bar pair alone too (#239)
         from .secret_table import secret_table_hits
         from .text_index import spans_of
         out += secret_table_hits(text)
         have = {h[:2] for h in out}
         for a, b in spans_of(text):        # each fields= span alone, as a scan of its string (#208)
             seg = text[a:b]
-            if ("\n" in seg or "\r" in seg) and ("|" in seg or "\t" in seg):     # CR alone: old Mac tools
+            if "|" in seg or "\t" in seg:     # a table (CR alone too: old Mac tools), or a bar pair alone (#239)
                 for s, e, kind, typ in secret_table_hits(seg):
                     if (s + a, e + a) not in have:
                         have.add((s + a, e + a))

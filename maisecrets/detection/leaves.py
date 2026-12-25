@@ -208,10 +208,11 @@ def _label(path: tuple) -> str:
     role = _role_label(path)
     if role:
         return role
+    from .field_lines import label_path
     from .fields import named_key
     # a list index the caller gave as a string (phones.0 split at the dots) is no key: the key above it names the value,
     # as for an int index (Opus review of #1795)
-    return _key_label(named_key([part for part in path if isinstance(part, str) and not part.isdigit()]))
+    return _key_label(named_key(label_path(path)))
 
 
 # a response repeats its keys in each record: the label of a key is worked out once per process. 65,536 keys: a cache
@@ -494,14 +495,18 @@ def _keeps(leaf) -> bool:
     return (words == ["key"] or fields.names_no_secret(words) or fields.is_a_revision(words, leaf.value))
 
 
-def _spread(out: list, every: list, source=None, deadline=None) -> list:
+def _spread(out: list, every: list, source=None, deadline=None, exact: bool = False, keeps=None) -> list:
     """A value found in one string of the response is masked in the other strings that hold it as a whole word: Slack
     writes a message's value once in text, after its cue, and once in a bold or code element of its blocks, where no
-    cue stands before it (gateway review, 2026-11-04). `source`: the findings whose values spread (default: all)."""
+    cue stands before it (gateway review, 2026-11-04). `source`: the findings whose values spread (default: all).
+    `exact`: each value spreads as it was found, with its marks (#240: a sign is part of a password). `keeps`: the
+    strings it masks nothing in (default _keeps)."""
+    keeps = keeps or _keeps
     values: dict = {}
     for leaf, m in (out if source is None else source):
         # without the marks of Slack's mrkdwn around it (*bold*, `code`): the blocks hold the value without them
-        value = leaf.value[m.start:m.end].strip("*_~`") if leaf is not None else ""
+        value = (leaf.value[m.start:m.end] if exact else leaf.value[m.start:m.end].strip("*_~`")) \
+            if leaf is not None else ""
         if _spreads(value, m.type):
             values.setdefault(value, m)
     if not values:
@@ -511,6 +516,8 @@ def _spread(out: list, every: list, source=None, deadline=None) -> list:
         if leaf is not None:
             taken.setdefault(id(leaf), []).append((m.start, m.end))
     from .field_lines import _Taken   # one bisect per overlap test: a value 4,000 times in a string is linear (#245)
+    if exact:
+        return _spread_exact(out, every, values, taken, keeps, deadline)
     # a value that stands as a whole word holds each of its runs of letters and digits as a whole run of the string
     # ([^\W_] is str.isalnum): each string is searched only for the values whose rarest run it holds, not for all of
     # them. The rarest, not the longest: values that share their longest run (Shared7Run#1, Shared7Run#2 …) would
@@ -537,7 +544,7 @@ def _spread(out: list, every: list, source=None, deadline=None) -> list:
 
     def late() -> bool:   # past the deadline: read holds the strings searched to their end (#245)
         if deadline is not None and time.monotonic() >= deadline:
-            raise ScanIncomplete(out + added, "deadline", [x for x in every if id(x) in done or _keeps(x)])
+            raise ScanIncomplete(out + added, "deadline", [x for x in every if id(x) in done or keeps(x)])
         return False
 
     def tick(weight: int = 1) -> None:   # each place tried, the failed ones too: no crowded run outruns the deadline
@@ -547,7 +554,7 @@ def _spread(out: list, every: list, source=None, deadline=None) -> list:
             due = steps + 512
             late()
     for leaf in every:
-        if _keeps(leaf) or late():
+        if keeps(leaf) or late():
             continue
         text = leaf.value
         count = collections.Counter(_RUN.findall(text))   # a value at a whole word: each of its runs is a run here
@@ -606,6 +613,57 @@ def _spread(out: list, every: list, source=None, deadline=None) -> list:
 # 12 µs: so only a key run with at most _FEW places, or one place in _SPARSE characters, is tried at its places (2,000
 # strings of 448 characters with 64 places each: 4.2 s with 64, 0.40 s with 8, 0.35 s with one search per value)
 _FEW, _SPARSE = 8, 2048
+
+
+def _spread_exact(out: list, every: list, values: dict, taken: dict, keeps, deadline) -> list:
+    """_spread(exact=True), #240: a value stands at a whole word, so its first run of letters and digits stands there as
+    a whole run, at its offset in the value. One pass over the runs of a string finds the places of the first runs,
+    and each value of that run and shape is looked up there: values that share their runs and differ only in their
+    signs, or that each have their own first run, cost one lookup per place, not one search of the string each
+    (codex, 2026-12-24: 2,000 strings took 1.79 s). A value has 8 to 32 characters (lone_added), so a run has a few
+    shapes. The hits are placed in the order of _spread: value by value, each at its places from the left."""
+    from .field_lines import _Taken
+    by_order = list(values)
+    order = {value: i for i, value in enumerate(by_order)}
+    shapes: dict = {}   # first run -> {(its offset in the value, the value's length): {value}}
+    for value in values:   # each value has a letter and a digit (field_lines._lone_token), so a first run
+        r = _RUN.search(value)
+        shapes.setdefault(r.group(), {}).setdefault((r.start(), len(value)), set()).add(value)
+    added, done, steps, due = [], set(), 0, 512
+
+    def late() -> None:   # read: the strings searched to their end, as in _spread (#245)
+        if deadline is not None and deadline <= time.monotonic():
+            raise ScanIncomplete(out + added, "deadline", [x for x in every if id(x) in done or keeps(x)])
+
+    def tick(weight: int = 1) -> None:   # the clock once per 512 steps: the runs, the lookups and the places
+        nonlocal steps, due
+        steps += weight
+        if steps >= due:
+            due, _ = steps + 512, late()
+    for leaf in every:
+        if keeps(leaf):
+            continue
+        late()
+        text, found = leaf.value, {}
+        for m in _RUN.finditer(text):   # each run as a whole run
+            tick()
+            group = shapes.get(m.group())
+            if group is None:
+                continue
+            p = m.start()
+            for (k, n), vs in group.items():
+                tick()
+                v = text[p - k:p - k + n] if p >= k else ""
+                if v in vs:
+                    found.setdefault(order[v], []).append(p - k)
+        if found:
+            index = _Taken(taken.get(id(leaf), ()), len(text))
+            for i in sorted(found):
+                for at in found[i]:
+                    tick()
+                    _place(added, leaf, values[by_order[i]], by_order[i], text, index, (at,))
+        done.add(id(leaf))
+    return out + added
 
 
 def _at_key(text: str, value: str, places: list, k: int, tick):
@@ -765,11 +823,12 @@ def findings_by_leaf(detector, obj, channel: str = "tool", layout: str = "lines"
             pool.enter_context(one_gzip_pool())   # the last step reads it again from there (#245)
         # the work before the first scan checks the deadline too (#152), and its time is prepare_ms
         prep = _timing.Preparation(rec, kwargs.get("deadline"))
+        counted_from = rec.chars_scanned if rec is not None else 0
         prep.check()
         if numbers:
             obj = _numbers_as_text(obj)
         lab = _label if label is None else _caller_label(label)
-        from .field_lines import record_added, waits
+        from .field_lines import waits
         run = getattr(detector, "_run", None)
         wait = waits(lab) if layout == "lines" and run else None   # a string the last step reads is not read whole yet
         try:
@@ -796,25 +855,73 @@ def findings_by_leaf(detector, obj, channel: str = "tool", layout: str = "lines"
             raise
         if jtext is not None or run is None:   # a detector of your own that wraps one: no last step (#245)
             return found
-        # last: a string with a line break after its label read alone, as at a line start; its new values spread (#245)
-        read = None
+        held = _hold_count(rec, outer, counted_from)   # a string is scanned to its end after the last step only
         try:
-            with read_again():
-                new = run(record_added, found, every, lab, channel, kwargs)
-        except ScanIncomplete as e:
-            if len(e.findings) == len(found):
-                raise _timing.attach(e) from None
-            new, read = e.findings[len(found):], {id(x) for x in e.read}   # the new values spread before it raises
-        if not new:
-            return found
+            out = _added_last(run, found, every, lab, channel, kwargs)
+        except ScanIncomplete as e:   # the step of #240 did not run: no string that it reads is read to its end
+            from .field_lines import lone_waits
+            waiting = lone_waits(lab)
+            e.read = [x for x in e.read or () if not waiting(x)]
+            raise
+        res = _lone_last(run, out, every, lab, channel, kwargs.get("deadline"), kwargs.get("path", ""))
+        if held:
+            rec.add(chars_scanned=held)
+        return res
+
+
+def _hold_count(rec, outer: bool, counted_from: int) -> int:
+    """The characters that the scan of the records counted as scanned, taken back until the last step ran."""
+    if rec is None or not outer:
+        return 0
+    held, rec.chars_scanned = rec.chars_scanned - counted_from, counted_from
+    return held
+
+
+def _added_last(run, found: list, every: list, lab, channel: str, kwargs: dict) -> list:
+    """A string with a line break after its label read alone, as at a line start; its new values spread (#245)."""
+    from .field_lines import record_added
+    read = None
+    try:
+        with read_again():
+            new = run(record_added, found, every, lab, channel, kwargs)
+    except ScanIncomplete as e:
+        if len(e.findings) == len(found):
+            raise _timing.attach(e) from None
+        new, read = e.findings[len(found):], {id(x) for x in e.read}   # the new values spread before it raises
+    out = found
+    if new:
         try:
             out = _spread(found + new, every, new, kwargs.get("deadline"))
         except ScanIncomplete as e:
             e.read = [x for x in e.read if read is None or id(x) in read]
             raise _timing.attach(e) from None
-        if read is not None:
-            raise _timing.attach(ScanIncomplete(out, "deadline", [x for x in every if id(x) in read]))
-        return out
+    if read is not None:
+        raise _timing.attach(ScanIncomplete(out, "deadline", [x for x in every if id(x) in read]))
+    return out
+
+
+def _lone_last(run, out: list, every: list, lab, channel: str, deadline, path: str = "") -> list:
+    """#240, after the step of #245 and its spread: a password alone on a string's first line, spread as found
+    (exact) only into free characters. Past the deadline it raises ScanIncomplete with `out` and the new hits so far,
+    spread before it raises; `read` holds the strings read to their end, as for the step of #245."""
+    from .field_lines import record_lone, spread_keeps
+    read = None
+    try:
+        lone = run(record_lone, out, every, lab, channel, deadline, path)
+    except ScanIncomplete as e:
+        if len(e.findings) == len(out):
+            raise _timing.attach(e) from None
+        lone, read = e.findings[len(out):], {id(x) for x in e.read}
+    res = out
+    if lone:
+        try:
+            res = _spread(out + lone, every, lone, deadline, True, spread_keeps(lab))
+        except ScanIncomplete as e:
+            e.read = [x for x in e.read if read is None or id(x) in read]
+            raise _timing.attach(e) from None
+    if read is not None:
+        raise _timing.attach(ScanIncomplete(res, "deadline", [x for x in every if id(x) in read]))
+    return res
 
 
 def _key_runs(every: list, deadline=None) -> list:

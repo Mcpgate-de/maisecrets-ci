@@ -70,8 +70,10 @@
 "maisecrets/detection/checksums.py" = { controls = ["C1"] }
 "maisecrets/detection/company_numbers.py" = { controls = ["C1"] }
 "maisecrets/detection/contract.py" = { none = "the JSON entry point of the library (docs/DETECTION.md) for other callers; no hook of the plugin runs it" }
+"maisecrets/detection/copy_scan.py" = { controls = ["C1"] }
 "maisecrets/detection/core.py" = { controls = ["C1", "C2", "C25", "C26", "I4"] }
 "maisecrets/detection/deadline.py" = { none = "a time budget that only a library caller sets (a gateway); a hook of the plugin scans without one" }
+"maisecrets/detection/term_claims.py" = { controls = ["C26"] }
 "maisecrets/detection/timing.py" = { none = "numbers on where the time of a scan went, for a library caller (a gateway); a hook of the plugin asks for none" }
 "maisecrets/detection/encoded_mail.py" = { controls = ["C1"] }
 "maisecrets/detection/enclosing.py" = { controls = ["C1"] }
@@ -94,6 +96,7 @@
 "maisecrets/detection/osc_titles.py" = { controls = ["C2"] }
 "maisecrets/detection/own_rules.py" = { controls = ["C1"] }
 "maisecrets/detection/pem_matches.py" = { controls = ["C1"] }
+"maisecrets/detection/rule_of_your_own.py" = { none = "user_rule, the API for a library caller to make a rule of its own; no hook of the plugin calls it" }
 "maisecrets/detection/personal.py" = { controls = ["C1"] }
 "maisecrets/detection/phone_forms.py" = { controls = ["C1"] }
 "maisecrets/detection/prefilter.py" = { controls = ["C1"] }
