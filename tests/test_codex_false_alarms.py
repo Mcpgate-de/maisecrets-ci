@@ -44,6 +44,24 @@ class WordAfterATokenLabelTests(unittest.TestCase):
                 self.assertEqual(values("token: " + v), [v])
 
 
+class CompositeLiteralTests(unittest.TestCase):
+    """A Go composite literal after a credential key (`m["API_KEY"] = TypeMeta{DisplayName: ...}`): the label rule
+    took the type name and its brace for a value (the FP bank, ferret-scan)."""
+
+    def test_a_composite_literal_after_a_label_is_no_secret(self):
+        for text in ('\tm["API_KEY"] = TypeMeta{DisplayName: "API key", Severity: 3}\n',
+                     '\tm["SEC' + 'RETS"] = TypeMeta{\n\t\tDisplayName: "Secrets",\n\t}\n',
+                     'token := TokenSpec{Kind: "bearer"}\n'):
+            for channel in ("prompt", "tool"):
+                with self.subTest(text=text[:24], channel=channel):
+                    self.assertEqual([text[f.start:f.end] for f in Detector().findings(text, channel=channel)], [])
+
+    def test_a_value_with_one_capital_or_a_digit_before_a_brace_stays_a_secret(self):
+        for v in ("Hunterxq{", "Zq7" + "vR2pLx{", "Xk9" + "Winter{"):
+            with self.subTest(value=v[:3]):
+                self.assertEqual(values("password: " + v), [v])
+
+
 class GrepContextLineTests(unittest.TestCase):
     def test_a_grep_context_line_of_a_test_file_is_a_fixture(self):
         line = '    api_key = "' + PW + '"'

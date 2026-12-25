@@ -726,6 +726,9 @@ _TYPE_OPEN = (r"(?:typing\.)?(?:List|Dict|Optional|Union|Tuple|Set|FrozenSet|Seq
               r"Iterator|Callable|Type|Literal|Annotated|Awaitable|Generator|list|dict|tuple|set|frozenset|type)")
 _NESTED_TYPE_RE = _LazyRx(r"(?:" + _TYPE_OPEN + r"\[){2,}(?:str|int|float|bool|bytes|object|Any|None|"
                           + _TYPE_OPEN + r")")
+# the start of a composite literal of a type with two or more capitals, cut at its brace or its first field: Go
+# `TypeMeta{` and `TypeMeta{DisplayName:` after `m["API_KEY"] =` (#172, FP bank). `Hunter{` stays a value
+_COMPOSITE_LITERAL_RE = _LazyRx(r"[A-Z][a-z]*(?:[A-Z][a-z]*)+\{(?:[A-Z][A-Za-z]*:)?")
 _GLOB_RE = _LazyRx(r"[:/._-]\*$|^\*\.\w+$|/\*[/.]")   # token:*, *.py, logs/*.txt; a star inside a value stays
 _NUMBER_RE = _LazyRx(r"\d{1,3}(?:_\d{3})+|\d+(?:_\d+)+")
 _PRIVATE_NAME_RE = _LazyRx(r"_[A-Za-z][A-Za-z_]*")
