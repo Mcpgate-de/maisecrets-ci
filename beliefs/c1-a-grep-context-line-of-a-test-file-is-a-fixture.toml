@@ -3,12 +3,15 @@ belief = "c1-a-grep-context-line-of-a-test-file-is-a-fixture"
 kind = "invariant"
 control = "C1"
 serves = ["M1.3"]
-statement = "Since #172 a label hit on a grep context line (path-N-, from grep -A, -B or -C) is a fixture when its file is a test file, as on a match line (path:N:). The path is the one split before -N- that ends in a file name with an extension; no such split or more than one (test_config-1-password=, a.py-2-b.py-3-) keeps the hit, and so does a real-value file such as an .env."
+statement = "Since #172 a label hit on a grep context line (path-N-, from grep -A, -B or -C) is a fixture when its file is a test file, as on a match line (path:N:). The path is the one split before -N- that ends in a file name with an extension; no such split or more than one (test_config-1-password=, a.py-2-b.py-3-) keeps the hit, and so does a real-value file such as an .env. The check of a path reads the e2e and real-value file names in its last part, in linear time."
 runner = ["tests/test_codex_false_alarms.py::GrepContextLineTests::test_a_grep_context_line_of_a_test_file_is_a_fixture",
           "tests/test_codex_false_alarms.py::GrepContextLineTests::test_the_file_of_a_context_line_is_the_one_split_before_a_file_name",
           "tests/test_codex_false_alarms.py::GrepContextLineTests::test_a_context_line_of_a_test_file_in_a_folder_with_a_number_is_a_fixture",
           "tests/test_codex_false_alarms.py::GrepContextLineTests::test_no_grep_line_and_a_split_with_no_file_name_keep_their_hit",
-          "tests/test_codex_false_alarms.py::GrepContextLineTests::test_a_context_line_counts_as_the_match_line_of_the_same_file"]
+          "tests/test_codex_false_alarms.py::GrepContextLineTests::test_a_context_line_counts_as_the_match_line_of_the_same_file",
+          "tests/test_lone_first_line.py::LoneFirstLineTests::test_the_file_of_a_context_line_is_the_one_of_before",
+          "tests/test_lone_first_line.py::LoneFirstLineTests::test_a_long_grep_prefix_takes_linear_time",
+          "tests/test_lone_first_line.py::LoneFirstLineTests::test_a_long_path_takes_linear_time_in_the_test_path_check"]
 
 [[proof]]
 path = "a context line is never read"
@@ -19,11 +22,57 @@ replace = '''        if False:'''
 [[proof]]
 path = "the first of several splits is taken"
 file = "maisecrets/detection/text_index.py"
-find = '''    return paths[0] if len(paths) == 1 else ""'''
-replace = '''    return paths[0] if paths else ""'''
+find = '''            if len(paths) > 1:
+                return ""'''
+replace = '''            if False:
+                return ""'''
 
 [[proof]]
 path = "a split with no file name counts"
 file = "maisecrets/detection/text_index.py"
-find = '''    paths = [token[:m.start()] for m in _GREP_CONTEXT_RE.finditer(token) if _FILE_NAME_RE.search(token[:m.start()])]'''
-replace = '''    paths = [token[:m.start()] for m in _GREP_CONTEXT_RE.finditer(token)][-1:]'''
+find = '''        if _FILE_END_RE.search(token, max(0, m.start() - 10), m.start()):'''
+replace = '''        if True:'''
+
+[[proof]]
+path = "each split searches the whole part before it again"
+file = "maisecrets/detection/text_index.py"
+find = '''    paths = []
+    for m in _GREP_CONTEXT_RE.finditer(token):
+        if _FILE_END_RE.search(token, max(0, m.start() - 10), m.start()):
+            paths.append(token[:m.start()])
+            if len(paths) > 1:
+                return ""
+    return paths[0] if paths else ""'''
+replace = '''    paths = [token[:m.start()] for m in _GREP_CONTEXT_RE.finditer(token) if _FILE_NAME_RE.search(token[:m.start()])]
+    return paths[0] if len(paths) == 1 else ""'''
+
+[[proof]]
+path = "a split reads only 9 characters before it"
+file = "maisecrets/detection/text_index.py"
+find = '''        if _FILE_END_RE.search(token, max(0, m.start() - 10), m.start()):'''
+replace = '''        if _FILE_END_RE.search(token, max(0, m.start() - 9), m.start()):'''
+
+[[proof]]
+path = "the e2e name is searched in the whole path"
+file = "maisecrets/detection/text_index.py"
+find = '''    if not (_TEST_PATH_RE.search(path) or _E2E_NAME_RE.search(name)):'''
+replace = '''    if not (_TEST_PATH_RE.search(path) or _E2E_NAME_RE.search(path)):'''
+
+[[proof]]
+path = "each start of a part reads the rest of it for e2e"
+file = "maisecrets/detection/text_index.py"
+find = '''                           r"|(?:^|[/\\])(?:test_[^/\\]*|[^/\\]*_test\.\w+|[^/\\]*\.(?:test|spec)\.\w+|conftest\.py)$")'''
+replace = '''                           r"|(?:^|[/\\])[^/\\]*[._-]e2e[._-][^/\\]*$"
+                           r"|(?:^|[/\\])(?:test_[^/\\]*|[^/\\]*_test\.\w+|[^/\\]*\.(?:test|spec)\.\w+|conftest\.py)$")'''
+
+[[proof]]
+path = "a real-value name may start inside the file name"
+file = "maisecrets/detection/text_index.py"
+find = '''    return not (_REAL_VALUE_NAME_RE.match(name) or _REAL_VALUE_DIR_RE.search(path, lf + 1))'''
+replace = '''    return not (_REAL_VALUE_NAME_RE.search(name) or _REAL_VALUE_DIR_RE.search(path, lf + 1))'''
+
+[[proof]]
+path = "a real-value folder before an inner LF counts"
+file = "maisecrets/detection/text_index.py"
+find = '''    return not (_REAL_VALUE_NAME_RE.match(name) or _REAL_VALUE_DIR_RE.search(path, lf + 1))'''
+replace = '''    return not (_REAL_VALUE_NAME_RE.match(name) or _REAL_VALUE_DIR_RE.search(path))'''
