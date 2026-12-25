@@ -221,6 +221,24 @@ class FilterTests(unittest.TestCase):
             with self.subTest(filter=name):
                 self.assert_text(first)
 
+    def test_joined_tech_names_and_references_are_refused(self):
+        # Gate B round of 891dee4f: tech names joined by | & !, and a reference (a short word, # and a code, or
+        # another sign and 6 hex digits or more), in id fields too through the exact spread
+        for first in ("IPv6|" + "IPv4", "macOS|" + "iOS17", "OAuth2&" + "OIDC", "PCIe4|" + "NVMe", "DDR5&" + "PCIe5",
+                      "Http2&" + "Grpc", "Kafka3&" + "Zk", "IPv6!" + "Only", "PO#" + "A12bC3d", "SKU#" + "Ab12Cd34",
+                      "Inv#" + "2024aBc", "Order#" + "x7Kp2Q", "Ref#" + "AbCd1234", "RMA#" + "7aB2c9",
+                      "Err!" + "88E6DE68", "Job|" + "29d1aFf"):
+            with self.subTest(first=first[:4]):
+                self.assert_text(first)
+
+    def test_a_password_beside_a_joined_or_reference_form_stays_masked(self):
+        # a long or camelCase part is no tech name, a prefix in small letters is no reference word, and a hex code of
+        # five digits after a sign other than # stays a password (Abc!E42a7)
+        for first in ("TheBox" + "V4&Sun", "xDelta" + "7!Kq", "dfwsy#" + "FRZ2616", "ysrrCK#" + "ym2591",
+                      "Abc!" + "E42a7", "Kx7#pQ2" + "!vR9m"):
+            with self.subTest(first=first[:4]):
+                self.assertEqual(by_field(first + NOTE), [("SECRET", first)])
+
     def test_short_or_mixed_case_humps_are_no_words(self):
         # a name needs words: humps of three letters, one small letter or a word in mixed case make no name; a code of
         # hex digits needs a word of four letters beside it; two numbers need a run of three letters
@@ -733,18 +751,21 @@ class DeadlineTests(unittest.TestCase):
     def test_findings_with_raises_with_the_findings_and_the_timing(self):
         from unittest import mock
 
-        from maisecrets.detection import ScanIncomplete, field_lines
+        from maisecrets.detection import ScanIncomplete, enclosing, field_lines
         from maisecrets.detection import Match, late_rules
         text, fields = self.many("\nmore")
         at = text.index("more")
         part = Match("private-key-body", "SECRET", "more", at, at + 4, 1.0, None)   # a key part, as late_rules gives
+        w = text.index("Friday")   # the rest of a password around a token, as enclosing.key_parts gives (#262)
+        rest = Match("password", "SECRET", "Friday", w, w + 6, 1.0, None)
         end = time.monotonic() + 3
         with mock.patch.object(field_lines, "lone_added", late_then(field_lines.lone_added, end)), \
-                mock.patch.object(late_rules, "keys", lambda *a, **k: [part]):
+                mock.patch.object(late_rules, "keys", lambda *a, **k: [part]), \
+                mock.patch.object(enclosing, "key_parts", lambda *a, **k: [rest]):
             with self.assertRaises(ScanIncomplete) as cut:   # the deadline passes when the step has started
                 D.findings_with(text, "tool", fields=fields, deadline=end)
         got = [text[m.start:m.end] for m in cut.exception.findings]
-        self.assertEqual((got[-2:], got.count(PASSWORDS[0]), len(got)), ([self.KEY, "more"], 0, 2))
+        self.assertEqual((got, got.count(PASSWORDS[0])), (["Friday", self.KEY, "more"], 0))
         self.assertIsNotNone(cut.exception.timing)
 
     def test_findings_with_past_the_deadline_before_the_step_gives_its_result(self):

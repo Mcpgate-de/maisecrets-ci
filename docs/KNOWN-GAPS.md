@@ -118,6 +118,9 @@ a to-do.
   `Tiger$1978` form, but it also masked 395 of 3,170 branch names such as `User#526`: it is not in. The step also leaves
   in the clear a token with markup or URL encoding, a first line after a blank line, a string without a label (the
   root, an item of a list at the root), a line break other than LF or CR (U+2028), a tab and text on the first line,
+  parts of 2 to 5 letters and a number joined by `|`, `&` or `!` (`IPv6|IPv4`, `Kafka3&Zk`), a reference (a short word
+  in capitals or with a capital first, then `#` and a code, or another sign and 6 hex digits or more: `PO#A12bC3d`,
+  `Err!88E6DE68`; on generated passwords 4 of 166 and 8 of 266 cases of a hit lost it),
   a field of one line, and a token where the name service of findings_with() covers a part of it. Two forms stay in
   the clear by decision. A first line of letters and digits only: such a rule gave 3 more hits in the false-alarm
   bank (1,634,767 lines) and masked 1,575 to 1,925 of 2,000 random ids of 12 to 24 characters. A password alone as

@@ -1747,7 +1747,7 @@ class Detector(_LabelNumbers):
                          if text[s:e] not in allowed]
                 found = sorted(found + extra, key=lambda m: (m.start, m.end)) if extra else found
             if fields:
-                found = self._run(lone_after, text, found, fields, channel, keys, deadline, path, status)
+                found = self._run(lone_after, text, found, fields, channel, keys, deadline, path, status, wide)
             done(n)   # after the last step: a cut in it reports no full count
         return Result(_enclosing.merge(text, _late.last(text, found, keys), wide), status)
 

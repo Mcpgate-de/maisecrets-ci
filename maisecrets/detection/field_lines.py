@@ -276,6 +276,10 @@ _SIGNS = re.compile(r"[^A-Za-z0-9]+")
 _HUMP = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])")
 # an id: a ticket key first (PBE-2738_Hotfix), a prefix of a type in small letters (cus_, pi_, prod_, price_1)
 _ID_START = re.compile(r"[A-Z][A-Z0-9]{1,9}-\d|[a-z]{2,8}_[A-Za-z0-9]")
+# tech names joined by | & ! (IPv6|IPv4, OAuth2&OIDC, IPv6!Only); a reference: a short word in capitals or with a
+# capital first, then # and a code (PO#A12bC3d, RMA#7aB2c9) or another sign and 6 hex digits or more (Err!88E6DE68)
+_JOINED = re.compile(r"[A-Za-z]{2,5}\d{0,2}(?:[|&!][A-Za-z]{2,5}\d{0,2})+"
+                     r"|(?:[A-Z][a-z]{0,5}|[A-Z]{2,6})(?:#[A-Za-z0-9]+|[!$%&*|~][0-9A-Fa-f]{6,})")
 # markup around a word (**Deploy1**, `x`, _x_, **Step7**!) and a run of URL encoding (%3D, Cache%20Login9)
 _MARKUP = frozenset("*_~`")
 _URL_CODE = re.compile(r"%[0-9A-Fa-f]{2}")
@@ -372,7 +376,7 @@ def _lone_token(v: str) -> bool:
         return False   # letters, digits, - _ + only: an id of base64url (nanoid, a video id) or base64 has this form
     if v[0] in _MARKUP and v[-1] == v[0] or any(c * 2 in v for c in _MARKUP) or _URL_CODE.search(v):
         return False
-    if _ID_START.match(v) or _named(v) or _b64_text(v):
+    if _ID_START.match(v) or _JOINED.fullmatch(v) or _named(v) or _b64_text(v):
         return False
     return core.bare_value_is_a_credential(v)
 
@@ -589,10 +593,11 @@ def _lone_merge(text: str, hits: list, also, found: list) -> list:
 
 
 def lone_after(text: str, found: list, fields, channel: str, keys: list, deadline, path: str = "",
-               status=None) -> list:
+               status=None, wide=()) -> list:
     """findings_with(): lone_added after the answer of the name service, with the key parts as taken. A ScanIncomplete
-    carries the findings so far with the key parts (as after_keys) and the timing record. After a name service that
-    timed out, or past the deadline, it adds nothing: findings_with() returns its Result, as without this step."""
+    carries the findings so far with the key parts (as after_keys), the rest of a password around a token (`wide`,
+    #262) and the timing record. After a name service that timed out, or past the deadline, it adds nothing:
+    findings_with() returns its Result, as without this step."""
     from . import core, timing
     if getattr(status, "reason", None) == "timeout" or core._deadline.passed(deadline):
         return found
@@ -600,7 +605,7 @@ def lone_after(text: str, found: list, fields, channel: str, keys: list, deadlin
         try:
             return lone_added(text, found, fields, channel, keys, deadline, path)
         except core.ScanIncomplete as cut:
-            cut.findings = core._late.last(text, cut.findings, keys)
+            cut.findings = core._enclosing.merge(text, core._late.last(text, cut.findings, keys), wide)
             raise
 
 
