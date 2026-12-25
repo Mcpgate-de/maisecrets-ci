@@ -398,20 +398,94 @@ def report(rows: list) -> str:
 
 
 # ------------------------------------------------------------------ GitLab
-def _api(method: str, path: str, data: dict | None = None):
+LABEL = "format-watch"   # the label of each issue the watch opens; the issues are found by title, not by it (#280)
+RETRY = (429, 502, 503)   # a rate limit or a busy server: wait and ask again (#280)
+TRIES = 4
+WAIT_CAP = 60   # seconds of one wait
+WAIT_TOTAL = 120   # seconds of all waits of one request
+PAGES = 100   # pages of 100 issues: past them the list is no list (a server that repeats a page)
+MERGE_WINDOW = 180   # seconds to set the merge request to merge when its pipeline is green
+NOT_READY = (405, 422, 502, 503)   # no pipeline yet, or a busy server: the PUT is the same each time, so ask again
+PUBLISH_WINDOW = 900   # seconds from the start of publish() after which no request waits to try again; a request
+# itself still takes up to its 60 s timeout
+_deadline: float | None = None   # time.monotonic() at which publish() stops waiting; None outside it
+
+
+def _wait(e: urllib.error.HTTPError, attempt: int) -> int:
+    """The seconds before the next try: Retry-After as whole seconds, else 5, 10, 20 s (also for a date or a value
+    that is no number); at most WAIT_CAP."""
+    given = ((e.headers or {}).get("Retry-After") or "").strip()
+    seconds = int(given) if re.fullmatch(r"[0-9]{1,9}", given) else 5 * 2 ** attempt
+    return min(seconds, WAIT_CAP)
+
+
+def _request(method: str, path: str, data: dict | None = None, deadline: float | None = None) -> tuple:
+    """(the JSON answer, the response headers). After a 429, and after a 502 or 503 for a read, it waits and asks
+    again: at most TRIES times, WAIT_TOTAL s of waits, and never past `deadline` or the deadline of publish()."""
     base = os.environ.get("CI_API_V4_URL", "https://gitlab.com/api/v4")
     project = urllib.parse.quote(os.environ.get("CI_PROJECT_PATH", "Sprinterli/maisecrets"), safe="")
-    req = urllib.request.Request(f"{base}/projects/{project}{path}", method=method,
-                                 data=json.dumps(data).encode() if data is not None else None,
-                                 headers={"PRIVATE-TOKEN": os.environ["FORMAT_WATCH_TOKEN"],
-                                          "Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=60) as r:
-        return json.loads(r.read() or b"null")
+    ends = [d for d in (deadline, _deadline) if d is not None]
+    waited = 0
+    for attempt in range(TRIES):
+        req = urllib.request.Request(f"{base}/projects/{project}{path}", method=method,
+                                     data=json.dumps(data).encode() if data is not None else None,
+                                     headers={"PRIVATE-TOKEN": os.environ["FORMAT_WATCH_TOKEN"],
+                                              "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                return json.loads(r.read() or b"null"), r.headers
+        except urllib.error.HTTPError as e:
+            # a write is tried again only after a 429: after a 502 or 503 the server may have made the issue
+            again = e.code == 429 or (e.code in RETRY and method == "GET")
+            wait = _wait(e, attempt) if again and attempt + 1 < TRIES else None
+            if wait is None or waited + wait > WAIT_TOTAL or any(time.monotonic() + wait > d for d in ends):
+                raise
+            time.sleep(wait)
+            waited += wait
+    raise AssertionError("unreachable")
 
 
-def _issues(title: str, state: str) -> list:
-    found = _api("GET", f"/issues?state={state}&in=title&per_page=100&search=" + urllib.parse.quote(title))
-    return [i for i in found or [] if i["title"] == title]
+def _api(method: str, path: str, data: dict | None = None, deadline: float | None = None):
+    return _request(method, path, data, deadline)[0]
+
+
+class Issues:
+    """The issues of the project, read once: a list request per page of 100, following the server's X-Next-Page,
+    however many rows ask (#280: a title search per row ran into GitLab's search rate limit). With 100 or 200 issues
+    and no X-Next-Page header it asks for one more, empty page. Every issue counts by its title, with or without the
+    watch's label, as the title search did. The run's own writes go into the list, so a later row sees the issue an
+    earlier row opened or renamed."""
+
+    def __init__(self) -> None:
+        self._all: list | None = None
+
+    def all(self) -> list:
+        if self._all is None:
+            # pages by offset: an issue deleted between two page reads can shift one past them (a window of seconds)
+            got, page, seen = [], 1, set()
+            while True:
+                if page in seen or len(seen) >= PAGES:
+                    raise RuntimeError(f"the issue list repeats or does not end (page {page})")
+                seen.add(page)
+                part, headers = _request("GET", f"/issues?state=all&per_page=100&page={page}")
+                got += part or []
+                nxt = (headers or {}).get("X-Next-Page")
+                if nxt is None:   # no header: a full page may have a successor
+                    if len(part or []) < 100:
+                        break
+                    page += 1
+                elif re.fullmatch(r"[0-9]+", nxt.strip()):
+                    page = int(nxt)
+                else:   # empty: the last page
+                    break
+            self._all = got
+        return self._all
+
+    def titled(self, title: str, state: str) -> list:
+        return [i for i in self.all() if i.get("title") == title and i.get("state") == state]
+
+    def made(self, issue: dict, title: str) -> None:
+        self.all().append({"state": "opened", **(issue or {}), "title": title})
 
 
 def decidable(row: dict) -> bool:
@@ -420,16 +494,18 @@ def decidable(row: dict) -> bool:
     return not row["why"].startswith("the probe failed") and holdable(row["id"])
 
 
-def decided(rows: list) -> list:
+def decided(rows: list, known: Issues | None = None) -> list:
     """The ask rows whose issue for this fingerprint a person closed: the decision is made, so the entry goes into
     the snapshot. Not an entry whose probe failed (that is no question to a person), and not one without a
     fingerprint."""
+    known = known or Issues()
     return [r for r in rows if r["kind"] == "ask" and r.get("fp") and decidable(r)
-            and not _issues(issue_title(r), "opened") and _issues(issue_title(r), "closed")]
+            and not known.titled(issue_title(r), "opened") and known.titled(issue_title(r), "closed")]
 
 
-def open_issues(rows: list) -> int:
+def open_issues(rows: list, known: Issues | None = None) -> int:
     """Open an issue per ask entry that has no open one; above MAX_ISSUES one issue lists them. The number opened."""
+    known = known or Issues()
     ask = [r for r in rows if r["kind"] == "ask"]
     if len(ask) > MAX_ISSUES:
         title = "format watch: many entries need a look"
@@ -437,32 +513,34 @@ def open_issues(rows: list) -> int:
                 "Look at the list, then take the entries with `python3 scripts/watch_formats.py update` or open "
                 "an issue for the ones that need a rule.", ""]
         body += [f"- {r['source']} `{safe(r['id'])}` ({r['change']}): {r['why']}" for r in ask]
-        kept = _issues(title, "opened")
+        kept = known.titled(title, "opened")
         if kept:   # the list of today replaces the list of an earlier day
             _api("PUT", f"/issues/{kept[0]['iid']}", {"description": "\n".join(body) + "\n"})
             print(f"issue kept and updated: {title} ({len(ask)} entries)")
             return 0
-        made = _api("POST", "/issues", {"title": title, "description": "\n".join(body) + "\n",
-                                         "labels": "format-watch"})
+        made = _api("POST", "/issues", {"title": title, "description": "\n".join(body) + "\n", "labels": LABEL})
+        known.made(made, title)
         print(f"issue opened: #{made['iid']} {title}")
         return 1
     opened = 0
     for row in ask:
         title = issue_title(row)
-        if _issues(title, "opened"):
+        if known.titled(title, "opened"):
             print(f"issue kept: {title}")
             continue
-        if not decidable(row) and _issues(title, "closed"):   # a person closed it: no new issue every day
+        if not decidable(row) and known.titled(title, "closed"):   # a person closed it: no new issue every day
             print(f"issue closed by a person, not opened again: {title}")
             continue
         stem = title.rsplit(" (", 1)[0]
-        older = [i for i in _api("GET", "/issues?state=opened&in=title&per_page=100&search="
-                                 + urllib.parse.quote(stem)) or [] if i["title"].rsplit(" (", 1)[0] == stem]
+        older = [i for i in known.all() if i.get("state") == "opened"
+                 and i.get("title", "").rsplit(" (", 1)[0] == stem]
         if older:   # the rule text changed while its issue was open: that issue now asks about this version
             _api("PUT", f"/issues/{older[0]['iid']}", {"title": title, "description": issue_body(row)})
+            older[0]["title"] = title
             print(f"issue updated to the new version: #{older[0]['iid']} {title}")
             continue
-        made = _api("POST", "/issues", {"title": title, "description": issue_body(row), "labels": "format-watch"})
+        made = _api("POST", "/issues", {"title": title, "description": issue_body(row), "labels": LABEL})
+        known.made(made, title)
         print(f"issue opened: #{made['iid']} {title}")
         opened += 1
     return opened
@@ -505,13 +583,17 @@ def open_mr(rows: list) -> bool:
                                           "description": body + "\n\nOpened by scripts/sort_format_watch.py.",
                                           "remove_source_branch": True})
     print(f"merge request opened: !{mr['iid']}")
-    for _ in range(18):   # merge it when its pipeline is green; the pipeline may not exist yet
+    # merge it when its pipeline is green; the pipeline may not exist yet. One deadline for all tries and their waits,
+    # never past the one of publish(); a rate limit that outlasts the waits of _request() stops trying (#280)
+    end = min([time.monotonic() + MERGE_WINDOW] + ([_deadline] if _deadline is not None else []))
+    while True:
         try:
-            _api("PUT", f"/merge_requests/{mr['iid']}/merge?merge_when_pipeline_succeeds=true")
+            _api("PUT", f"/merge_requests/{mr['iid']}/merge?merge_when_pipeline_succeeds=true", deadline=end)
             print(f"!{mr['iid']} merges when its pipeline is green")
             return True
         except urllib.error.HTTPError as e:
-            if e.code in (401, 403):   # no right to merge: waiting changes nothing
+            # a 429 here outlasted the waits of _request(); no right or a conflict: waiting changes nothing
+            if e.code not in NOT_READY or time.monotonic() + 10 > end:
                 break
             time.sleep(10)
     print(f"!{mr['iid']} could not be set to merge by itself; merge it by hand")
@@ -520,7 +602,17 @@ def open_mr(rows: list) -> bool:
 
 def publish(out: Path) -> int:
     """The second job: take the snapshot and the rows that the first job wrote, open the merge request and the
-    issues. It reads no catalog, so the token never runs next to parsed upstream data."""
+    issues. It reads no catalog, so the token never runs next to parsed upstream data. Its GitLab requests stop waiting
+    after PUBLISH_WINDOW s."""
+    global _deadline
+    _deadline = time.monotonic() + PUBLISH_WINDOW
+    try:
+        return _publish(out)
+    finally:
+        _deadline = None
+
+
+def _publish(out: Path) -> int:
     sorted_json = out / "sorted.json"
     if not sorted_json.is_file() or sorted_json.is_symlink():
         print("no sorted entry: nothing to publish")
@@ -538,7 +630,7 @@ def publish(out: Path) -> int:
             print(f"{name} in the artifact is no snapshot: nothing published")
             return 1
         (ROOT / "docs" / name).write_text(text, encoding="utf-8")
-    took = decided(rows)
+    took = decided(rows, Issues())   # one read of the issues per step, not one search per row (#280)
     if took:   # a person closed the issue: take the entry, with the fingerprint the first job read
         snap, fps = snapshot_after((ROOT / "docs" / "format-watch.txt").read_text(encoding="utf-8"),
                                    (ROOT / "docs" / "format-watch-fp.txt").read_text(encoding="utf-8"),
@@ -548,7 +640,7 @@ def publish(out: Path) -> int:
         (ROOT / "docs" / "format-watch-fp.txt").write_text(fps, encoding="utf-8")
         rows = [dict(r, kind="known", why="a person closed its issue") if r in took else r for r in rows]
     ok = open_mr(rows)
-    opened = open_issues(rows)
+    opened = open_issues(rows, Issues())   # read again after the merge request: an issue made meanwhile counts
     return 1 if not ok else ASK if opened else 0
 
 
