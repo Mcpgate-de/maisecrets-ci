@@ -13,6 +13,7 @@ Run: python3 -m unittest tests.test_lone_first_line -v
 """
 from __future__ import annotations
 
+import functools
 import os
 import sys
 import time
@@ -22,6 +23,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _isolate  # noqa: E402,F401  first: a temp vault home, never the real one
 from _timing import assert_linear  # noqa: E402
+
+# growth only, no CPU bound: GitHub windows-latest took 3.4 s of CPU for one large input. 60 s of wall time stops a hang
+grows_linearly = functools.partial(assert_linear, hang=float("inf"), wall=60.0)
 
 from maisecrets.detection import NO_REFERENCES, NO_SOURCES, Active, Detector, Host, leaves  # noqa: E402
 
@@ -150,17 +154,16 @@ class LoneFirstLineTests(unittest.TestCase):
             text = (pw + "\n") * n
             return text, [(i * (len(pw) + 1), len(text), ("notes",)) for i in range(n)]
 
-        # 20,000: 40,000 took 1.7 s of CPU on Python 3.9 alone and 3.8 s at load 100, over the 3 s bound
-        assert_linear(self, step, many, 20000)
-        assert_linear(self, step, nested, 40000)
+        grows_linearly(self, step, many, 20000)
+        grows_linearly(self, step, nested, 40000)
 
         def nested_cr(n):   # the same with CR alone: the window of each hit reads to the LF, here the end
             text = (pw + "\r") * n
             return text, [(i * (len(pw) + 1), len(text), ("notes",)) for i in range(n)]
-        assert_linear(self, step, nested_cr, 40000)
-        assert_linear(self, step, lambda n: ("Kx7#" * n + NOTE, [(0, 4 * n + len(NOTE))]), 400000)
-        assert_linear(self, step, lambda n: ("K" + " " * n + "x\n" + " " * n + "y", [(0, 2 * n + 4)]), 400000)
-        assert_linear(self, lambda a: D.findings(a[0], channel="tool", fields=a[1]), many, 400)
+        grows_linearly(self, step, nested_cr, 40000)
+        grows_linearly(self, step, lambda n: ("Kx7#" * n + NOTE, [(0, 4 * n + len(NOTE))]), 400000)
+        grows_linearly(self, step, lambda n: ("K" + " " * n + "x\n" + " " * n + "y", [(0, 2 * n + 4)]), 400000)
+        grows_linearly(self, lambda a: D.findings(a[0], channel="tool", fields=a[1]), many, 400)
 
         def blank_first(n):   # a span from each blank of a long first line
             return " " * n + "\nx", [(a, n + 2) for a in range(n)]
@@ -169,10 +172,10 @@ class LoneFirstLineTests(unittest.TestCase):
             text = pw + "\n" + " " * n + "x"
             return text, [(0, b) for b in range(len(pw) + 2, len(text) + 1)]
 
-        assert_linear(self, step, blank_first, 40000)
+        grows_linearly(self, step, blank_first, 40000)
         # a long first line of signs and a span from each of its characters: the length is checked before a copy
-        assert_linear(self, step, lambda n: ("?" * n + "\nx", [(a, n + 2) for a in range(n)]), 40000)
-        assert_linear(self, step, blank_tail, 40000)
+        grows_linearly(self, step, lambda n: ("?" * n + "\nx", [(a, n + 2) for a in range(n)]), 40000)
+        grows_linearly(self, step, blank_tail, 40000)
         text, spans = blank_tail(40000)
         self.assertEqual([(m.start, m.end) for m in step((text, spans))], [(0, len(pw))], "the last span finds it")
 
