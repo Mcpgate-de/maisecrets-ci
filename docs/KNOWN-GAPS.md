@@ -17,7 +17,12 @@ a to-do.
   around an address the cell is masked whole as a password). A password part can still stay in the
   clear beside an address where the row is not taken: a cell with a space in it after CR CR LF, a bar table in the
   next field, and a row behind spaces whose cell does not read as a password. A row whose name cell starts with `password:` can leave the part
-  before the comma in the clear (as in 0.9.64).
+  before the comma in the clear (as in 0.9.64). Rows in the string before the one with the header (#238)
+  are found only when that string holds nothing but rows of the header's width and one of them shows a password (a
+  URL or a value of three kinds of characters); a string with a line of prose before the rows gives nothing. One
+  Markdown row `| Password | value |` alone (#239) is found on the tool channel when its value has three kinds of
+  characters or a sign; the prompt channel does not read it. In layout json a CSV table split
+  over two strings gives nothing, also with the header first (as before #238).
 - **A password export or table in other spellings of a line (#208).** An export or a bar or tab table is found at
   the start of a text, after a line end (LF, CRLF or CR alone), at the start of a field and behind an indent. It is
   not found when its lines end with U+2028 or U+2029, a literal `\n` or an HTML `<br>`, inside a JSON-encoded

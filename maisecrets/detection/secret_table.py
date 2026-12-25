@@ -27,6 +27,10 @@ _PAIR_SIGN_RE = _LazyRx(r"[!@$%^&*()+?~<>\[\]{}|;'\"\\]|(?<=.)#")
 
 # `secret<TAB>value`: one name and one value on a line, with no header (#222)
 _TAB_PAIR_RE = _LazyRx(r" {0,8}([A-Za-z][\w.-]{0,40}(?: [\w.-]{1,30}){0,3}) {0,8}\t([^\t\r\n]{4,200})")
+# `| Password | value |`: one Markdown row of a name and its value, with no header (#239). A value of three kinds of
+# characters (lower and upper case, digits) counts here as a sign: a row of bars is no plain text
+_BAR_PAIR_RE = _LazyRx(r" {0,8}\| {0,8}(\**`?[A-Za-z][\w.-]{0,40}(?: [\w.-]{1,30}){0,3}`?\**) {0,8}\|"
+                       r"([^|\r\n]{4,200})\| {0,8}")
 # the type of a column in the listing of a database table or a schema: `password<TAB>varchar(255)`
 _COLUMN_TYPE_RE = _LazyRx(r"(?i)[a-z]+(?: [a-z]+)?\d{0,3}(?: ?\(\d{1,5}(?:, ?\d{1,5})?\))(?:\[\])?(?: (?:not )?null)?"
                           r"|(?:u?int|float|varchar|nvarchar|string|bytes|utf|utf8mb|latin|char|decimal|numeric|bigint"
@@ -34,15 +38,19 @@ _COLUMN_TYPE_RE = _LazyRx(r"(?i)[a-z]+(?: [a-z]+)?\d{0,3}(?: ?\(\d{1,5}(?:, ?\d{
 
 
 def _pair_hits(text: str) -> list:
-    """The value of each tab pair whose name is a password, a secret or a token. A value must read as a password: a
-    count, a word and the type of a column do not."""
+    """The value of each tab pair or bar pair whose name is a password, a secret or a token. A value must read as a
+    password: a count, a word and the type of a column do not."""
+    from .export_cells import three_kinds
     from .personal import _md_column
     out = []
-    for line, at in zip(*_table_lines(text, _LINE_END_RE)) if "\t" in text else ():
+    for line, at in zip(*_table_lines(text, _LINE_END_RE)) if "\t" in text or "|" in text else ():
         m = _TAB_PAIR_RE.fullmatch(line) if "\t" in line else None
-        v = m[2].strip() if m else ""
-        if v and _secret_column(_md_column(m[1])) == "password" and _cell_ok(v, "password") \
-                and not _COLUMN_TYPE_RE.fullmatch(v) and _PAIR_SIGN_RE.search(v):
+        bar = m is None and "|" in line
+        if bar:
+            m = _BAR_PAIR_RE.fullmatch(line)
+        v = m[2].strip().strip("*`").strip() if m else ""
+        if v and _secret_column(_md_column(m[1].strip("*` "))) == "password" and _cell_ok(v, "password") \
+                and not _COLUMN_TYPE_RE.fullmatch(v) and (_PAIR_SIGN_RE.search(v) or bar and three_kinds(v)):
             a = at + m.start(2) + m[2].index(v)
             out.append((a, a + len(v), "secret-under-password-column", "SECRET"))
     return out
