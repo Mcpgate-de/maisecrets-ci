@@ -127,6 +127,9 @@ from .encoded_mail import (  # noqa: F401
     _OWNER_PAIRS, _OWNER_TAILS, _FILE_EXTENSIONS, _names_a_mail_column,
 )
 from .wordlists import words as _words, word_tuple as _word_tuple
+from .copy_scan import _WINDOW_BEFORE, _WINDOW_AFTER, _changed_windows_scan, _scan_cleaned_copy  # noqa: F401
+from .term_claims import _claim, _WORD_CHAR_RE, _term_rest  # noqa: F401
+from .rule_of_your_own import _USER_TYPE_RE, user_rule  # noqa: F401
 
 RULES_DIR = Path(__file__).resolve().parent / "rules"
 
@@ -3157,165 +3160,6 @@ def _personal_hits(text: str, enabled, found: list, taken_starts: list, taken_en
 PHONE_TAKES_DOCUMENT = frozenset({"US_DRIVER_LICENSE", "US_PASSPORT"})
 
 
-_WINDOW_BEFORE = 2048  # context a rule may read before a value: a label 200, a context word 80, an AWS key id up to
-_WINDOW_AFTER = 512    # four lines of 400 before its secret (aws-secret-after-access-key); after it: a context word 40
-
-
-def _changed_windows_scan(text: str, norm, enabled, channel: str = "prompt", path: str = "", keep=None,
-                          mapped=None) -> list:
-    """The hits of the cleaned copy, scanned only around its changed lines: each changed line with the whole lines
-    that hold the _WINDOW_BEFORE characters before it and the _WINDOW_AFTER characters after it, windows that touch
-    merged. A line the stages left alone holds the hits the raw scan already has, and a rescan of the whole text
-    doubled the time of a 70 KB tool result with one coloured line or one JWT."""
-    copy, starts, ends = norm.text, norm.starts, norm.ends
-    windows: list = []
-    a = 0
-    n = len(copy)
-    while a <= n:
-        b = copy.find("\n", a)
-        b = n if b < 0 else b
-        # the original range of this line, from after the previous line break to this one: deleted characters at
-        # its edges and a line that only deleted characters held count as a change (Gate A, round 2)
-        oa = ends[a - 1] if a > 0 else 0
-        ob = starts[b] if b < n else len(text)
-        if (ob - oa != b - a or text[oa:ob] != copy[a:b]) and (keep is None or keep(copy[a:b])):
-            wa = copy.rfind("\n", 0, max(0, a - _WINDOW_BEFORE)) + 1 if a > _WINDOW_BEFORE else 0
-            wb = copy.find("\n", min(n, b + _WINDOW_AFTER))
-            wb = n if wb < 0 else wb
-            if windows and wa <= windows[-1][1] + 1:
-                windows[-1][1] = max(windows[-1][1], wb)
-            else:
-                windows.append([wa, wb])
-        a = b + 1
-    out = []
-    fields, spans = mapped or (copy_fields(text, starts), copy_spans(text, starts))
-    for wa, wb in windows:
-        w = copy[wa:wb]
-        with window_fields(w, fields, wa, wb), window_spans(w, spans, wa, wb):
-            found = _scan(w, enabled, _copy=True, channel=channel, path=path)
-        for m in found:
-            out.append(Match(m.kind, m.type, m.value, m.start + wa, m.end + wa, m.score, m.label))
-    return out
-
-
-def _scan_cleaned_copy(text: str, enabled, found: list, taken_starts: list, taken_ends: list,
-                       channel: str = "prompt", path: str = "", stages=None) -> None:
-    """The tool channel also scans a copy of the text without terminal and encoding disguises (ANSI codes, zero-width
-    characters, HTML entities, fullwidth letters, base64 and hex runs: maisecrets/detection/normalise.py). A hit of the
-    copy
-    redacts its original range, hidden characters included. The raw text's own hits came first and keep their spans,
-    except a part of a value that the copy sees whole: the whole replaces the part, or the rest reaches the model."""
-    try:
-        from .normalise import decodes, normalise, without_decode
-    except ImportError:   # a copy of detect.py without its sibling modules: the raw scan alone
-        return
-    norm = normalise(text) if stages is None else normalise(text, stages)
-    if norm.text is text:
-        return
-    by_start = {f.start: f for f in found}   # the taken spans never overlap, so a start names one
-    # the record fields and the fields= spans in the offsets of the copy, once for its window scan and its export
-    starts = norm.starts
-    fields = copy_fields(text, starts)
-    spans = copy_spans(text, starts)
-    copy_hits = _changed_windows_scan(text, norm, enabled, channel, path, mapped=(fields, spans))
-    if enabled is None or EXPORT_RULE in enabled or EXPORT_KEY in enabled:
-        # a header in colour or in entities: the table is read whole in the copy, not only around changed lines; a
-        # header that starts a field there starts a line (#210)
-        extra: list = []
-        with window_fields(norm.text, fields, 0, len(norm.text)):
-            copy_hits = _export_hits(norm.text, _lower(norm.text), path, extra) + copy_hits
-        if spans:   # each fields= span of the copy alone, as in the raw scan: a header only the copy shows (#210)
-            with field_spans(norm.text, spans):
-                copy_hits += list(_span_export_hits(norm.text, extra))
-        copy_hits += extra
-    plain = without_decode(text, norm)
-
-    def hits():   # lazy: a deadline in the second scan keeps the hits of the first
-        yield from ((norm, m) for m in copy_hits)
-        if plain is not None:
-            yield from ((plain, m) for m in _changed_windows_scan(text, plain, enabled, channel, path, keep=decodes))
-    for n, m in hits():
-        start, end = n.span(m.start, m.end)
-        lo = bisect.bisect_left(taken_starts, start)
-        if lo > 0 and taken_ends[lo - 1] > start:
-            lo -= 1
-        inside = [by_start[a] for a in taken_starts[lo:bisect.bisect_left(taken_starts, end)]]
-        if inside:
-            if all((f.start, f.end) == (start, end) for f in inside):
-                for f in inside:   # the same span: the copy may read the label whole
-                    if f.type == m.type and more_careful(m.label, f.label):
-                        found[found.index(f)] = by_start[f.start] = _replace(f, label=m.label)
-                continue
-            if not all(start <= f.start and f.end <= end for f in inside):
-                continue
-            for f in inside:
-                found.remove(f)
-                del by_start[f.start]
-                i = bisect.bisect_left(taken_starts, f.start)
-                del taken_starts[i], taken_ends[i]
-        found.append(Match(m.kind, m.type, text[start:end], start, end, m.score, m.label))
-        by_start[start] = found[-1]
-        i = bisect.bisect_left(taken_starts, start)
-        taken_starts.insert(i, start)
-        taken_ends.insert(i, end)
-
-
-def _claim(m: Match, text: str, found: list, starts: list, ends: list) -> None:
-    """A listed term (maisecrets/terms.py) that a rule found too, as an email address or a token-shaped case number:
-    the rule keeps its type, the span grows to cover both, and the kind is the term's. So the store keeps the entity
-    id, never the term, and the placeholder is never resolved (C26). Without this the rule's kind won, the store kept
-    the term, and its placeholder was resolved into commands and files (codex review of block 2)."""
-    hit = [f for f in found if f.start < m.end and m.start < f.end]
-    if not hit:
-        return                   # an allowed value holds the span: the person allowed exactly that text
-    if any(_WORD_CHAR_RE.search(text, f.start, m.start) or _WORD_CHAR_RE.search(text, m.end, f.end) for f in hit):
-        # a rule hit that holds more than the term (a password with a listed name in it) keeps its span and its
-        # kind: the store keeps the value whole, and a later output with it is masked whole. As a term the rest of
-        # the password went out in clear in each later output (#19). The parts of the term outside the taken
-        # spans are its own hits
-        _term_rest(m, text, found, starts, ends)
-        return
-    a, b = min([m.start] + [f.start for f in hit]), max([m.end] + [f.end for f in hit])
-    for f in hit:
-        found.remove(f)
-        i = starts.index(f.start)
-        del starts[i], ends[i]
-    if any(x < b and a < y for x, y in zip(starts, ends)):
-        found.extend(hit)        # the union would reach another taken span: leave the rules' hits as they were
-        for f in hit:
-            i = bisect.bisect_left(starts, f.start)
-            starts.insert(i, f.start)
-            ends.insert(i, f.end)
-        return
-    i = bisect.bisect_left(starts, a)
-    starts.insert(i, a)
-    ends.insert(i, b)
-    # a term on exactly the digits keeps their label (#169)
-    label = hit[0].label if len(hit) == 1 and (hit[0].start, hit[0].end) == (a, b) else None
-    found.append(Match(m.kind, hit[0].type, text[a:b], a, b, label=label))
-
-
-_WORD_CHAR_RE = _LazyRx(r"\w")
-
-
-def _term_rest(m: Match, text: str, found: list, starts: list, ends: list) -> None:
-    """The parts of a term outside every taken span, each a hit of the term when it holds a word character."""
-    lo, hi = bisect.bisect_left(ends, m.start + 1), bisect.bisect_left(starts, m.end)
-    pos, pieces = m.start, []
-    for x, y in zip(starts[lo:hi], ends[lo:hi]):
-        if x > pos:
-            pieces.append((pos, min(x, m.end)))
-        pos = max(pos, y)
-    if pos < m.end:
-        pieces.append((pos, m.end))
-    for a, b in pieces:
-        if _WORD_CHAR_RE.search(text, a, b):
-            i = bisect.bisect_left(starts, a)
-            starts.insert(i, a)
-            ends.insert(i, b)
-            found.append(Match(m.kind, m.type, text[a:b], a, b))
-
-
 def contains_secret(text: str) -> bool:
     return any(m.type in SECRET_TYPES for m in scan(text))
 
@@ -3330,32 +3174,6 @@ LazyRx = _LazyRx            # a regex compiled at its first use
 LazyRegex = _Lazy           # a compiled rule pattern with a time budget (the rules of your own)
 
 
-_USER_TYPE_RE = _LazyRx(r"[A-Z][A-Z0-9_]{0,40}")
-
-
-def user_rule(id: str, type: str, pattern: str, keywords=(), secret_group: int = 0) -> Rule:
-    """A rule of your own for Sources.user_rules: the stable way to make one (docs/DETECTION.md, "The API").
-
-    `id` names the rule (it becomes `user:<id>`, so no rule of your own takes the name of a built-in one), `type` the
-    placeholder type (SECRET, EMAIL, a name of your own in capitals), `pattern` a Python regex, `keywords` words of
-    which one must be in the text before the regex runs (lower case, the cheap prefilter), and `secret_group` the
-    group that holds the value (0: the whole match). A wrong argument raises ValueError. The Rule it returns is no
-    stable type: its other fields belong to the detector and can change in any version."""
-    if not isinstance(id, str) or not id or any(c.isspace() for c in id):
-        raise ValueError("user_rule: id must be a word without spaces")
-    if not isinstance(type, str) or not _USER_TYPE_RE.fullmatch(type):
-        raise ValueError("user_rule: type must be capitals, digits and _ (SECRET, EMAIL, MY_TYPE)")
-    try:
-        groups = re.compile(pattern).groups
-    except (re.error, TypeError) as e:
-        raise ValueError(f"user_rule: the pattern does not compile ({e})") from None
-    if not isinstance(secret_group, int) or isinstance(secret_group, bool) or not 0 <= secret_group <= groups:
-        raise ValueError(f"user_rule: secret_group must be 0 to {groups}, the groups of the pattern")
-    words = tuple(str(k).lower() for k in keywords)
-    if any(not w for w in words):
-        raise ValueError("user_rule: a keyword is empty")
-    rid = id if id.startswith("user:") else "user:" + id
-    return Rule(id=rid, type=type, regex=_Lazy(pattern, 0), keywords=words, secret_group=secret_group)
 re2_to_python = _re2_to_python   # a pattern in RE2 syntax, as Python's re reads it
 
 

@@ -192,6 +192,23 @@ class LoneFirstLineTests(unittest.TestCase):
         self.assertEqual([(m.start, m.end) for m in got], [(0, len(pw))])
         self.assertEqual(len(calls), 1)
 
+    def test_hits_on_one_long_line_check_the_test_code_once(self):
+        # in_test_code reads the whole line of a hit (to the LF). With CR alone each hit was on one line of the whole
+        # text: 2,000 hits read it 2,000 times, 16.4 times the time for 8 times the input in Linux CI
+        from unittest import mock
+
+        from maisecrets.detection import field_lines, text_index
+        pw, calls = PASSWORDS[0], []
+        real = text_index.in_test_code
+        text = (pw + "\r") * 2000
+        spans = [(i * (len(pw) + 1), len(text), ("notes",)) for i in range(2000)]
+        with mock.patch.object(text_index, "in_test_code", lambda *a: calls.append(a[1]) or real(*a)):
+            got = field_lines.lone_added(text, [], spans, "tool")
+        self.assertEqual(len(got), 1999, "each first line but the last, which has no token after it")
+        self.assertLessEqual(len(calls), 2, "a window for the first hit, then the whole text once")
+        with mock.patch.object(text_index, "in_test_code", lambda *a: True):   # the cached answer is the answer
+            self.assertEqual(field_lines.lone_added(text, [], spans, "tool"), [])
+
 
 class FilterTests(unittest.TestCase):
     """Gate B of #240: each filter refuses a token that the evidence of chance takes and no other filter refuses."""
