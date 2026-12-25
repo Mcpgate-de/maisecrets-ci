@@ -134,7 +134,7 @@ def _plain_stages():
         from .normalise import STAGES
     except ImportError:
         return None
-    return tuple(s for s in STAGES if s != "decode")
+    return tuple(s for s in STAGES if s not in ("decode", "lineend"))   # lineend: the export copy only (#275)
 
 
 def _plain(text: str):

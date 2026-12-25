@@ -354,3 +354,21 @@ def add_rows(text: str, extra: list, found: list) -> None:
         a, b = min([m.start] + [f.start for f in over]), max([m.end] + [f.end for f in over])
         found[lo:hi] = [replace(m, value=text[a:b], start=a, end=b)]
         starts[lo:hi] = [a]
+
+
+def copy_export_hits(text: str, norm, path: str) -> tuple:
+    """(hits, extra) of the export in the cleaned copy `norm` of `text`, read whole: a header in colour or in entities,
+    or with odd line ends. The copy keeps the fields of a record scan and the fields= spans, each span also read alone,
+    so a header that starts a field behind its label is read there as in the text (#275)."""
+    from .core import _lower, _replace
+    from .text_index import copy_fields, copy_spans, spans_of, window_fields, window_spans
+    c, extra = norm.text, []
+    with window_fields(c, copy_fields(text, norm.starts), 0, len(c)), \
+            window_spans(c, copy_spans(text, norm.starts), 0, len(c)):
+        hits = export_hits(c, _lower(c), path, extra)
+        for a, b in spans_of(c):
+            more: list = []
+            seg = export_hits(c[a:b], c[a:b].lower(), "", more)
+            hits += [_replace(m, start=m.start + a, end=m.end + a) for m in seg]
+            extra += [_replace(m, start=m.start + a, end=m.end + a) for m in more]
+    return hits, extra

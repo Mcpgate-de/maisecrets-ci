@@ -29,9 +29,11 @@ a to-do.
   value stays in the clear. The release before masked the whole token there, because it masked a token whole when its
   decoded copy held the value anywhere; Gate B of #260, round 4, named that a defect (a line is a token too).
 - **A password export or table in other spellings of a line (#208).** An export or a bar or tab table is found at
-  the start of a text, after a line end (LF, CRLF or CR alone), at the start of a field and behind an indent. It is
-  not found when its lines end with U+2028 or U+2029, a literal `\n` or an HTML `<br>`, inside a JSON-encoded
-  string, or in base64 or gzip (reported in #208; measured for U+2028, U+2029, `\n`, `<br>` and JSON, 2026-12-24).
+  the start of a text, after a line end (LF, CRLF or CR alone), at the start of a field and behind an indent. In a
+  tool result it is also found when its lines end with VT, FF, NEL, U+2028 or U+2029, and behind a BOM or a
+  zero-width space at the start of a field (#275: the cleaned copy reads them). It is not found when its lines end with
+  a literal `\n` or an HTML `<br>`, inside a JSON-encoded string (so not in layout json of findings_by_leaf), or in
+  base64 or gzip (reported in #208; measured for `\n`, `<br>` and JSON, 2026-12-24). A typed prompt reads no table.
 - **The middle of three `password=` values on one line.** In a line of three `password=<value>` pairs (each value of 30
   characters) the keyword rules read the first and the last value, not the middle one, also when no token is in it. A token inside the middle
   value keeps its own hit, and the rest of that value stays in the clear (#262 adds only what such a value would get).

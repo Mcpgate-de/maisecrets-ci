@@ -1,0 +1,27 @@
+# c2-an-export-with-odd-line-ends-or-a-bom-at-a-field-start-is-masked: an invariant belief. Each mutation must turn at least one owning test red.
+belief = "c2-an-export-with-odd-line-ends-or-a-bom-at-a-field-start-is-masked"
+kind = "invariant"
+control = "C2"
+serves = ["M1.2"]
+statement = "In a tool result, a password export or a bar or tab table whose lines end with VT, FF, NEL, U+2028 or U+2029 is masked as with LF, in a text, a fields= span and a record scan; and an export whose header follows a BOM or a zero-width space at a field start is masked in a record scan and a fields= span. The cleaned copy reads them, and its hits only add (#275)."
+runner = ["tests/test_odd_line_ends.py::OddLineEndsTests::test_each_shape_with_each_line_end_is_masked_whole_in_a_scan",
+          "tests/test_odd_line_ends.py::OddLineEndsTests::test_a_field_behind_its_label_and_a_record_scan_find_them",
+          "tests/test_odd_line_ends.py::OddLineEndsTests::test_a_bom_or_a_zero_width_space_before_the_header_in_a_field_hides_no_export"]
+
+[[proof]]
+path = "the line end stage"
+file = "maisecrets/detection/normalise.py"
+find = '''        return _sub(text, _LINE_END_RE, lambda m: "\n") if _LINE_END_RE.search(text) else None'''
+replace = '''        return None'''
+
+[[proof]]
+path = "a line whose end changed is read again"
+file = "maisecrets/detection/core.py"
+find = '''        if (moved or ob - oa != b - a'''
+replace = '''        if (ob - oa != b - a'''
+
+[[proof]]
+path = "the copy's export read keeps the fields of a record scan"
+file = "maisecrets/detection/export_cells.py"
+find = '''    with window_fields(c, copy_fields(text, norm.starts), 0, len(c)), \'''
+replace = '''    with window_fields(c, None, 0, len(c)), \'''

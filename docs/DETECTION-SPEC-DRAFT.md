@@ -29,7 +29,7 @@ and 45 specs of passes outside it (`detection.core.rule_specs`, `pass_specs`).
 | Filters | 18 functions | context of the hit: escaped quotes, constant names, templates, SigV4 scope, `user=password` |
 | Non-regex matchers | 8 (`lines`, `windowed`, `curl`, `list`, `literal`, `seed`, `term`, `import`) | per-line state, windows around keywords, shell parsing, a judge of a literal password, an index of listed terms |
 | Personal pass (`personal.py`) | 32 forms (20 after a label, 12 by form), about 2,000 lines | record parsers (CSV, Markdown, SQL, HTML, JSON, XML), word lists, name and address judgement, company windows, widening (`ONLY_WIDENS`, a place after a street) |
-| Normalisation | 7 stages (`unfold`, `entity`, `ansi`, `invisible`, `fullwidth`, `emphasis`, `decode`) with an offset map | the hits are found on a cleaned copy and mapped back |
+| Normalisation | 8 stages (`lineend`, `unfold`, `entity`, `ansi`, `invisible`, `fullwidth`, `emphasis`, `decode`) with an offset map | the hits are found on a cleaned copy and mapped back |
 | Overlap and order | `_scan`: leftmost first, the first rule to claim a span wins, in priority order; passes (personal, terms, imports) fill only free space; a personal form in `ONLY_WIDENS` counts only when it overlaps another hit | a stateful walk |
 | Fixtures and allow list | `is_fixture`, the allow list of `Sources` | a second scan of the value in the prompt channel |
 

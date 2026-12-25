@@ -3128,7 +3128,8 @@ def _changed_windows_scan(text: str, norm, enabled, channel: str = "prompt", pat
         # its edges and a line that only deleted characters held count as a change (Gate A, round 2)
         oa = ends[a - 1] if a > 0 else 0
         ob = starts[b] if b < n else len(text)
-        if (ob - oa != b - a or text[oa:ob] != copy[a:b]) and (keep is None or keep(copy[a:b])):
+        moved = b < n and text[ob] != "\n"   # an end the copy reads as a line break: VT, FF, NEL, U+2028/9 (#275)
+        if (moved or ob - oa != b - a or text[oa:ob] != copy[a:b]) and (keep is None or keep(copy[a:b])):
             wa = copy.rfind("\n", 0, max(0, a - _WINDOW_BEFORE)) + 1 if a > _WINDOW_BEFORE else 0
             wb = copy.find("\n", min(n, b + _WINDOW_AFTER))
             wb = n if wb < 0 else wb
@@ -3167,8 +3168,9 @@ def _scan_cleaned_copy(text: str, enabled, found: list, taken_starts: list, take
     copy_hits = _changed_windows_scan(text, norm, enabled, channel, path)
     if enabled is None or EXPORT_RULE in enabled or EXPORT_KEY in enabled:
         # a header in colour or in entities: the table is read whole in the copy, not only around changed lines
-        extra: list = []
-        copy_hits = _export_hits(norm.text, _lower(norm.text), path, extra) + copy_hits + extra
+        from .export_cells import copy_export_hits
+        heads, extra = copy_export_hits(text, norm, path)
+        copy_hits = heads + copy_hits + extra
     plain = without_decode(text, norm)
 
     def hits():   # lazy: a deadline in the second scan keeps the hits of the first
