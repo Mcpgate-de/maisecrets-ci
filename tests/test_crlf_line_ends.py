@@ -362,17 +362,28 @@ class NeverLessThanBefore(unittest.TestCase):
                 self.assertTrue(all(x is same[0] for x in same), "one leaf object per string")
 
     def test_a_document_that_names_its_standard_after_auth_gets_no_new_finding(self):
-        # the LF form must not add AUTH <standard> (a CR line end hid it before); the text as given reads as before
+        # the LF form must not add AUTH <standard> (a CR line end hid it before); the text as given reads as before.
+        # The first red case ends the test: under a mutation each of the 896 cases can fail, and the test took 79 s to
+        # fail (the replay cuts at 600 s). A green run still reads every case
+        for text, channel in self._auth_standard_cases():
+            clean = False
+            with self.subTest(text=repr(text), channel=channel):
+                kinds = [m.kind for m in D.findings(text, channel=channel)]
+                self.assertEqual(kinds, [], "the cases after it were not read")
+                clean = True
+            if not clean:
+                return
+
+    @staticmethod
+    def _auth_standard_cases():
         for name in ("RFC-4954", "RFC4616", "rfc-4954", "HTTP/1.1", "PLAIN", "XOAUTH2", "CRAM-MD5", "OAUTH10A",
                      "oauthbearer", "SCRAM-" + "SHA-256-PLUS", "Digest-MD5", "ECDH-" + "X25519-CHALLENGE",
                      "ECDSA-" + "NIST256P-CHALLENGE", "kerberos_v5", "GS2-" + "KRB5-PLUS", "OPENID20"):
             for sign in ("", ".", ",", ";", ":", "!", ")."):
                 for body in ("SMTP extension references\nAUTH " + name + sign + "\n", "AUTH " + name + sign + "\nx"):
                     for e in ("\r\n", "\r"):
-                        text = body.replace("\n", e)
                         for channel in ("tool", "prompt"):
-                            with self.subTest(text=repr(text), channel=channel):
-                                self.assertEqual([m.kind for m in D.findings(text, channel=channel)], [])
+                            yield body.replace("\n", e), channel
 
     def test_a_word_that_only_starts_like_a_mechanism_is_masked_as_with_lf(self):
         # codex review: X?OAUTH[A-Z0-9]* also took OAUTHabc123; the filter is the IANA list, not a prefix
