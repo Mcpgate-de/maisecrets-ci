@@ -683,13 +683,14 @@ class ReviewTests(unittest.TestCase):
 
     def test_the_documented_examples_are_masked_or_clear_as_documented(self):
         # docs/KNOWN-GAPS.md and docs/DETECTION.md: change both when a form moves
-        masked = ("Gamma152*", "Thanks42!", "Sommer2024!", "Charge!O84O9P", "Updated!Export73", "Duration46m55s!",
-                  "iPhone15Pro!", "Pixel8Pro!", "Win10x64Pro!", "Covid19!", "Py311!Django4", "Build#1641rc1",
-                  "Release#42rc2", "DBG#005d3f", "ERR#4f3a2b", "SKU#AB12cd34", "Cmaj7#11", "A#m7add9", "Sheet1!R1C1")
-        clear = ("Tiger$1978", "Word!2024", "WordWord7!", "Word#Word7", "Update7!Queue", "isCronEnabled3?",
-                 "Dragon19Moon81*", "coffee42Shadow65%", "Sommer*20e944", "Green#b58b1", "User#526",
-                 "Error#0x80004005", "WARN#E42a7", "Win11Pro22H2!", "v2Beta3!", "**Deploy1**", "Cache%20Login9",
-                 "Linux-x86_64", "FRITZ!Box-7590", "Done!Merged2PR")
+        masked = ('Gamma152*', 'Thanks42!', 'Sommer2024!', 'Charge!O84O9P', 'Updated!Export73', 'Duration46m55s!',
+                  'iPhone15Pro!', 'Pixel8Pro!', 'Win10x64Pro!', 'Covid19!', 'Py311!Django4', 'Release#42rc2',
+                  'Cmaj7#11', 'Sheet1!R1C1')
+        clear = ('Tiger$1978', 'Word!2024', 'WordWord7!', 'Word#Word7', 'Update7!Queue', 'isCronEnabled3?',
+                 'Dragon19Moon81*', 'coffee42Shadow65%', 'Sommer*20e944', 'Green#b58b1', 'User#526', 'Error#0x80004005',
+                 'WARN#E42a7', 'Win11Pro22H2!', 'v2Beta3!', '**Deploy1**', 'Cache%20Login9', 'Linux-x86_64',
+                 'FRITZ!Box-7590', 'Done!Merged2PR', 'Build#1641rc1', 'DBG#005d3f', 'ERR#4f3a2b', 'SKU#AB12cd34',
+                 'A#m7add9')
         for v in masked + clear:
             with self.subTest(v=v):
                 self.assertEqual(by_field(v + NOTE), [("SECRET", v)] if v in masked else [])

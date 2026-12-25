@@ -120,7 +120,9 @@ a to-do.
   root, an item of a list at the root), a line break other than LF or CR (U+2028), a tab and text on the first line,
   parts of 2 to 5 letters and a number joined by `|`, `&` or `!` (`IPv6|IPv4`, `Kafka3&Zk`), a reference (a short word
   in capitals or with a capital first, then `#` and a code, or another sign and 6 hex digits or more: `PO#A12bC3d`,
-  `Err!88E6DE68`; on generated passwords 4 of 166 and 8 of 266 cases of a hit lost it),
+  `Err!88E6DE68`,
+  `Build#1641rc1`, `DBG#005d3f`, `ERR#4f3a2b`, `SKU#AB12cd34`, `A#m7add9`; on generated passwords 4 of 166 and 8 of
+  266 cases of a hit lost it),
   a field of one line, and a token where the name service of findings_with() covers a part of it. Two forms stay in
   the clear by decision. A first line of letters and digits only: such a rule gave 3 more hits in the false-alarm
   bank (1,634,767 lines) and masked 1,575 to 1,925 of 2,000 random ids of 12 to 24 characters. A password alone as
@@ -129,9 +131,9 @@ a to-do.
   hit is a fixture. A word with one number and a sign has the form of the passwords it finds: it is masked, also when
   it is an id or a word of a chat (`Gamma152*`, `Thanks42!`), and so are some ids and words of other forms
   (`Charge!O84O9P`, `Updated!Export73`, `Duration46m55s!`), product and version names
-  (`iPhone15Pro!`, `Pixel8Pro!`, `Win10x64Pro!`, `Covid19!`, `Py311!Django4`, `Build#1641rc1`, `Release#42rc2`),
-  codes after a word (`DBG#005d3f`, `ERR#4f3a2b`, `SKU#AB12cd34`), chords (`Cmaj7#11`, `A#m7add9`) and cell
-  references (`Sheet1!R1C1`). The other way, two words with two numbers (`Dragon19Moon81*`, `coffee42Shadow65%`) and a
+  (`iPhone15Pro!`, `Pixel8Pro!`, `Win10x64Pro!`, `Covid19!`, `Py311!Django4`, `Release#42rc2`),
+  chords (`Cmaj7#11`) and cell references (`Sheet1!R1C1`). The other way, two words with two numbers
+  (`Dragon19Moon81*`, `coffee42Shadow65%`) and a
   word beside a code of hex digits (`Sommer*20e944`, `Green#b58b1`) read as names and stay in the clear. A test
   marker in the 40 lines before the field (an indented `test(api): ...` line too) makes the hit a fixture, as it does
   for a label rule.
