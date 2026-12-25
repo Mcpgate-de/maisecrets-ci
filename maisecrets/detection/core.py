@@ -82,7 +82,7 @@ from .text_index import (  # noqa: F401
     _NL_RE, _TEXT_INDEX, _text_index, _newlines, _line_start, _line_end, _positions, LABEL_RULES, KEYWORD_RULES,
     _TEST_PATH_RE, _REAL_VALUE_FILE_RE, _TEST_MARKER_RE, _TEST_METHOD_RE, _CLASS_LINE_RE, _TEST_CLASS_LINE_RE,
     _DIFF_FILE_RE, _GREP_PATH_RE, _TEST_LOOKBACK_LINES, is_test_path, in_test_code, field_start, copy_spans,
-    window_spans, copy_fields, window_fields,
+    window_spans, copy_fields, window_fields, field_spans,
 )
 from .own_rules import (  # noqa: F401
     _CJK, _CJK_RANGES, _NOT_CJK_WORD, _CJK_CHAR_RE, _has_cjk, _without_cjk, _is_cjk, _PW_COMPOUND, _SENTENCE_VALUE,
@@ -2525,7 +2525,6 @@ def scan(text: str, enabled: set[str] | None = None, channel: str = "prompt", pa
     held = _IN_SCAN.set(True), _LATE_PASS.set(False)
     try:
         # the channel and the path travel as arguments: a nested scan (is_fixture) or one in another thread has its own
-        from .text_index import field_spans
         # an export that starts a field starts a line (#208); without fields of its own the caller's spans hold
         with field_spans(text, [(s, e) for s, e, _n in spans]) if spans else contextlib.nullcontext():
             hits = _scan(text, enabled, rule_list=rule_list, channel="tool" if channel == "tool" else "prompt",
@@ -2591,6 +2590,27 @@ def _export_hits(text: str, low: str, path: str, extra: list) -> list:
     return export_hits(text, low, path, extra)
 
 
+def _span_export_hits(text: str, extra: list):
+    """The export hits of each fields= span of `text` (text_index.spans_of) read alone, in the offsets of `text`; the
+    rows that only add findings go to `extra`. A field is no file: no path, as _fields.added. Of spans with one start
+    only the longest is read: it holds every row of the shorter ones. All reads together take at most what the rows of
+    a table past its field may take (export_cells.Budget): identical or nested spans cost no more than the text."""
+    from .export_cells import Budget
+    from .text_index import spans_of
+    longest: dict = {}
+    for a, b in spans_of(text):
+        longest[a] = max(b, longest.get(a, b))
+    budget = Budget(text)
+    for a, b in sorted(longest.items()):
+        if budget.left < b - a:
+            break
+        budget.spend(b - a)
+        seg = text[a:b]
+        more: list = []
+        yield from (_replace(m, start=m.start + a, end=m.end + a) for m in _export_hits(seg, seg.lower(), "", more))
+        extra += [_replace(m, start=m.start + a, end=m.end + a) for m in more]
+
+
 def _scan(text: str, enabled: set[str] | None = None, _copy: bool = False,
           rule_list: list[Rule] | None = None, channel: str = "prompt", path: str = "", stages=None) -> list[Match]:
     """_copy: the text is the normaliser's cleaned copy of a tool result, which is not cleaned again. stages: those of
@@ -2642,14 +2662,9 @@ def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: 
             lap("export", time.monotonic())
         for m in _export_hits(text, low, path, extra):
             take(m)
-        from .text_index import spans_of
-        for a, b in spans_of(text):        # each fields= span alone, as a scan of its string (#208)
-            seg = text[a:b]
-            more: list = []
-            for m in _export_hits(seg, seg.lower(), "", more):    # a field is no file: no path, as _fields.added
-                if not overlaps(m.start + a, m.end + a):
-                    take(_replace(m, start=m.start + a, end=m.end + a))
-            extra += [_replace(m, start=m.start + a, end=m.end + a) for m in more]
+        for m in _span_export_hits(text, extra):   # each fields= span alone, as a scan of its string (#208)
+            if not overlaps(m.start, m.end):
+                take(m)
         if lap:
             lap(None, time.monotonic())
     until = _deadline.current()
@@ -3123,7 +3138,8 @@ _WINDOW_BEFORE = 2048  # context a rule may read before a value: a label 200, a 
 _WINDOW_AFTER = 512    # four lines of 400 before its secret (aws-secret-after-access-key); after it: a context word 40
 
 
-def _changed_windows_scan(text: str, norm, enabled, channel: str = "prompt", path: str = "", keep=None) -> list:
+def _changed_windows_scan(text: str, norm, enabled, channel: str = "prompt", path: str = "", keep=None,
+                          mapped=None) -> list:
     """The hits of the cleaned copy, scanned only around its changed lines: each changed line with the whole lines
     that hold the _WINDOW_BEFORE characters before it and the _WINDOW_AFTER characters after it, windows that touch
     merged. A line the stages left alone holds the hits the raw scan already has, and a rescan of the whole text
@@ -3149,8 +3165,7 @@ def _changed_windows_scan(text: str, norm, enabled, channel: str = "prompt", pat
                 windows.append([wa, wb])
         a = b + 1
     out = []
-    fields = copy_fields(text, starts)
-    spans = copy_spans(text, starts)
+    fields, spans = mapped or (copy_fields(text, starts), copy_spans(text, starts))
     for wa, wb in windows:
         w = copy[wa:wb]
         with window_fields(w, fields, wa, wb), window_spans(w, spans, wa, wb):
@@ -3175,11 +3190,21 @@ def _scan_cleaned_copy(text: str, enabled, found: list, taken_starts: list, take
     if norm.text is text:
         return
     by_start = {f.start: f for f in found}   # the taken spans never overlap, so a start names one
-    copy_hits = _changed_windows_scan(text, norm, enabled, channel, path)
+    # the record fields and the fields= spans in the offsets of the copy, once for its window scan and its export
+    starts = norm.starts
+    fields = copy_fields(text, starts)
+    spans = copy_spans(text, starts)
+    copy_hits = _changed_windows_scan(text, norm, enabled, channel, path, mapped=(fields, spans))
     if enabled is None or EXPORT_RULE in enabled or EXPORT_KEY in enabled:
-        # a header in colour or in entities: the table is read whole in the copy, not only around changed lines
+        # a header in colour or in entities: the table is read whole in the copy, not only around changed lines; a
+        # header that starts a field there starts a line (#210)
         extra: list = []
-        copy_hits = _export_hits(norm.text, _lower(norm.text), path, extra) + copy_hits + extra
+        with window_fields(norm.text, fields, 0, len(norm.text)):
+            copy_hits = _export_hits(norm.text, _lower(norm.text), path, extra) + copy_hits
+        if spans:   # each fields= span of the copy alone, as in the raw scan: a header only the copy shows (#210)
+            with field_spans(norm.text, spans):
+                copy_hits += list(_span_export_hits(norm.text, extra))
+        copy_hits += extra
     plain = without_decode(text, norm)
 
     def hits():   # lazy: a deadline in the second scan keeps the hits of the first
@@ -3322,7 +3347,6 @@ def findings(text: str, channel: str = "prompt", path: str = "", *, fields=None,
     cut = None
     outer = not _IN_SCAN.get()
     try:
-        from .text_index import field_spans
         with _late.held():
             with field_spans(text, [(sp[0], sp[1]) for sp in spans]):   # an export that starts a field starts a line
                 hits = scan(text, channel=channel, path=path)   # the call of before: a caller may wrap detect.scan
