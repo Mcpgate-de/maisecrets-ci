@@ -354,13 +354,14 @@ a run inside the text is decoded once more). A hit in the copy redacts the origi
 characters with it; a value in a decoded run takes the whole run, as in a Kubernetes Secret or a
 docker `auth` field. The copy is only scanned around the lines that changed. Bounds: a text over 1
 MB is not cleaned, a run over 16,384 characters (an image) is not decoded, and at most 64 runs,
-64 KB of decoded bytes per text. The records of a JSON object that the library scans record by
+64 KB of decoded bytes per text, and as much again for its gzip runs, which have a budget of their own, so
+gzip never keeps a run of text from being decoded (#264). The records of a JSON object that the library scans record by
 record (`findings_by_leaf`) share one pool of 64 KB for their gzip output; each gzip run may also
 inflate 4 bytes per character of its own encoding. A key file inflates to about 1 byte per
 character, so records that spend the pool do not hide it; text that compresses more than 4:1 is
 read only to that point then. The result hook scans the strings of one tool result inside one gzip pool of
-1 MB above each run's own 4 bytes per character (#119): a string whose gzip a limit cuts short or never lets start (the spent pool, the rest of the text's 64 KB, no
-candidate left), with bytes after its first gzip member, or with a gzip run it cannot read in full for another
+1 MB above each run's own 4 bytes per character (#119): a string whose gzip a limit cuts short or never lets start (the spent pool, the rest of the text's 64 KB of gzip, no
+gzip run left), with bytes after its first gzip member, or with a gzip run it cannot read in full for another
 reason (over 16,384 characters, cut into lines) (#214), is withheld with a note; gzip inside a decoded run is not
 inflated a second time, and goes to a name service as filler only. The bounds count work, not time, so a busy machine decodes the
 same. A text whose every line changes (a log in colour) is scanned twice, which about doubles its

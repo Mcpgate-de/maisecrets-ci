@@ -3,6 +3,41 @@
 `maisecrets/detection/` is the detector: it finds secrets and personal data in text. It holds no plugin, no home
 folder and no reference form of its own. The plugin gives those to it; a library caller can give its own.
 
+The core finds hits; it does not replace them. The plugin replaces them in `maisecrets/redaction.py` (#260), for a
+tool result, for the output of a failed call and for a prompt (also through the mod), in these steps, each on the
+text as it came:
+
+1. It finds every place: the rule hits, and the stored and resolved values at every place they stand.
+2. It joins the places that overlap into components and stores the new values in one write. A component longer
+   than 512 characters and than twice its longest part is not one value: each rule hit grown over the stored values
+   it reaches is one, and the rest of each stored value shows its own reference.
+3. It searches the text once more for the values that step 2 stored, outside every component: in the candidates of
+   each token, as they stand and as a base64, hex, URL-encoded or JSON-escaped copy (the release before found them
+   again by their fingerprint in the same candidates). Step 1 finds a stored value the same way, and an encoded
+   copy is found by its encoded piece also when the plain value stands in the text too; a URL-encoded copy also in
+   the same token and with each character encoded when the decoded copy is a candidate of its own (KNOWN-GAPS.md),
+   a base64 or hex copy only as a token of its own. A token is a run between separators, a line, the rest of a line
+   after `=` or `:`, or a run of a JSON string body that holds an escaped quote (#265); its candidates include each
+   part of a path or a query, also before trailing punctuation and after `k=` or `k:` in that part, so a value keeps
+   its own `@`, `:` or `+` there (#266). A decoded value with a quote is searched as it is only where its token holds
+   it so, or where each of its quotes stands between letters or digits, so it never takes a quote of the JSON around it;
+   where a backslash before it in the token escapes its first quote, it is searched with that backslash. The filler for a name service is the places of this step.
+   All candidates
+   are looked for in one walk over the text through a tree of their characters, and the encoded copies of a token
+   are worked out once. At each place the longest candidate that touches no trusted reference and crosses no
+   component wins. A find per candidate, as the release before searched, is the floor. From 9 candidates there
+   are three ways. If the estimate of the finds is below 1 ms, the finds run alone for 1 ms first. Each way runs alone for twice
+   its estimate (a heuristic, scaled by a speed measure taken once per process), the lowest first; if none has ended,
+   the ways take turns, the finds for twice the CPU time of each other, the time doubled at each turn, and
+   the first that ends gives the result: the finds; a walk through a tree of the candidates' characters (a place costs the
+   branch points on the way of the longest prefix of a candidate that the text follows there); and an automaton
+   (Aho and Corasick, one reading of the text) for at most as many candidate characters as the text has and 65,536
+   more, which drops out when a limit makes it follow more than one link per character. Where a text makes the
+   estimates wrong, the search costs at most 12 times the fastest way, plus twice the estimates of the ways that
+   ran alone; it is linear in the text only where the automaton ends first (a run of one character, a deep tree of
+   branches).
+4. It replaces each component and each place of step 3 once, from right to left, and builds the output once.
+
 ## Use it as a library
 
 `pyproject.toml` builds the core as a wheel. It holds `maisecrets/__init__.py` and `maisecrets/detection/` with its

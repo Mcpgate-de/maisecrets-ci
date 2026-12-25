@@ -2,12 +2,12 @@
 belief = "c1-a-gzip-run-that-takes-the-last-candidate-is-not-inflated"
 control = "C1"
 serves = ["M1.3"]
-statement = "A gzip run that takes the last candidate of its text is not inflated: zlib does no work for it, and it stays a cut, as before #263. Since #263 the output of an inflate takes bytes only, no candidate, so this check alone keeps such a run from being inflated with no candidate left."
+statement = "A gzip run that takes the last gzip candidate of its text (#264: gzip has candidates of its own) is not inflated: zlib does no work for it, and it stays a cut, as before #263. Since #263 the output of an inflate takes bytes only, no candidate, so this check alone keeps such a run from being inflated with no candidate left."
 runner = ["tests/test_tool_channel_normaliser.py::RecordGzipPoolTests::test_a_gzip_run_that_takes_the_last_candidate_is_not_inflated"]
 
 [proof]
 file = "maisecrets/detection/normalise.py"
-find = '''    if budget.candidates <= 0 or cap <= 0:
+find = '''    if budget.gz_candidates <= 0 or cap <= 0:
         if pool is not None:'''
 replace = '''    if cap <= 0:
         if pool is not None:'''

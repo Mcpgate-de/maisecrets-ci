@@ -29,7 +29,7 @@ import _isolate  # noqa: E402,F401  first: a temp vault home, never the real one
 Path(os.environ["MAISECRETS_HOME"]).mkdir(parents=True, exist_ok=True)
 Path(os.environ["MAISECRETS_HOME"], "config.json").write_text('{"backend": "jsonfile", "allow_plaintext_store": true}')
 
-from maisecrets import cli, detect, hooks, incidents, settings, term_files, terms  # noqa: E402
+from maisecrets import cli, detect, hooks, incidents, redaction, settings, term_files, terms  # noqa: E402
 from maisecrets.placeholder import CLOSE, OPEN  # noqa: E402
 from maisecrets.vault import HOME  # noqa: E402
 import _hygiene  # noqa: E402
@@ -421,11 +421,11 @@ class ReviewRoundOneTests(_Base):
         stored = []
 
         class FakeVault:
-            def put_many(self, items, session=None, tool=False):
+            def put_many(self, items, session=None, tool=False, found=None):
                 stored.extend(items)
                 return [None] * len(items)
-        with mock.patch.object(hooks, "_exact_spans", lambda *a, **k: [(10, 19)]):
-            got = hooks._longest_wins(text, [token, term], FakeVault(), "S1", [])
+        with mock.patch.object(redaction, "places", lambda *a, **k: [redaction.Place(10, 19, "<S>")]):
+            _out, got = redaction.redact(text, [token, term], FakeVault(), "S1", [])
         self.assertEqual([(m.kind, m.start, m.end) for m in got], [("term:abc", 0, 24)])
 
     def test_an_expired_last_mark_leaves_no_file(self):
@@ -491,13 +491,13 @@ class ReviewRoundTwoTests(_Base):
         stored = []
 
         class FakeVault:
-            def put_many(self, items, session=None, tool=False):
+            def put_many(self, items, session=None, tool=False, found=None):
                 stored.extend(items)
                 return [None] * len(items)
-        with mock.patch.object(hooks, "_exact_spans", lambda *a, **k: [(7, 16)]):
-            got = hooks._longest_wins(text, [secret, term], FakeVault(), "S1", [])
+        with mock.patch.object(redaction, "places", lambda *a, **k: [redaction.Place(7, 16, "<S>")]):
+            _out, got = redaction.redact(text, [secret, term], FakeVault(), "S1", [])
         self.assertEqual([(m.kind, m.start, m.end) for m in got], [("term:abc", 0, 30)])
-        self.assertEqual(stored, [("Hunter2Qx77", "SECRET", "ds-keyword-colon")])
+        self.assertIn(("Hunter2Qx77", "SECRET", "ds-keyword-colon"), stored)
 
     @unittest.skipUnless(hasattr(os, "mkfifo"), "no FIFO on this system")
     def test_a_team_list_swapped_for_a_fifo_never_holds_the_hook(self):
@@ -572,7 +572,7 @@ class LongestSpanTests(_Base):
                 self.assertRegex(out, r"\Atoken " + self.secret.pattern + r" end\Z")
 
     def test_with_a_term_in_the_text_a_tool_result_takes_the_whole_token(self):
-        # a term hit in the text turns on the longest-span rule (hooks._longest_wins); the token still goes whole
+        # a term hit in the text turns on the longest-span rule (redaction.redact); the token still goes whole
         _write_terms("PERSON_A  Testowski\n")
         for token, head, tail in self.cases:
             with self.subTest(token=head):
