@@ -369,13 +369,13 @@ class LeftBehindTests(unittest.TestCase):
         pidfile = root / "pid"
         with mock.patch.dict(os.environ, {"LEAVER_PID": str(pidfile)}), mock.patch.object(R, "RUN_TIMEOUT", 3):
             rc, outcomes = R.run_tests(["tests/test_leaver.py::T::test_hangs_with_a_child"], root, "b")
-        # a hang no longer ends the replay (#122, !729); the group runs once more, and the note names both
-        # timeouts and the test that ran at the cut (#276)
+        # a hang no longer ends the replay (#122, !729): the run gives no verdict, and the note names the timeout and
+        # the test that ran at the cut (#276)
         self.assertEqual(rc, R.TIMED_OUT, outcomes)
         note = R.run_note(root, ["tests/test_leaver.py::T::test_hangs_with_a_child"], outcomes)
-        self.assertIn("did not end in time: T::test_hangs_with_a_child", note)
-        self.assertIn("timed out after 3 s (scripts/replay_can_fail.py RUN_TIMEOUT), in test_hangs_with_a_child; "
-                      "the whole group run again timed out after 3 s", note)
+        self.assertIn("no verdict for: T::test_hangs_with_a_child", note)
+        self.assertIn("timed out after 3 s (scripts/replay_can_fail.py RUN_TIMEOUT); the test running at the cut: "
+                      "test_hangs_with_a_child; tests that ended: 0; not started: 0", note)
         pid = int(pidfile.read_text())
         self.addCleanup(lambda: _kill(pid))
         self.assertFalse(_alive(pid), "the child of the test was killed with the runner")
@@ -626,7 +626,7 @@ class CutRunTests(unittest.TestCase):
             rc, outcomes = R.run_tests(["tests/test_x.py::T::test_guard"], root, "b")
         self.assertEqual(rc, R.CRASHED, outcomes)
         note = R.run_note(root, ["tests/test_x.py::T::test_guard"], outcomes)
-        self.assertIn("outcomes invalidated by a runner crash: T::test_guard", note)
+        self.assertIn("no valid report for: T::test_guard", note)
         self.assertIn("exit code -9", note)
 
     def test_a_stop_during_the_mod_run_ends_its_group_and_a_late_drain_keeps_the_output(self):
@@ -735,39 +735,14 @@ SLOW_TEST = '''import os
 import time
 import unittest
 
-STATE = []
-
-
-def first_time(name):
-    # True in the first run of the replay only: a marker file of its own per name
-    mark = os.path.join(os.environ["SLOW_DIR"], name)
-    if os.path.exists(mark):
-        return False
-    open(mark, "w").close()
-    return True
-
-
-def count(name):
-    with open(os.path.join(os.environ["SLOW_DIR"], name + ".runs"), "a") as fh:
-        fh.write("x")
-
 
 class T(unittest.TestCase):
     def test_red_at_once(self):
         self.fail("red")
 
     def test_green(self):
-        count("green")
-
-    def test_slow_the_first_time(self):
-        # a run under load: the first run is cut at its timeout, the second ends in time
-        if first_time("slow"):
-            time.sleep(30)
-        self.fail("red after the wait")
-
-    def test_red_the_first_time(self):
-        if first_time("red"):
-            self.fail("red once")
+        with open(os.path.join(os.environ["SLOW_DIR"], "green.runs"), "a") as fh:
+            fh.write("x")
 
     def test_always_slow(self):
         time.sleep(30)
@@ -775,16 +750,9 @@ class T(unittest.TestCase):
     def test_crash(self):
         os._exit(3)
 
-
-class Ordered(unittest.TestCase):
-    # b needs the state that a leaves in the process, as a test may need the work of one before it
-    def test_a_sets(self):
-        STATE.append(1)
-
-    def test_b_needs_a_and_is_slow_once(self):
-        if first_time("b"):
-            time.sleep(30)
-        self.assertEqual(STATE, [1])
+    @unittest.expectedFailure
+    def test_expected_to_fail(self):
+        self.fail("red, as expected")
 
 
 class Klass(unittest.TestCase):
@@ -798,40 +766,22 @@ class Klass(unittest.TestCase):
         self.fail("red, but never run")
 
 
-class BadSetUp(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        if first_time("setup"):
-            raise RuntimeError("set-up fails once")
-
-    def test_x(self):
-        pass
-
-
 class BadTearDown(unittest.TestCase):
     def test_x(self):
         pass
 
     @classmethod
     def tearDownClass(cls):
-        if first_time("teardown"):
-            raise RuntimeError("teardown fails once")
-
-
-class Zlast(unittest.TestCase):
-    def test_slow_once(self):
-        if first_time("zslow"):
-            time.sleep(30)
+        raise RuntimeError("the class check fails")
 '''
 
 
 @unittest.skipIf(tomllib is None, "tomllib is Python 3.11+, like the replay")
 @unittest.skipUnless(os.name == "posix", "the runner's process group is POSIX")
 class MissingOutcomeTests(unittest.TestCase):
-    """A run cut at its timeout gives no verdict; the whole group runs once more, and only a complete run speaks.
-    A missing outcome names its cause: a timeout, a crash, or a test that was not collected (#276). A failed import,
-    set-up or teardown before a cut is not run away, and a test that failed before a cut and passes after makes the
-    verdict unstable. A red needs a failed test, never an exit code alone."""
+    """One run, no second one (#276). A run cut at its timeout gives no verdict, and its note names the test at the
+    cut, the tests that ended and the tests not started. A report that does not fit its run is a crash. A test that
+    failed to load is "broken", also in a cut run. A red needs a failed owning test."""
 
     def setUp(self):
         from unittest import mock
@@ -847,116 +797,115 @@ class MissingOutcomeTests(unittest.TestCase):
     def ids(self, *names, cls="T"):
         return [f"tests/test_slow.py::{cls}::{n}" if n else f"tests/test_slow.py::{cls}" for n in names]
 
+    def belief(self, ids):
+        return {"belief": "b", "control": "C2", "runner": ids,
+                "proof": {"file": "guard.txt", "find": "guard on", "replace": "guard off"}}
+
     def verdict(self, ids):
-        belief = {"belief": "b", "control": "C2", "runner": ids,
-                  "proof": {"file": "guard.txt", "find": "guard on", "replace": "guard off"}}
+        belief = self.belief(ids)
         return self.R._replay_one(belief, self.R.proofs_of(belief)[0], self.root)
 
-    def runs(self, name):
-        path = self.root / (name + ".runs")
-        return len(path.read_text()) if path.exists() else 0
-
-    def test_a_test_cut_under_load_runs_again_with_its_whole_group_and_that_run_speaks(self):
-        rc, outcomes = self.R.run_tests(self.ids("test_green", "test_slow_the_first_time"), self.root, "b")
-        self.assertEqual(rc, 1, outcomes)
-        self.assertEqual(outcomes, {"tests.test_slow.T.test_slow_the_first_time": "fail",
-                                    "tests.test_slow.T.test_green": "pass"})
-        self.assertTrue(self.R._LAST_RUN[str(self.root)]["timeout"], "premise: the first run was cut")
-        self.assertEqual(self.runs("green"), 2, "the test that ended before the cut runs again with its group")
-
-    def test_a_red_before_a_cut_is_no_red_when_the_second_run_is_cut_too(self):
-        ok, why, red = self.verdict(self.ids("test_red_at_once", "test_always_slow"))
+    def test_a_cut_run_is_no_verdict_also_after_a_red_and_runs_no_second_time(self):
+        ok, why, red = self.verdict(self.ids("test_red_at_once", "test_green", "test_always_slow"))
         self.assertEqual((ok, red), (False, set()), why)
         self.assertIn("did not end in time under the mutation; a cut run is no evidence", why)
-        self.assertIn("did not end in time: T::test_always_slow", why)
-        self.assertIn("in test_always_slow; the whole group run again timed out after 3 s", why)
+        self.assertIn("timed out after 3 s (scripts/replay_can_fail.py RUN_TIMEOUT); the test running at the cut: "
+                      "test_always_slow; tests that ended: 2; not started: 0", why)
+        self.assertEqual((self.root / "green.runs").read_text(), "x", "no test runs a second time")
 
-    def test_a_test_that_needs_the_state_of_another_is_not_run_alone(self):
-        # run alone, b would fail for want of the state of a and make a red the mutation did not cause (codex M1)
-        rc, outcomes = self.R.run_tests(self.ids("test_a_sets", "test_b_needs_a_and_is_slow_once", cls="Ordered"),
-                                        self.root, "b")
-        self.assertEqual(rc, 0, outcomes)
-
-    def test_a_class_cut_in_one_method_is_no_green(self):
-        # codex B1: a pass of one method of a class selector, a cut in the next: the third never ran
+    def test_a_class_cut_in_one_method_is_no_verdict_and_names_the_method(self):
+        # codex round 1, B1: a pass of one method of a class selector, a cut in the next, the third never started
         rc, outcomes = self.R.run_tests(self.ids(None, cls="Klass"), self.root, "b")
-        self.assertEqual(rc, self.R.TIMED_OUT, outcomes)
-        self.assertEqual(outcomes, {"tests.test_slow.Klass": "timeout"})
+        self.assertEqual((rc, outcomes), (self.R.TIMED_OUT, {"tests.test_slow.Klass": "timeout"}))
+        note = self.R.run_note(self.root, self.ids(None, cls="Klass"), outcomes)
+        self.assertIn("the test running at the cut: test_b_hangs; tests that ended: 1; not started: 1", note)
 
-    def test_a_failed_set_up_before_a_cut_is_not_run_away(self):
-        # codex H1: the set-up fails only once; a second run would pass it
-        ids = self.ids(None, cls="BadSetUp") + self.ids("test_slow_once", cls="Zlast")
-        ok, why, red = self.verdict(ids)
+    def test_a_load_failure_is_broken_also_when_an_earlier_test_hangs(self):
+        # codex round 2, B1: the failed import runs after the hang; the runner records it before the first test
+        (self.root / "tests" / "test_gone.py").write_text("import no_such_module_of_276\n", encoding="utf-8")
+        ok, why, red = self.verdict(self.ids("test_always_slow") + ["tests/test_gone.py::D::test_d"])
         self.assertEqual((ok, red), (False, set()), why)
-        self.assertIn("broke an import or a class set-up", why)
-        self.assertIn("not run again: before the cut these failed: setUpClass", why)
-        self.assertNotIn("again", self.R._LAST_RUN[str(self.root)])
+        self.assertIn("the mutation broke an import or a class set-up", why)
 
-    def test_a_failed_teardown_before_a_cut_is_not_run_away(self):
-        # codex H2: the teardown fails only once
-        ids = self.ids(None, cls="BadTearDown") + self.ids("test_slow_once", cls="Zlast")
-        rc, outcomes = self.R.run_tests(ids, self.root, "b")
-        self.assertEqual(rc, self.R.TIMED_OUT, outcomes)
-        self.assertIn("tearDownClass", "; ".join(self.R._LAST_RUN[str(self.root)]["held"]))
-        self.assertNotIn("again", self.R._LAST_RUN[str(self.root)])
-
-    def test_a_test_red_before_a_cut_and_green_after_is_unstable(self):
-        ok, why, red = self.verdict(self.ids("test_red_the_first_time", "test_slow_the_first_time"))
-        self.assertEqual((ok, red), (False, set()), why)
-        self.assertIn("failed under the mutation and passed when run again; no evidence", why)
-        self.assertIn("failed before the cut and passed when run again: T::test_red_the_first_time", why)
-
-    def test_a_timeout_alone_is_no_red_and_no_green(self):
-        ok, why, red = self.verdict(self.ids("test_green", "test_always_slow"))
-        self.assertEqual((ok, red), (False, set()))
-        self.assertIn("a cut run is no evidence", why)
-        self.assertNotIn("broke an import", why)
-        self.assertNotIn("stayed GREEN", why)
-
-    def test_a_broken_import_is_named_and_never_run_into_a_red(self):
+    def test_a_broken_import_is_named_and_never_a_red(self):
         (self.root / "tests" / "test_slow.py").write_text("import no_such_module_of_276\n" + SLOW_TEST,
                                                           encoding="utf-8")
-        ok, why, red = self.verdict(self.ids("test_red_at_once", "test_always_slow"))
-        self.assertEqual((ok, red), (False, set()))
+        ok, why, red = self.verdict(self.ids("test_red_at_once"))
+        self.assertEqual((ok, red), (False, set()), why)
         self.assertIn("the mutation broke an import or a class set-up", why)
-        self.assertNotIn("again", self.R._LAST_RUN[str(self.root)], "an import break is not run again")
 
     def test_a_crash_is_named_and_proves_nothing(self):
         ok, why, red = self.verdict(self.ids("test_red_at_once", "test_crash"))
-        self.assertEqual((ok, red), (False, set()))
-        self.assertIn("the test runner crashed or was ended by a signal", why)
-        self.assertIn("outcomes invalidated by a runner crash: T::test_red_at_once; T::test_crash", why)
+        self.assertEqual((ok, red), (False, set()), why)
+        self.assertIn("a red there proves nothing", why)
+        self.assertIn("no valid report for: T::test_red_at_once; T::test_crash", why)
         self.assertIn("exit code 3", why)
 
-    def test_an_exit_code_without_a_failed_test_is_a_crash(self):
-        # codex B2: a report of passes and an exit code of 3, or of 1, proves nothing
+    def test_an_expected_failure_is_no_evidence(self):
+        # codex round 2, H3: an expected failure is red in the report and exit code 0
+        ok, why, red = self.verdict(self.ids("test_expected_to_fail"))
+        self.assertEqual((ok, red), (False, set()), why)
+        self.assertIn("expected failure under the mutation", why)
+
+    def test_a_failed_class_teardown_of_an_owning_class_is_a_red(self):
+        # c5's class finds a value-serving child still alive in tearDownClass; that fixture stays evidence
+        ok, why, red = self.verdict(self.ids(None, cls="BadTearDown"))
+        self.assertTrue(ok, why)
+        self.assertEqual(red, {"tearDownClass (tests.test_slow.BadTearDown)"})
+
+    def reported(self, report, code, collected=("tests.test_x.T.test_guard",), raw=False):
+        """The verdict of _replay_one when the runner writes `report` and exits with `code`."""
         import json
         from unittest import mock
-        for code in (3, 1):
-            class Exits:
-                def __init__(self, cmd, **kw):
-                    Path(cmd[2]).write_text(json.dumps({"tests.test_x.T.test_guard": "pass"}), encoding="utf-8")
-                    self.pid, self.returncode = 4194304 + 11, code
 
-                def wait(self, timeout=None):
-                    return self.returncode
-            with self.subTest(code=code), mock.patch.object(self.R.subprocess, "Popen", Exits), \
-                    mock.patch.object(self.R, "_left_behind", lambda pid: False):
-                belief = {"belief": "b", "control": "C2", "runner": ["tests/test_x.py::T::test_guard"],
-                          "proof": {"file": "guard.txt", "find": "guard on", "replace": "guard off"}}
-                ok, why, red = self.R._replay_one(belief, self.R.proofs_of(belief)[0], self.root)
+        class Exits:
+            def __init__(self, cmd, **kw):
+                Path(cmd[2]).write_text(report if raw else json.dumps(report), encoding="utf-8")
+                Path(cmd[2] + ".collected").write_text(json.dumps({"ids": list(collected), "broken": []}),
+                                                       encoding="utf-8")
+                self.pid, self.returncode = 4194304 + 11, code
+
+            def wait(self, timeout=None):
+                return self.returncode
+        with mock.patch.object(self.R.subprocess, "Popen", Exits), \
+                mock.patch.object(self.R, "_left_behind", lambda pid: False):
+            belief = self.belief(["tests/test_x.py::T::test_guard"])
+            return self.R._replay_one(belief, self.R.proofs_of(belief)[0], self.root)
+
+    def test_a_report_that_does_not_fit_its_run_is_a_crash(self):
+        guard = "tests.test_x.T.test_guard"
+        cases = {
+            "codex round 1 B2: passes, exit code 3": ({guard: "pass"}, 3),
+            "passes, exit code 1": ({guard: "pass"}, 1),
+            "codex round 2 H3: a red, exit code 0": ({guard: "fail"}, 0),
+            "codex round 2 B3: a foreign red": ({guard: "pass", "foreign": "fail"}, 1),
+            "a fixture of a foreign class": ({guard: "pass", "tearDownClass (tests.test_y.U)": "fail"}, 1),
+            "codex round 2 M3: an unknown outcome": ({guard: "green"}, 0),
+            "an owning test with no outcome": ({}, 0),
+        }
+        for name, (report, code) in cases.items():
+            with self.subTest(name):
+                ok, why, red = self.reported(report, code)
                 self.assertEqual((ok, red), (False, set()), why)
-                self.assertIn("crashed", why)
+                self.assertIn("a report that does not fit its run", why)
+        with self.subTest("a collected test with no outcome"):
+            ok, why, _red = self.reported({guard: "fail"}, 1, collected=(guard, guard + "_2"))
+            self.assertIn("a report that does not fit its run", why)
+        for raw in ("[1, 2]", "{not json"):
+            with self.subTest(raw=raw):
+                ok, why, _red = self.reported(raw, 1, raw=True)
+                self.assertIn("a report that does not fit its run", why)
+        with self.subTest("premise: a fitting red is a red"):
+            self.assertEqual(self.reported({guard: "fail"}, 1)[:1], (True,))
 
-    def test_a_cut_baseline_names_the_tests_that_ended(self):
-        # codex M3: the note of a baseline names each test by what it did
-        belief = {"belief": "b", "control": "C2", "runner": self.ids("test_green", "test_always_slow"),
-                  "proof": {"file": "guard.txt", "find": "guard on", "replace": "guard off"}}
+    def test_a_cut_baseline_names_the_test_at_the_cut(self):
+        # codex round 1, M3: the note of a baseline names each test by what it did
+        belief = self.belief(self.ids("test_green", "test_always_slow"))
         for why in (self.R.replay(belief, self.root)[1], self.R._baseline(belief, self.root)):
             with self.subTest(why=why[:40]):
                 self.assertIn("gave no verdict before the mutation (a timeout)", why)
-                self.assertIn("did not end in time: T::test_always_slow", why)
-                self.assertNotIn("test_green", why.split("the Python tests")[0])
+                self.assertIn("the test running at the cut: test_always_slow; tests that ended: 1; not started: 0",
+                              why)
 
 
 if __name__ == "__main__":
