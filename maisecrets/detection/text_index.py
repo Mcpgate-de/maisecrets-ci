@@ -240,16 +240,19 @@ def in_test_code(text: str, start: int, path: str = "", known: dict | None = Non
     """Whether the hit at `start` sits in test code: the file is a test file, a grep line names one, or a test
     marker (`def test_`, `assert`, `describe(` …) stands in its line or in the 40 lines before it. `known`, a dict
     that a caller keeps for many hits of one text and one path, holds the answer of the grep line once per line and
-    the answer of the markers once per line and field start: these read the whole line (#279)."""
+    the answer of the markers once per line and field start: these read the whole line (#279). In a record scan the
+    grep line starts at the field start when the field starts inside the line: the path of an earlier field is no
+    path of this one, as for a window that starts at the field start."""
     if is_test_path(path):
         return True
     line_start = _line_start(text, start)
-    if known is None or line_start not in known:
-        grep = _grep_line_in_tests(text, line_start, start)
+    grep_start = max(line_start, field_start(text, start))
+    if known is None or grep_start not in known:
+        grep = _grep_line_in_tests(text, grep_start, start)
         if known is not None:
-            known[line_start] = grep
+            known[grep_start] = grep
     else:
-        grep = known[line_start]
+        grep = known[grep_start]
     if grep:
         return True
     if known is None:
@@ -261,12 +264,15 @@ def in_test_code(text: str, start: int, path: str = "", known: dict | None = Non
 
 
 def _grep_line_in_tests(text: str, line_start: int, start: int) -> bool:
-    """Whether the line of the hit is a grep line of a test file: `path:N:` or `path-N-` (a context line)."""
-    m = _GREP_PATH_RE.match(text, line_start)
+    """Whether the line of the hit is a grep line of a test file: `path:N:` or `path-N-` (a context line). It reads
+    the line inside the field of the hit: many fields on one line read their own part, not the rest of the line each
+    (#279)."""
+    end = min(_line_end(text, start), field_end(text, start))
+    m = _GREP_PATH_RE.match(text, line_start, end)
     if m and is_test_path(m.group(1)):
         return True
     if not m:
-        ctx = grep_context_path(text[line_start:_line_end(text, start)])
+        ctx = grep_context_path(text[line_start:end])
         if ctx and is_test_path(ctx):   # as a match line (KNOWN-GAPS: a tests folder above a config file)
             return True
     return False

@@ -208,8 +208,8 @@ class LoneFirstLineTests(unittest.TestCase):
         self.assertLessEqual(len(calls), 2, "a window for the first hit, then the whole text once")
 
     def test_many_field_starts_on_one_line_read_the_line_once(self):
-        # a record scan with a field start at each value of one long line: the markers count from the field start,
-        # the grep line does not; keyed by line and field start the line was read once per field (#279, item 3)
+        # a record scan with a field start at each value of one long line: keyed by line and field start, each field
+        # read the rest of the line for its grep line (#279, item 3); now each field reads its own first token
         from unittest import mock
 
         from maisecrets.detection import field_lines, text_index
@@ -223,7 +223,59 @@ class LoneFirstLineTests(unittest.TestCase):
                 mock.patch.object(text_index, "grep_context_path", lambda line: calls.append(len(line)) or real(line)):
             got = field_lines.lone_added(text, [], spans, "tool")
         self.assertEqual(len(got), 2000)
-        self.assertLessEqual(len(calls), 2, "a window for the first hit, then the whole line once")
+        self.assertLessEqual(sum(calls), len(text), "each field reads its own part, not the rest of the line")
+
+    def test_the_grep_path_of_an_earlier_field_keeps_the_password(self):
+        # codex review of #279: the window from the field start found the password, the index of the whole text read
+        # the grep path of the field before it on the same line and took the password for a fixture
+        from maisecrets.detection import field_lines, text_index
+        pw = PASSWORDS[0]
+        for prefix in ("tests/test_a.py-4-\r", "tests/test_a.py:4: \r", "  tests/test_a.py-4- x\r"):
+            text = prefix + pw + "\rnote"
+            a = len(prefix)
+            for warm in (False, True):
+                with self.subTest(prefix=prefix, warm=warm), text_index.record_fields(text, [0, a]):
+                    text_index._TEXT_INDEX.text = None
+                    if warm:
+                        text_index._newlines(text)
+                    got = field_lines.lone_added(text, [], [(a, len(text), ("notes",))], "tool")
+                    self.assertEqual([(m.start, m.end) for m in got], [(a, a + len(pw))])
+        head = "tests/test_a.py-4- "   # a grep line in the field itself stays a fixture
+        text = head + pw + "\rnote"
+        for warm in (False, True):
+            with self.subTest(own=True, warm=warm), text_index.record_fields(text, [0]):
+                text_index._TEXT_INDEX.text = None
+                if warm:
+                    text_index._newlines(text)
+                spans = [(len(head), len(text), ("notes",))]
+                self.assertEqual(field_lines.lone_added(text, [], spans, "tool"), [])
+                text_index._TEXT_INDEX.text = None
+                other = "src/app.py-4- " + pw + "\rnote"
+                got = field_lines.lone_added(other, [], [(14, len(other), ("notes",))], "tool")
+                self.assertEqual(len(got), 1, "the same line of a file that is no test keeps it")
+
+    def test_the_search_back_stops_at_the_field_start(self):
+        # codex review of #279: each window searched back to the LF before its field start, so many short CR fields
+        # after a long one read the long one again each: 4 times the input, 8 times the work
+        from maisecrets.detection import field_lines, text_index
+        pw = PASSWORDS[0]
+        read = [0]
+
+        class Counted(str):
+            def rfind(self, sub, a=0, b=None):
+                b = len(self) if b is None else b
+                read[0] += max(0, b - a)
+                return str.rfind(self, sub, a, b)
+        head = " " * 200000
+        unit = pw + "\rnote\r"
+        text = Counted(head + unit * 100)
+        starts = [0] + [len(head) + i * len(unit) for i in range(100)]
+        spans = [(a, a + len(unit), ("notes",)) for a in starts[1:]]
+        text_index._TEXT_INDEX.text = None
+        with text_index.record_fields(text, starts):
+            got = field_lines.lone_added(text, [], spans, "tool")
+        self.assertEqual(len(got), 100)
+        self.assertLessEqual(read[0], len(text), "each search back stops at the field start")
 
     def test_a_long_grep_prefix_takes_linear_time(self):
         # grep_context_path searched the part before each -N- split again: "x-1-" 2,000 times took 0.36 s (#279)
@@ -250,6 +302,14 @@ class LoneFirstLineTests(unittest.TestCase):
             token = line[len(head):].split(None, 1)[0] if line.strip() else ""
             paths = [token[:m.start()] for m in re.finditer(r"-\d+-", token) if name.search(token[:m.start()])]
             return paths[0] if len(paths) == 1 else ""
+        edges = ["a.12345678-1-", "a.123456789-1-", "C:\\tests\\a.12345678-123456789012345-x",
+                 "tests/t\u00e4st_\u00fc.py-3-x", "tests/\u0442\u0435\u0441\u0442.py-\u0663-x", "a.py-1-b.py-2-",
+                 "a.py-1-b-2-", "a-1-b.py-2-", "a.py--1-", "a.py-1--2-", "a.py---3-", "-1-a.py-2-",
+                 "x" * 300 + ".py-1-", "x" * 300 + ".toolongext-1-", "x" * 300 + ".-1-", "./a.b-1-", "a/.b-1-",
+                 "a\\.py-1-", ".py-1-", "a.p-y-1-", "  tests/a.py-1-  b", ""]
+        for line in edges:
+            with self.subTest(line=line):
+                self.assertEqual(text_index.grep_context_path(line), before(line))
         rnd = random.Random(279)
         parts = ["-1-", "-23-", "a", "Z", ".", ".py", ".toolongext", "/", "\\", "-", "x.y", "test_a.py", " ", "\t",
                  "tests/", "C:", "9", "_", ".-", "a.b-2-", "..", "q.tar.gz"]

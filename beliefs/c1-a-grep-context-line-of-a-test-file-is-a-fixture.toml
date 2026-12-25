@@ -44,3 +44,9 @@ find = '''    paths = []
     return paths[0] if paths else ""'''
 replace = '''    paths = [token[:m.start()] for m in _GREP_CONTEXT_RE.finditer(token) if _FILE_NAME_RE.search(token[:m.start()])]
     return paths[0] if len(paths) == 1 else ""'''
+
+[[proof]]
+path = "a split reads only 9 characters before it"
+file = "maisecrets/detection/text_index.py"
+find = '''        if _FILE_END_RE.search(token, max(0, m.start() - 10), m.start()):'''
+replace = '''        if _FILE_END_RE.search(token, max(0, m.start() - 9), m.start()):'''

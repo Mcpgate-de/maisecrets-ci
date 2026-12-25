@@ -564,11 +564,12 @@ def _fixture(m, text: str, path: str, budget=None, late=None, known=None) -> boo
     if getattr(ti._TEXT_INDEX, "text", None) is not text:
         if budget and budget[0] > 0:
             whole = False
-            a = text.rfind("\n", 0, start) + 1
+            f = ti.field_start(text, start)   # the lower bound of each search back: a field reads none before it
+            a = text.rfind("\n", f, start) + 1 or f
             for _ in range(ti._TEST_LOOKBACK_LINES):
-                if not a:
+                if a <= f:
                     break
-                a = text.rfind("\n", 0, a - 1) + 1
+                a = text.rfind("\n", f, a - 1) + 1 or f
             e, step = -1, _Index.STEP
             for b in range(start, len(text), step):   # the LF after the hit, a piece at a time
                 if b > start and late is not None:
@@ -576,7 +577,6 @@ def _fixture(m, text: str, path: str, budget=None, late=None, known=None) -> boo
                 e = text.find("\n", b, b + step)
                 if e >= 0:
                     break
-            a = max(a, ti.field_start(text, start))
             text, start = text[a:len(text) if e < 0 else e + 1], start - a
             budget[0] -= len(text)
             _window_index(ti, text, start)
