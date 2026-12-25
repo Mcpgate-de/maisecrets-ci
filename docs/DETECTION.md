@@ -16,7 +16,13 @@ text as it came:
    again by their fingerprint in the same candidates). Step 1 finds a stored value the same way, and an encoded
    copy is found by its encoded piece also when the plain value stands in the text too; a URL-encoded copy also in
    the same token and with each character encoded when the decoded copy is a candidate of its own (KNOWN-GAPS.md),
-   a base64 or hex copy only as a token of its own. All candidates
+   a base64 or hex copy only as a token of its own. A token is a run between separators, a line, the rest of a line
+   after `=` or `:`, or a run of a JSON string body that holds an escaped quote (#265); its candidates include each
+   part of a path or a query, also before trailing punctuation and after `k=` or `k:` in that part, so a value keeps
+   its own `@`, `:` or `+` there (#266). A decoded value with a quote is searched as it is only where its token holds
+   it so, or where each of its quotes stands between letters or digits, so it never takes a quote of the JSON around it;
+   where a backslash before it in the token escapes its first quote, it is searched with that backslash. The filler for a name service is the places of this step.
+   All candidates
    are looked for in one walk over the text through a tree of their characters, and the encoded copies of a token
    are worked out once. At each place the longest candidate that touches no trusted reference and crosses no
    component wins. A find per candidate, as the release before searched, is the floor. From 9 candidates there
