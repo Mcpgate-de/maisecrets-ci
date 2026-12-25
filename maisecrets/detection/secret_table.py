@@ -58,10 +58,11 @@ def _pair_hits(text: str) -> list:
 
 def _bar_pair(line: str, at: int) -> list:
     """`| Password | value |` (#239): a Markdown row of two cells, a name and its value, alone on its lines (the
-    caller sees to that: a row of a table of types or fields is no pair) and with no header; the closing
-    bar may be missing and a bar in the value escaped. Bold, italics or backticks around the name or the value are
-    formatting when they open and close it alike; a mark on one side only is part of the value, as in a tab pair. The value needs what a tab pair needs, or, with no sign, lower and
-    upper case and a digit with no run of three letters of one case (Release2025, OAuth2Token)."""
+    caller sees to that: a row of a table of types or fields is no pair) and with no header. The closing bar may be
+    missing and a bar in the value escaped. Bold, italics or backticks around the name or the value are formatting
+    when they open and close it alike; a mark on one side only is part of the value, as in a tab pair. The value needs
+    what a tab pair needs, or, with no sign, lower and upper case and a digit with no run of three letters of one case
+    (Release2025, OAuth2Token)."""
     from .personal import _md_cells, _md_column
     cells = _md_cells(line)
     if len(cells) != 2 or len(line) > 400:

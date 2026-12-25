@@ -126,7 +126,7 @@ class BarPairTests(unittest.TestCase):
         self.assertEqual(pair(f"| Password | *{P1}* |"), [P1], "a pair of marks is formatting")
 
     def test_a_row_of_a_table_is_no_pair(self):
-        """A row with a bar row before or after it is a row of a table (of fields or types): no pair (Gate B of #239)."""
+        """A row with a bar row before or after it is a row of a table of fields or types: no pair (Gate B, #239)."""
         for text in (f"| Field | Type |\n|---|---|\n| id | Int64 |\n| token | {P1} |",
                      f"| Field | Type |\n|---|---|\n| token | {P1} |\n| id | Int64 |",
                      f"| Setting | Value |\n| token | {P1} |", f"| token | {P1} |\n| id | Int64 |"):
@@ -147,7 +147,8 @@ class BarPairTests(unittest.TestCase):
                      "| password | VARCHAR(255) |", "| Password | <your password> |", "| Password | release208 |",
                      "| Password | AES-256-GCM |", "| Password | min=12,max=64 |", "| Password | localhost:5432 |",
                      "| Password | --sha256 |", "| Password | Release2025 |", "| Password | Build-17 |",
-                     "Password | " + P1, "| token | OAuth2Token |", "| secret | UInt8Array |", "| Password | Ubuntu22.04 |",
+                     "Password | " + P1, "| token | OAuth2Token |", "| secret | UInt8Array |",
+                     "| Password | Ubuntu22.04 |",
                      "| client_secret | Base64String |", "| password | Argon2id |", "| token | UUIDv4 |",
                      "| Password | MinLength8 |", "| Password | AB12CD34 |", "| Password | kq7xw9pl2m |"):
             with self.subTest(text=text):
