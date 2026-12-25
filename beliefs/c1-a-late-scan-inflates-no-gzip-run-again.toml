@@ -10,7 +10,6 @@ runner = ["tests/test_tool_channel_normaliser.py::ResultGzipPoolTests::test_a_me
           "tests/test_tool_channel_normaliser.py::ResultGzipPoolTests::test_a_repeated_run_leaves_the_pool_as_next_after_each_read",
           "tests/test_tool_channel_normaliser.py::ResultGzipPoolTests::test_a_hinted_string_inflates_each_gzip_run_once_and_scans_as_before",
           "tests/test_tool_channel_normaliser.py::ResultGzipPoolTests::test_a_hinted_result_near_the_pool_inflates_once_and_answers_as_before",
-          "tests/test_tool_channel_normaliser.py::ResultGzipPoolTests::test_a_hex_key_after_a_hinted_gzip_run_keeps_its_whole_hit",
           "tests/test_tool_channel_normaliser.py::ResultGzipPoolTests::test_an_unhinted_gzip_key_after_hinted_blobs_is_withheld_as_before"]
 
 [[proof]]

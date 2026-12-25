@@ -1,0 +1,11 @@
+# c26-the-union-of-the-release-before-is-stored: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c26-the-union-of-the-release-before-is-stored"
+control = "C26"
+serves = ["M1.3"]
+statement = "A hit that grows over stored values also stores the hit grown over the values it reaches, as the release before stored it, in the same write after the shown value."
+runner = ["tests/test_redaction.py::OneStoreWriteTests::test_the_shown_value_takes_the_budget_before_the_union_of_the_release_before"]
+
+[proof]
+file = "maisecrets/redaction.py"
+find = "_BIG_COMPONENT = 64 "
+replace = "_BIG_COMPONENT = -1 "
