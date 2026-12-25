@@ -7,9 +7,10 @@ import bisect
 from .lazy_regex import LazyRx as _LazyRx
 from .wordlists import words as _words
 
-# SQL around a two-column header: `SELECT` before it, a clause after it (#275)
-_SQL_BEFORE_RE = _LazyRx(r"(?i)\bselect\s*\Z")
-_SQL_AFTER_RE = _LazyRx(r"(?i)\s*(?:from|where|into|join)\b")
+# SQL around a two-column header in the read with odd line ends as LF only: `SELECT` on the line before it and a clause
+# word with a space after it on the line after it (#275)
+_SQL_BEFORE_RE = _LazyRx(r"(?i)\bselect[ \t]*\n\Z")
+_SQL_AFTER_RE = _LazyRx(r"(?i)[ \t]*(?:from|where|into|join)[ \t]+\w")
 
 # a header names what its cells hold by its words (camelCase, _ - . and spaces split them): the last word, or the
 # last two together. A flag (is_secret, has_password) holds no value; `token` alone is often an NLP column
@@ -102,7 +103,7 @@ _URL_CELL_RE = _LazyRx(r"(?i)[a-z][a-z0-9+.-]{1,20}://\S+")
 _DATE_OR_VERSION_RE = _LazyRx(r"v?\d{1,4}(?:[-./]\d{1,4}){1,3}")
 
 
-def export_hits(text: str, low: str, path: str, extra: list) -> list:
+def export_hits(text: str, low: str, path: str, extra: list, sql: bool = False) -> list:
     """The values in the password, TOTP and secret columns of a password export: a table whose header row names a
     secret column and an entry column (url, username, name, title, ...), or a secret column alone when the file name
     is an export's (passwords.csv, bitwarden_export.csv, ...). No rule finds a bare password in a cell: an export read
@@ -145,8 +146,8 @@ def export_hits(text: str, low: str, path: str, extra: list) -> list:
                     # a test table are no header
                 if len(cells) == 2 and not by_name and not all(_NAME_RE.fullmatch(text[a:b]) for a, b in cells):
                     continue   # two columns: names without a space (user_name,password), never `user, password`
-                if len(cells) == 2 and not by_name and (_SQL_BEFORE_RE.search(text, max(0, pos - 16), pos)
-                                                         or _SQL_AFTER_RE.match(text, nxt)):
+                if sql and len(cells) == 2 and not by_name and _SQL_BEFORE_RE.search(text, max(0, pos - 16), pos) \
+                        and _SQL_AFTER_RE.match(text, nxt):
                     continue   # `SELECT username,password FROM users,accounts` over lines: a projection (#275)
                 kinds = [_export_column(text[a:b]) for a, b in cells]
                 if "SECRET" in kinds and ("ID" in kinds or by_name) and (best is None or len(cells) > len(best[1])):
@@ -404,7 +405,7 @@ def add_rows(text: str, extra: list, found: list) -> None:
 
 
 
-def span_export_hits(text: str, extra: list):
+def span_export_hits(text: str, extra: list, sql: bool = False):
     """The export hits of each fields= span of `text` (text_index.spans_of) read alone, in the offsets of `text`; the
     rows that only add findings go to `extra`. A field is no file: no path, as _fields.added. Of spans with one start
     only the longest is read: it holds every row of the shorter ones. All reads together take at most what the rows of
@@ -421,11 +422,11 @@ def span_export_hits(text: str, extra: list):
         budget.spend(b - a)
         seg = text[a:b]
         more: list = []
-        yield from (replace(m, start=m.start + a, end=m.end + a) for m in export_hits(seg, seg.lower(), "", more))
+        yield from (replace(m, start=m.start + a, end=m.end + a) for m in export_hits(seg, seg.lower(), "", more, sql))
         extra += [replace(m, start=m.start + a, end=m.end + a) for m in more]
 
 
-def copy_export_hits(c: str, enabled, path: str, fields, spans) -> list:
+def copy_export_hits(c: str, enabled, path: str, fields, spans, sql: bool = False) -> list:
     """The export hits of a cleaned copy `c` (core._scan_cleaned_copy), read whole and not only around changed lines: a
     header in colour or in entities; a header that starts a field there starts a line (#210). The rows that only add
     come last."""
@@ -435,10 +436,10 @@ def copy_export_hits(c: str, enabled, path: str, fields, spans) -> list:
         return []
     extra: list = []
     with window_fields(c, fields, 0, len(c)):
-        hits = export_hits(c, _lower(c), path, extra)
+        hits = export_hits(c, _lower(c), path, extra, sql)
     if spans:   # each fields= span of the copy alone, as in the raw scan: a header only the copy shows (#210)
         with field_spans(c, spans):
-            hits += list(span_export_hits(c, extra))
+            hits += list(span_export_hits(c, extra, sql))
     return hits + extra
 
 
@@ -456,7 +457,7 @@ def lined_table_hits(c: str, enabled, channel: str, path: str, fields, spans) ->
     from .text_index import window_fields, window_spans
     lc = _LINED_RE.sub(lambda m: "\r" * (len(m.group()) - 1) + "\n", c)   # the same length: CRLF for a pair
     want = [k for k in _LINED_RULES if enabled is None or k in enabled or "personal:" + k in enabled]
-    hits = copy_export_hits(lc, enabled, path, fields, spans)
+    hits = copy_export_hits(lc, enabled, path, fields, spans, sql=True)
     if want:
         with window_fields(lc, fields, 0, len(lc)), window_spans(lc, spans, 0, len(lc)):
             hits += _scan(lc, set(want), _copy=True, channel=channel, path=path)

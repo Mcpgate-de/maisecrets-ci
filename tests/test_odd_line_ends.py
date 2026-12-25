@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import sys
 import unittest
 from unittest import mock
@@ -59,8 +58,9 @@ def whole(text: str, found) -> list:
 
 
 def no_stage():
-    """No read with odd line ends as LF, as on origin/next."""
-    return mock.patch.object(normalise, "_LINE_END_RE", re.compile("(?!)"))
+    """No read with odd line ends as LF: the base tree. The SQL rule lives in that read only, so this arm is next."""
+    from maisecrets.detection import core
+    return mock.patch.object(core, "lined_table_hits", lambda *a, **k: [])
 
 
 class OddLineEndsTests(unittest.TestCase):
@@ -140,10 +140,10 @@ class OddLineEndsTests(unittest.TestCase):
                     self.assertLessEqual(before, got, (name, k, channel))
 
     def test_a_text_without_such_a_character_gets_no_read_with_lf(self):
-        from maisecrets.detection import export_cells
+        from maisecrets.detection import core
         for text in ("a\nb\r\nc\rd", "url,username,password\nx,y,z\n", "gr\u00fc\u00dfe\tfrom\nhere"):
             with self.subTest(text=json.dumps(text)[:16]), \
-                    mock.patch.object(export_cells, "lined_table_hits", side_effect=AssertionError("read")):
+                    mock.patch.object(core, "lined_table_hits", side_effect=AssertionError("read")):
                 detect.scan(text, channel="tool")
                 self.assertIs(normalise.normalise(text).text, text)
 
@@ -206,17 +206,26 @@ class OddLineEndsTests(unittest.TestCase):
                     got = {text[m.start:m.end] for m in detect.scan(text, channel="tool")}
                     self.assertEqual([p in got for p in pws], [True] * 4)
 
-    def test_sql_over_lines_is_no_export(self):
-        # codex of #275, M4: a projection of two columns over lines, with LF (as on next) and with each separator
-        for name, e in dict(ENDS, LF="\n").items():
+    def test_sql_over_odd_line_ends_is_no_export(self):
+        # codex of #275, M4: a projection of two columns over odd line ends adds no hit in the read with LF
+        for name, e in ENDS.items():
             for text in ("SELECT" + e + "username,password" + e + "FROM users,accounts",
-                         "select" + e + "username,password" + e + "where users,accounts",
-                         "SELECT username,password" + e + "FROM users,accounts"):
+                         "select" + e + "username,password" + e + "where users,accounts"):
                 with self.subTest(end=name, text=json.dumps(text)[:30]):
                     self.assertEqual(detect.scan(text, channel="tool"), [])
-        with self.subTest("premise: an export of two columns is found"):
-            text = "username,password\nalice," + P1 + "\n"
-            self.assertEqual([m.value for m in detect.scan(text, channel="tool")], [P1])
+
+    def test_the_sql_rule_takes_nothing_from_the_scan_of_next(self):
+        # Gate B of #275: the SQL rule acts in the read with LF only. A word select before the header, or a data row
+        # whose first cell is a clause word, keeps the export of next
+        for name, e in dict(ENDS, LF="\n").items():
+            for case, text in (("select before", "Bitte select" + e + "username,password" + e + "alice," + P1 + e
+                                + "bob," + P2 + e),
+                               ("from as a cell", "username,password" + e + "from," + P1 + e + "bob," + P2 + e)):
+                with self.subTest(end=name, case=case):
+                    self.assertEqual(whole(text, detect.scan(text, channel="tool")), [True, True])
+        with self.subTest("record"):
+            got = leaves.findings_by_leaf(Detector(), {"export": "username,password\njoin," + P1}, "tool", "lines")
+            self.assertEqual([m.value for _l, m in got], [P1])
 
     def test_many_rows_with_odd_line_ends_cost_linear_time(self):
         def make(n):
