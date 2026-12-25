@@ -447,7 +447,7 @@ def lone_added(text: str, hits: list, fields, channel: str, also=(), deadline=No
     if core.switched_off(KIND, ids):
         return hits
     kept = _label_kept(fields)
-    found, judged = [], set()   # spans that share a first line judge its token once
+    found, judged, known = [], set(), {}   # spans that share a first line judge its token once
 
     def cut():
         raise core.ScanIncomplete(_lone_merge(text, hits, also, found))
@@ -469,7 +469,7 @@ def lone_added(text: str, hits: list, fields, channel: str, also=(), deadline=No
         v = text[x:y]
         if v not in values and _lone_token(v):
             m = core.Match(KIND, "SECRET", v, x, y, 1.0, None)
-            if not _fixture(m, text, path, budget, lambda: core._deadline.passed(deadline) and cut()):
+            if not _fixture(m, text, path, budget, lambda: core._deadline.passed(deadline) and cut(), known):
                 found.append(m)
     return _lone_merge(text, hits, also, found)
 
@@ -550,18 +550,20 @@ def _window_index(ti, text: str, start: int) -> None:
     ti._TEXT_INDEX.text, ti._TEXT_INDEX.cache = text, cache
 
 
-def _fixture(m, text: str, path: str, budget=None, late=None) -> bool:
+def _fixture(m, text: str, path: str, budget=None, late=None, known=None) -> bool:
     """core.is_fixture for a hit of this step, which has no label rule: in test code it is a fixture. A value that a
     shape rule finds is a hit of the scan already, so the step never adds it. In a text the scan did not index,
     in_test_code gets only the lines it reads (40 above the hit, from its field start, to the LF after it: its
     patterns read a CR as a part of the line), until these windows hold `budget` characters (lone_added: an eighth of
     the text, so that many hits cost at most that eighth more): then it indexes the whole text once. That index of a
     record string of 20 MB took 0.9 s. late() checks the deadline per piece of _Index in the search for that LF and
-    before an index of a text over one piece."""
+    before an index of a text over one piece. `known` holds the answer of each line and field start of the whole text:
+    in_test_code reads the whole line of the hit, so many hits on one long line (CR alone) cost the square of it."""
     from . import text_index as ti
-    start = m.start
+    start, whole = m.start, True
     if getattr(ti._TEXT_INDEX, "text", None) is not text:
         if budget and budget[0] > 0:
+            whole = False
             a = text.rfind("\n", 0, start) + 1
             for _ in range(ti._TEST_LOOKBACK_LINES):
                 if not a:
@@ -580,7 +582,12 @@ def _fixture(m, text: str, path: str, budget=None, late=None) -> bool:
             _window_index(ti, text, start)
         if late is not None and len(text) > _Index.STEP:
             late()
-    return ti.in_test_code(text, start, path)
+    if known is None or not whole:
+        return ti.in_test_code(text, start, path)
+    key = (ti._line_start(text, start), ti.field_start(text, start))   # all that in_test_code reads of `start`
+    if key not in known:
+        known[key] = ti.in_test_code(text, start, path)
+    return known[key]
 
 
 def _lone_merge(text: str, hits: list, also, found: list) -> list:
