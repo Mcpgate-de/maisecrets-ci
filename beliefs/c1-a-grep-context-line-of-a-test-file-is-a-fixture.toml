@@ -3,23 +3,18 @@ belief = "c1-a-grep-context-line-of-a-test-file-is-a-fixture"
 kind = "invariant"
 control = "C1"
 serves = ["M1.3"]
-statement = "Since #172 a label hit on a grep context line (path-N-, from grep -A, -B or -C) is a fixture when the line names a test file by its own name. The path is the one split before -N- that ends in a file name with an extension; no such split or more than one (test_config-1-password=, a.py-2-b.py-3-) keeps the hit, and so do a real-value file and a config file under a tests folder."
+statement = "Since #172 a label hit on a grep context line (path-N-, from grep -A, -B or -C) is a fixture when its file is a test file, as on a match line (path:N:). The path is the one split before -N- that ends in a file name with an extension; no such split or more than one (test_config-1-password=, a.py-2-b.py-3-) keeps the hit, and so does a real-value file such as an .env."
 runner = ["tests/test_codex_false_alarms.py::GrepContextLineTests::test_a_grep_context_line_of_a_test_file_is_a_fixture",
           "tests/test_codex_false_alarms.py::GrepContextLineTests::test_the_file_of_a_context_line_is_the_one_split_before_a_file_name",
           "tests/test_codex_false_alarms.py::GrepContextLineTests::test_a_context_line_of_a_test_file_in_a_folder_with_a_number_is_a_fixture",
-          "tests/test_codex_false_alarms.py::GrepContextLineTests::test_no_grep_line_and_a_config_file_under_a_tests_folder_keep_their_hit"]
+          "tests/test_codex_false_alarms.py::GrepContextLineTests::test_no_grep_line_and_a_split_with_no_file_name_keep_their_hit",
+          "tests/test_codex_false_alarms.py::GrepContextLineTests::test_a_context_line_counts_as_the_match_line_of_the_same_file"]
 
 [[proof]]
 path = "a context line is never read"
 file = "maisecrets/detection/text_index.py"
-find = '''        if ctx and _TEST_FILE_NAME_RE.search(ctx) and is_test_path(ctx):'''
+find = '''        if ctx and is_test_path(ctx):   # as a match line (KNOWN-GAPS: a tests folder above a config file)'''
 replace = '''        if False:'''
-
-[[proof]]
-path = "a tests folder above the file is enough"
-file = "maisecrets/detection/text_index.py"
-find = '''        if ctx and _TEST_FILE_NAME_RE.search(ctx) and is_test_path(ctx):'''
-replace = '''        if ctx and is_test_path(ctx):'''
 
 [[proof]]
 path = "the first of several splits is taken"

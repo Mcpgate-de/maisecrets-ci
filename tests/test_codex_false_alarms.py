@@ -30,7 +30,7 @@ def values(text: str) -> list:
 
 class WordAfterATokenLabelTests(unittest.TestCase):
     def test_a_word_with_a_common_start_after_a_token_label_is_no_secret(self):
-        for word in ("recom" + "mended", "unavail" + "able", "unsupported", "reinstalled", "disconnected"):
+        for word in ("recom" + "mended", "unsupported", "reinstalled", "disconnected"):
             for text in ("token: " + word, "api_key: " + word, '  "access_token": "' + word + '",'):
                 with self.subTest(text=text):
                     self.assertEqual(values(text), [])
@@ -49,16 +49,25 @@ class WordAfterATokenLabelTests(unittest.TestCase):
         for v in ("Un" + "Avail" + "able", "UNAVAIL" + "ABLE", "DIS" + "CONNECTED"):
             with self.subTest(value=v[:4]):
                 self.assertEqual(values("token: " + v), [v])
-        self.assertEqual(values("token: " + "Unavail" + "able"), [])
+        self.assertEqual(values("token: " + "Re" + "commend" + "ed"), [])
+
+    def test_a_start_before_a_word_with_no_verb_ending_stays_a_secret(self):
+        # Gate B of 51774c7a: any start and any word of 5 letters was a word (Mispassword, Unmonkey)
+        for v in ("Mis" + "password", "Un" + "monkey", "Dis" + "tokenize", "NON" + "SECRET", "Un" + "break" + "able",
+                  "un" + "avail" + "able"):
+            for label in ("token: ", "API_KEY="):
+                with self.subTest(value=v[:4], label=label):
+                    self.assertEqual(values(label + v), [v])
 
 
 class CompositeLiteralTests(unittest.TestCase):
     """A Go composite literal after a credential key (`m["API_KEY"] = TypeMeta{DisplayName: ...}`): the label rule
-    took the type name and its brace for a value (the FP bank, ferret-scan)."""
+    took the type name and its brace for a value (the FP bank, ferret-scan). After a password or secret label it stays a
+    hit (Gate B of 51774c7a)."""
 
     def test_a_composite_literal_after_a_label_is_no_secret(self):
         for text in ('\tm["API_KEY"] = TypeMeta{DisplayName: "API key", Severity: 3}\n',
-                     '\tm["SEC' + 'RETS"] = TypeMeta{\n\t\tDisplayName: "Secrets",\n\t}\n',
+                     '\tm["API_TO' + 'KEN"] = TypeMeta{\n\t\tDisplayName: "Secrets",\n\t}\n',
                      'token := TokenSpec{Kind: "bearer"}\n'):
             for channel in ("prompt", "tool"):
                 with self.subTest(text=text[:24], channel=channel):
@@ -68,7 +77,8 @@ class CompositeLiteralTests(unittest.TestCase):
         v = "Blue" + "River" + "{"
         for text in ('password = "' + v + '"\n', 'token: "' + v + '"\n', '\tm["pass' + 'word"] = "' + v + '"\n',
                      "password = " + v + "\n", "password: " + v + "Kind: x}\n", "api_key = " + v + "\n}\n",
-                     '\tm["pass' + 'word"] = ' + v + ' "x7"}\n'):
+                     '\tm["api_' + 'key"] = ' + v + ' "x7"}\n', '\tm["pass' + 'word"] = ' + v + 'Kind: x}\n',
+                     "SEC" + "RET=Correct" + "Horse{\n", "pass" + "word: WinterIs" + "Coming{\n"):
             for channel in ("prompt", "tool"):
                 with self.subTest(text=text[:16], channel=channel):
                     self.assertNotEqual(Detector().findings(text, channel=channel), [])
@@ -99,10 +109,18 @@ class GrepContextLineTests(unittest.TestCase):
     def test_a_context_line_of_a_test_file_in_a_folder_with_a_number_is_a_fixture(self):
         self.assertEqual(values('src/version-2-api/test_auth.py-3-    api_key = "' + PW + '"'), [])
 
-    def test_no_grep_line_and_a_config_file_under_a_tests_folder_keep_their_hit(self):
+    def test_a_context_line_counts_as_the_match_line_of_the_same_file(self):
+        line = 'API_KEY="' + PW + '"'
+        for path in ("vendor/tests/prod/config.py", "tests/unit/test_auth.py", "src/app/config.py"):
+            with self.subTest(path=path):
+                self.assertEqual(values(path + "-4-" + line), values(path + ":4:" + line))
+
+    def test_no_grep_line_and_a_split_with_no_file_name_keep_their_hit(self):
         for text in ("test_config-1-password=" + PW, "test_config-1- password=" + PW,
                      'tests/unit-2-api/.env-18-API_KEY="' + PW + '"', 'src/test_datax-2-api/config.py-18-api_key = "'
-                     + PW + '"', 'vendor/tests/prod/config.py-4-API_KEY="' + PW + '"'):
+                     + PW + '"', 'src/test_v-2-api/config.py-12-API_KEY="' + PW + '"',
+                     'deploy/test_env-1-prod/settings.py-12-API_KEY="' + PW + '"', "test_db-0-API_KEY=" + PW,
+                     "test_runner-1-xyz password=" + PW, "test_x-2024-12-25T10 API_KEY=" + PW):
             for channel in ("prompt", "tool"):
                 with self.subTest(text=text[:20], channel=channel):
                     self.assertEqual([text[f.start:f.end] for f in Detector().findings(text, channel=channel)], [PW])

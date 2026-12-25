@@ -89,9 +89,6 @@ _DIFF_FILE_RE = _LazyRx(r"(?m)^(?:diff --git |\+\+\+ |--- a/)")
 _GREP_PATH_RE = _LazyRx(r"((?:[A-Za-z]:)?[^\s:]+):\d+[:-]")
 _GREP_CONTEXT_RE = _LazyRx(r"-\d+-")
 _FILE_NAME_RE = _LazyRx(r"(?:^|[/\\])[^/\\]*[^/\\.-]\.[A-Za-z0-9]{1,8}$")
-# a test file by its own name, not by a tests/ folder above it (a grep context line: vendor/tests/prod/config.py)
-_TEST_FILE_NAME_RE = _LazyRx(r"(?:^|[/\\])(?:test_[^/\\]*|[^/\\]*_test\.\w+|[^/\\]*\.(?:test|spec)\.\w+"
-                             r"|conftest\.py|[^/\\]*[a-z]Tests?\.\w+)$")
 
 
 def grep_context_path(line: str) -> str:
@@ -229,7 +226,7 @@ def in_test_code(text: str, start: int, path: str = "") -> bool:
         return True
     if not m:
         ctx = grep_context_path(text[line_start:_line_end(text, start)])
-        if ctx and _TEST_FILE_NAME_RE.search(ctx) and is_test_path(ctx):
+        if ctx and is_test_path(ctx):   # as a match line (KNOWN-GAPS: a tests folder above a config file)
             return True
     nl = _newlines(text)
     i = bisect.bisect_left(nl, line_start)       # the line of the hit is line i

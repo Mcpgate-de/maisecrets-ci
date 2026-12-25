@@ -226,6 +226,7 @@ _WORD_ENDS = ("s", "es", "ed", "d", "ing", "er", "ers", "ion", "ions", "ation", 
 
 
 _WORD_STARTS = ("un", "re", "in", "dis", "non", "pre", "mis")
+_VERB_ENDS = ("ed", "d", "ing")
 
 
 def _dictionary_word(v: str) -> bool:
@@ -236,11 +237,14 @@ def _dictionary_word(v: str) -> bool:
     if not words:
         return False
 
-    def known(x: str) -> bool:
-        return x in words or any(x.endswith(e) and (x[:-len(e)] in words or x[:-len(e)] + "e" in words)
-                                 for e in _WORD_ENDS if len(x) - len(e) >= 3)
-    prose = v.islower() or v[:1].isupper() and v[1:].islower()   # not UnAvailable or UNAVAILABLE (#172)
-    return known(w) or prose and any(w.startswith(p) and len(w) - len(p) >= 5 and known(w[len(p):])
+    def known(x: str, ends=_WORD_ENDS) -> bool:
+        if ends is _WORD_ENDS and x in words:
+            return True
+        return any(x.endswith(e) and (x[:-len(e)] in words or x[:-len(e)] + "e" in words)
+                   for e in ends if len(x) - len(e) >= 3)
+    # a start before a word with a verb ending, in prose case only: re+commend+ed, not Unmonkey, Unbreakable, NONSECRET
+    prose = v.islower() or v[:1].isupper() and v[1:].islower()
+    return known(w) or prose and any(w.startswith(p) and len(w) - len(p) >= 5 and known(w[len(p):], _VERB_ENDS)
                                      for p in _WORD_STARTS)
 
 
@@ -2880,7 +2884,8 @@ def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: 
                         ok = VALIDATORS[rule.validator](secret)
                 except (ValueError, IndexError, TypeError):
                     ok = False   # a validator that cannot parse the value has not validated it
-                if not ok or rule.validator == "ds_value" and go_composite_literal(text, start, secret):
+                if not ok or rule.validator == "ds_value" and go_composite_literal(text, start, secret) \
+                        and not _PASSWORD_LABEL_RE.search(text, _line_start(text, start), start):
                     continue   # TypeMeta{DisplayName: after m["API_KEY"] = in Go code (#172)
                 bare = secret.strip("\"'")
                 if rule.validator == "ds_value" and channel == "tool" and bare.isascii() and bare.isalpha() \
