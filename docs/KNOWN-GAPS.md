@@ -267,6 +267,11 @@ a to-do.
   (such as `Kontaktperson:` or a
   salutation) or on your term list, and a stored name of one word only in
   the same case.
+- **A label value in a file under a tests folder is taken for a fixture, also in a config file.** A grep match
+  line (`vendor/tests/prod/config.py:4:`) and, since #172, a grep context line (`…/config.py-4-`) of such a file
+  keep no label hit (a password or key found by its label); a token shape stays a hit. An `.env` file, a `.har`
+  file and a recording keep their hits. A context line is read only when exactly one split before `-N-` ends in a
+  file name with an extension.
 - **The mod's second net for tool results has limits.** It masks no image or PDF
   in a result. When the mod's own Python fails too, the AI gets no output, but
   the tool's own record of it stays in the transcript on disk. The second net

@@ -89,7 +89,7 @@ from .own_rules import (  # noqa: F401
     OWN_RULES, FALLBACK_RULES,
 )
 from .company_numbers import COMPANY_NUMBER_TYPES, _free_company_numbers  # noqa: F401
-from .value_checks import _NESTED_TYPE_RE
+from .value_checks import _NESTED_TYPE_RE, go_composite_literal
 from .value_checks import (  # noqa: F401
     RESERVED_WORD_RULES, is_reserved_word, reserved_word_spellings, unquoted_reserved_word, _unquoted_reserved_word,
     _a_version, _a_dotted_date_time, _LABEL_WORDS_TAIL_RE, _bitlocker_key_ok,
@@ -225,14 +225,27 @@ _PASSWORD_LABEL_RE = _LazyRx(r"(?i)pass|pwd|kennwort|passwort|mot de passe|contr
 _WORD_ENDS = ("s", "es", "ed", "d", "ing", "er", "ers", "ion", "ions", "ation", "ly", "able", "ment")
 
 
+_WORD_STARTS = ("un", "re")   # the starts English joins to a verb form freely (#172, Gate B)
+_VERB_ENDS = ("ed", "d", "ing")
+
+
 def _dictionary_word(v: str) -> bool:
-    """An English word of the word list, also with a common ending (resolver, configured, encryption)."""
+    """An English word of the word list, also with a common ending (resolver, configured, encryption) or a common
+    start (un, re) and a verb ending (unsupported, reinstalled; #172), in prose case."""
     w = v.lower()
     words = english_words()
     if not words:
         return False
-    return w in words or any(w.endswith(e) and (w[:-len(e)] in words or w[:-len(e)] + "e" in words)
-                             for e in _WORD_ENDS if len(w) - len(e) >= 3)
+
+    def known(x: str, ends=_WORD_ENDS) -> bool:
+        if ends is _WORD_ENDS and x in words:
+            return True
+        return any(x.endswith(e) and (x[:-len(e)] in words or x[:-len(e)] + "e" in words)
+                   for e in ends if len(x) - len(e) >= 3)
+    # a start before a word with a verb ending, in prose case only: re+commend+ed, not Unmonkey, Unbreakable, NONSECRET
+    prose = v.islower() or v[:1].isupper() and v[1:].islower()
+    return known(w) or prose and any(w.startswith(p) and len(w) - len(p) >= 5 and known(w[len(p):], _VERB_ENDS)
+                                     for p in _WORD_STARTS)
 
 
 def _ds_value_ok(v: str, min_len: int = 8) -> bool:
@@ -2905,8 +2918,9 @@ def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: 
                         ok = VALIDATORS[rule.validator](secret)
                 except (ValueError, IndexError, TypeError):
                     ok = False   # a validator that cannot parse the value has not validated it
-                if not ok:
-                    continue
+                if not ok or rule.validator == "ds_value" and go_composite_literal(text, start, secret) \
+                        and not _PASSWORD_LABEL_RE.search(text, _line_start(text, start), start):
+                    continue   # TypeMeta{DisplayName: after m["API_KEY"] = in Go code (#172)
                 bare = secret.strip("\"'")
                 if rule.validator == "ds_value" and channel == "tool" and bare.isascii() and bare.isalpha() \
                         and _dictionary_word(bare) \
