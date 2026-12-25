@@ -1730,27 +1730,36 @@ class Detector(_LabelNumbers):
         own timeout (one budget for several texts); for a long text the one end of all its pieces, each of which waits
         at most the detector's timeout."""
         from .remote import OFF, Result
+        from .field_lines import _LONE_HELD, after_keys, lone_after
         with _timing.counted(text) as done:   # where the time went (#114)
-            with _late.held():   # the answer is read against these, as before the key rule; the key parts come last
-                found = self.findings(text, channel, path, fields=fields, deadline=deadline)
-            keys = self._run(_late.keys, text, found, channel, path, deadline, _late.auth_spans(fields))
-            if fields:   # #245
-                from .field_lines import after_keys
-                found = self._run(after_keys, text, found, keys, fields, channel, path, deadline)
-            # a token inside a longer password: the rest goes out as filler, as a finding, and comes last (#262)
-            wide = self._run(_enclosing.key_parts, self, text, _late.last(text, found, keys), channel, path, fields,
-                             deadline)
-            if remote is None:
-                return Result(_enclosing.merge(text, _late.last(text, found, keys), wide), done(len(text)) or OFF)
-            hide = bool(wide) and _late.takes_hide(remote)   # as filler, as the key parts: a name beside one stays
-            spans, status = _late.ask(remote, text, sorted(found + ([] if hide else wide), key=lambda m: m.start),
-                                      keys + wide if hide else keys, deadline)
-            done(getattr(status, "checked_to", 0))   # a remote of the caller may give its own status
-        allowed = self.allow_list()[0] if spans else ()   # an exact value of the allow list, as for a rule
-        extra = [Match("remote:" + remote.format, t, text[s:e], s, e, score) for s, e, t, score in spans
-                 if text[s:e] not in allowed]
-        return Result(_enclosing.merge(text, _late.last(
-            text, sorted(found + extra, key=lambda m: (m.start, m.end)) if extra else found, keys), wide), status)
+            held = _LONE_HELD.set(True)   # #240 runs after the remote answer: its hits never hide a span from it
+            try:
+                with _late.held():   # the answer is read against these, as before the key rule; the key parts come last
+                    found = self.findings(text, channel, path, fields=fields, deadline=deadline)
+                keys = self._run(_late.keys, text, found, channel, path, deadline, _late.auth_spans(fields))
+                if fields:   # #245
+                    found = self._run(after_keys, text, found, keys, fields, channel, path, deadline)
+                # a token inside a longer password: the rest goes out as filler, as a finding, and comes last (#262)
+                wide = self._run(_enclosing.key_parts, self, text, _late.last(text, found, keys), channel, path,
+                                 fields, deadline)
+                if remote is None:
+                    status, n = OFF, len(text)
+                else:
+                    hide = bool(wide) and _late.takes_hide(remote)   # as filler, as the key parts: a name beside stays
+                    sent = sorted(found + ([] if hide else wide), key=lambda m: m.start)
+                    spans, status = _late.ask(remote, text, sent, keys + wide if hide else keys, deadline)
+                    n = getattr(status, "checked_to", 0)   # a remote of the caller may give its own status
+            finally:
+                _LONE_HELD.reset(held)
+            if remote is not None:
+                allowed = self.allow_list()[0] if spans else ()   # an exact value of the allow list, as for a rule
+                extra = [Match("remote:" + remote.format, t, text[s:e], s, e, score) for s, e, t, score in spans
+                         if text[s:e] not in allowed]
+                found = sorted(found + extra, key=lambda m: (m.start, m.end)) if extra else found
+            if fields:
+                found = self._run(lone_after, text, found, fields, channel, keys, deadline, path, status, wide)
+            done(n)   # after the last step: a cut in it reports no full count
+        return Result(_enclosing.merge(text, _late.last(text, found, keys), wide), status)
 
     def rules(self) -> list[Rule]:
         """The rule list of this detector, sorted by rank (detect.rules)."""
