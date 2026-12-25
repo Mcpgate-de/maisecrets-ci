@@ -399,6 +399,8 @@ beliefs_can_fail_replay:
   artifacts: *tested_record
   variables:
     NIGHTLY_REPLAY: "true"   # the schedule nightly-replay runs this job (.tested_when_changed)
+  # every baseline and mutation of the job; a run cut at RUN_TIMEOUT gives no verdict (#276)
+  timeout: 3h
   # every belief in beliefs/*.toml: the owning tests go green, the guarded code is mutated as
   # declared, the tests must go red, the file is restored. A test that stays green under the
   # mutation does not carry the control it claims (borrowed from the ai-gateway beliefs layer)
