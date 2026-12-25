@@ -89,6 +89,8 @@ _DIFF_FILE_RE = _LazyRx(r"(?m)^(?:diff --git |\+\+\+ |--- a/)")
 _GREP_PATH_RE = _LazyRx(r"((?:[A-Za-z]:)?[^\s:]+):\d+[:-]")
 _GREP_CONTEXT_RE = _LazyRx(r"-\d+-")
 _FILE_NAME_RE = _LazyRx(r"(?:^|[/\\])[^/\\]*[^/\\.-]\.[A-Za-z0-9]{1,8}$")
+# the end of a part that _FILE_NAME_RE takes: it reads no character before these 10 (#279)
+_FILE_END_RE = _LazyRx(r"[^/\\.-]\.[A-Za-z0-9]{1,8}$")
 
 
 def grep_context_path(line: str) -> str:
@@ -96,8 +98,14 @@ def grep_context_path(line: str) -> str:
     with an extension. No split, or more than one, gives "" (`test_config-1-password=`, `a.py-2-b.py-3-`)."""
     head = line[:len(line) - len(line.lstrip())]
     token = line[len(head):].split(None, 1)[0] if line.strip() else ""
-    paths = [token[:m.start()] for m in _GREP_CONTEXT_RE.finditer(token) if _FILE_NAME_RE.search(token[:m.start()])]
-    return paths[0] if len(paths) == 1 else ""
+    # one pass: each split reads only the 10 characters before it, not the part before it again (#279)
+    paths = []
+    for m in _GREP_CONTEXT_RE.finditer(token):
+        if _FILE_END_RE.search(token, max(0, m.start() - 10), m.start()):
+            paths.append(token[:m.start()])
+            if len(paths) > 1:
+                return ""
+    return paths[0] if paths else ""
 _TEST_LOOKBACK_LINES = 40
 # The fields of a JSON record that leaves.findings_by_leaf scans as one text, as the start of each field's line: a
 # negative context (a test marker, a company word on the line before) counts only inside the field of the hit, so the
@@ -228,12 +236,32 @@ def is_test_path(path: str) -> bool:
     return bool(path) and bool(_TEST_PATH_RE.search(path)) and not _REAL_VALUE_FILE_RE.search(path)
 
 
-def in_test_code(text: str, start: int, path: str = "") -> bool:
+def in_test_code(text: str, start: int, path: str = "", known: dict | None = None) -> bool:
     """Whether the hit at `start` sits in test code: the file is a test file, a grep line names one, or a test
-    marker (`def test_`, `assert`, `describe(` …) stands in its line or in the 40 lines before it."""
+    marker (`def test_`, `assert`, `describe(` …) stands in its line or in the 40 lines before it. `known`, a dict
+    that a caller keeps for many hits of one text and one path, holds the answer of the grep line once per line and
+    the answer of the markers once per line and field start: these read the whole line (#279)."""
     if is_test_path(path):
         return True
     line_start = _line_start(text, start)
+    if known is None or line_start not in known:
+        grep = _grep_line_in_tests(text, line_start, start)
+        if known is not None:
+            known[line_start] = grep
+    else:
+        grep = known[line_start]
+    if grep:
+        return True
+    if known is None:
+        return _markers_in_tests(text, start, line_start)
+    key = (line_start, field_start(text, start))   # all that the markers read of `start`
+    if key not in known:
+        known[key] = _markers_in_tests(text, start, line_start)
+    return known[key]
+
+
+def _grep_line_in_tests(text: str, line_start: int, start: int) -> bool:
+    """Whether the line of the hit is a grep line of a test file: `path:N:` or `path-N-` (a context line)."""
     m = _GREP_PATH_RE.match(text, line_start)
     if m and is_test_path(m.group(1)):
         return True
@@ -241,6 +269,11 @@ def in_test_code(text: str, start: int, path: str = "") -> bool:
         ctx = grep_context_path(text[line_start:_line_end(text, start)])
         if ctx and is_test_path(ctx):   # as a match line (KNOWN-GAPS: a tests folder above a config file)
             return True
+    return False
+
+
+def _markers_in_tests(text: str, start: int, line_start: int) -> bool:
+    """Whether a test marker stands in the line of the hit or in the 40 lines before it, inside its field."""
     nl = _newlines(text)
     i = bisect.bisect_left(nl, line_start)       # the line of the hit is line i
     begin = nl[i - _TEST_LOOKBACK_LINES - 1] + 1 if i > _TEST_LOOKBACK_LINES else 0

@@ -8,7 +8,9 @@ runner = ["tests/test_codex_false_alarms.py::GrepContextLineTests::test_a_grep_c
           "tests/test_codex_false_alarms.py::GrepContextLineTests::test_the_file_of_a_context_line_is_the_one_split_before_a_file_name",
           "tests/test_codex_false_alarms.py::GrepContextLineTests::test_a_context_line_of_a_test_file_in_a_folder_with_a_number_is_a_fixture",
           "tests/test_codex_false_alarms.py::GrepContextLineTests::test_no_grep_line_and_a_split_with_no_file_name_keep_their_hit",
-          "tests/test_codex_false_alarms.py::GrepContextLineTests::test_a_context_line_counts_as_the_match_line_of_the_same_file"]
+          "tests/test_codex_false_alarms.py::GrepContextLineTests::test_a_context_line_counts_as_the_match_line_of_the_same_file",
+          "tests/test_lone_first_line.py::LoneFirstLineTests::test_the_file_of_a_context_line_is_the_one_of_before",
+          "tests/test_lone_first_line.py::LoneFirstLineTests::test_a_long_grep_prefix_takes_linear_time"]
 
 [[proof]]
 path = "a context line is never read"
@@ -19,11 +21,26 @@ replace = '''        if False:'''
 [[proof]]
 path = "the first of several splits is taken"
 file = "maisecrets/detection/text_index.py"
-find = '''    return paths[0] if len(paths) == 1 else ""'''
-replace = '''    return paths[0] if paths else ""'''
+find = '''            if len(paths) > 1:
+                return ""'''
+replace = '''            if False:
+                return ""'''
 
 [[proof]]
 path = "a split with no file name counts"
 file = "maisecrets/detection/text_index.py"
-find = '''    paths = [token[:m.start()] for m in _GREP_CONTEXT_RE.finditer(token) if _FILE_NAME_RE.search(token[:m.start()])]'''
-replace = '''    paths = [token[:m.start()] for m in _GREP_CONTEXT_RE.finditer(token)][-1:]'''
+find = '''        if _FILE_END_RE.search(token, max(0, m.start() - 10), m.start()):'''
+replace = '''        if True:'''
+
+[[proof]]
+path = "each split searches the whole part before it again"
+file = "maisecrets/detection/text_index.py"
+find = '''    paths = []
+    for m in _GREP_CONTEXT_RE.finditer(token):
+        if _FILE_END_RE.search(token, max(0, m.start() - 10), m.start()):
+            paths.append(token[:m.start()])
+            if len(paths) > 1:
+                return ""
+    return paths[0] if paths else ""'''
+replace = '''    paths = [token[:m.start()] for m in _GREP_CONTEXT_RE.finditer(token) if _FILE_NAME_RE.search(token[:m.start()])]
+    return paths[0] if len(paths) == 1 else ""'''

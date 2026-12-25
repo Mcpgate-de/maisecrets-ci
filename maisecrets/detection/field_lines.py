@@ -557,8 +557,8 @@ def _fixture(m, text: str, path: str, budget=None, late=None, known=None) -> boo
     patterns read a CR as a part of the line), until these windows hold `budget` characters (lone_added: an eighth of
     the text, so that many hits cost at most that eighth more): then it indexes the whole text once. That index of a
     record string of 20 MB took 0.9 s. late() checks the deadline per piece of _Index in the search for that LF and
-    before an index of a text over one piece. `known` holds the answer of each line and field start of the whole text:
-    in_test_code reads the whole line of the hit, so many hits on one long line (CR alone) cost the square of it."""
+    before an index of a text over one piece. `known` is the cache of in_test_code for the whole text: it reads the
+    whole line of the hit, so many hits on one long line (CR alone) cost the square of it."""
     from . import text_index as ti
     start, whole = m.start, True
     if getattr(ti._TEXT_INDEX, "text", None) is not text:
@@ -582,12 +582,7 @@ def _fixture(m, text: str, path: str, budget=None, late=None, known=None) -> boo
             _window_index(ti, text, start)
         if late is not None and len(text) > _Index.STEP:
             late()
-    if known is None or not whole:
-        return ti.in_test_code(text, start, path)
-    key = (ti._line_start(text, start), ti.field_start(text, start))   # all that in_test_code reads of `start`
-    if key not in known:
-        known[key] = ti.in_test_code(text, start, path)
-    return known[key]
+    return ti.in_test_code(text, start, path, known if whole else None)
 
 
 def _lone_merge(text: str, hits: list, also, found: list) -> list:
