@@ -12,26 +12,26 @@ runner = ["tests/test_redaction.py::OneDiscoveryTests::test_an_encoded_copy_of_a
 [[proof]]
 path = "the search of the stored values takes the plain value for an encoded candidate"
 file = "maisecrets/redaction.py"
-find = "            for enc in encodings.forms(cand):\n                raws.setdefault(enc, (key, ref))\n"
-replace = ""
+find = "            for enc in encs:\n                raws.setdefault(enc, found[cand])\n            # the plain value where it stands"
+replace = "            # the plain value where it stands"
 
 [[proof]]
 path = "the search of the stored values passes over a copy in the token of the plain value"
 file = "maisecrets/redaction.py"
-find = "            for enc in encodings.forms(cand):\n                raws.setdefault(enc, (key, ref))\n"
-replace = "            for enc in ([] if cand in token else encodings.forms(cand)):\n                raws.setdefault(enc, (key, ref))\n"
+find = "            for enc in encs:\n                raws.setdefault(enc, found[cand])\n            # the plain value where it stands"
+replace = "            for enc in ([] if cand in token else encs):\n                raws.setdefault(enc, found[cand])\n            # the plain value where it stands"
 
 [[proof]]
 path = "the second search takes the plain value for an encoded candidate"
 file = "maisecrets/redaction.py"
-find = "            for enc in encodings.forms(cand):\n                raws.setdefault(enc, needles[v])\n"
-replace = ""
+find = "            for enc in encs:\n                raws.setdefault(enc, found[cand])\n            for form in _plain_forms(cand, token):\n                raws.setdefault(form, found[cand])\n    needles = raws\n"
+replace = "            for form in _plain_forms(cand, token):\n                raws.setdefault(form, found[cand])\n    needles = raws\n"
 
 [[proof]]
 path = "the second search passes over a copy in the token of the plain value"
 file = "maisecrets/redaction.py"
-find = "            for enc in encodings.forms(cand):\n                raws.setdefault(enc, needles[v])\n"
-replace = "            for enc in ([] if cand in token else encodings.forms(cand)):\n                raws.setdefault(enc, needles[v])\n"
+find = "            for enc in encs:\n                raws.setdefault(enc, found[cand])\n            for form in _plain_forms(cand, token):\n                raws.setdefault(form, found[cand])\n    needles = raws\n"
+replace = "            for enc in ([] if cand in token else encs):\n                raws.setdefault(enc, found[cand])\n            for form in _plain_forms(cand, token):\n                raws.setdefault(form, found[cand])\n    needles = raws\n"
 
 [[proof]]
 path = "no percent-encoded copy found"
@@ -66,5 +66,5 @@ replace = "        out.append(ord(c) & 0xFF)\n        at.append(i)\n"
 [[proof]]
 path = "the value looked for in Latin-1"
 file = "maisecrets/redaction.py"
-find = "            want = cand.encode(\"utf-8\", \"surrogatepass\")\n"
-replace = "            want = cand.encode(\"latin-1\", \"replace\")\n"
+find = "c.encode(\"utf-8\", \"surrogatepass\").decode(\"latin-1\"): c for c in cands"
+replace = "c.encode(\"latin-1\", \"replace\").decode(\"latin-1\"): c for c in cands"
