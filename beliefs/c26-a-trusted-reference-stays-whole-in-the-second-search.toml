@@ -1,0 +1,11 @@
+# c26-a-trusted-reference-stays-whole-in-the-second-search: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c26-a-trusted-reference-stays-whole-in-the-second-search"
+control = "C26"
+serves = ["M1.3"]
+statement = "The search for the other places of a value a result stores masks no part of the kind or the id of a reference a gateway gave this session, also when the reference holds that value."
+runner = ["tests/test_redaction.py::OneDiscoveryTests::test_a_trusted_reference_that_holds_a_value_a_rule_finds_stays_whole"]
+
+[proof]
+file = "maisecrets/redaction.py"
+find = "        return min(ends[i], at + guard.limit(here) - here)\n"
+replace = "        return ends[i]\n"

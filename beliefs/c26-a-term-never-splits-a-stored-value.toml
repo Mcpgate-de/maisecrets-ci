@@ -6,6 +6,6 @@ statement = "A detector hit inside a stored value is dropped, and the exact reda
 runner = ["tests/test_terms_hooks.py::StoredValueTests::test_a_tool_result_masks_the_stored_value_whole"]
 
 [proof]
-file = "maisecrets/hooks.py"
-find = "        if inside and not (term_files.is_term_kind(m.kind) and not any(\n"
-replace = "        if False and not (term_files.is_term_kind(m.kind) and not any(\n"
+file = "maisecrets/redaction.py"
+find = "        live.append(not inside)\n"
+replace = "        live.append(True)\n"

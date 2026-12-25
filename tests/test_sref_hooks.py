@@ -1334,36 +1334,44 @@ class OverlapTests(unittest.TestCase):
         self.assertEqual(self.redact("x ababababab y", [(v, "<V>")]), "x <V> y")
 
 
-class PutServerTokensTests(unittest.TestCase):
-    """hooks._put_server_tokens: a server token goes at the place of the rule hit, and no part of a hit stays in
-    clear (Codex review, round 3: a whole-word search found no word in xNAMEy, and the dropped hit went out)."""
+class ShortServerValueTests(unittest.TestCase):
+    """redaction.redact: a short server value that a rule finds gets the server token at the place of the hit, and no
+    part of a hit stays in clear (Codex review, round 3: a whole-word search found no word in xNAMEy, and the dropped
+    hit went out)."""
 
     def hit(self, text: str, value: str, kind: str = "name"):
-        import dataclasses
         from maisecrets import detect
-        template = detect.scan("author: Ann " + "Testerin", channel="tool")[0]
         at = text.index(value)
-        return dataclasses.replace(template, kind=kind, value=value, start=at, end=at + len(value))
+        return detect.Match(kind=kind, type="NAME", value=value, start=at, end=at + len(value))
+
+    def redact(self, text: str, hits: list, short: list):
+        from maisecrets import redaction
+        values: list = []
+        out, shown = redaction.redact(text, hits, None, "s1", [], short_server=short, values=values)
+        return out, shown, values
 
     def test_a_hit_between_letters_gets_its_token(self):
-        name = "Alex" + "andra"
+        name = "Xa" + "vendra"
         text = f"x{name}y"
-        out, rest, put = hooks._put_server_tokens(text, [], [(self.hit(text, name), "<REF>")])
+        out, shown, values = self.redact(text, [self.hit(text, name)], [(name, "<REF>")])
         self.assertEqual(out, "x<REF>y")
-        self.assertEqual((rest, put), ([], [name]))
+        self.assertEqual((shown, values), ([], [name]))
 
-    def test_the_other_hits_move_to_their_place_in_the_new_text(self):
-        name, other = "Alex" + "andra", "Bern" + "hardine"
+    def test_the_other_hits_keep_their_place(self):
+        name, other = "Xa" + "vendra", "Wil" + "helmine"
         text = f"{name} and {other}"
-        out, rest, _ = hooks._put_server_tokens(text, [self.hit(text, other)], [(self.hit(text, name), "<REF>")])
-        self.assertEqual([out[m.start:m.end] for m in rest], [other])
+        out, shown, _ = self.redact(text, [self.hit(text, name), self.hit(text, other)], [(name, "<REF>")])
+        self.assertEqual(out, "<REF> and \u27e6NAME\u27e7")
+        self.assertEqual([text[m.start:m.end] for m in shown], [other])
 
     def test_a_taken_hit_that_overlaps_another_becomes_one_hit_with_it(self):
-        text = "id Alexandra" + "Bern end"
-        a, b = self.hit(text, "Alexandra"), self.hit(text, "andraBern")
-        out, rest, put = hooks._put_server_tokens(text, [b], [(a, "<REF>")])
-        self.assertEqual((out, put), (text, []))
-        self.assertEqual([(m.start, m.end) for m in rest], [(3, 3 + len("AlexandraBern"))])
+        name = "Xa" + "vendra"
+        text = f"id {name}Bern end"
+        a, b = self.hit(text, name), self.hit(text, "vendraBern")
+        out, shown, _ = self.redact(text, [a, b], [(name, "<REF>")])
+        self.assertEqual(out, "id \u27e6NAME\u27e7 end")
+        self.assertEqual([(m.start, m.end) for m in shown], [(3, 3 + len(name + "Bern"))])
+
 
 class UnboundReferenceIsMaskedWholeTests(unittest.TestCase):
     """Field case 2026-11-22: a claude.ai connector that was not bound yet showed `api_key: <a reference>`. The rule
