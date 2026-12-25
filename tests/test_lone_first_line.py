@@ -283,12 +283,13 @@ class LoneFirstLineTests(unittest.TestCase):
         self.assertLessEqual(read[0], 20 * len(units), "each search back stops at the field start")
 
     def test_a_long_grep_prefix_takes_linear_time(self):
-        # grep_context_path searched the part before each -N- split again: "x-1-" 2,000 times took 0.36 s (#279)
+        # grep_context_path searched the part before each -N- split again: "x-1-" 2,000 times took 0.36 s (#279).
+        # The prefix stands on the line of the hit: a CR ends the line of the test-code check
         pw = PASSWORDS[0]
         step = lambda a: lone_added_step(a)   # noqa: E731
 
         def make(n):
-            text = "x-1-" * n + "\r" + pw + "\rnext"
+            text = "x-1-" * n + " " + pw + "\rnext"
             return text, [(4 * n + 1, len(text), ("notes",))]
         text, spans = make(64)
         self.assertEqual([(m.start, m.end) for m in step((text, spans))], [(4 * 64 + 1, 4 * 64 + 1 + len(pw))])
