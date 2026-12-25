@@ -382,7 +382,7 @@ replace = '''            with contextlib.nullcontext():'''
 [[proof]]
 path = "a gzip run read again gives the output the pool inflated"
 file = "maisecrets/detection/normalise.py"
-find = '''    if pool is not None and pool[3] and raw in pool[2]:'''
+find = '''    if pool is not None and pool[3] and (given != -2 or raw in pool[2]):'''
 replace = '''    if False:'''
 
 [[proof]]

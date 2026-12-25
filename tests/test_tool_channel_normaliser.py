@@ -744,8 +744,10 @@ class ResultGzipPoolTests(unittest.TestCase):
         with self._counted(inflated):
             out = hooks.post_tool(self._payload(items))
         self.assertEqual(len(inflated), 2, "each distinct run is inflated once: the 15 blobs are one")
-        self.assertNotIn(self._last(out, items), (hooks.GZIP_HELD, key), "masked, not withheld")
+        last = self._last(out, items)
+        self.assertRegex(last, "^\u27e6[A-Z_]+_c[0-9]+[^\u27e7]*\u27e7$", "masked whole, not withheld, not cut")
         self.assertNotIn(token, json.dumps(out))
+        self.assertNotIn(key[:40], json.dumps(out))
         log = gzip.decompress(base64.b64decode(key))
         plain = [base64.b64encode(gz(b"0" * 76000)).decode()] * 15 + [base64.b64encode(gz(log)).decode()]
         self.assertFalse(late_rules.hinted(plain[0]) or late_rules.hinted(plain[-1]), "premise: no hint")
@@ -793,6 +795,71 @@ class ResultGzipPoolTests(unittest.TestCase):
             normalise.normalise(key, ("decode",))
             self.assertTrue(late_rules.hinted(key, channel="tool"), "the pool's gzip output holds the hint")
         self.assertFalse(late_rules.hinted(key, channel="tool"), "outside a pool: no hint")
+
+    def _der_gzip_key(self) -> str:
+        der = self._der_body()
+        return next(k for k in (base64.b64encode(gz(b"line\n" * (2000 + i) + der.encode() + b"\n", i)).decode()
+                                for i in range(200)) if not late_rules.hinted(k))
+
+    def test_a_key_body_in_a_disguised_gzip_run_is_masked(self):
+        """#250, codex review of ffb7f0cb: the DER hint is read on what the first scan decoded, after the stages took
+        off a disguise: a fullwidth or entity first letter, or an ANSI reset inside the run. Before, the hint was read
+        on the raw string, the key body was no hit and no cut, and it reached the model."""
+        from maisecrets import hooks
+        blob, _key, _token = self._hinted_runs(31)
+        key = self._der_gzip_key()
+        disguised = {"fullwidth": chr(ord(key[0]) + 0xFEE0) + key[1:], "entity": "&#%d;" % ord(key[0]) + key[1:],
+                     "ansi": key[:20] + ESC + "[0m" + key[20:]}
+        for name, d in disguised.items():
+            for items in ([d], [blob] * 15 + [d]):
+                with self.subTest(disguise=name, strings=len(items)):
+                    out = hooks.post_tool(self._payload(items))
+                    last = self._last(out, items)
+                    self.assertNotEqual(last, d)
+                    self.assertNotIn(key[30:70], json.dumps(out), "no part of the run reaches the model")
+
+    def test_a_cut_of_an_earlier_string_does_not_free_a_later_one(self):
+        """#250, codex review of ffb7f0cb: a run of text the budget refuses, in a text with gzip, is a cut of that text,
+        also when an earlier string of the result made a cut. Before, a later string with a gzip log, 64 runs of text
+        and a base64 token was neither masked nor withheld after the 15 cuts of earlier strings."""
+        from maisecrets import hooks
+        blob = base64.b64encode(gz(b"0" * 76000, 3)).decode()
+        log = base64.b64encode(gz(b"2026-11-29 10:00:00 INFO request served in 12 ms\n" * 40)).decode()
+        runs = " ".join(b64("a plain line of text number %d for the run budget" % i) for i in range(64))
+        target = log + " " + runs + " " + b64("GITHUB_TOKEN=" + TOKEN)
+        for items in ([target], [blob] * 15 + [target], [blob] * 15 + [target, target]):
+            with self.subTest(strings=len(items)):
+                out = json.dumps(hooks.post_tool(self._payload(items)))
+                self.assertNotIn(b64("GITHUB_TOKEN=" + TOKEN), out)
+                self.assertNotIn(TOKEN, out)
+
+    def test_the_hint_search_reads_each_output_byte_once(self):
+        """#250, codex review of ffb7f0cb: the DER hint is searched once per byte of a run's output, not once per
+        repeat of the run (6,000 repeats of a run with 65 KB of output searched 390 MB)."""
+        run = base64.b64encode(gz(b"0" * 20000)).decode()
+        text = " ".join([run] * 300)
+        real, searched = normalise.DER_HINT_BYTES, []
+
+        class Counted:
+            def search(self, data, pos=0):
+                searched.append(len(data) - pos)
+                return real.search(data, pos)
+        with mock.patch.object(normalise, "DER_HINT_BYTES", Counted()), normalise.one_gzip_pool(1_048_576):
+            detect.scan(text, channel="tool")
+            late_rules.hinted(text, channel="tool")
+        self.assertLessEqual(sum(searched), 20000)
+
+    def test_a_late_scan_reads_the_gzip_output_its_first_scan_got(self):
+        """#250, codex review of ffb7f0cb: the same gzip run in a later string, when the pool is low, gives that string
+        a shorter output; its read again gives that output, not the longest the pool holds."""
+        blob = base64.b64encode(gz(b"0" * 60000)).decode()
+        with normalise.one_gzip_pool(20_000):
+            normalise.normalise("A=" + blob, ("decode",))
+            first = len(normalise.normalise("B=" + blob, ("decode",)).text)
+            with normalise.read_again():
+                again = len(normalise.normalise("B=" + blob, ("decode",)).text)
+        self.assertEqual(again, first)
+        self.assertLess(first, 20000, "premise: the second string got less")
 
     def test_a_run_read_again_takes_its_text_budget(self):
         """#245, Gate B of #250: a run that the last step of a record scan reads again (read_again) gives its output cut

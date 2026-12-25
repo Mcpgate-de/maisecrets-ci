@@ -26,15 +26,14 @@ IN_SCAN = contextvars.ContextVar("maisecrets_in_scan", default=False)       # a 
 # authorizationStatus), in the tool channel also in the copy without disguises (normalise.py), as the ordinary rules
 # read it; a scheme word in the value of an Authorization field
 _DER_HINT_RE = _LazyRx(r"M[A-I][A-Za-z0-9+/]{58}|b3BlbnNzaC1rZXktdjE")
-_DER_HINT_BYTES = _LazyRx(rb"M[A-I][A-Za-z0-9+/]{58}|b3BlbnNzaC1rZXktdjE")
 
 
 def _der_hinted(text: str, channel: str) -> bool:
-    """The DER hint in the text, or in the tool channel in the gzip output the pool holds for it (#250)."""
+    """The DER hint in the text, or in the tool channel in the gzip output its first scan decoded in the pool (#250)."""
     if _DER_HINT_RE.search(text):
         return True
-    from .normalise import gzip_output_has
-    return channel == "tool" and gzip_output_has(text, _DER_HINT_BYTES)
+    from .normalise import gzip_der_hinted
+    return channel == "tool" and gzip_der_hinted(text)
 # the starts of the LAST_IDS rules: gto_, the admin line, the token_last_eight field of the API answer, a name with
 # forgejo, codeberg or gitea; in the tool channel also in the copy without disguises, as for authorization
 _LAST_HINT_RE = _LazyRx(r"gto_[a-z2-7]{51}[aq]|successfully created: [0-9a-f]{40}|token_last_eight"
