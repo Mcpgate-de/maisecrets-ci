@@ -613,6 +613,12 @@ class IssueReadTests(unittest.TestCase):
             self.assertEqual(len(sfw.Issues().all()), 100)
         self.assertEqual(asked, [1, 2, 3])
 
+    def test_a_next_page_that_is_no_number_ends_the_list(self):
+        for nxt in ("x", "\u00b2", "-1", "2.0"):
+            with self.subTest(nxt=nxt), mock.patch.object(
+                    sfw, "_request", lambda *a, **k: ([labelled("a", "opened", 1)] * 100, {"X-Next-Page": nxt})):
+                self.assertEqual(len(sfw.Issues().all()), 100)
+
     def test_a_list_that_repeats_a_page_fails(self):
         with self.assertRaises(RuntimeError):
             self.pages(150, repeat=True)
@@ -692,13 +698,83 @@ class IssueReadTests(unittest.TestCase):
         result, clock, puts = self.merge(405, 422)
         self.assertEqual((result, clock.sleeps, puts), (True, [10, 10], 3), "a pipeline that comes is waited for")
         result, clock, puts = self.merge(*[429] * 100)
-        self.assertEqual(result, 429, "a rate limit that outlasts the waits ends the job, not a new round of waits")
+        self.assertEqual(result, False, "a rate limit that outlasts the waits stops trying, not a new round of waits")
         self.assertLessEqual(sum(clock.sleeps), sfw.WAIT_TOTAL)
         self.assertLessEqual(puts, sfw.TRIES)
-        for code in (401, 403, 404, 406, 409, 502):
+        result, clock, puts = self.merge(502, 503)
+        self.assertEqual((result, clock.sleeps, puts), (True, [10, 10], 3), "the same PUT again after a busy server")
+        for code in (401, 403, 404, 406, 409):
             with self.subTest(code=code):
                 result, clock, puts = self.merge(code)
                 self.assertEqual((result, clock.sleeps, puts), (False, [], 1), "waiting changes nothing")
+
+    def test_the_merge_step_ends_at_the_deadline_of_publish(self):
+        clock = Clock()
+        with mock.patch.object(sfw, "_deadline", clock.now + 35):
+            self.sent = []
+            result, clock, puts = self.merge(*[405] * 100)
+        self.assertEqual((result, clock.sleeps), (False, [10, 10, 10]))
+
+    def test_an_endless_list_stops_at_the_page_cap(self):
+        calls = []
+
+        def fake(method, path, data=None, deadline=None):
+            calls.append(path)
+            if len(calls) > sfw.PAGES + 5:
+                raise AssertionError("the list did not stop at its cap")
+            page = int(path.rsplit("page=", 1)[1])
+            return [labelled(f"t{page}", "opened", page)] * 100, {"X-Next-Page": str(page + 1)}
+        with mock.patch.object(sfw, "_request", fake), self.assertRaises(RuntimeError):
+            sfw.Issues().all()
+        self.assertEqual(len(calls), sfw.PAGES)
+
+    def test_no_request_waits_past_the_deadline_of_publish(self):
+        for retry_after, sleeps in (("60", []), ("10", [10, 10])):
+            clock = Clock()
+            with self.subTest(retry_after=retry_after), mock.patch.object(sfw, "_deadline", clock.now + 25), \
+                    self.assertRaises(urllib.error.HTTPError):
+                self.call("GET", [429] * 10, retry_after=retry_after, clock=clock)
+            self.assertEqual(clock.sleeps, sleeps)
+
+    def publish(self, merge_code):
+        """publish() of one ask row whose snapshot changed, with the merge PUT answering `merge_code` each time:
+        (exit code, the GET paths, the issues it opened)."""
+        calls, clock = [], Clock()
+
+        def fake(method, path, data=None, deadline=None):
+            calls.append((method, path))
+            if method == "GET":
+                return [], {"X-Next-Page": ""}
+            if method == "PUT" and "/merge" in path:
+                raise urllib.error.HTTPError(path, merge_code, "busy", email.message.Message(), io.BytesIO(b""))
+            return {"iid": 3}, {}
+
+        def run(cmd, **kw):
+            return mock.Mock(returncode=0, stdout=" M docs/format-watch.txt\n" if "status" in cmd else "")
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "docs").mkdir()
+            Path(tmp, "docs", "format-watch.txt").write_text("")
+            Path(tmp, "docs", "format-watch-fp.txt").write_text("")
+            Path(tmp, "sorted.json").write_text(json.dumps([ask_row(1)]))
+            with mock.patch.object(sfw, "ROOT", Path(tmp)), mock.patch.object(sfw, "_request", fake), \
+                    mock.patch.object(sfw.subprocess, "run", run), mock.patch.object(sfw.time, "sleep", clock.sleep), \
+                    mock.patch.object(sfw.time, "monotonic", clock.monotonic), redirect_stdout(io.StringIO()), \
+                    mock.patch.dict(sfw.os.environ, {"FORMAT_WATCH_TOKEN": "test-token-not-real"}):
+                code = sfw.publish(Path(tmp))
+        issues = [p for m, p in calls if m == "POST" and p == "/issues"]
+        return code, [p for m, p in calls if m == "GET"], issues
+
+    def test_a_merge_step_that_gives_up_still_opens_the_issues(self):
+        for merge_code in (429, 405):
+            with self.subTest(merge_code=merge_code):
+                code, _, issues = self.publish(merge_code)
+                self.assertEqual((code, len(issues)), (1, 1), "red as before, and the issue of the entry opens")
+
+    def test_publish_reads_the_issue_list_again_before_it_opens_issues(self):
+        _, gets, _ = self.publish(405)
+        self.assertEqual([g for g in gets if g.startswith("/issues?")],
+                         ["/issues?state=all&per_page=100&page=1"] * 2)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -405,8 +405,9 @@ WAIT_CAP = 60   # seconds of one wait
 WAIT_TOTAL = 120   # seconds of all waits of one request
 PAGES = 100   # pages of 100 issues: past them the list is no list (a server that repeats a page)
 MERGE_WINDOW = 180   # seconds to set the merge request to merge when its pipeline is green
-NOT_READY = (405, 422)   # the answers of that request while the merge request's pipeline does not exist yet
-PUBLISH_WINDOW = 900   # seconds of all GitLab requests of one publish, waits included
+NOT_READY = (405, 422, 502, 503)   # no pipeline yet, or a busy server: the PUT is the same each time, so ask again
+PUBLISH_WINDOW = 900   # seconds from the start of publish() after which no request waits to try again; a request
+# itself still takes up to its 60 s timeout
 _deadline: float | None = None   # time.monotonic() at which publish() stops waiting; None outside it
 
 
@@ -460,6 +461,7 @@ class Issues:
 
     def all(self) -> list:
         if self._all is None:
+            # pages by offset: an issue deleted between two page reads can shift one past them (a window of seconds)
             got, page, seen = [], 1, set()
             while True:
                 if page in seen or len(seen) >= PAGES:
@@ -472,7 +474,7 @@ class Issues:
                     if len(part or []) < 100:
                         break
                     page += 1
-                elif nxt.strip().isdigit():
+                elif re.fullmatch(r"[0-9]+", nxt.strip()):
                     page = int(nxt)
                 else:   # empty: the last page
                     break
@@ -581,18 +583,17 @@ def open_mr(rows: list) -> bool:
                                           "description": body + "\n\nOpened by scripts/sort_format_watch.py.",
                                           "remove_source_branch": True})
     print(f"merge request opened: !{mr['iid']}")
-    # merge it when its pipeline is green; the pipeline may not exist yet. One deadline for all tries and their waits;
-    # a rate limit that outlasts the waits of _request() ends the job (#280)
-    end = time.monotonic() + MERGE_WINDOW
+    # merge it when its pipeline is green; the pipeline may not exist yet. One deadline for all tries and their waits,
+    # never past the one of publish(); a rate limit that outlasts the waits of _request() stops trying (#280)
+    end = min([time.monotonic() + MERGE_WINDOW] + ([_deadline] if _deadline is not None else []))
     while True:
         try:
             _api("PUT", f"/merge_requests/{mr['iid']}/merge?merge_when_pipeline_succeeds=true", deadline=end)
             print(f"!{mr['iid']} merges when its pipeline is green")
             return True
         except urllib.error.HTTPError as e:
-            if e.code == 429:
-                raise
-            if e.code not in NOT_READY or time.monotonic() + 10 > end:   # no right, a conflict: waiting changes nothing
+            # a 429 here outlasted the waits of _request(); no right or a conflict: waiting changes nothing
+            if e.code not in NOT_READY or time.monotonic() + 10 > end:
                 break
             time.sleep(10)
     print(f"!{mr['iid']} could not be set to merge by itself; merge it by hand")
