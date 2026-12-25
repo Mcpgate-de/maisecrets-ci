@@ -479,11 +479,12 @@ class NeverLessThanBefore(unittest.TestCase):
 
     def test_the_merge_stops_at_its_deadline_inside_one_long_addition(self):
         # a clock of the merge alone that counts its reads: the deadline falls after the preparation, inside the one
-        # addition that spans every hit of the first read
+        # addition that spans every hit of the first read. 6000 hits give 71 reads (46 of them in the preparation); with
+        # 60000 a mutant that slices the whole rest per hit took 106 s here
         import types
 
         from maisecrets.detection.core import Match
-        n = 60000
+        n = 6000
         found = [Match("a", "SECRET", "x", 4 * i, 4 * i + 2) for i in range(n)]
         added = [Match("b", "SECRET", "y" * (4 * n), 0, 4 * n)]
         tick = [0]
