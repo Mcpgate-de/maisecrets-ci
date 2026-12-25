@@ -57,7 +57,15 @@ class RowsBeforeTheHeaderTests(unittest.TestCase):
         self.assertEqual(found({"a": plain, "b": "url,username,password"}), [])
 
     def test_a_header_that_does_not_start_its_string_reads_nothing_before(self):
-        self.assertEqual(found({"a": ROWS, "b": "the columns: url,username,password"}), [])
+        self.assertEqual(found({"a": ROWS, "b": "the columns:\nurl,username,password"}), [])
+        self.assertCountEqual(found({"a": "x", "b": "the columns:\nurl,username,password\n" + ROWS}),
+                              [(("b",), P1), (("b",), P2)], "control: the header on the second line reads its rows")
+
+    def test_a_string_with_an_export_header_of_its_own_gives_nothing(self):
+        for cols in ("url,username,token", "url,username,password", "url,password,username", "name,secret,url"):
+            with self.subTest(cols=cols):
+                body = ROWS.split("\n")[0] + "\n" + cols
+                self.assertEqual(found({"a": body, "b": "url,username,password"}), [])
 
     def test_many_rows_before_the_header_are_found(self):
         rows = "\n".join(f"https://s{i}.example,user{i},Aa{i:04d}#bQz!x" for i in range(60))
@@ -74,6 +82,8 @@ class RowsBeforeTheHeaderTests(unittest.TestCase):
             self.left = 20   # spent by the first row
         with mock.patch.object(export_cells.Budget, "__init__", small):
             self.assertEqual(found({"a": ROWS, "b": "url,username,password"}), [])
+            self.assertEqual(found({"a": ROWS.split("\n")[0], "b": "url,username,password"}), [],
+                             "a single row past the budget")
 
     def test_a_row_of_another_width_gives_nothing(self):
         self.assertEqual(found({"a": f"alice,{P1}\nbob,{P2}", "b": "url,username,password"}), [])
@@ -91,14 +101,55 @@ class BarPairTests(unittest.TestCase):
 
     def test_a_row_alone_in_a_text_is_found(self):
         for text in (f"| Password | {P1} |", f"| **Password** | `{P1}` |", f"| API secret | {P1} |",
-                     f"Login data:\n| Password | {P1} |"):
+                     f"Login data:\n| Password | {P1} |", f"| Password | {P1}", f"| Password          | {P1} |",
+                     f"| Password | **{P1}** |", f"|Password|{P1}|", f"| Password | {P1} |\r\n"):
             with self.subTest(text=text[:14]):
                 self.assertEqual(text_found(text), [P1])
+
+    def test_an_escaped_bar_stays_in_the_value(self):
+        v = P1 + "\\|" + "xyz"
+        self.assertEqual(text_found(f"| Password | {v} |"), [v])
+
+    def test_literal_stars_and_backticks_stay_in_the_value(self):
+        """A mark on one side is part of the value: the pair reader takes the whole value or none, in a bar row as in a
+        tab pair (on next the tab pair took the whole value)."""
+        from maisecrets.detection.secret_table import _pair_hits
+
+        def pair(text):
+            return [text[a:b] for a, b, _k, _t in _pair_hits(text)]
+        for v in ("*" + P1, P1 + "*", "`" + P1, P1 + "`", "*" + P1 + "`"):
+            with self.subTest(v=v[:2] + v[-2:]):
+                self.assertIn(pair(f"| Password | {v} |"), ([], [v]))
+                self.assertEqual(pair(f"| Password | {v} |"), pair(f"Password\t{v}"))
+        self.assertEqual(pair(f"| Password | {P1}* |"), [P1 + "*"])
+        self.assertEqual(pair(f"Password\t{P1}*"), [P1 + "*"])
+        self.assertEqual(pair(f"| Password | *{P1}* |"), [P1], "a pair of marks is formatting")
+
+    def test_a_row_of_a_table_is_no_pair(self):
+        """A row with a bar row before or after it is a row of a table (of fields or types): no pair (Gate B of #239)."""
+        for text in (f"| Field | Type |\n|---|---|\n| id | Int64 |\n| token | {P1} |",
+                     f"| Field | Type |\n|---|---|\n| token | {P1} |\n| id | Int64 |",
+                     f"| Setting | Value |\n| token | {P1} |", f"| token | {P1} |\n| id | Int64 |"):
+            with self.subTest(text=text[:30]):
+                from maisecrets.detection.secret_table import _pair_hits
+                self.assertEqual(_pair_hits(text), [])
+
+    def test_a_random_password_without_a_sign_is_found(self):
+        v = "Kq7xW9" + "pL2mRt"
+        self.assertEqual(text_found(f"| Password | {v} |"), [v])
+
+    def test_a_third_cell_is_no_pair(self):
+        self.assertEqual(text_found(f"| Password | {P1} | note |"), [])
 
     def test_a_row_that_holds_no_password_gives_nothing(self):
         for text in ("| Password | Description |", "| Password | hidden |", "| Password | must have 12 characters |",
                      "| Password | string |", "| Password | ******** |", f"| Username | {P1} |",
-                     "| password | VARCHAR(255) |", "| Password | <your password> |", "| Password | release208 |"):
+                     "| password | VARCHAR(255) |", "| Password | <your password> |", "| Password | release208 |",
+                     "| Password | AES-256-GCM |", "| Password | min=12,max=64 |", "| Password | localhost:5432 |",
+                     "| Password | --sha256 |", "| Password | Release2025 |", "| Password | Build-17 |",
+                     "Password | " + P1, "| token | OAuth2Token |", "| secret | UInt8Array |", "| Password | Ubuntu22.04 |",
+                     "| client_secret | Base64String |", "| password | Argon2id |", "| token | UUIDv4 |",
+                     "| Password | MinLength8 |", "| Password | AB12CD34 |", "| Password | kq7xw9pl2m |"):
             with self.subTest(text=text):
                 self.assertEqual(text_found(text), [])
 

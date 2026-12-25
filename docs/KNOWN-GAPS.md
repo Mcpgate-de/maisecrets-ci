@@ -20,8 +20,12 @@ a to-do.
   before the comma in the clear (as in 0.9.64). Rows in the string before the one with the header (#238)
   are found only when that string holds nothing but rows of the header's width and one of them shows a password (a
   URL or a value of three kinds of characters); a string with a line of prose before the rows gives nothing. One
-  Markdown row `| Password | value |` alone (#239) is found on the tool channel when its value has three kinds of
-  characters or a sign; the prompt channel does not read it. In layout json a CSV table split
+  Markdown row `| Password | value |` is found (#239) on the tool channel only when it stands alone: no bar row
+  directly before or after it in its string. Its value needs a sign, or lower and upper case and a digit with no run
+  of three letters of one case: a value with no sign such as `Summer2025` or `Kq7abcW9` is not masked there, because
+  it reads like a type or a release name (`OAuth2Token`, `Ubuntu22.04`). A tab pair needs a sign in every case.
+  Rows before the header take the same URL rule as rows after it: with a column of URLs, a word in the password
+  column of such a row is masked, as with the header first. In layout json a CSV table split
   over two strings gives nothing, also with the header first (as before #238).
 - **The automaton of a search of many values takes about 250 bytes per node (#260).** It is built only for at most
   as many value characters as the text has and 65,536 more: 1 MB of distinct values on a text of 1 MB took 228 MB.

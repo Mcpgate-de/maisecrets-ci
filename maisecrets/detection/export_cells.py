@@ -251,6 +251,7 @@ class Table:
     def __init__(self, rows: Rows, header: list, secrets: list, delim: str, indent: str = "") -> None:
         text = rows.text
         self.rows, self.text, self.secrets, self.delim = rows, text, secrets, delim
+        self.secret_set = frozenset(secrets)
         self.width = len(header)
         self.urls = {i for i, (a, b) in enumerate(header) if _URL_COLUMN_RE.fullmatch(text[a:b].strip())}
         self.free: set = set()          # columns whose own cells are no URL, whatever the header says
@@ -310,21 +311,31 @@ class Table:
         the header that starts the next one; the rows share the budget of the rows past a field. When the budget is
         spent before the string's end, nothing is read: a part of the rows would read as all of them."""
         rows, pos, shown = [], at, False
-        while pos < end and self.rows.left > 0:
+        while pos < end:
             if self.text[pos] in "\r\n":
                 return rows if shown and not self.text[pos:end].strip() else []
             row, nxt = _csv_cells(self.text, self.row_start(pos), self.delim, text_mode)
             self.rows.spend(nxt - pos)
-            if len(row) != self.width or row[-1][1] > end or self._own_header(row):
-                return []
+            if self.rows.left < 0 or len(row) != self.width or row[-1][1] > end or self._a_header(row):
+                return []   # past the budget, no row of this table, or a header of an export of its own
             shown = shown or self._shows(row)
             rows.append(row)
             pos = nxt
-        return rows if shown and pos >= end else []
+        return rows if shown else []
+
+    def _a_header(self, row: list) -> bool:
+        """Whether the row is the header of an export, whatever its secret column: each cell a column name, one of
+        them a password's, a secret's or a token's."""
+        from .core import _HEADER_CELL_RE
+        from .personal import _md_column
+        from .secret_table import _secret_column
+        cells = [self.text[a:b].strip() for a, b in row]
+        return all(_HEADER_CELL_RE.fullmatch(c) for c in cells) and any(
+            _export_column(c) == "SECRET" or _secret_column(_md_column(c)) == "password" for c in cells)
 
     def _own_header(self, row: list) -> bool:
         cells = [self.text[a:b].strip() for a, b in row]
-        return any(i not in self.secrets and _export_column(c) == "SECRET" for i, c in enumerate(cells)) \
+        return any(i not in self.secret_set and _export_column(c) == "SECRET" for i, c in enumerate(cells)) \
             and not any(three_kinds(cells[i]) for i in self.secrets)     # a title can be `password` too
 
     def _shows(self, row: list) -> bool:
