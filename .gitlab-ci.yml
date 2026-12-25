@@ -655,6 +655,8 @@ format_watch_publish:
   stage: validate
   tags: [docker]
   interruptible: false
+  # one publisher at a time: two would read the same issue list and open the same issue twice (#280)
+  resource_group: format_watch_publish
   needs:
     - job: format_watch
       artifacts: true

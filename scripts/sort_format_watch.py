@@ -398,26 +398,33 @@ def report(rows: list) -> str:
 
 
 # ------------------------------------------------------------------ GitLab
-LABEL = "format-watch"   # every issue the watch opens carries it, since its first version (aacf5697)
+LABEL = "format-watch"   # the label of each issue the watch opens; the issues are found by title, not by it (#280)
 RETRY = (429, 502, 503)   # a rate limit or a busy server: wait and ask again (#280)
 TRIES = 4
-WAIT_CAP = 60.0   # seconds of one wait
-WAIT_TOTAL = 120.0   # seconds of all waits of one request
+WAIT_CAP = 60   # seconds of one wait
+WAIT_TOTAL = 120   # seconds of all waits of one request
+PAGES = 100   # pages of 100 issues: past them the list is no list (a server that repeats a page)
+MERGE_WINDOW = 180   # seconds to set the merge request to merge when its pipeline is green
+NOT_READY = (405, 422)   # the answers of that request while the merge request's pipeline does not exist yet
+PUBLISH_WINDOW = 900   # seconds of all GitLab requests of one publish, waits included
+_deadline: float | None = None   # time.monotonic() at which publish() stops waiting; None outside it
 
 
-def _wait(e: urllib.error.HTTPError, attempt: int) -> float:
-    """The seconds before the next try: the server's Retry-After, else 5, 10, 20 s; at most WAIT_CAP."""
-    try:
-        given = float((e.headers or {}).get("Retry-After") or "")
-    except (TypeError, ValueError):   # absent, or an HTTP date
-        given = 5.0 * 2 ** attempt
-    return min(max(given, 0.0), WAIT_CAP)
+def _wait(e: urllib.error.HTTPError, attempt: int) -> int:
+    """The seconds before the next try: Retry-After as whole seconds, else 5, 10, 20 s (also for a date or a value
+    that is no number); at most WAIT_CAP."""
+    given = ((e.headers or {}).get("Retry-After") or "").strip()
+    seconds = int(given) if re.fullmatch(r"[0-9]{1,9}", given) else 5 * 2 ** attempt
+    return min(seconds, WAIT_CAP)
 
 
-def _api(method: str, path: str, data: dict | None = None):
+def _request(method: str, path: str, data: dict | None = None, deadline: float | None = None) -> tuple:
+    """(the JSON answer, the response headers). After a 429, and after a 502 or 503 for a read, it waits and asks
+    again: at most TRIES times, WAIT_TOTAL s of waits, and never past `deadline` or the deadline of publish()."""
     base = os.environ.get("CI_API_V4_URL", "https://gitlab.com/api/v4")
     project = urllib.parse.quote(os.environ.get("CI_PROJECT_PATH", "Sprinterli/maisecrets"), safe="")
-    waited = 0.0
+    ends = [d for d in (deadline, _deadline) if d is not None]
+    waited = 0
     for attempt in range(TRIES):
         req = urllib.request.Request(f"{base}/projects/{project}{path}", method=method,
                                      data=json.dumps(data).encode() if data is not None else None,
@@ -425,34 +432,50 @@ def _api(method: str, path: str, data: dict | None = None):
                                               "Content-Type": "application/json"})
         try:
             with urllib.request.urlopen(req, timeout=60) as r:
-                return json.loads(r.read() or b"null")
+                return json.loads(r.read() or b"null"), r.headers
         except urllib.error.HTTPError as e:
             # a write is tried again only after a 429: after a 502 or 503 the server may have made the issue
             again = e.code == 429 or (e.code in RETRY and method == "GET")
             wait = _wait(e, attempt) if again and attempt + 1 < TRIES else None
-            if wait is None or waited + wait > WAIT_TOTAL:
+            if wait is None or waited + wait > WAIT_TOTAL or any(time.monotonic() + wait > d for d in ends):
                 raise
             time.sleep(wait)
             waited += wait
+    raise AssertionError("unreachable")
+
+
+def _api(method: str, path: str, data: dict | None = None, deadline: float | None = None):
+    return _request(method, path, data, deadline)[0]
 
 
 class Issues:
-    """The issues of the watch, read once per run by their label: one list request per 100 issues, however many rows
-    ask (#280: a title search per row ran into GitLab's search rate limit). The run's own writes go into the list, so
-    a later row sees the issue an earlier row opened or renamed."""
+    """The issues of the project, read once: a list request per page of 100, following the server's X-Next-Page,
+    however many rows ask (#280: a title search per row ran into GitLab's search rate limit). With 100 or 200 issues
+    and no X-Next-Page header it asks for one more, empty page. Every issue counts by its title, with or without the
+    watch's label, as the title search did. The run's own writes go into the list, so a later row sees the issue an
+    earlier row opened or renamed."""
 
     def __init__(self) -> None:
         self._all: list | None = None
 
     def all(self) -> list:
         if self._all is None:
-            got, page = [], 1
+            got, page, seen = [], 1, set()
             while True:
-                part = _api("GET", f"/issues?state=all&labels={LABEL}&per_page=100&page={page}") or []
-                got += part
-                if len(part) < 100:
+                if page in seen or len(seen) >= PAGES:
+                    raise RuntimeError(f"the issue list repeats or does not end (page {page})")
+                seen.add(page)
+                part, headers = _request("GET", f"/issues?state=all&per_page=100&page={page}")
+                got += part or []
+                nxt = (headers or {}).get("X-Next-Page")
+                if nxt is None:   # no header: a full page may have a successor
+                    if len(part or []) < 100:
+                        break
+                    page += 1
+                elif nxt.strip().isdigit():
+                    page = int(nxt)
+                else:   # empty: the last page
                     break
-                page += 1
             self._all = got
         return self._all
 
@@ -558,13 +581,18 @@ def open_mr(rows: list) -> bool:
                                           "description": body + "\n\nOpened by scripts/sort_format_watch.py.",
                                           "remove_source_branch": True})
     print(f"merge request opened: !{mr['iid']}")
-    for _ in range(18):   # merge it when its pipeline is green; the pipeline may not exist yet
+    # merge it when its pipeline is green; the pipeline may not exist yet. One deadline for all tries and their waits;
+    # a rate limit that outlasts the waits of _request() ends the job (#280)
+    end = time.monotonic() + MERGE_WINDOW
+    while True:
         try:
-            _api("PUT", f"/merge_requests/{mr['iid']}/merge?merge_when_pipeline_succeeds=true")
+            _api("PUT", f"/merge_requests/{mr['iid']}/merge?merge_when_pipeline_succeeds=true", deadline=end)
             print(f"!{mr['iid']} merges when its pipeline is green")
             return True
         except urllib.error.HTTPError as e:
-            if e.code in (401, 403):   # no right to merge: waiting changes nothing
+            if e.code == 429:
+                raise
+            if e.code not in NOT_READY or time.monotonic() + 10 > end:   # no right, a conflict: waiting changes nothing
                 break
             time.sleep(10)
     print(f"!{mr['iid']} could not be set to merge by itself; merge it by hand")
@@ -573,7 +601,17 @@ def open_mr(rows: list) -> bool:
 
 def publish(out: Path) -> int:
     """The second job: take the snapshot and the rows that the first job wrote, open the merge request and the
-    issues. It reads no catalog, so the token never runs next to parsed upstream data."""
+    issues. It reads no catalog, so the token never runs next to parsed upstream data. Its GitLab requests stop waiting
+    after PUBLISH_WINDOW s."""
+    global _deadline
+    _deadline = time.monotonic() + PUBLISH_WINDOW
+    try:
+        return _publish(out)
+    finally:
+        _deadline = None
+
+
+def _publish(out: Path) -> int:
     sorted_json = out / "sorted.json"
     if not sorted_json.is_file() or sorted_json.is_symlink():
         print("no sorted entry: nothing to publish")
@@ -591,8 +629,7 @@ def publish(out: Path) -> int:
             print(f"{name} in the artifact is no snapshot: nothing published")
             return 1
         (ROOT / "docs" / name).write_text(text, encoding="utf-8")
-    known = Issues()   # one read of the issues for both steps (#280)
-    took = decided(rows, known)
+    took = decided(rows, Issues())   # one read of the issues per step, not one search per row (#280)
     if took:   # a person closed the issue: take the entry, with the fingerprint the first job read
         snap, fps = snapshot_after((ROOT / "docs" / "format-watch.txt").read_text(encoding="utf-8"),
                                    (ROOT / "docs" / "format-watch-fp.txt").read_text(encoding="utf-8"),
@@ -602,7 +639,7 @@ def publish(out: Path) -> int:
         (ROOT / "docs" / "format-watch-fp.txt").write_text(fps, encoding="utf-8")
         rows = [dict(r, kind="known", why="a person closed its issue") if r in took else r for r in rows]
     ok = open_mr(rows)
-    opened = open_issues(rows, known)
+    opened = open_issues(rows, Issues())   # read again after the merge request: an issue made meanwhile counts
     return 1 if not ok else ASK if opened else 0
 
 
