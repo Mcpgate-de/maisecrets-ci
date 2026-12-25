@@ -11,6 +11,7 @@ raises ScanIncomplete."""
 from __future__ import annotations
 
 import bisect
+import contextvars
 import re
 
 # a rule that anchors at a line start: ^ in multi-line mode, or a lookbehind that reads a line break, read from the
@@ -259,7 +260,388 @@ def _spans(text: str, fields) -> list:
     return out
 
 
+# a password alone on the first line of a field (#240): no code sign, path or address
+_LONE_OFF = frozenset("\"'`()[]{}<>=,;/\\:@.")
+_LONE_GLUE = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.+/%#$!&*@~^")
+_TOKEN = re.compile(r"\S+")
+# a name of parts: words, short runs of letters in one case and numbers (Linux-x86_64, Fix-Bug1234, Win11Pro22H2); a
+# hex number (0x80004005); a code of hex digits beside a word (WARN#E42a7)
+_RUNS = re.compile(r"[A-Za-z]+|\d+")
+_HEX_NUMBER = re.compile(r"0[xX][0-9a-fA-F]+")
+_HEX_CODE = re.compile(r"(?=\D*\d)[0-9a-fA-F]{3,}")
+_TECH = frozenset("linux macos darwin windows ubuntu debian alpine aarch amd arm armv riscv mips debug release beta "
+                  "alpha stable nightly hotfix bugfix feature build".split())
+_ALNUM_RUN = re.compile(r"[A-Za-z0-9]{12,}")
+_SIGNS = re.compile(r"[^A-Za-z0-9]+")
+_HUMP = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])")
+# an id: a ticket key first (PBE-2738_Hotfix), a prefix of a type in small letters (cus_, pi_, prod_, price_1)
+_ID_START = re.compile(r"[A-Z][A-Z0-9]{1,9}-\d|[a-z]{2,8}_[A-Za-z0-9]")
+# tech names joined by | & ! (IPv6|IPv4, OAuth2&OIDC, IPv6!Only); a reference: a short word in capitals or with a
+# capital first, then # and a code (PO#A12bC3d, RMA#7aB2c9) or another sign and 6 hex digits or more (Err!88E6DE68)
+_JOINED = re.compile(r"[A-Za-z]{2,5}\d{0,2}(?:[|&!][A-Za-z]{2,5}\d{0,2})+"
+                     r"|(?:[A-Z][a-z]{0,5}|[A-Z]{2,6})(?:#[A-Za-z0-9]+|[!$%&*|~][0-9A-Fa-f]{6,})")
+# markup around a word (**Deploy1**, `x`, _x_, **Step7**!) and a run of URL encoding (%3D, Cache%20Login9)
+_MARKUP = frozenset("*_~`")
+_URL_CODE = re.compile(r"%[0-9A-Fa-f]{2}")
+_LONE_HELD = contextvars.ContextVar("lone_held", default=False)
+KIND = "lone-first-line"
+
+
+def _word(run: str) -> bool:
+    from . import core
+    from .value_checks import english_words
+    if run in (run.lower(), run.capitalize(), run.upper()) and run.lower() in english_words():
+        return True   # a word of the list: one rare letter pair (update) is too much for reads_as_word
+    return run.lower() in _TECH or core.reads_as_word(run)
+
+
+def _humps(run: str) -> bool:
+    """Words in camelCase (isReportsEnabled, UsersBuild, OrdersV): each hump a word of two letters or more or one
+    capital letter, and one hump of four letters or more."""
+    humps = _HUMP.findall(run)
+    return ("".join(humps) == run and len(humps) >= 2 and any(len(h) >= 4 for h in humps)
+            and all(len(h) == 1 and h.isupper() or len(h) >= 2 and _word(h) for h in humps))
+
+
+def _letters_ok(run: str) -> bool:
+    if len(run) <= 3:
+        return run in (run.lower(), run.upper(), run.capitalize())
+    return _word(run) or _humps(run)
+
+
+def _part(part: str):
+    """(letter runs, number of digit runs) of a part of a name, or None: each letter run words or a short run in one
+    case. In a part with two numbers or more each run after a number starts with a capital letter, and one run has
+    three letters or more: Win11Pro22H2 and v2Beta3, not Tr0ub4dor."""
+    runs = _RUNS.findall(part)
+    letters = [r for r in runs if r.isalpha()]
+    digits = len(runs) - len(letters)
+    if not all(_letters_ok(r) for r in letters):
+        return None
+    if digits >= 2 and not (any(len(r) >= 3 for r in letters)
+                            and all(r[0].isupper() for i, r in enumerate(runs) if i and r.isalpha())):
+        return None
+    return letters, digits
+
+
+def _named(v: str) -> bool:
+    """A name of two parts or more between signs: a platform, a build, a release, a branch, a device, a commit subject
+    or a diagnostic (Linux-x86_64, MacOS-arm64, v2024-RC1, FRITZ!Box-7590, C++17_Std, Done!Merged2PR,
+    Error#0x80004005, WARN#E42a7). One part is a name with words in camelCase (isCronEnabled3?) or with two numbers
+    and a word (Win11Pro22H2!, v2Beta3!); one word with one number and a sign stays a password (Sommer2024!)."""
+    parts = [p for p in _SIGNS.split(v) if p]
+    runs, numbers, codes = [], 0, 0
+    for part in parts:
+        if _HEX_NUMBER.fullmatch(part):
+            continue
+        got = _part(part)
+        if got is None:
+            if not _HEX_CODE.fullmatch(part):
+                return False
+            codes += 1   # a code of hex digits counts beside a word only
+            continue
+        runs += got[0]
+        numbers = max(numbers, got[1])
+    if codes and not any(len(r) >= 4 and _word(r) for r in runs):
+        return False
+    return len(parts) >= 2 or numbers >= 2 or any(len(r) > 3 and _humps(r) for r in runs)
+
+
+def _b64_text(v: str) -> bool:
+    """A run of 12 letters and digits or more whose base64 is printable text: a piece of an encoded value."""
+    import base64
+    import binascii
+    for m in _ALNUM_RUN.finditer(v):
+        run = m.group()[:len(m.group()) // 4 * 4]
+        try:
+            raw = base64.b64decode(run, validate=True)
+        except (binascii.Error, ValueError):
+            continue
+        if all(32 <= c < 127 for c in raw):
+            return True
+    return False
+
+
+def _lone_token(v: str) -> bool:
+    """A first line that is a password by its form: 8 to 32 ASCII characters, small and capital letters, a digit and a
+    sign other than - _ +; not a comment, a flag or a MIME boundary first, no `++`/`--` last; no ticket key or type
+    prefix first, no name of parts and no piece of base64 text; then the evidence of chance of a value
+    without a label, which also refuses a word, a placeholder and a value that names itself (#240)."""
+    from . import core
+    if not (v.isascii() and v.isprintable()) or v[0] in "-#" or v.endswith(("++", "--")):   # 8 to 32: lone_added
+        return False
+    if not (any(c.islower() for c in v) and any(c.isupper() for c in v) and any(c.isdigit() for c in v)):
+        return False
+    if all(c.isalnum() or c in "-_+" for c in v) or any(c in _LONE_OFF for c in v):
+        return False   # letters, digits, - _ + only: an id of base64url (nanoid, a video id) or base64 has this form
+    if v[0] in _MARKUP and v[-1] == v[0] or any(c * 2 in v for c in _MARKUP) or _URL_CODE.search(v):
+        return False
+    if _ID_START.match(v) or _JOINED.fullmatch(v) or _named(v) or _b64_text(v):
+        return False
+    return core.bare_value_is_a_credential(v)
+
+
+def label_path(path) -> list:
+    """The keys of a path that name a value: its strings that are no list index. leaves._label and label_keeps read
+    the label from these."""
+    return [p for p in path if isinstance(p, str) and not p.isdigit()]
+
+
+def lone_keeps(lab):
+    """A function of a leaf: its label in findings_by_leaf (`lab`, the caller's label too) names no secret."""
+    return lambda leaf: label_keeps((lab(leaf.path),))
+
+
+def lone_waits(lab):
+    """A function of a leaf: the step of #240 reads it (record_lone), so it is not read to its end before that step."""
+    wait, keeps = waits(lab), lone_keeps(lab)
+    return lambda leaf: wait(leaf) and not keeps(leaf)
+
+
+def spread_keeps(lab):
+    """A function of a leaf: an exact spread (#240) masks nothing there, as its label keeps the value (label_keeps).
+    The caller's label (findings_by_leaf(label=...)) decides alone; else the label of its path."""
+    from .leaves import _label
+    if lab is not _label:
+        return lambda leaf: label_keeps((lab(leaf.path),))
+    return lambda leaf: label_keeps(leaf.path)
+
+
+def label_keeps(path) -> bool:
+    """The label of `path` names no secret: a value under it stays text. The label is the one a field of findings()
+    and a string of findings_by_leaf read (fields.named_key: no list index, also given as a string, and no wrapper
+    such as `value`), and it names a cursor (also NextToken), a key of a file, an id after a word of a credential
+    (api_key_id; a plain `id` or `request_id` names none), the time or state of a secret, or is a lone `key`."""
+    from . import fields as fl
+    if not isinstance(path, (tuple, list)):
+        return False
+    words = fl.label_words(fl.named_key(label_path(path)))
+    return words == ["key"] or fl.names_no_secret(words) or fl.is_cursor(words, field=True)
+
+
+def _label_kept(fields) -> set:
+    """The spans of `fields` whose every label names no secret (label_keeps)."""
+    keeps: dict = {}
+    for sp in fields or ():
+        try:
+            a, b, path = sp[0], sp[1], (sp[2] if len(sp) > 2 else ())
+        except (TypeError, IndexError, KeyError):
+            continue
+        if isinstance(a, int) and isinstance(b, int):
+            keeps[(a, b)] = keeps.get((a, b), True) and label_keeps(path)
+    return {k for k, v in keeps.items() if v}
+
+
+def lone_added(text: str, hits: list, fields, channel: str, also=(), deadline=None, path: str = "") -> list:
+    """`hits` and the password alone on the first line of each span of `fields` (#240): a span that does not start
+    inside a token, whose first line after blanks is one token (a line break follows it inside the span), with a
+    token after that line break inside the span. Added where it overlaps nothing taken (`hits`, `also`), unless the
+    allow list holds the value or the rule id. The tool channel only: a typed prompt keeps its strict rules. In test
+    code (the path or a test marker before it) a hit is a fixture, as the hit of a label rule is (core.is_fixture).
+    Past the deadline (or the running scan's) it raises ScanIncomplete with `hits` and the new hits so far."""
+    from . import core
+    spans = sorted(set(_spans(text, fields))) if channel == "tool" else ()
+    if not spans:
+        return hits
+    values, ids = core.allow_list()
+    if core.switched_off(KIND, ids):
+        return hits
+    kept = _label_kept(fields)
+    found, judged = [], set()   # spans that share a first line judge its token once
+
+    def cut():
+        raise core.ScanIncomplete(_lone_merge(text, hits, also, found))
+    index, budget = _Index(text, deadline, cut), [len(text) // 8]
+    for n, (a, b) in enumerate(spans):
+        if not n & 255 and core._deadline.passed(deadline):
+            cut()
+        if a and text[a - 1] in _LONE_GLUE or (a, b) in kept:
+            continue   # a span that starts inside a token, or under a label that names no secret
+        tok, after = index.tokens(a)   # the first token that ends after a, and the token after it
+        brk = index.line_break(a)   # the first line break at or after a
+        if after is None or brk is None:
+            continue
+        x, y = max(tok[0], a), tok[1]
+        # the token ends inside the span, before the first line break, and a token follows that break in the span
+        if not (8 <= y - x <= 32 and y <= brk < after[0] < b) or (x, y) in judged:
+            continue   # the length first: no copy of a long first line per span
+        judged.add((x, y))
+        v = text[x:y]
+        if v not in values and _lone_token(v):
+            m = core.Match(KIND, "SECRET", v, x, y, 1.0, None)
+            if not _fixture(m, text, path, budget, lambda: core._deadline.passed(deadline) and cut()):
+                found.append(m)
+    return _lone_merge(text, hits, also, found)
+
+
+class _Index:
+    """The line breaks and the tokens of a text, found only as far as the spans ask, in pieces of 64 KB: past the
+    deadline (checked at each piece) `cut` raises. A record string reads its first line and the token after it."""
+    STEP = 65536
+
+    def __init__(self, text: str, deadline, cut) -> None:
+        self.text, self.deadline, self.cut = text, deadline, cut
+        self.breaks: list = []
+        self.toks: list = []
+        self.ends: list = []
+        self.at_break = self.at_tok = 0   # where the next search starts
+
+    def _search(self, rx, pos: int):
+        """The first match of rx at or after pos, searched piece by piece, the deadline checked before each piece."""
+        from . import core
+        while pos < len(self.text):
+            if core._deadline.passed(self.deadline):
+                self.cut()
+            m = rx.search(self.text, pos, pos + self.STEP)
+            if m:
+                return m
+            pos += self.STEP
+        return None
+
+    def line_break(self, a: int):
+        while (not self.breaks or self.breaks[-1] < a) and self.at_break is not None:
+            m = self._search(_BREAK_RE, max(self.at_break, a))
+            self.at_break = m.end() if m else None
+            if m:
+                self.breaks.append(m.start())
+        i = bisect.bisect_left(self.breaks, a)
+        return self.breaks[i] if i < len(self.breaks) else None
+
+    def _next_token(self) -> bool:
+        if self.at_tok is None:
+            return False
+        m = self._search(_NOT_SPACE, self.at_tok)
+        if not m:
+            self.at_tok = None
+            return False
+        end = self._search(_SPACE, m.start())
+        e = end.start() if end else len(self.text)
+        self.toks.append((m.start(), e))
+        self.ends.append(e)
+        self.at_tok = e
+        return True
+
+    def tokens(self, a: int) -> tuple:
+        while (not self.ends or self.ends[-1] <= a) and self._next_token():
+            pass
+        j = bisect.bisect_right(self.ends, a)
+        if j >= len(self.toks):
+            return None, None
+        if j + 1 >= len(self.toks):
+            self._next_token()
+        return self.toks[j], (self.toks[j + 1] if j + 1 < len(self.toks) else None)
+
+
+_NOT_SPACE = re.compile(r"\S")
+_SPACE = re.compile(r"\s")
+
+
+def _window_index(ti, text: str, start: int) -> None:
+    """The index that in_test_code makes of a window, without a pass of its line patterns over the line of the hit:
+    each one starts at a line start and reads no LF, so in the window only a match at the line start of the hit, or
+    before it, can count. A CR alone and 10 MB after the hit took 250 ms in these passes (codex, 2026-12-24)."""
+    nl = [m.start() for m in ti._NL_RE.finditer(text)]
+    i = bisect.bisect_left(nl, start)
+    ls = nl[i - 1] + 1 if i else 0
+    cache = {"nl": nl}
+    for name, rx in (("diff", ti._DIFF_FILE_RE), ("marker", ti._TEST_MARKER_RE), ("defs", ti._TEST_METHOD_RE),
+                     ("classes", ti._CLASS_LINE_RE)):
+        cache[name] = [m.start() for m in rx.finditer(text, 0, ls)] + ([ls] if rx.match(text, ls) else [])
+    ti._TEXT_INDEX.text, ti._TEXT_INDEX.cache = text, cache
+
+
+def _fixture(m, text: str, path: str, budget=None, late=None) -> bool:
+    """core.is_fixture for a hit of this step, which has no label rule: in test code it is a fixture. A value that a
+    shape rule finds is a hit of the scan already, so the step never adds it. In a text the scan did not index,
+    in_test_code gets only the lines it reads (40 above the hit, from its field start, to the LF after it: its
+    patterns read a CR as a part of the line), until these windows hold `budget` characters (lone_added: an eighth of
+    the text, so that many hits cost at most that eighth more): then it indexes the whole text once. That index of a
+    record string of 20 MB took 0.9 s. late() checks the deadline per piece of _Index in the search for that LF and
+    before an index of a text over one piece."""
+    from . import text_index as ti
+    start = m.start
+    if getattr(ti._TEXT_INDEX, "text", None) is not text:
+        if budget and budget[0] > 0:
+            a = text.rfind("\n", 0, start) + 1
+            for _ in range(ti._TEST_LOOKBACK_LINES):
+                if not a:
+                    break
+                a = text.rfind("\n", 0, a - 1) + 1
+            e, step = -1, _Index.STEP
+            for b in range(start, len(text), step):   # the LF after the hit, a piece at a time
+                if b > start and late is not None:
+                    late()
+                e = text.find("\n", b, b + step)
+                if e >= 0:
+                    break
+            a = max(a, ti.field_start(text, start))
+            text, start = text[a:len(text) if e < 0 else e + 1], start - a
+            budget[0] -= len(text)
+            _window_index(ti, text, start)
+        if late is not None and len(text) > _Index.STEP:
+            late()
+    return ti.in_test_code(text, start, path)
+
+
+def _lone_merge(text: str, hits: list, also, found: list) -> list:
+    """`hits` and each of `found` that overlaps nothing taken (`hits`, `also`), in the order of the text."""
+    if not found:
+        return hits
+    taken = _Taken([(m.start, m.end) for m in hits] + [(m.start, m.end) for m in also], len(text))
+    new = [m for m in found if taken.take(m.start, m.end)]
+    return sorted(hits + new, key=lambda m: (m.start, m.end)) if new else hits
+
+
+def lone_after(text: str, found: list, fields, channel: str, keys: list, deadline, path: str = "",
+               status=None, wide=()) -> list:
+    """findings_with(): lone_added after the answer of the name service, with the key parts as taken. A ScanIncomplete
+    carries the findings so far with the key parts (as after_keys), the rest of a password around a token (`wide`,
+    #262) and the timing record. After a name service that timed out, or past the deadline, it adds nothing:
+    findings_with() returns its Result, as without this step."""
+    from . import core, timing
+    if getattr(status, "reason", None) == "timeout" or core._deadline.passed(deadline):
+        return found
+    with timing.rules(text, deadline):
+        try:
+            return lone_added(text, found, fields, channel, keys, deadline, path)
+        except core.ScanIncomplete as cut:
+            cut.findings = core._enclosing.merge(text, core._late.last(text, cut.findings, keys), wide)
+            raise
+
+
+def record_lone(out: list, every: list, lab, channel: str, deadline=None, path: str = "") -> list:
+    """findings_by_leaf (layout lines), after the step of #245 and its spread: the (leaf, match) of the password alone
+    on the first line of each string after its label (lone_added), where no finding of that string lies. Past the
+    deadline it raises ScanIncomplete with `out` and the new hits so far; its `read` holds the strings that this step
+    does not read or read to their end."""
+    from . import core
+    mine: dict = {}
+    for leaf, m in out:
+        if leaf is not None:
+            mine.setdefault(id(leaf), []).append(m)
+    waiting = lone_waits(lab)
+    todo = [leaf for leaf in every if waiting(leaf)]
+    new, seen = [], {}
+    for i, leaf in enumerate(todo):
+        try:   # lone_added checks the deadline at the string's first span
+            if leaf.value not in seen:
+                seen[leaf.value] = lone_added(leaf.value, [], [(0, len(leaf.value))], channel, (), deadline, path)
+        except core.ScanIncomplete:   # also one of lone_added on its text: the cut is the record's, at this string
+            left = {id(x) for x in todo[i:]}
+            raise core.ScanIncomplete(out + new, "deadline", [x for x in every if id(x) not in left]) from None
+        taken = _Taken([(m.start, m.end) for m in mine.get(id(leaf), [])], len(leaf.value) + 1)
+        new += [(leaf, m) for m in seen[leaf.value] if taken.take(m.start, m.end)]
+    return new
+
+
 def added(text: str, hits: list, fields, channel: str = "tool", path: str = "", deadline=None, also=()) -> list:
+    """The step of #245 (_lines_added), then the password alone on a field's first line (lone_added, #240)."""
+    hits = _lines_added(text, hits, fields, channel, path, deadline, also)
+    return hits if _LONE_HELD.get() else lone_added(text, hits, fields, channel, also, deadline, path)
+
+
+def _lines_added(text: str, hits: list, fields, channel: str = "tool", path: str = "", deadline=None,
+                 also=()) -> list:
     """`hits` and each hit of a span of `fields` read alone that overlaps nothing taken (`hits` and `also`: the key
     parts of findings_with), for each span that holds a line break and starts inside a line. The span is read with the
     text after it (up to _TAIL characters) and with nothing after it; a hit counts only if both reads give it, so no
