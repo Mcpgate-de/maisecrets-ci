@@ -89,7 +89,7 @@ from .own_rules import (  # noqa: F401
     OWN_RULES, FALLBACK_RULES,
 )
 from .company_numbers import COMPANY_NUMBER_TYPES, _free_company_numbers  # noqa: F401
-from .value_checks import _NESTED_TYPE_RE, _COMPOSITE_LITERAL_RE
+from .value_checks import _NESTED_TYPE_RE, go_composite_literal
 from .value_checks import (  # noqa: F401
     RESERVED_WORD_RULES, is_reserved_word, reserved_word_spellings, unquoted_reserved_word, _unquoted_reserved_word,
     _a_version, _a_dotted_date_time, _LABEL_WORDS_TAIL_RE, _bitlocker_key_ok,
@@ -239,7 +239,9 @@ def _dictionary_word(v: str) -> bool:
     def known(x: str) -> bool:
         return x in words or any(x.endswith(e) and (x[:-len(e)] in words or x[:-len(e)] + "e" in words)
                                  for e in _WORD_ENDS if len(x) - len(e) >= 3)
-    return known(w) or any(w.startswith(p) and len(w) - len(p) >= 5 and known(w[len(p):]) for p in _WORD_STARTS)
+    prose = v.islower() or v[:1].isupper() and v[1:].islower()   # not UnAvailable or UNAVAILABLE (#172)
+    return known(w) or prose and any(w.startswith(p) and len(w) - len(p) >= 5 and known(w[len(p):])
+                                     for p in _WORD_STARTS)
 
 
 def _ds_value_ok(v: str, min_len: int = 8) -> bool:
@@ -263,8 +265,7 @@ def _ds_value_ok(v: str, min_len: int = 8) -> bool:
         return False   # ${REDIS_PASSWORD:?…} cut after its name, a YAML anchor, a command with a path
     if not any(c.isdigit() for c in v) and _DS_REFERENCE.fullmatch(_ESCAPED_TAIL_RE.sub("", v).rstrip("})],;")):
         return False   # process.env.NOTION_CLIENT_SECRET,\n in a JSON string
-    if (_SUBSCRIPT_RE.fullmatch(v) or _NESTED_TYPE_RE.fullmatch(v) or _COMPOSITE_LITERAL_RE.fullmatch(v)
-            or _NUMBER_RE.fullmatch(v) or _GLOB_RE.search(v)):
+    if _SUBSCRIPT_RE.fullmatch(v) or _NESTED_TYPE_RE.fullmatch(v) or _NUMBER_RE.fullmatch(v) or _GLOB_RE.search(v):
         return False   # list[str], 1_234_567, chatgpt_access_token:* (the ai-gateway repository, 2026-09-29)
     if not any(c.isdigit() for c in v) and _DS_REFERENCE.fullmatch(v.rstrip("})],;")):
         return False   # a reference before a closing bracket: no-check}
@@ -2879,8 +2880,8 @@ def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: 
                         ok = VALIDATORS[rule.validator](secret)
                 except (ValueError, IndexError, TypeError):
                     ok = False   # a validator that cannot parse the value has not validated it
-                if not ok:
-                    continue
+                if not ok or rule.validator == "ds_value" and go_composite_literal(text, start, secret):
+                    continue   # TypeMeta{DisplayName: after m["API_KEY"] = in Go code (#172)
                 bare = secret.strip("\"'")
                 if rule.validator == "ds_value" and channel == "tool" and bare.isascii() and bare.isalpha() \
                         and _dictionary_word(bare) \

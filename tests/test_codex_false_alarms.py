@@ -19,6 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _isolate  # noqa: E402,F401  first: a temp vault home, never the real one
 
 from maisecrets.detection import Detector  # noqa: E402
+from maisecrets.detection.text_index import grep_context_path  # noqa: E402
 
 PW = "Zq7" + "vR2pLx9" + "KtQw4e"
 
@@ -43,6 +44,13 @@ class WordAfterATokenLabelTests(unittest.TestCase):
             with self.subTest(value=v):
                 self.assertEqual(values("token: " + v), [v])
 
+    def test_a_start_and_a_word_in_mixed_or_upper_case_stay_secrets(self):
+        # only prose case counts as a word with a start: UnAvailable or UNAVAILABLE is typed as a value
+        for v in ("Un" + "Avail" + "able", "UNAVAIL" + "ABLE", "DIS" + "CONNECTED"):
+            with self.subTest(value=v[:4]):
+                self.assertEqual(values("token: " + v), [v])
+        self.assertEqual(values("token: " + "Unavail" + "able"), [])
+
 
 class CompositeLiteralTests(unittest.TestCase):
     """A Go composite literal after a credential key (`m["API_KEY"] = TypeMeta{DisplayName: ...}`): the label rule
@@ -55,6 +63,15 @@ class CompositeLiteralTests(unittest.TestCase):
             for channel in ("prompt", "tool"):
                 with self.subTest(text=text[:24], channel=channel):
                     self.assertEqual([text[f.start:f.end] for f in Detector().findings(text, channel=channel)], [])
+
+    def test_a_quoted_or_unassigned_value_with_two_capitals_and_a_brace_stays_a_secret(self):
+        v = "Blue" + "River" + "{"
+        for text in ('password = "' + v + '"\n', 'token: "' + v + '"\n', '\tm["pass' + 'word"] = "' + v + '"\n',
+                     "password = " + v + "\n", "password: " + v + "Kind: x}\n", "api_key = " + v + "\n}\n",
+                     '\tm["pass' + 'word"] = ' + v + ' "x7"}\n'):
+            for channel in ("prompt", "tool"):
+                with self.subTest(text=text[:16], channel=channel):
+                    self.assertNotEqual(Detector().findings(text, channel=channel), [])
 
     def test_a_value_with_one_capital_or_a_digit_before_a_brace_stays_a_secret(self):
         for v in ("Hunterxq{", "Zq7" + "vR2pLx{", "Xk9" + "Winter{"):
@@ -69,6 +86,26 @@ class GrepContextLineTests(unittest.TestCase):
                        "src/app/test_config.py-7-"):
             with self.subTest(prefix=prefix):
                 self.assertEqual(values(prefix + line), [])
+
+    def test_the_file_of_a_context_line_is_the_one_split_before_a_file_name(self):
+        for line, path in (("tests/unit-2-api/.env-18-x", ""), ("src/test_datax-2-api/config.py-18-x",
+                                                                  "src/test_datax-2-api/config.py"),
+                           ("test_config-1-password=x", ""), ("a.py-2-b.py-3-x", ""),
+                           ("src/version-2-api/test_auth.py-3-x", "src/version-2-api/test_auth.py"),
+                           ("src/v-2-api/config.py-18-x", "src/v-2-api/config.py")):
+            with self.subTest(line=line):
+                self.assertEqual(grep_context_path(line), path)
+
+    def test_a_context_line_of_a_test_file_in_a_folder_with_a_number_is_a_fixture(self):
+        self.assertEqual(values('src/version-2-api/test_auth.py-3-    api_key = "' + PW + '"'), [])
+
+    def test_no_grep_line_and_a_config_file_under_a_tests_folder_keep_their_hit(self):
+        for text in ("test_config-1-password=" + PW, "test_config-1- password=" + PW,
+                     'tests/unit-2-api/.env-18-API_KEY="' + PW + '"', 'src/test_datax-2-api/config.py-18-api_key = "'
+                     + PW + '"', 'vendor/tests/prod/config.py-4-API_KEY="' + PW + '"'):
+            for channel in ("prompt", "tool"):
+                with self.subTest(text=text[:20], channel=channel):
+                    self.assertEqual([text[f.start:f.end] for f in Detector().findings(text, channel=channel)], [PW])
 
     def test_a_grep_context_line_of_another_file_keeps_its_hit(self):
         line = '    api_key = "' + PW + '"'

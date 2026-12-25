@@ -1,11 +1,34 @@
-# c1-a-grep-context-line-of-a-test-file-is-a-fixture: the test owns the rule; this file names it and the mutation that must turn it red.
+# c1-a-grep-context-line-of-a-test-file-is-a-fixture: an invariant belief. Each mutation must turn at least one owning test red, and each owning test must be red under at least one mutation.
 belief = "c1-a-grep-context-line-of-a-test-file-is-a-fixture"
+kind = "invariant"
 control = "C1"
 serves = ["M1.3"]
-statement = "Since #172 a label hit on a grep context line of a test file (path-N-, from grep -A, -B or -C) is a fixture, as on a match line (path:N:); a context line of another file keeps its hit."
-runner = ["tests/test_codex_false_alarms.py::GrepContextLineTests::test_a_grep_context_line_of_a_test_file_is_a_fixture"]
+statement = "Since #172 a label hit on a grep context line (path-N-, from grep -A, -B or -C) is a fixture when the line names a test file by its own name. The path is the one split before -N- that ends in a file name with an extension; no such split or more than one (test_config-1-password=, a.py-2-b.py-3-) keeps the hit, and so do a real-value file and a config file under a tests folder."
+runner = ["tests/test_codex_false_alarms.py::GrepContextLineTests::test_a_grep_context_line_of_a_test_file_is_a_fixture",
+          "tests/test_codex_false_alarms.py::GrepContextLineTests::test_the_file_of_a_context_line_is_the_one_split_before_a_file_name",
+          "tests/test_codex_false_alarms.py::GrepContextLineTests::test_a_context_line_of_a_test_file_in_a_folder_with_a_number_is_a_fixture",
+          "tests/test_codex_false_alarms.py::GrepContextLineTests::test_no_grep_line_and_a_config_file_under_a_tests_folder_keep_their_hit"]
 
-[proof]
+[[proof]]
+path = "a context line is never read"
 file = "maisecrets/detection/text_index.py"
-find = '''_GREP_PATH_RE = _LazyRx(r"((?:[A-Za-z]:)?[^\s:]+):\d+[:-]|((?:[A-Za-z]:)?[^\s:]+?)-\d+-")'''
-replace = '''_GREP_PATH_RE = _LazyRx(r"((?:[A-Za-z]:)?[^\s:]+):\d+[:-]|(\0)")'''
+find = '''        if ctx and _TEST_FILE_NAME_RE.search(ctx) and is_test_path(ctx):'''
+replace = '''        if False:'''
+
+[[proof]]
+path = "a tests folder above the file is enough"
+file = "maisecrets/detection/text_index.py"
+find = '''        if ctx and _TEST_FILE_NAME_RE.search(ctx) and is_test_path(ctx):'''
+replace = '''        if ctx and is_test_path(ctx):'''
+
+[[proof]]
+path = "the first of several splits is taken"
+file = "maisecrets/detection/text_index.py"
+find = '''    return paths[0] if len(paths) == 1 else ""'''
+replace = '''    return paths[0] if paths else ""'''
+
+[[proof]]
+path = "a split with no file name counts"
+file = "maisecrets/detection/text_index.py"
+find = '''    paths = [token[:m.start()] for m in _GREP_CONTEXT_RE.finditer(token) if _FILE_NAME_RE.search(token[:m.start()])]'''
+replace = '''    paths = [token[:m.start()] for m in _GREP_CONTEXT_RE.finditer(token)][-1:]'''

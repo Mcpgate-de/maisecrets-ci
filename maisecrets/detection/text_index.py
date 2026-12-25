@@ -86,7 +86,21 @@ _TEST_CLASS_LINE_RE = _LazyRx(r"[ \t+-]*class[ \t]+Tests?(?:[A-Z_(:]|$)|@@[^\n]*
 # `assert` alone is no marker: production code asserts too (review, 2026-09-29). A diff starts a new file here
 _DIFF_FILE_RE = _LazyRx(r"(?m)^(?:diff --git |\+\+\+ |--- a/)")
 # grep -n: `path:N:` for a match, `path-N-` for a context line (-A, -B, -C; #172)
-_GREP_PATH_RE = _LazyRx(r"((?:[A-Za-z]:)?[^\s:]+):\d+[:-]|((?:[A-Za-z]:)?[^\s:]+?)-\d+-")
+_GREP_PATH_RE = _LazyRx(r"((?:[A-Za-z]:)?[^\s:]+):\d+[:-]")
+_GREP_CONTEXT_RE = _LazyRx(r"-\d+-")
+_FILE_NAME_RE = _LazyRx(r"(?:^|[/\\])[^/\\]*[^/\\.-]\.[A-Za-z0-9]{1,8}$")
+# a test file by its own name, not by a tests/ folder above it (a grep context line: vendor/tests/prod/config.py)
+_TEST_FILE_NAME_RE = _LazyRx(r"(?:^|[/\\])(?:test_[^/\\]*|[^/\\]*_test\.\w+|[^/\\]*\.(?:test|spec)\.\w+"
+                             r"|conftest\.py|[^/\\]*[a-z]Tests?\.\w+)$")
+
+
+def grep_context_path(line: str) -> str:
+    """The file of a grep context line (`path-N-text`): the one split at `-N-` whose part before it is a file name
+    with an extension. No split, or more than one, gives "" (`test_config-1-password=`, `a.py-2-b.py-3-`)."""
+    head = line[:len(line) - len(line.lstrip())]
+    token = line[len(head):].split(None, 1)[0] if line.strip() else ""
+    paths = [token[:m.start()] for m in _GREP_CONTEXT_RE.finditer(token) if _FILE_NAME_RE.search(token[:m.start()])]
+    return paths[0] if len(paths) == 1 else ""
 _TEST_LOOKBACK_LINES = 40
 # The fields of a JSON record that leaves.findings_by_leaf scans as one text, as the start of each field's line: a
 # negative context (a test marker, a company word on the line before) counts only inside the field of the hit, so the
@@ -211,8 +225,12 @@ def in_test_code(text: str, start: int, path: str = "") -> bool:
         return True
     line_start = _line_start(text, start)
     m = _GREP_PATH_RE.match(text, line_start)
-    if m and is_test_path(m.group(1) or m.group(2)):
+    if m and is_test_path(m.group(1)):
         return True
+    if not m:
+        ctx = grep_context_path(text[line_start:_line_end(text, start)])
+        if ctx and _TEST_FILE_NAME_RE.search(ctx) and is_test_path(ctx):
+            return True
     nl = _newlines(text)
     i = bisect.bisect_left(nl, line_start)       # the line of the hit is line i
     begin = nl[i - _TEST_LOOKBACK_LINES - 1] + 1 if i > _TEST_LOOKBACK_LINES else 0
