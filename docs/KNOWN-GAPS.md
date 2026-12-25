@@ -18,6 +18,16 @@ a to-do.
   clear beside an address where the row is not taken: a cell with a space in it after CR CR LF, a bar table in the
   next field, and a row behind spaces whose cell does not read as a password. A row whose name cell starts with `password:` can leave the part
   before the comma in the clear (as in 0.9.64).
+- **The automaton of a search of many values takes about 250 bytes per node (#260).** It is built only for at most
+  as many value characters as the text has and 65,536 more: 1 MB of distinct values on a text of 1 MB took 228 MB.
+- **Some URL-encoded copies of a stored value stay in the clear (#260).** A copy with each character encoded is
+  masked when the decoded copy is a candidate of its own: a separator or the end of the token on each side of it.
+  Not masked, before and after #260: a value with `+`, `@` or `/` encoded behind an encoded separator
+  (`?n=%2F<value with each character encoded>`), a copy encoded twice (`%2541…`), and a copy next to an invalid escape
+  (`%ZZ<value>`, `<value>%G0`, `x%2<value>`). When such an invalid escape joins the first character of the value
+  into a valid one (`x%2` and `2…` read as `x%22…`, a quote), the decoded token holds no copy, and the rest of the
+  value stays in the clear. The release before masked the whole token there, because it masked a token whole when its
+  decoded copy held the value anywhere; Gate B of #260, round 4, named that a defect (a line is a token too).
 - **A password export or table in other spellings of a line (#208).** An export or a bar or tab table is found at
   the start of a text, after a line end (LF, CRLF or CR alone), at the start of a field and behind an indent. It is
   not found when its lines end with U+2028 or U+2029, a literal `\n` or an HTML `<br>`, inside a JSON-encoded

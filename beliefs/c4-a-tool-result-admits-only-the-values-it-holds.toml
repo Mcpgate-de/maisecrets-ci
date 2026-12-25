@@ -6,10 +6,6 @@ statement = "A tool result admits its session only to the stored values it holds
 runner = ["tests/test_twin_session_rule.py::SessionRuleTwinTests::test_the_twin_and_the_hooks_agree_on_generated_sequences"]
 
 [proof]
-file = "maisecrets/tool_output.py"
-find = '''    vault.admit_many(found, session)
-    return out
-'''
-replace = '''    vault.admit_many(list(live.values()), session)
-    return out
-'''
+file = "maisecrets/redaction.py"
+find = "        vault.admit_many(keys, session)\n"
+replace = "        vault.admit_many(list(vault.live_fingerprints().values()), session)\n"

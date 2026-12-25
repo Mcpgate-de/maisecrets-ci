@@ -1,0 +1,33 @@
+# c2-a-display-never-shows-a-value-of-the-text: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c2-a-display-never-shows-a-value-of-the-text"
+control = "C2"
+serves = ["M1.2"]
+statement = "A placeholder whose display part holds a value found in the same text, of 4 characters or more, loses its display: an IP grown over a server value showed the start of the server value in its display. A value this session resolved counts where it stands in the text as it is, also where a longer value at the same place hides it; a shorter value takes no display away."
+kind = "invariant"
+runner = ["tests/test_sref_hooks.py::SrefBashTests::test_a_short_server_value_that_touches_a_longer_one_does_not_cut_it",
+          "tests/test_redaction.py::OneDiscoveryTests::test_a_display_shows_no_value_of_the_text_and_keeps_its_hint_otherwise",
+          "tests/test_redaction.py::OneDiscoveryTests::test_a_resolved_value_a_longer_value_hides_takes_the_display_away"]
+
+[[proof]]
+path = "no display taken out"
+file = "maisecrets/redaction.py"
+find = "        if d and leaks(d):\n"
+replace = "        if False:\n"
+
+[[proof]]
+path = "values of one character"
+file = "maisecrets/redaction.py"
+find = "    by_len = sorted({len(v) for v in (*shown_values, *hidden) if len(v) >= 4})\n"
+replace = "    by_len = sorted({len(v) for v in (*shown_values, *hidden) if len(v) >= 1})\n"
+
+[[proof]]
+path = "no resolved value a longer one hides"
+file = "maisecrets/redaction.py"
+find = "    hidden = {f: None for f in forms_of(resolved) if f not in shown_values} if found else {}\n"
+replace = "    hidden = {}\n"
+
+[[proof]]
+path = "a resolved value counts also where the text does not hold it"
+file = "maisecrets/redaction.py"
+find = "                hidden[piece] = piece in text\n"
+replace = "                hidden[piece] = True\n"
