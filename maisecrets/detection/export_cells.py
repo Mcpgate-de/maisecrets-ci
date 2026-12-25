@@ -112,7 +112,7 @@ def export_hits(text: str, low: str, path: str, extra: list) -> list:
     out = []
     pos = 0
     n = len(text)
-    from .text_index import at_field_end, line_starts_inside, next_value, table_end
+    from .text_index import at_field_end, line_starts_inside, next_value, previous_value, table_end
     from .personal import _password_cell
     rows = Rows(text)
     inside = line_starts_inside(text)   # a field that starts inside a line starts a line too (#208)
@@ -159,6 +159,28 @@ def export_hits(text: str, low: str, path: str, extra: list) -> list:
         resume = -1
         table = rows.table(cells, secret_cols, delim, text[line_at:line_at + indented])
         text_mode = text.startswith("\r\n", pos) and text.startswith("\r\r\n", pos - 1)
+
+        def secrets_of(row: list, dest: list) -> None:
+            """The values of the secret cells of `row` into `dest`."""
+            for i in secret_cols:
+                if i < len(row):
+                    a, b = row[i]
+                    while a < b and text[a] in " \t":
+                        a += 1
+                    while b > a and text[b - 1] in " \t":
+                        b -= 1
+                    if b <= a or _not_a_cell_value(text[a:b]) or (weak and _WHITESPACE_RE.search(text, a, b)):
+                        continue   # a two-column table is a weaker sign: a cell with a space there is prose
+                    if indented and not _password_cell(text[a:b]):
+                        continue   # so is a table behind spaces: it can be code
+                    for pa, pb in _outside_placeholders(text, a, b):
+                        dest.append(Match(EXPORT_RULE, "SECRET", text[pa:pb], pa, pb))
+
+        # a header that starts its string may have its rows in the string before (#238): only rows there, each of the
+        # header's width and one that shows a password; they only add findings
+        before_at, before_end = previous_value(text, line_at)
+        for row in table.rows_before(before_at, before_end, text_mode):
+            secrets_of(row, extra)
         if text_mode:       # the header's line ends in CR CR LF: its rows do too
             resume, pos = pos, pos + 2
         elif indented:      # a table behind spaces can be code or a quote: its rows only add, and a header of its own
@@ -184,19 +206,7 @@ def export_hits(text: str, low: str, path: str, extra: list) -> list:
             table.add(row)
             if resume >= 0:
                 rows.spend(nxt - pos)
-            for i in secret_cols:
-                if i < len(row):
-                    a, b = row[i]
-                    while a < b and text[a] in " \t":
-                        a += 1
-                    while b > a and text[b - 1] in " \t":
-                        b -= 1
-                    if b <= a or _not_a_cell_value(text[a:b]) or (weak and _WHITESPACE_RE.search(text, a, b)):
-                        continue   # a two-column table is a weaker sign: a cell with a space there is prose
-                    if indented and not _password_cell(text[a:b]):
-                        continue   # so is a table behind spaces: it can be code
-                    for pa, pb in _outside_placeholders(text, a, b):
-                        (out if resume < 0 else extra).append(Match(EXPORT_RULE, "SECRET", text[pa:pb], pa, pb))
+            secrets_of(row, out if resume < 0 else extra)
             pos = nxt
         pos = pos if resume < 0 else resume
     return out
@@ -241,6 +251,7 @@ class Table:
     def __init__(self, rows: Rows, header: list, secrets: list, delim: str, indent: str = "") -> None:
         text = rows.text
         self.rows, self.text, self.secrets, self.delim = rows, text, secrets, delim
+        self.secret_set = frozenset(secrets)
         self.width = len(header)
         self.urls = {i for i, (a, b) in enumerate(header) if _URL_COLUMN_RE.fullmatch(text[a:b].strip())}
         self.free: set = set()          # columns whose own cells are no URL, whatever the header says
@@ -293,9 +304,38 @@ class Table:
             pos = nxt
         return False
 
+    def rows_before(self, at: int, end: int, text_mode: bool) -> list:
+        """The rows of this table in text[at:end], the string before the header's (#238), or [] unless that string
+        holds rows only: each of the header's width, no header of its own, and one of them shows the table (_shows,
+        with no row of the header's own yet: a URL or a value of three kinds). Each string is read so once at most, by
+        the header that starts the next one; the rows share the budget of the rows past a field. When the budget is
+        spent before the string's end, nothing is read: a part of the rows would read as all of them."""
+        rows, pos, shown = [], at, False
+        while pos < end:
+            if self.text[pos] in "\r\n":
+                return rows if shown and not self.text[pos:end].strip() else []
+            row, nxt = _csv_cells(self.text, self.row_start(pos), self.delim, text_mode)
+            self.rows.spend(nxt - pos)
+            if self.rows.left < 0 or len(row) != self.width or row[-1][1] > end or self._a_header(row):
+                return []   # past the budget, no row of this table, or a header of an export of its own
+            shown = shown or self._shows(row)
+            rows.append(row)
+            pos = nxt
+        return rows if shown else []
+
+    def _a_header(self, row: list) -> bool:
+        """Whether the row is the header of an export, whatever its secret column: each cell a column name, one of
+        them a password's, a secret's or a token's."""
+        from .core import _HEADER_CELL_RE
+        from .personal import _md_column
+        from .secret_table import _secret_column
+        cells = [self.text[a:b].strip() for a, b in row]
+        return all(_HEADER_CELL_RE.fullmatch(c) for c in cells) and any(
+            _export_column(c) == "SECRET" or _secret_column(_md_column(c)) == "password" for c in cells)
+
     def _own_header(self, row: list) -> bool:
         cells = [self.text[a:b].strip() for a, b in row]
-        return any(i not in self.secrets and _export_column(c) == "SECRET" for i, c in enumerate(cells)) \
+        return any(i not in self.secret_set and _export_column(c) == "SECRET" for i, c in enumerate(cells)) \
             and not any(three_kinds(cells[i]) for i in self.secrets)     # a title can be `password` too
 
     def _shows(self, row: list) -> bool:
