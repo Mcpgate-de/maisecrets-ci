@@ -66,6 +66,7 @@ from . import registry as _registry
 from . import fields as _fields
 from . import late_rules as _late
 from . import enclosing as _enclosing
+from . import line_ends as _crlf
 from .late_rules import LATE_IDS as _LATE_IDS, LATE_PASS as _LATE_PASS, IN_SCAN as _IN_SCAN
 from . import regions as _regions
 from .label_number import LabelNumbers as _LabelNumbers
@@ -1745,6 +1746,10 @@ class Detector(_LabelNumbers):
         time.monotonic() value that ends the rules (ScanIncomplete, as findings()) and the request earlier than its
         own timeout (one budget for several texts); for a long text the one end of all its pieces, each of which waits
         at most the detector's timeout."""
+        if (lf := _crlf.read_lf_with(text, fields, lambda t, f: self.findings_with(
+                t, channel, path, fields=f, remote=remote, deadline=deadline), lambda t, f: self.findings_with(
+                t, channel, path, fields=f, deadline=deadline), deadline)) is not None:
+            return lf   # #253
         from .remote import OFF, Result
         from .field_lines import _LONE_HELD, after_keys, lone_after
         with _timing.counted(text) as done:   # where the time went (#114)
@@ -2546,6 +2551,9 @@ def scan(text: str, enabled: set[str] | None = None, channel: str = "prompt", pa
     if channel not in CHANNELS:
         raise ValueError(f"unknown channel {channel!r}; the known ones: prompt, tool")
     spans = _fields.checked(text, fields, _containers_are_no_label(rule_list)) if fields is not None else ()
+    lf = _crlf.read_lf(text, fields, lambda t, f: scan(t, enabled, channel, path, rule_list, fields=f))
+    if lf is not None:
+        return lf   # read as its LF form (#253)
     outer = not _IN_SCAN.get()
     held = _IN_SCAN.set(True), _LATE_PASS.set(False)
     try:
@@ -3184,6 +3192,9 @@ def findings(text: str, channel: str = "prompt", path: str = "", *, fields=None,
     `deadline`, a time.monotonic() value: past it the scan stops between rules and raises ScanIncomplete with the
     hits so far (maisecrets/detection/deadline.py)."""
     spans = _fields.checked(text, fields, _containers_are_no_label(None)) if fields is not None else ()
+    lf = _crlf.read_lf(text, fields, lambda t, f: findings(t, channel, path, fields=f, deadline=deadline), deadline)
+    if lf is not None:
+        return lf   # #253
     token = _deadline.set_for(deadline)
     cut = None
     outer = not _IN_SCAN.get()

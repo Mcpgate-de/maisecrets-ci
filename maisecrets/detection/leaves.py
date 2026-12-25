@@ -33,6 +33,7 @@ from . import late_rules as _late
 from .deadline import ScanIncomplete
 from .prefilter import rules_for, with_response_rules
 from .lazy_regex import LazyRx
+from .line_ends import _BOTH, Both, converted, lf_object, recovery
 from .normalise import one_gzip_pool, read_again
 from .text_index import record_fields
 from .wordlists import words as _words
@@ -806,6 +807,46 @@ def findings_by_leaf(detector, obj, channel: str = "tool", layout: str = "lines"
         raise ValueError("label works with layout lines only")
     if label is not None and not callable(label):
         raise TypeError("label must be a function of the path")
+    # a string with a CR line end: the object as given, then its LF copy, whose hits only add (line_ends.py, #253)
+    try:
+        lf, changed = (obj, False) if _BOTH.get() else lf_object(obj, kwargs.get("deadline"))
+    except ScanIncomplete:   # past the deadline before the first read: the path of the release before
+        lf, changed = obj, False
+    if not changed:
+        return _by_leaf(detector, obj, channel, layout, numbers, label, kwargs)
+    # one call of a caller's label per path for both reads: enclosing.for_leaves wraps it (#262)
+    token = _BOTH.set(True)
+    try:
+        found = _by_leaf(detector, obj, channel, layout, numbers, label, kwargs)
+        more = dict(kwargs)
+        deadline = kwargs.get("deadline")
+        try:   # the second read's preparation; cut, the first read stays as the release before returned it
+            both = Both(obj, lf, lambda o: json_text(_numbers_as_text(o) if numbers else o)[1], deadline)
+            both.keep(found)
+            if layout == "json" and more.get("fields") is not None:   # the spans of the shorter JSON text of the copy
+                more["fields"] = both.fields(more["fields"], deadline)
+        except ScanIncomplete:
+            return found
+        try:
+            lf_pairs = _by_leaf(detector, lf, channel, layout, numbers, label, more)
+        except ScanIncomplete as e:   # the second read stopped: its pairs so far, put back and merged
+            rec = recovery(deadline)
+            e.findings = both.cut(found, converted(both.pairs, e.findings or [], rec), rec)
+            e.read = both.read(e.read)
+            raise
+        except Exception:   # the second read only adds: its failure never takes the first read's hits away
+            return found
+        try:
+            added = both.pairs(lf_pairs, deadline)
+        except ScanIncomplete as e:   # the conversion stopped: its part holds the caller's leaves already
+            rec = recovery(deadline)
+            raise ScanIncomplete(both.cut(found, e.findings, rec), "deadline", []) from None
+        return both.union(found, added, deadline)
+    finally:
+        _BOTH.reset(token)
+
+
+def _by_leaf(detector, obj, channel: str, layout: str, numbers: bool, label, kwargs: dict) -> list:
     # one record of where the time went for all segments (#114); a ScanIncomplete raised in it carries it
     with _timing.entry(kwargs.get("deadline") is not None) as (rec, outer), contextlib.ExitStack() as pool:
         if layout == "lines":   # each record decodes on its own Budget; the gzip output of the object shares one (#116)
