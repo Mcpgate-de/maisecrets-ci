@@ -17,9 +17,31 @@ import unittest
 
 
 class _Recorder(unittest.TextTestResult):
+    progress = ""   # OUT.json.progress: the outcomes of the tests that ended, and the test that runs now (#276)
+
     def __init__(self, *a, **kw):
         super().__init__(*a, **kw)
         self.outcomes: dict[str, str] = {}
+        self.ended: set = set()
+
+    def _write_progress(self, running) -> None:
+        # whole or not at all: a run cut at its timeout keeps the outcomes of the tests that ended before
+        if not self.progress:
+            return
+        done = {k: v for k, v in self.outcomes.items() if k in self.ended}
+        tmp = self.progress + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({"done": done, "running": running}, fh)
+        os.replace(tmp, self.progress)
+
+    def startTest(self, test):
+        super().startTest(test)
+        self._write_progress(test.id())
+
+    def stopTest(self, test):
+        super().stopTest(test)
+        self.ended.add(test.id())
+        self._write_progress(None)
 
     def _set(self, test, outcome: str) -> None:
         tid = test.id()
@@ -70,6 +92,7 @@ def main(argv: list[str]) -> int:
     # `python -m unittest` puts the working directory first on sys.path; a script gets its own dir
     sys.path.insert(0, os.getcwd())
     suite = unittest.defaultTestLoader.loadTestsFromNames(ids)
+    _Recorder.progress = out + ".progress"
     runner = unittest.TextTestRunner(resultclass=_Recorder, verbosity=1, stream=sys.stderr)
     result = runner.run(suite)
     outcomes = dict(result.outcomes)

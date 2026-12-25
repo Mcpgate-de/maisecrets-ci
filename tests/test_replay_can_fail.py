@@ -369,10 +369,13 @@ class LeftBehindTests(unittest.TestCase):
         pidfile = root / "pid"
         with mock.patch.dict(os.environ, {"LEAVER_PID": str(pidfile)}), mock.patch.object(R, "RUN_TIMEOUT", 3):
             rc, outcomes = R.run_tests(["tests/test_leaver.py::T::test_hangs_with_a_child"], root, "b")
-        # a hang no longer ends the replay (#122, !729): the run is broken and the note names the timeout
-        self.assertEqual(rc, R.BROKEN, outcomes)
-        self.assertIn("timed out after 3 s", R.run_note(root, ["tests/test_leaver.py::T::test_hangs_with_a_child"],
-                                                         outcomes))
+        # a hang no longer ends the replay (#122, !729); the test runs once more alone, and the note names both
+        # timeouts and the test that ran at the cut (#276)
+        self.assertEqual(rc, R.TIMED_OUT, outcomes)
+        note = R.run_note(root, ["tests/test_leaver.py::T::test_hangs_with_a_child"], outcomes)
+        self.assertIn("did not end in time, also when run again: T::test_hangs_with_a_child", note)
+        self.assertIn("timed out after 3 s (scripts/replay_can_fail.py RUN_TIMEOUT), in test_hangs_with_a_child; "
+                      "run again, the test at the cut, alone, timed out after 3 s", note)
         pid = int(pidfile.read_text())
         self.addCleanup(lambda: _kill(pid))
         self.assertFalse(_alive(pid), "the child of the test was killed with the runner")
@@ -604,7 +607,7 @@ class ModBrokenNoteTests(unittest.TestCase):
 class CutRunTests(unittest.TestCase):
     """A run that a signal ended, or that a stop of the replay cut, proves nothing and leaves no runner (#122)."""
 
-    def test_a_python_run_ended_by_a_signal_is_broken_also_with_a_report(self):
+    def test_a_python_run_ended_by_a_signal_is_a_crash_also_with_a_report(self):
         import json
         from unittest import mock
         import replay_can_fail as R
@@ -621,8 +624,10 @@ class CutRunTests(unittest.TestCase):
         with mock.patch.object(R.subprocess, "Popen", Killed), \
                 mock.patch.object(R, "_left_behind", lambda pid: False):
             rc, outcomes = R.run_tests(["tests/test_x.py::T::test_guard"], root, "b")
-        self.assertEqual(rc, R.BROKEN, outcomes)
-        self.assertIn("exit code -9", R.run_note(root, ["tests/test_x.py::T::test_guard"], outcomes))
+        self.assertEqual(rc, R.CRASHED, outcomes)
+        note = R.run_note(root, ["tests/test_x.py::T::test_guard"], outcomes)
+        self.assertIn("the runner crashed before the end of: T::test_guard", note)
+        self.assertIn("exit code -9", note)
 
     def test_a_stop_during_the_mod_run_ends_its_group_and_a_late_drain_keeps_the_output(self):
         import subprocess as sp
@@ -724,6 +729,111 @@ class StopRaceTests(unittest.TestCase):
             stopper.join(5)
             worker.join(5)
         self.assertIn(Child.pid, killed, "the stop ended the run that started while it came")
+
+
+SLOW_TEST = '''import os
+import time
+import unittest
+
+
+class T(unittest.TestCase):
+    def test_red_at_once(self):
+        self.fail("red")
+
+    def test_green(self):
+        pass
+
+    def test_slow_the_first_time(self):
+        # a run under load: the first run is cut at its timeout, the second ends in time
+        mark = os.environ["SLOW_MARK"]
+        if not os.path.exists(mark):
+            open(mark, "w").close()
+            time.sleep(30)
+        self.fail("red after the wait")
+
+    def test_always_slow(self):
+        time.sleep(30)
+
+    def test_crash(self):
+        os._exit(3)
+'''
+
+
+@unittest.skipIf(tomllib is None, "tomllib is Python 3.11+, like the replay")
+@unittest.skipUnless(os.name == "posix", "the runner's process group is POSIX")
+class MissingOutcomeTests(unittest.TestCase):
+    """A missing outcome names its cause: a timeout, a crash, or a test that was not collected (#276). A test that ends
+    within the time limit keeps its outcome when another test of the run is cut; a test that did not end runs once
+    more (the one at the cut alone); a second timeout is never a red, and a broken import is never retried into one."""
+
+    def setUp(self):
+        from unittest import mock
+        import replay_can_fail as R
+        self.R = R
+        self.root = _tree(SLOW_TEST, "test_slow.py")
+        self.addCleanup(shutil.rmtree, self.root, True)
+        (self.root / "guard.txt").write_text("guard on\n", encoding="utf-8")
+        patches = (mock.patch.dict(os.environ, {"SLOW_MARK": str(self.root / "mark")}),
+                   mock.patch.object(R, "RUN_TIMEOUT", 3))
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def ids(self, *names):
+        return [f"tests/test_slow.py::T::{n}" for n in names]
+
+    def verdict(self, *names):
+        belief = {"belief": "b", "control": "C2", "runner": self.ids(*names),
+                  "proof": {"file": "guard.txt", "find": "guard on", "replace": "guard off"}}
+        return self.R._replay_one(belief, self.R.proofs_of(belief)[0], self.root)
+
+    def test_a_test_cut_under_load_runs_once_more_and_its_outcome_counts(self):
+        rc, outcomes = self.R.run_tests(self.ids("test_green", "test_slow_the_first_time"), self.root, "b")
+        self.assertEqual(rc, 1, outcomes)
+        self.assertEqual(outcomes, {"tests.test_slow.T.test_slow_the_first_time": "fail",
+                                    "tests.test_slow.T.test_green": "pass"})
+        self.assertTrue(self.R._LAST_RUN[str(self.root)]["timeout"], "premise: the first run was cut")
+        self.assertEqual([label for label, _r in self.R._LAST_RUN[str(self.root)]["again"]],
+                         ["the test at the cut, alone,"], "the test that ended before the cut does not run again")
+
+    def test_a_red_before_the_cut_is_a_red_and_the_late_test_is_named(self):
+        ok, why, red = self.verdict("test_red_at_once", "test_always_slow")
+        self.assertEqual((ok, red), (True, {"tests.test_slow.T.test_red_at_once"}), why)
+        _rc, outcomes = self.R.run_tests(self.ids("test_red_at_once", "test_always_slow"), self.root, "b")
+        self.assertEqual(outcomes["tests.test_slow.T.test_always_slow"], "timeout")
+        note = self.R.run_note(self.root, self.ids("test_red_at_once", "test_always_slow"), outcomes)
+        self.assertIn("did not end in time, also when run again: T::test_always_slow", note)
+        self.assertIn("in test_always_slow; run again, the test at the cut, alone, timed out after 3 s", note)
+
+    def test_a_test_that_never_started_behind_a_slow_one_runs_without_it(self):
+        # the case of #276: under its mutation a timing test is slow to fail, and the tests after it never start
+        ok, why, red = self.verdict("test_always_slow", "test_red_at_once")
+        self.assertEqual((ok, red), (True, {"tests.test_slow.T.test_red_at_once"}), why)
+        self.assertEqual([label for label, _r in self.R._LAST_RUN[str(self.root)]["again"]],
+                         ["the test at the cut, alone,", "the tests that had not ended"])
+
+    def test_a_timeout_alone_is_no_red_and_no_green(self):
+        ok, why, red = self.verdict("test_green", "test_always_slow")
+        self.assertEqual((ok, red), (False, set()))
+        self.assertIn("did not end in time under the mutation, also when run again", why)
+        self.assertNotIn("broke an import", why)
+        self.assertNotIn("stayed GREEN", why)
+
+    def test_a_broken_import_is_named_and_never_retried_into_a_red(self):
+        (self.root / "tests" / "test_slow.py").write_text("import no_such_module_of_276\n" + SLOW_TEST,
+                                                          encoding="utf-8")
+        ok, why, red = self.verdict("test_red_at_once", "test_always_slow")
+        self.assertEqual((ok, red), (False, set()))
+        self.assertIn("the mutation broke an import or a class set-up", why)
+        self.assertNotIn("in time", why)
+        self.assertNotIn("again", self.R._LAST_RUN[str(self.root)], "an import break is not run again")
+
+    def test_a_crash_is_named_and_proves_nothing(self):
+        ok, why, red = self.verdict("test_red_at_once", "test_crash")
+        self.assertEqual((ok, red), (False, set()))
+        self.assertIn("the test runner crashed or was ended by a signal", why)
+        self.assertIn("the runner crashed before the end of: T::test_red_at_once; T::test_crash", why)
+        self.assertIn("exit code 3", why)
 
 
 if __name__ == "__main__":
