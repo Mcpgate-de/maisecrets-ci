@@ -370,6 +370,13 @@ a to-do.
 - **An image in an MCP tool result passes as it is.** `read_image` acts on
   the Read tool, on a Bash output that Claude Code marks as an image, and on
   the images of a notebook; not on an MCP result.
+- **A large image as text is withheld (#206).** An image of about 2 MB or
+  more as base64 in a place that the AI reads as text (a shell output, an MCP
+  text block) uses up the 16 s of the tool-result check: the rules read it at
+  6 to 8 s per MB (measured). The result is then withheld, so nothing leaks,
+  but the image is lost. An image at a place the client sends as an image (an
+  MCP image block) is not read as text. A follow-up will let the rules read
+  only the parts of such an image that can spell a value.
 - **`block` stops the Read tool, not a shell read.** `pdftotext x.pdf -` or
   `strings` give the AI the text of the file; only secrets of a known form in
   it are masked. On Codex the PDF and image settings act on nothing measured.
