@@ -77,7 +77,8 @@ def _bar_pair(line: str, at: int) -> list:
         return []
     if not _PAIR_SIGN_RE.search(plain) and not (any(c.islower() for c in plain) and any(c.isupper() for c in plain)
                                                  and any(c.isdigit() for c in plain)
-                                                 and not _ONE_CASE_RUN_RE.fullmatch(plain)):
+                                                 and not _ONE_CASE_RUN_RE.fullmatch(plain)
+                                                 and not _ALGORITHM_RE.fullmatch(plain)):
         return []
     return [(at + a, at + b, "secret-under-password-column", "SECRET")]
 
@@ -85,6 +86,8 @@ def _bar_pair(line: str, at: int) -> list:
 # with no sign, a run of three letters of one case reads as a word of a name or a type (Release2025, OAuth2Token,
 # UInt8Array, Ubuntu22.04, UUIDv4): a random password of letters and digits changes case more often
 _ONE_CASE_RUN_RE = _LazyRx(r".*(?:[a-z]{3}|[A-Z]{3}).*")
+# with no sign, the name of a hash, cipher or checksum is no password (Sha256, Ed25519, Aes256, Blake2b, #277)
+_ALGORITHM_RE = _LazyRx(r"(?i)(?:sha|aes|ed|rsa|ecdsa|blake|argon|scrypt|bcrypt|md|crc|xxh)\d+(?:id|[bcdis])?\d*")
 
 
 def _unwrap(line: str, a: int, b: int) -> tuple:

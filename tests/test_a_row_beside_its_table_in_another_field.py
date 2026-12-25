@@ -138,6 +138,19 @@ class BarPairTests(unittest.TestCase):
         v = "Kq7xW9" + "pL2mRt"
         self.assertEqual(text_found(f"| Password | {v} |"), [v])
 
+    def test_the_name_of_an_algorithm_is_no_password(self):
+        """#277: a hash, cipher or checksum name in mixed case has a digit and no run of three letters of one case."""
+        for v in ("Sha256", "Ed25519", "Aes256", "Blake2b", "Crc32", "Crc32c", "Md5", "Rsa4096", "Ecdsa384",
+                  "Argon2id", "Scrypt1", "Bcrypt2b", "Xxh64", "Ed448", "SHa512", "BLake3", "aES128"):
+            for name in ("token", "password", "secret"):
+                with self.subTest(v=v, name=name):
+                    self.assertEqual(text_found(f"| {name} | {v} |"), [])
+
+    def test_a_random_password_that_starts_like_an_algorithm_is_found(self):
+        for v in ("Sha2" + "5Kq7xW", "Ed25" + "x9Lp2M", "Kq7xW9" + "pL2mRt"):
+            with self.subTest(v=v):
+                self.assertEqual(text_found(f"| Password | {v} |"), [v])
+
     def test_a_third_cell_is_no_pair(self):
         self.assertEqual(text_found(f"| Password | {P1} | note |"), [])
 
