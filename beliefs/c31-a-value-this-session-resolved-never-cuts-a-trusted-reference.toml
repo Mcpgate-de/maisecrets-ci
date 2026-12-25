@@ -2,12 +2,19 @@
 belief = "c31-a-value-this-session-resolved-never-cuts-a-trusted-reference"
 control = "C31"
 serves = ["M3.3"]
-statement = "tool_output._exact_redact replaces a value this session resolved (its forms, a full name in any case) nowhere in the bracket, the kind or the id of a reference a gateway gave this session; outside it the value is still replaced."
-runner = ["tests/test_weak_entries.py::TrustedReferenceTests::test_a_value_this_session_resolved_never_cuts_a_trusted_reference"]
+kind = "invariant"
+statement = "redaction.places finds a value this session resolved (its forms, a full name in any case) nowhere in the bracket, the kind or the id of a reference a gateway gave this session; outside it the value is still replaced, and a shorter value at the same place takes the place of a longer one that would touch the reference."
+runner = ["tests/test_weak_entries.py::TrustedReferenceTests::test_a_value_this_session_resolved_never_cuts_a_trusted_reference",
+          "tests/test_redaction.py::OneDiscoveryTests::test_a_shorter_value_is_masked_where_a_longer_one_would_touch_a_trusted_reference"]
 
-[proof]
-file = "maisecrets/tool_output.py"
-find = '''    guarded = _trusted_reference_spans(out)
-    for value, ref in resolved or []:'''
-replace = '''    guarded = []
-    for value, ref in resolved or []:'''
+[[proof]]
+path = "no limit at a trusted reference"
+file = "maisecrets/redaction.py"
+find = "    for at, form in occurrences(text, by_form, guard.limit if guard.spans else None):   # touches no trusted reference\n        ref = by_form[form]\n"
+replace = "    for at, form in occurrences(text, by_form):\n        ref = by_form[form]\n"
+
+[[proof]]
+path = "the longest form chosen before the reference is checked"
+file = "maisecrets/redaction.py"
+find = "    for at, form in occurrences(text, by_form, guard.limit if guard.spans else None):   # touches no trusted reference\n        ref = by_form[form]\n"
+replace = "    for at, form in occurrences(text, by_form):\n        if guard.hits(at, at + len(form)):\n            continue\n        ref = by_form[form]\n"
