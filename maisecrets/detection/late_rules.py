@@ -26,6 +26,15 @@ IN_SCAN = contextvars.ContextVar("maisecrets_in_scan", default=False)       # a 
 # authorizationStatus), in the tool channel also in the copy without disguises (normalise.py), as the ordinary rules
 # read it; a scheme word in the value of an Authorization field
 _DER_HINT_RE = _LazyRx(r"M[A-I][A-Za-z0-9+/]{58}|b3BlbnNzaC1rZXktdjE")
+_DER_HINT_BYTES = _LazyRx(rb"M[A-I][A-Za-z0-9+/]{58}|b3BlbnNzaC1rZXktdjE")
+
+
+def _der_hinted(text: str, channel: str) -> bool:
+    """The DER hint in the text, or in the tool channel in the gzip output the pool holds for it (#250)."""
+    if _DER_HINT_RE.search(text):
+        return True
+    from .normalise import gzip_output_has
+    return channel == "tool" and gzip_output_has(text, _DER_HINT_BYTES)
 # the starts of the LAST_IDS rules: gto_, the admin line, the token_last_eight field of the API answer, a name with
 # forgejo, codeberg or gitea; in the tool channel also in the copy without disguises, as for authorization
 _LAST_HINT_RE = _LazyRx(r"gto_[a-z2-7]{51}[aq]|successfully created: [0-9a-f]{40}|token_last_eight"
@@ -244,7 +253,7 @@ def hinted(text: str, auth=False, channel: str = "prompt") -> bool:
     Authorization field; or the list of field_spans."""
     if isinstance(auth, bool):
         auth = [(0, len(text))] if auth else []
-    return bool(_DER_HINT_RE.search(text) or _auth_hinted(text, channel) or _last_hinted(text, channel)
+    return bool(_der_hinted(text, channel) or _auth_hinted(text, channel) or _last_hinted(text, channel)
                 or auth_fields(text, auth, channel) or _named(text, auth, channel))
 
 
@@ -301,6 +310,11 @@ def _fixture(m, text: str, path: str, where) -> bool:
     return core.is_fixture(core.Match(m.kind, m.type, m.value, a, b), at, path)
 
 
+def _read_again():
+    from .normalise import read_again
+    return read_again()
+
+
 def added(text: str, hits: list, enabled, rule_list, channel: str, path: str, auth=()) -> list:
     """`hits` and each part of a hit of a `late` rule that no hit of `hits` covers (`enabled` and `rule_list` as for
     core.scan). A hit of `hits` keeps its span, rule and type; a scan cut by its deadline gives `hits`. `auth`: the
@@ -309,7 +323,7 @@ def added(text: str, hits: list, enabled, rule_list, channel: str, path: str, au
     its hit (a whole span would change its kind), and a rest of 16 characters and more is added. The LAST_IDS rules
     run after both (last_added); a field (start, end, name) of `auth` reads as its value after that name."""
     ch = "tool" if channel == "tool" else "prompt"
-    der = bool(_DER_HINT_RE.search(text))
+    der = _der_hinted(text, ch)
     label = _auth_hinted(text, ch)
     values = auth_fields(text, auth, ch) if auth else []
     gitea = _last_hinted(text, ch)
@@ -336,7 +350,9 @@ def added(text: str, hits: list, enabled, rule_list, channel: str, path: str, au
         return core._scan(t, on, rule_list=rl or None, channel=ch, path=path or "", stages=stages)
     token = LATE_PASS.set(True)
     try:
-        firsts = run(text, other_on, other) if der and (other or other_on) else []
+        # the first scan's gzip output, with no second charge of the pool (#250); a run it did not inflate is charged
+        with _read_again():
+            firsts = run(text, other_on, other) if der and (other or other_on) else []
         found = []
         if mine or mine_on:
             plain = _plain_stages()   # the late auth scans' own copies only, not a scan that a callback starts

@@ -1,0 +1,36 @@
+# c1-a-late-scan-charges-the-gzip-pool-once: an invariant belief. Each mutation must turn at least one owning test red, and each owning test must be red under at least one mutation.
+belief = "c1-a-late-scan-charges-the-gzip-pool-once"
+kind = "invariant"
+control = "C1"
+serves = ["M1.3"]
+statement = "Since #250 the late rules' scan of a hinted string reads the gzip output of the first scan from the pool (read_again): no inflate and no second charge, so a hinted result is withheld or masked as the same result without the hint. A run the first scan did not inflate is inflated and charged as before. The DER hint of the late rules is also read in the gzip output the pool holds for a string, so a private key body in an unhinted gzip run is found in the copy and masked (it reached the model on next); outside a pool nothing is read for the hint."
+runner = ["tests/test_tool_channel_normaliser.py::ResultGzipPoolTests::test_a_hinted_string_inflates_each_gzip_run_once_and_charges_the_pool_once",
+          "tests/test_tool_channel_normaliser.py::ResultGzipPoolTests::test_a_hinted_result_near_the_pool_is_answered_as_unhinted",
+          "tests/test_tool_channel_normaliser.py::ResultGzipPoolTests::test_a_key_body_in_an_unhinted_gzip_run_is_masked"]
+
+[[proof]]
+path = "the late scan charges the pool again"
+file = "maisecrets/detection/late_rules.py"
+find = '''        with _read_again():
+            firsts = run(text, other_on, other) if der and (other or other_on) else []'''
+replace = '''        if True:
+            firsts = run(text, other_on, other) if der and (other or other_on) else []'''
+
+[[proof]]
+path = "the DER hint is not read in the gzip output"
+file = "maisecrets/detection/late_rules.py"
+find = '''    return channel == "tool" and gzip_output_has(text, _DER_HINT_BYTES)'''
+replace = '''    return False'''
+
+[[proof]]
+path = "the gzip output is read for the hint outside a pool too"
+file = "maisecrets/detection/normalise.py"
+find = '''    if pool is None or not pool[2] or not _GZIP_HINT_RE.search(text):
+        return False
+    for m in RUN_RE.finditer(text):'''
+replace = '''    if pool is None:
+        out = _gunzip(_bytes(text) or b"", Budget(), 1 << 20) if _is_gzip_run(text) else None
+        return bool(out and rx.search(out))
+    if not pool[2] or not _GZIP_HINT_RE.search(text):
+        return False
+    for m in RUN_RE.finditer(text):'''

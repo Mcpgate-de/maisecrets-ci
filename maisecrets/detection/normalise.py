@@ -312,6 +312,21 @@ def read_again():
         pool[3] = held
 
 
+def gzip_output_has(text: str, rx) -> bool:
+    """Whether the gzip output that the current pool holds for a gzip run of the text matches the bytes regex rx (#250):
+    the late rules' hint in a gzip key that the first scan inflated. No inflate here; outside a pool: False."""
+    pool = _POOL.get()
+    if pool is None or not pool[2] or not _GZIP_HINT_RE.search(text):
+        return False
+    for m in RUN_RE.finditer(text):
+        if _is_gzip_run(m.group(0)):
+            raw = _bytes(m.group(0))
+            out = pool[2].get(raw) if raw is not None else None
+            if out and rx.search(out):
+                return True
+    return False
+
+
 def pool_cuts() -> int:
     """How many gzip runs the current pool cut short (0 outside a pool): a text read only in part. The result hook
     withholds such a text (#119), a record scan reads it to that point."""
