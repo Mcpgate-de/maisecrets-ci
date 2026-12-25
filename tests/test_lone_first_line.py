@@ -13,6 +13,7 @@ Run: python3 -m unittest tests.test_lone_first_line -v
 """
 from __future__ import annotations
 
+import contextlib
 import functools
 import os
 import sys
@@ -192,22 +193,353 @@ class LoneFirstLineTests(unittest.TestCase):
         self.assertEqual([(m.start, m.end) for m in got], [(0, len(pw))])
         self.assertEqual(len(calls), 1)
 
-    def test_hits_on_one_long_line_check_the_test_code_once(self):
-        # in_test_code reads the whole line of a hit (to the LF). With CR alone each hit was on one line of the whole
-        # text: 2,000 hits read it 2,000 times, 16.4 times the time for 8 times the input in Linux CI
+    def test_hits_on_one_long_line_read_each_line_once(self):
+        # with CR alone each hit was on one line of the whole text, and 2,000 hits read it 2,000 times: 16.4 times
+        # the time for 8 times the input in Linux CI. The grep line of a line start is now read once (#279): here its
+        # first token is long, and each hit after a CR shares its LF line
         from unittest import mock
 
         from maisecrets.detection import field_lines, text_index
         pw, calls = PASSWORDS[0], []
-        real = text_index.in_test_code
-        text = (pw + "\r") * 2000
-        spans = [(i * (len(pw) + 1), len(text), ("notes",)) for i in range(2000)]
-        with mock.patch.object(text_index, "in_test_code", lambda *a: calls.append(a[1]) or real(*a)):
+        real = text_index.grep_context_path
+        head = "x" * 2000 + " \r"
+        text = head + (pw + "\r") * 2000
+        spans = [(len(head) + i * (len(pw) + 1), len(text), ("notes",)) for i in range(2000)]
+        with mock.patch.object(text_index, "grep_context_path", lambda line: calls.append(len(line)) or real(line)):
             got = field_lines.lone_added(text, [], spans, "tool")
         self.assertEqual(len(got), 1999, "each first line but the last, which has no token after it")
-        self.assertLessEqual(len(calls), 2, "a window for the first hit, then the whole text once")
-        with mock.patch.object(text_index, "in_test_code", lambda *a: True):   # the cached answer is the answer
-            self.assertEqual(field_lines.lone_added(text, [], spans, "tool"), [])
+        self.assertLessEqual(sum(calls), len(text), "the line is read once")
+
+    def test_many_field_starts_on_one_line_read_the_line_once(self):
+        # a record scan with a field start at each value of one long line: keyed by line and field start, each field
+        # read the rest of the line for its grep line (#279, item 3); now each field reads its own first token
+        from unittest import mock
+
+        from maisecrets.detection import field_lines, text_index
+        pw, calls = PASSWORDS[0], []
+        real = text_index.grep_context_path
+        unit = pw + "\r" + "note" + "\r"
+        head = "tests/a.py:4: x\r"   # a grep line of a test file: each field start reads its own grep line too
+        text = head + unit * 2000
+        starts = [0] + [len(head) + i * len(unit) for i in range(2000)]
+        spans = [(a, a + len(unit), ("notes",)) for a in starts[1:]]
+        with text_index.record_fields(text, starts), \
+                mock.patch.object(text_index, "grep_context_path", lambda line: calls.append(len(line)) or real(line)):
+            got = field_lines.lone_added(text, [], spans, "tool")
+        self.assertEqual(len(got), 2000)
+        self.assertLessEqual(sum(calls), len(text), "each field reads its own part, not the rest of the line")
+
+    def test_the_grep_path_of_an_earlier_field_keeps_the_password(self):
+        # codex review of #279: the window from the field start found the password, the index of the whole text read
+        # the grep path of the field before it on the same line and took the password for a fixture
+        from maisecrets.detection import field_lines, text_index
+        pw = PASSWORDS[0]
+        for prefix in ("tests/test_a.py-4-\r", "tests/test_a.py:4: \r", "  tests/test_a.py-4- x\r"):
+            text = prefix + pw + "\rnote"
+            a = len(prefix)
+            for warm in (False, True):
+                with self.subTest(prefix=prefix, warm=warm), text_index.record_fields(text, [0, a]):
+                    text_index._TEXT_INDEX.text = None
+                    if warm:
+                        text_index._newlines(text)
+                    got = field_lines.lone_added(text, [], [(a, len(text), ("notes",))], "tool")
+                    self.assertEqual([(m.start, m.end) for m in got], [(a, a + len(pw))])
+        head = "tests/test_a.py-4- "   # a grep line in the field itself stays a fixture
+        text = head + pw + "\rnote"
+        for warm in (False, True):
+            with self.subTest(own=True, warm=warm), text_index.record_fields(text, [0]):
+                text_index._TEXT_INDEX.text = None
+                if warm:
+                    text_index._newlines(text)
+                spans = [(len(head), len(text), ("notes",))]
+                self.assertEqual(field_lines.lone_added(text, [], spans, "tool"), [])
+                text_index._TEXT_INDEX.text = None
+                other = "src/app.py-4- " + pw + "\rnote"
+                got = field_lines.lone_added(other, [], [(14, len(other), ("notes",))], "tool")
+                self.assertEqual(len(got), 1, "the same line of a file that is no test keeps it")
+
+    def test_the_search_back_reads_each_character_at_most_twice(self):
+        # codex reviews of #279: each search back read to the line break before its field again, so many short
+        # fields after a long one read the long one again each. The line start of each hit is now searched from the
+        # hit before it, and the line above each line is kept: both searches back count here
+        from maisecrets.detection import field_lines, text_index
+        pw = PASSWORDS[0]
+        read = [0]
+
+        class Counted(str):
+            def rfind(self, sub, a=0, b=None):
+                b = len(self) if b is None else b
+                i = str.rfind(self, sub, a, b)
+                read[0] += b - (a if i < 0 else i)
+                return i
+        head, tail = " " * 200000, " " * 2000   # no line break at the end of a field
+        units = [(pw + "\rnote" + tail, 0), ("a\n" + pw + "\rnote" + tail, 2)] * 50
+        starts, spans, out = [0], [], [head]
+        for unit, at in units:
+            a = len("".join(out))
+            starts.append(a)
+            spans.append((a + at, a + len(unit), ("notes",)))
+            out.append(unit)
+        text = Counted("".join(out))
+        with text_index.record_fields(text, starts):
+            got = field_lines.lone_added(text, [], spans, "tool")
+        self.assertEqual(len(got), 100)
+        # the search for the line start of each hit and the one for each line above read disjoint ranges each
+        self.assertLessEqual(read[0], 2 * len(text) + 64 * len(units), "each character about twice at most")
+
+    def test_a_long_grep_prefix_takes_linear_time(self):
+        # grep_context_path searched the part before each -N- split again: "x-1-" 2,000 times took 0.36 s (#279).
+        # The prefix stands on the line of the hit: a CR ends the line of the test-code check
+        pw = PASSWORDS[0]
+        step = lambda a: lone_added_step(a)   # noqa: E731
+
+        def make(n):
+            text = "x-1-" * n + " " + pw + "\rnext"
+            return text, [(4 * n + 1, len(text), ("notes",))]
+        text, spans = make(64)
+        self.assertEqual([(m.start, m.end) for m in step((text, spans))], [(4 * 64 + 1, 4 * 64 + 1 + len(pw))])
+        grows_linearly(self, step, make, 8000)
+
+    def test_the_file_of_a_context_line_is_the_one_of_before(self):
+        # the one pass of grep_context_path gives the answer of the search of each part before a split (#279)
+        import random
+        import re
+
+        from maisecrets.detection import text_index
+        name = re.compile(r"(?:^|[/\\])[^/\\]*[^/\\.-]\.[A-Za-z0-9]{1,8}$")
+
+        def before(line):
+            head = line[:len(line) - len(line.lstrip())]
+            token = line[len(head):].split(None, 1)[0] if line.strip() else ""
+            paths = [token[:m.start()] for m in re.finditer(r"-\d+-", token) if name.search(token[:m.start()])]
+            return paths[0] if len(paths) == 1 else ""
+        edges = ["a.12345678-1-", "a.123456789-1-", "C:\\tests\\a.12345678-123456789012345-x",
+                 "tests/t\u00e4st_\u00fc.py-3-x", "tests/\u0442\u0435\u0441\u0442.py-\u0663-x", "a.py-1-b.py-2-",
+                 "a.py-1-b-2-", "a-1-b.py-2-", "a.py--1-", "a.py-1--2-", "a.py---3-", "-1-a.py-2-",
+                 "x" * 300 + ".py-1-", "x" * 300 + ".toolongext-1-", "x" * 300 + ".-1-", "./a.b-1-", "a/.b-1-",
+                 "a\\.py-1-", ".py-1-", "a.p-y-1-", "  tests/a.py-1-  b", ""]
+        for line in edges:
+            with self.subTest(line=line):
+                self.assertEqual(text_index.grep_context_path(line), before(line))
+        rnd = random.Random(279)
+        parts = ["-1-", "-23-", "a", "Z", ".", ".py", ".toolongext", "/", "\\", "-", "x.y", "test_a.py", " ", "\t",
+                 "tests/", "C:", "9", "_", ".-", "a.b-2-", "..", "q.tar.gz"]
+        for _ in range(20000):
+            line = "".join(rnd.choice(parts) for _ in range(rnd.randint(0, 12)))
+            with self.subTest(line=line):
+                self.assertEqual(text_index.grep_context_path(line), before(line))
+
+    def test_the_answer_does_not_depend_on_the_cache_or_the_index(self):
+        # codex reviews of #279: the step of before (0.9.66) read a hit by the state of an index, through the whole
+        # text or through a window from the field start, and the two gave other answers. A new reading made fixtures
+        # that 0.9.66 did not make (1,014 of 1,300 differences). Now a hit is a fixture only if both readings of
+        # 0.9.66 say so (next_fixture, a frozen copy of them): random record layouts (CR, LF, CRLF, a field start
+        # inside a line, fields of many lines, markers and grep lines in this field and in earlier ones) give no
+        # fixture that either reading of 0.9.66 does not give, with no cache, a cache filled in any order, and an
+        # index of the whole text; lone_added judges exactly the expected hits and keeps exactly the others
+        import collections
+        import random
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from maisecrets.detection import field_lines
+        from maisecrets.detection import text_index as ti
+        rnd = random.Random(2793)
+        heads = ["def test_login():", "    assert ok", "import pytest", "describe('x', () => {", "class Db:",
+                 "class TestX:", "class Test", "    def test_c(self):", "config:", "tests/test_a.py:3: x",
+                 "tests/test_a.py-4- x", "src/app.py-2- x", "diff --git a/t b/t", "+++ b/app.py",
+                 "@@ -1 +1 @@ class Db", "note", "", "x", "user = admin"]
+        prefixes = ["", "", "", "tests/a.py-4- ", "tests/test_a.py:4: ", "src/app.py:4: ", "@@ ", "x "]
+        seps = ["\n", "\r", "\r\n"]
+        real, count = field_lines._fixture, collections.Counter()
+        for case in range(300):
+            parts, pws, starts, pos = [], [], [0], 0
+            for _ in range(rnd.randint(5, 90)):
+                r = rnd.random()
+                if r < 0.15 and pos:
+                    starts.append(pos)   # a field starts here: after a break or inside a line
+                if r < 0.35:
+                    pre = rnd.choice(prefixes)
+                    pws.append(pos + len(pre))
+                    piece = pre + rnd.choice(PASSWORDS) + rnd.choice(seps) + "note"
+                else:
+                    piece = rnd.choice(heads)
+                piece += rnd.choice(seps + seps + [""])
+                parts.append(piece)
+                pos += len(piece)
+            text, starts = "".join(parts), sorted(set(starts))
+            for fields in (None, starts):
+                with self.subTest(case=case, fields=bool(fields)):
+                    layout = ti.record_fields(text, fields) if fields else contextlib.nullcontext()
+                    with layout:
+                        before = [next_fixture(text, p, "", fields) for p in pws]
+                        want = [w and n for w, n in before]
+                        ti._TEXT_INDEX.text = None
+                        cold = [real(SimpleNamespace(start=p), text) for p in pws]
+                        known, order = {}, list(range(len(pws)))
+                        rnd.shuffle(order)
+                        warm = dict((i, real(SimpleNamespace(start=pws[i]), text, known)) for i in order)
+                        ti._newlines(text)
+                        for name, rx in (("diff", ti._DIFF_FILE_RE), ("marker", ti._TEST_MARKER_RE)):
+                            ti._positions(text, name, rx)
+                        indexed = [real(SimpleNamespace(start=p), text, known) for p in pws]
+                        ti._TEXT_INDEX.text = None
+                        seen = []
+                        check = lambda m, t, known=None, late=None: seen.append(  # noqa: E731
+                            (m.start, real(m, t, known, late))) or seen[-1][1]
+                        spans = [(p, ti.field_end(text, p), ("notes",)) for p in pws]
+                        with mock.patch.object(field_lines, "_fixture", check):
+                            got = field_lines.lone_added(text, [], spans, "tool")
+                        tok = [text[p:p + 32].split("\r")[0].split("\n")[0] for p in pws]
+                        judged = [p for p, v in zip(pws, tok) if (not p or text[p - 1] not in field_lines._LONE_GLUE)
+                                  and field_lines._lone_token(v)]
+                    self.assertEqual(cold, want)
+                    self.assertEqual([warm[i] for i in range(len(pws))], want)
+                    self.assertEqual(indexed, want)
+                    self.assertEqual([p for p, _ in seen], judged, "lone_added judges each expected hit")
+                    self.assertEqual([a for _, a in seen], [want[pws.index(p)] for p in judged])
+                    self.assertEqual([m.start for m in got], [p for p in judged if not want[pws.index(p)]])
+                    for (w, n), x in zip(before, want):
+                        count["fixture" if x else "kept"] += 1
+                        count["fixture of the whole text only"] += w and not n
+                        count["fixture of the window only"] += n and not w
+                    count["judged"] += len(judged)
+                    count["judged fixture"] += sum(want[pws.index(p)] for p in judged)
+                    if fields:
+                        count["a field start inside a line"] += sum(1 for f in starts if f and text[f - 1] != "\n")
+        for name in ("fixture", "kept", "fixture of the whole text only", "fixture of the window only", "judged",
+                     "judged fixture", "a field start inside a line"):
+            self.assertGreater(count[name], 50, (name, dict(count)))
+        self.assertGreater(count["judged"] - count["judged fixture"], 1000, dict(count))
+
+    def test_the_layouts_of_the_codex_reviews_keep_the_answer_of_before(self):
+        # each one gave fewer findings than 0.9.66 or depended on the state of the index (codex reviews of #279)
+        from types import SimpleNamespace
+
+        from maisecrets.detection import field_lines
+        from maisecrets.detection import text_index as ti
+        pw = PASSWORDS[0]
+        for prefix in ("x\rimport pytest\r", "class Test\r\n", "x\rtests/a.py:4: "):
+            text = prefix + pw + NOTE
+            for warm in (False, True):
+                with self.subTest(prefix=prefix, warm=warm):
+                    ti._TEXT_INDEX.text = None
+                    if warm:
+                        ti._newlines(text)
+                    found = D.findings(text, channel="tool", fields=[(len(prefix), len(text), ("notes",))])
+                    self.assertEqual(len(found), 1)
+        head = "x\r" + "import pytest\r"   # a marker at the start of a field after a CR: the whole text reads none
+        text = head + pw + "\rnote"
+        for warm in (False, True):
+            with self.subTest(warm=warm), ti.record_fields(text, [0, 2]):
+                ti._TEXT_INDEX.text = None
+                if warm:
+                    ti._newlines(text)
+                got = field_lines.lone_added(text, [], [(len(head), len(text), ("notes",))], "tool")
+                self.assertEqual(len(got), 1)
+        text = "x\r" + "tests/a.py-4-x" + ".py-2-"   # the window reads a grep line, the whole text another one
+        hit = SimpleNamespace(start=len(text) - len(".py-2-") - 1)
+        for known in (None, {}):
+            with ti.record_fields(text, [0, 2, len(text) - len(".py-2-")]):
+                self.assertFalse(field_lines._fixture(hit, text, known))
+
+    def test_a_long_path_takes_linear_time_in_the_test_path_check(self):
+        # codex verify of #279: `.e2e.` 1,000, 2,000 and 4,000 times in a grep path took 0.038, 0.159 and 0.635 s;
+        # each start of a part read the rest of it. `.env` and a cassettes folder before an LF did the same
+        import random
+        import re
+
+        from maisecrets.detection import text_index as ti
+        old_test = re.compile(r"(?:^|[/\\])(?i:tests?|__tests__|spec|testdata|test_data|e2e)[/\\]"
+                              r"|(?:^|[/\\]|[a-z])Tests?\.\w+$|(?:^|[/\\])[^/\\]*[._-]e2e[._-][^/\\]*$"
+                              r"|(?:^|[/\\])(?:test_[^/\\]*|[^/\\]*_test\.\w+|[^/\\]*\.(?:test|spec)\.\w+"
+                              r"|conftest\.py)$")
+        old_real = re.compile(r"(?i)(?:^|[/\\])(?:\.env[^/\\]*|[^/\\]*\.env(?:\.[^/\\]*)?|[^/\\]*\.har"
+                              r"|[^/\\]*\.har\.\w+|(?:cassettes?|(?:__)?recordings?(?:__)?|recorded|tapes|vcr"
+                              r"|__nock-fixtures__)[/\\].*)$")
+        rnd = random.Random(2794)
+        parts = ["/", "\\", ".", "-", "_", "e2e", "E2E", "tests", "test_a", "x", ".env", ".har", ".json", "cassettes",
+                 "recorded", "Test", "conftest.py", "\n", "a.py", "spec", ".test.", "_test.go", " "]
+        for _ in range(30000):
+            path = "".join(rnd.choice(parts) for _ in range(rnd.randint(0, 9)))
+            with self.subTest(path=path):
+                want = bool(path) and bool(old_test.search(path)) and not old_real.search(path)
+                self.assertEqual(ti.is_test_path(path), want)
+        for make in (lambda n: "src/" + ".e2e." * n + "/app.py", lambda n: "tests/" + ".env." * n + "/app.py",
+                     lambda n: "tests/x" + ".env" * n + "/", lambda n: "tests/" + "cassettes/" * n + "\nx"):
+            grows_linearly(self, lambda p: [ti.is_test_path(p) for _ in range(20)], make, 4000)
+        pw = PASSWORDS[0]
+
+        def grep(n):
+            text = "src/" + ".e2e." * n + "/app.py:4: " + pw + "\rnext"
+            return text, [(len(text) - len(pw) - 5, len(text), ("notes",))]
+        self.assertEqual(len(lone_added_step(grep(10))), 1)
+        grows_linearly(self, lone_added_step, grep, 4000)
+
+
+
+def _next_in_test_code(text: str, start: int, path: str, field: int) -> bool:
+    """text_index.in_test_code of 0.9.66 (origin/next 844865db), frozen, with its index computed for each call."""
+    import bisect
+    import re
+
+    from maisecrets.detection import text_index as ti
+    if ti.is_test_path(path):
+        return True
+    nl = [m.start() for m in re.finditer("\n", text)]
+    i = bisect.bisect_left(nl, start)
+    line_start, line_end = (nl[i - 1] + 1 if i else 0), (nl[i] if i < len(nl) else len(text))
+    m = ti._GREP_PATH_RE.match(text, line_start)
+    if m and ti.is_test_path(m.group(1)):
+        return True
+    if not m:
+        ctx = ti.grep_context_path(text[line_start:line_end])
+        if ctx and ti.is_test_path(ctx):
+            return True
+    i = bisect.bisect_left(nl, line_start)
+    begin = max(nl[i - 41] + 1 if i > 40 else 0, field)
+
+    def at(rx):
+        return [m.start() for m in rx.finditer(text)]
+    diffs = at(ti._DIFF_FILE_RE)
+    j = bisect.bisect_left(diffs, line_start)
+    if j and diffs[j - 1] >= begin:
+        begin = diffs[j - 1]
+    markers = at(ti._TEST_MARKER_RE)
+    k = bisect.bisect_left(markers, begin)
+    if k < len(markers) and markers[k] < line_end:
+        return True
+    defs = at(ti._TEST_METHOD_RE)
+    k = bisect.bisect_left(defs, line_end) - 1
+    if k < 0 or defs[k] < begin:
+        return False
+    classes = at(ti._CLASS_LINE_RE)
+    c = bisect.bisect_left(classes, line_end) - 1
+    if c < 0 or classes[c] < begin:
+        return True
+    return bool(ti._TEST_CLASS_LINE_RE.match(text, classes[c]))
+
+
+def next_fixture(text: str, start: int, path: str = "", starts=None) -> tuple:
+    """The two readings of the test-code check of the step in 0.9.66 (field_lines._fixture of origin/next 844865db),
+    frozen: (the whole text, the window from the field start to the LF after the hit). 0.9.66 gave one of them by the
+    state of its index."""
+    starts = starts or [0]
+    field = max([s for s in starts if s <= start] or [0])
+    whole = _next_in_test_code(text, start, path, field)
+    a = text.rfind("\n", 0, start) + 1
+    for _ in range(40):
+        if not a:
+            break
+        a = text.rfind("\n", 0, a - 1) + 1
+    e = text.find("\n", start)
+    a = max(a, field)
+    window = _next_in_test_code(text[a:len(text) if e < 0 else e + 1], start - a, path, 0)
+    return whole, window
+
+def lone_added_step(a):
+    from maisecrets.detection.field_lines import lone_added
+    return lone_added(a[0], [], a[1], "tool")
 
 
 class FilterTests(unittest.TestCase):
@@ -988,7 +1320,9 @@ class DeadlineTests(unittest.TestCase):
                 leaves.findings_by_leaf(D, obj, deadline=time.monotonic() + 600)
         self.assertEqual([leaf.path for leaf in got.exception.read], [("title",)], "the step of #245 did not read it")
 
-    def test_the_test_code_check_reads_the_lines_above_the_hit_as_on_the_whole_text(self):
+    def test_the_test_code_check_reads_the_lines_above_the_hit_as_before(self):
+        # the 40 lines above the hit, a diff file line, a class above a test method: a fixture where both readings of
+        # 0.9.66 give one; with LF alone and no field start inside a line that is the check of the whole text
         from types import SimpleNamespace
 
         from maisecrets.detection import text_index as ti
@@ -998,53 +1332,46 @@ class DeadlineTests(unittest.TestCase):
         for top in tops:
             for gap in (38, 39, 40, 41):
                 for tail in ("", "\nafter", "\rafter def test_y():", "\r\nafter", " \rx\ny"):
-                    head = top + "line\n" * gap
-                    text = head + PASSWORDS[0] + tail
-                    hit = SimpleNamespace(start=len(head))
-                    for starts in (None, [0, len(top)], [0, len(head)]):
-                        ti._TEXT_INDEX.text = None
-                        if starts is None:
-                            got = _fixture(hit, text, "", [len(text)])
-                        else:
-                            with ti.record_fields(text, starts):
-                                got = _fixture(hit, text, "", [len(text)])
-                        if starts is None:
-                            want = ti.in_test_code(text, hit.start, "")
-                        else:
-                            with ti.record_fields(text, starts):
-                                want = ti.in_test_code(text, hit.start, "")
-                        self.assertEqual(got, want, (top, gap, tail, starts))
+                    for sep in ("\n", "\r\n", "\r"):
+                        head = (top + "line\n" * gap).replace("\n", sep)
+                        text = head + PASSWORDS[0] + tail
+                        hit = SimpleNamespace(start=len(head))
+                        for starts in (None, [0, len(top)], [0, len(head)]):
+                            with self.subTest(top=top, gap=gap, tail=tail, sep=sep, starts=starts):
+                                layout = ti.record_fields(text, starts) if starts else contextlib.nullcontext()
+                                with layout:
+                                    got = _fixture(hit, text)
+                                    whole, window = next_fixture(text, hit.start, "", starts)
+                                    self.assertEqual(got, whole and window)
+                                    if sep == "\n" and starts is None:
+                                        self.assertEqual(got, ti.in_test_code(text, hit.start, ""))
 
-    def test_the_test_code_check_does_not_index_a_long_string_whole(self):
-        from types import SimpleNamespace
-        from unittest import mock
+    def test_the_test_code_check_reads_each_line_about_once(self):
+        # a hit reads its line and the 40 above it, and the text keeps the line above each line: many hits read each
+        # line about once, and a long string after the line of the hit is not read
+        from maisecrets.detection.field_lines import lone_added
+        read = [0]
 
-        from maisecrets.detection import text_index as ti
-        from maisecrets.detection.field_lines import _fixture, lone_added
-        text = PASSWORDS[0] + "\n" + "word ab12\n" * 100_000
-        seen = []
-        real = ti.in_test_code
-        ti._TEXT_INDEX.text = None
-        with mock.patch.object(ti, "in_test_code", lambda t, *a: seen.append(len(t)) or real(t, *a)):
-            self.assertEqual(len(lone_added(text, [], [(0, len(text))], "tool")), 1)
-        self.assertEqual(seen, [len(PASSWORDS[0]) + 1], "the line of the hit, not the whole string")
-        seen.clear()
-        short = "line\n" * 50 + PASSWORDS[0]
-        with mock.patch.object(ti, "in_test_code", lambda t, *a: seen.append(len(t)) or real(t, *a)):
-            for budget in ([len(short)], [0]):   # the windows of the budget, then the whole text
-                _fixture(SimpleNamespace(start=250), short, "", budget)
-        self.assertEqual(seen, [len(PASSWORDS[0]) + 200, len(short)])
-        seen.clear()
-        many = (PASSWORDS[0] + NOTE + "\n") * 300   # many hits: their windows use up the budget, then one index
-        ti._TEXT_INDEX.text = None
-        with mock.patch.object(ti, "in_test_code", lambda t, *a: seen.append(len(t)) or real(t, *a)):
-            self.assertEqual(len(lone_added(many, [], [(0, len(many))], "tool")), 1)
-            spans = [(i * (len(many) // 300), (i + 1) * (len(many) // 300)) for i in range(300)]
-            ti._TEXT_INDEX.text = None
-            self.assertEqual(len(lone_added(many, [], spans, "tool")), 300)
-        windows = [n for n in seen if n != len(many)]
-        self.assertLess(len(windows), 16, "the windows end when they hold an eighth of the text")
-        self.assertEqual(len(seen) - len(windows), 301 - len(windows), "then the whole text, indexed once")
+        class Text(str):   # the characters each search reads: to the sign found, or the whole range
+            def find(self, sub, a=0, b=None):
+                b = len(self) if b is None else b
+                i = str.find(self, sub, a, b)
+                read[0] += (b if i < 0 else i) - a
+                return i
+
+            def rfind(self, sub, a=0, b=None):
+                b = len(self) if b is None else b
+                i = str.rfind(self, sub, a, b)
+                read[0] += b - (a if i < 0 else i)
+                return i
+        text = Text(PASSWORDS[0] + "\n" + "word ab12\n" * 100_000)
+        self.assertEqual(len(lone_added(text, [], [(0, len(text))], "tool")), 1)
+        self.assertLess(read[0], 1000, "the line of the hit, not the whole string")
+        many = Text((PASSWORDS[0] + NOTE + "\n") * 300)
+        spans = [(i * (len(many) // 300), (i + 1) * (len(many) // 300)) for i in range(300)]
+        read[0] = 0
+        self.assertEqual(len(lone_added(many, [], spans, "tool")), 300)
+        self.assertLess(read[0], 4 * len(many), "each line about once, not once for each of 40 hits below it")
 
     def test_a_class_after_a_cr_in_a_diff_hunk_line_still_counts(self):
         from maisecrets.detection import text_index as ti
@@ -1053,78 +1380,187 @@ class DeadlineTests(unittest.TestCase):
         text = head + PASSWORDS[0] + "\r class Db\nmore"
         ti._TEXT_INDEX.text = None
         self.assertEqual(len(lone_added(text, [], [(len(head), len(text))], "tool")), 1)
+        head = "    def test_x(self):\n@@ class Db\r"
+        text = head + PASSWORDS[0] + "\rmore"
+        self.assertEqual(len(lone_added(text, [], [(len(head), len(text))], "tool")), 1)
 
-    def test_the_test_code_window_gives_the_answer_of_the_whole_text(self):
+    def test_a_diff_file_line_on_the_line_of_the_hit_does_not_end_the_look_back(self):
+        # as core.is_fixture: only a diff file line above the line of the hit starts the lines that count, so a
+        # marker above `+++ b/app.py <password>` still makes a fixture (codex review of #279, L2; 0.9.66 the same)
+        prefix = "import pytest\n+++ b/app.py "
+        text = prefix + PASSWORDS[0] + NOTE
+        self.assertEqual(D.findings(text, channel="tool", fields=[(len(prefix), len(text), ("notes",))]), [])
+        prefix = "import pytest\n+++ b/app.py\n"
+        text = prefix + PASSWORDS[0] + NOTE
+        self.assertEqual(len(D.findings(text, channel="tool", fields=[(len(prefix), len(text), ("notes",))])), 1)
+
+    def test_the_nearest_class_above_a_test_method_decides(self):
+        # as text_index.in_test_code: the class nearest above the line of the hit, not the one farthest above (a diff
+        # line `+class TestA:` is a test class and no marker)
+        from maisecrets.detection import text_index as ti
+        from maisecrets.detection.field_lines import lone_added
+        for top, near, want in (("+class TestA:", "+class Db:", 1), ("+class Db:", "+class TestA:", 0)):
+            for sep in ("\n", "\r\n"):
+                head = sep.join((top, "    x = 1", near, "    def test_x(self):", ""))
+                text = head + PASSWORDS[0] + "\rnote"
+                with self.subTest(top=top, sep=sep):
+                    ti._TEXT_INDEX.text = None
+                    self.assertEqual(len(lone_added(text, [], [(len(head), len(text))], "tool")), want)
+                    self.assertEqual(next_fixture(text, len(head)), (not want, not want))
+
+    def test_a_field_start_inside_a_line_is_read_as_the_window_of_before(self):
+        # each layout: (text before the field, text of the field before the hit, fixture); 0.9.66 gave a fixture only
+        # in the state of the index where both readings agree, so the step gives one only where both say so
+        from types import SimpleNamespace
+
+        from maisecrets.detection import text_index as ti
+        from maisecrets.detection.field_lines import _fixture
+        cases = (("tests/a.py:4: x\r", "", False),                        # a grep line, the window reads no grep line
+                 ("tests/a.py:4: x\r", "import pytest\r", True),         # both: the grep line and a marker from f
+                 ("tests/a.py:4: x\r", "tests/b.py:2: ", True),           # both read a grep line
+                 ("x\r", "+class Db:\n    def test_x(self):\n", False),  # the window reads a class at its start
+                 ("x\r", "+class TestA:\n    def test_x(self):\n", True),
+                 ("import pytest\n", "x = 1\n", False),                  # a marker before the field does not count
+                 ("x = 1\n", "import pytest\n", True))
+        for before, field, want in cases:
+            text = before + field + PASSWORDS[0] + "\rnote"
+            hit = SimpleNamespace(start=len(before + field))
+            for known in (None, {}):
+                with self.subTest(before=before, field=field, known=known), ti.record_fields(text, [0, len(before)]):
+                    ti._TEXT_INDEX.text = None
+                    self.assertEqual(_fixture(hit, text, known), want)
+                    self.assertEqual(all(next_fixture(text, hit.start, "", [0, len(before)])), want)
+
+    def test_hits_on_one_cr_line_search_back_from_the_hit_before(self):
+        # with no LF, the search for the line start of each hit stops at the hit before it, not at the text start
+        from maisecrets.detection import field_lines
+        from maisecrets.detection import text_index as ti
+        pw, read = PASSWORDS[0], [0]
+
+        class Counted(str):
+            def rfind(self, sub, a=0, b=None):
+                b = len(self) if b is None else b
+                i = str.rfind(self, sub, a, b)
+                read[0] += b - (a if i < 0 else i)
+                return i
+        text = Counted((pw + "\r") * 2000)
+        spans = [(i * (len(pw) + 1), len(text)) for i in range(2000)]
+        ti._TEXT_INDEX.text = None
+        self.assertEqual(len(field_lines.lone_added(text, [], spans, "tool")), 1999)
+        self.assertLessEqual(read[0], 2 * len(text))
+
+    def test_a_test_path_is_read_once_for_each_scan(self):
+        # codex review of #279, H1: the path of the call was checked for each hit, n hits times a path of length n
+        from unittest import mock
+
+        from maisecrets.detection import field_lines, leaves
+        from maisecrets.detection import text_index as ti
+        unit = PASSWORDS[0] + NOTE + "\n"
+        real = ti.is_test_path
+        for n in (200, 800):
+            path, calls = "src/" + "x" * n, []
+            text = unit * n
+            spans = [(i * len(unit), (i + 1) * len(unit)) for i in range(n)]
+            with mock.patch.object(ti, "is_test_path", lambda p: calls.append(p) or real(p)):
+                got = field_lines.lone_added(text, [], spans, "tool", path=path)
+            self.assertEqual(len(got), n)
+            self.assertEqual(calls.count(path), 1, n)
+            obj, calls[:] = {"note%d" % i: unit + str(i) for i in range(n)}, []
+            with mock.patch.object(ti, "is_test_path", lambda p: calls.append(p) or real(p)):
+                found = leaves.findings_by_leaf(D, obj, path=path)
+            self.assertEqual(len(found), n)
+            self.assertLessEqual(calls.count(path), 3, "a few times for the record, not once for each string")
+
+    def test_each_line_is_read_once(self):
+        # codex review of #279, L1: the line of a hit was read again as the line above the next hit
+        from unittest import mock
+
+        from maisecrets.detection import field_lines
+        text = (PASSWORDS[0] + "\n") * 2001
+        spans = [(i * (len(PASSWORDS[0]) + 1), len(text)) for i in range(2001)]
+        real, at = field_lines._kinds, []
+        with mock.patch.object(field_lines, "_kinds", lambda ti, t, p, lf: at.append(p) or real(ti, t, p, lf)):
+            self.assertEqual(len(field_lines.lone_added(text, [], spans, "tool")), 2000)
+        self.assertEqual(len(at), len(set(at)), "a line read twice")
+        self.assertEqual(len(at), 2000)
+
+    def test_the_test_code_check_gives_the_answer_of_before(self):
         import random
 
         from maisecrets.detection import core
-        from maisecrets.detection import text_index as ti
         from maisecrets.detection.field_lines import _fixture
         rnd = random.Random(240)
         parts = ["\n", "\r", "\r\n", "@@ -1,2 +1,2 @@", "@@ ", "class Db", "class TestX:", "def test_x(self):",
                  "def run():", "    ", "x = 1", "+", "-", " ", "# test", "assert ", "it('a', () => {", "})",
-                 "tests/test_a.py:3:", "diff --git a/x b/x", "class Tests(", "    def test_y(self):", "\t"]
+                 "tests/test_a.py:3:", "diff --git a/x b/x", "class Tests(", "    def test_y(self):", "\t",
+                 "class Test"]
         for case in range(400):
             before = "".join(rnd.choice(parts) for _ in range(rnd.randint(0, 30)))
             after = "".join(rnd.choice(parts) for _ in range(rnd.randint(0, 12)))
             text = before + PASSWORDS[case % 3] + after
             m = core.Match("lone-first-line", "SECRET", PASSWORDS[case % 3], len(before),
                            len(before) + len(PASSWORDS[case % 3]), 1.0, None)
-            for path in ("tool", "tests/test_a.py", "src/a.py"):
-                ti._TEXT_INDEX.text = None
-                want = ti.in_test_code(text, m.start, path)
-                ti._TEXT_INDEX.text = None
-                self.assertEqual(_fixture(m, text, path, [len(text)]), want, (path, text))
+            with self.subTest(text=text):
+                whole, window = next_fixture(text, m.start)
+                self.assertEqual(_fixture(m, text), whole and window)
 
     def test_the_line_patterns_of_the_test_code_check_stop_at_the_line_of_the_hit(self):
+        # each pattern runs at a line start up to the line of the hit, never after it: not on the 1 MB after the hit
         from unittest import mock
 
         from maisecrets.detection import text_index as ti
         from maisecrets.detection.field_lines import lone_added
-        text = "x = 1\n" + PASSWORDS[0] + "\rnote " + "word ab12 " * 100_000   # CR alone: one line of 1 MB
-        read = [0]
+        head = "x = 1\n"
+        text = head + PASSWORDS[0] + "\rnote " + "word ab12 " * 100_000 + "\nclass Db\n"
+        at = []
 
         def counted(rx):
             class Rx:
                 def __getattr__(self, name):
                     return getattr(rx, name)
 
+                def match(self, s, pos=0, endpos=None):
+                    at.append(pos)
+                    return rx.match(s, pos) if endpos is None else rx.match(s, pos, endpos)
+
                 def finditer(self, s, pos=0, endpos=None):
-                    read[0] += (len(s) if endpos is None else endpos) - pos
+                    at.append(len(s))
                     return rx.finditer(s, pos, len(s) if endpos is None else endpos)
             return Rx()
         names = ("_DIFF_FILE_RE", "_TEST_MARKER_RE", "_TEST_METHOD_RE", "_CLASS_LINE_RE")
         ti._TEXT_INDEX.text = None
         with mock.patch.multiple(ti, **{n: counted(getattr(ti, n)) for n in names}):
-            self.assertEqual(len(lone_added(text, [], [(6, len(text))], "tool")), 1)
-        self.assertLess(read[0], 100, "a pass over the 1 MB line of the hit")
+            self.assertEqual(len(lone_added(text, [], [(len(head), len(text))], "tool")), 1)
+        self.assertTrue(at)
+        self.assertLessEqual(max(at), len(head), "a pattern ran after the line start of the hit")
 
-    def test_a_long_line_after_the_hit_is_searched_for_its_lf_only_before_the_deadline(self):
+    def test_a_long_line_before_the_hit_is_searched_for_its_lf_only_before_the_deadline(self):
         from unittest import mock
 
         from maisecrets.detection import ScanIncomplete, field_lines
         from maisecrets.detection import deadline as dl
         from maisecrets.detection import text_index as ti
-        text = PASSWORDS[0] + "\rnote " + "word ab12 " * 100_000   # CR alone: one line of 1 MB to its end
+        pw, blanks = PASSWORDS[0], " " * 1_000_000
+        text, span = blanks + pw + NOTE, (len(blanks), len(blanks) + len(pw) + len(NOTE))
         calls, real = [], field_lines._lone_token
 
         def token_then_late(v):   # the deadline passes after the token's form is checked
             calls.append(v)
             return real(v)
-        searched, find = [], str.find
+        searched = []
 
         class Text(str):
-            def find(self, sub, *a):
+            def rfind(self, sub, *a):
                 searched.append(a)
-                return find(self, sub, *a)
+                return str.rfind(self, sub, *a)
         ti._TEXT_INDEX.text = None
         with mock.patch.object(field_lines, "_lone_token", token_then_late), \
-                mock.patch.object(dl, "passed", lambda d=None: bool(calls)), \
-                mock.patch.object(ti, "in_test_code", side_effect=AssertionError("read past the deadline")):
-            with self.assertRaises(ScanIncomplete):
-                field_lines.lone_added(Text(text), [], [(0, len(text))], "tool", (), 1e18)
+                mock.patch.object(dl, "passed", lambda d=None: bool(calls)):
+            with self.assertRaises(ScanIncomplete) as cut:
+                field_lines.lone_added(Text(text), [], [span], "tool", (), 1e18)
+        self.assertEqual(cut.exception.findings, [])
         self.assertEqual(len(calls), 1)
-        self.assertLessEqual(len([a for a in searched if len(a) == 2]), 1, "one piece searched for the LF")
+        self.assertLessEqual(len(searched), 30, "pieces up to the deadline, not the whole line")
 
     def test_a_long_text_is_indexed_for_the_test_code_check_only_before_the_deadline(self):
         from unittest import mock
