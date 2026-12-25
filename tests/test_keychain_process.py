@@ -645,6 +645,23 @@ class HookPathCatchesTests(unittest.TestCase):
                         self.assertIsInstance(hooks._post_tool_guarded(payload), dict)
 
 
+def _end_group(pgid: int) -> bool:
+    """Ends every process of the group `pgid` that still runs (a store child that outlived its hook); True when the
+    group is empty within 2 s."""
+    import signal
+    end = time.monotonic() + 2
+    while True:
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except ProcessLookupError:
+            return True
+        except PermissionError:
+            pass   # macOS: a group of zombies only, until their new parent reaps them
+        if time.monotonic() >= end:
+            return False
+        time.sleep(0.02)
+
+
 @unittest.skipIf(os.name == "nt", "the fake is a shell script")
 class HookFailsClosedTests(unittest.TestCase):
     """The whole hook, as the client starts it: a keychain that does not answer ends in the hook's own answer, which
@@ -666,11 +683,17 @@ class HookFailsClosedTests(unittest.TestCase):
         payload = {"session_id": "s1", "hook_event_name": "UserPromptSubmit",
                    "prompt": "deploy with glpat-" + "abcdefghijKLMNOPQRST"}
         started = time.monotonic()
-        r = subprocess.run([sys.executable, "-c", self.SCRIPT, str(ROOT), "user-prompt"], input=json.dumps(payload),
-                           capture_output=True, text=True, env=env, timeout=20)
+        # the hook in a process group of its own, ended with its group below: when the watchdog answers first (the
+        # mutation of the belief, or a loaded runner), os._exit leaves the fake security's 30 s wait behind (#127)
+        proc = subprocess.Popen([sys.executable, "-c", self.SCRIPT, str(ROOT), "user-prompt"], stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+                                start_new_session=True)
+        self.addCleanup(_end_group, proc.pid)
+        out, _err = proc.communicate(json.dumps(payload), timeout=20)
         took = time.monotonic() - started
-        answer = json.loads(r.stdout)
-        self.assertEqual(answer.get("decision"), "block", r.stdout)
+        self.assertTrue(_end_group(proc.pid), "a process of the hook's group still runs")
+        answer = json.loads(out)
+        self.assertEqual(answer.get("decision"), "block", out)
         self.assertIn("keychain did not answer", answer["reason"])
         self.assertNotIn("took longer", answer["reason"])
         self.assertLess(took, 4 + 2)
