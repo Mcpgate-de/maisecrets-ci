@@ -46,7 +46,7 @@ import sys
 import threading
 import time
 import warnings
-from dataclasses import dataclass, field, replace as _replace
+from dataclasses import dataclass, field, replace as _replace  # noqa: F401  copy_scan reads core._replace
 from pathlib import Path
 
 from . import checksums
@@ -55,6 +55,7 @@ from .card_shape import _card_shaped
 from .lazy_regex import LazyRx as _LazyRx
 from .keyword_tail import _KeywordTail, _HeadTail, _QuoteFirst, _IdleBackticks, _curl_parts  # noqa: F401
 from .export_cells import _EXPORT_DELIMITERS, _csv_cells, _export_column, _not_a_cell_value  # noqa: F401
+from .export_cells import copy_export_hits, lined_table_hits, span_export_hits as _span_export_hits  # noqa: F401
 from .presidio_regex import PRESIDIO_NOT_AFTER_PLUS, PRESIDIO_LEFT_SUBFIELD, PRESIDIO_CARD_FIRST  # noqa: F401
 from .presidio_regex import _label_consumed, _presidio_regex
 from . import deadline as _deadline
@@ -2621,27 +2622,6 @@ def _export_hits(text: str, low: str, path: str, extra: list) -> list:
     take no span from another rule (add_rows)."""
     from .export_cells import export_hits
     return export_hits(text, low, path, extra)
-
-
-def _span_export_hits(text: str, extra: list):
-    """The export hits of each fields= span of `text` (text_index.spans_of) read alone, in the offsets of `text`; the
-    rows that only add findings go to `extra`. A field is no file: no path, as _fields.added. Of spans with one start
-    only the longest is read: it holds every row of the shorter ones. All reads together take at most what the rows of
-    a table past its field may take (export_cells.Budget): identical or nested spans cost no more than the text."""
-    from .export_cells import Budget
-    from .text_index import spans_of
-    longest: dict = {}
-    for a, b in spans_of(text):
-        longest[a] = max(b, longest.get(a, b))
-    budget = Budget(text)
-    for a, b in sorted(longest.items()):
-        if budget.left < b - a:
-            break
-        budget.spend(b - a)
-        seg = text[a:b]
-        more: list = []
-        yield from (_replace(m, start=m.start + a, end=m.end + a) for m in _export_hits(seg, seg.lower(), "", more))
-        extra += [_replace(m, start=m.start + a, end=m.end + a) for m in more]
 
 
 def _scan(text: str, enabled: set[str] | None = None, _copy: bool = False,
