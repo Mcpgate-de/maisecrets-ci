@@ -57,8 +57,8 @@ replace = '''    if False:
 [[proof]]
 path = "a read again gives gzip output with no gzip candidate left"
 file = "maisecrets/detection/normalise.py"
-find = '''out = None if out is None or budget.gz_candidates <= 0 else'''
-replace = '''out = None if out is None else'''
+find = '''        out = None if budget.gz_candidates <= 0 else out[:max(0, budget.gz_decoded)]'''
+replace = '''        out = out[:max(0, budget.gz_decoded)]'''
 
 [[proof]]
 path = "a broken gzip stream is no cut"
@@ -71,14 +71,14 @@ replace = '''        elif False:
 [[proof]]
 path = "a refused run of text is no cut in a text with gzip"
 file = "maisecrets/detection/normalise.py"
-find = '''    if not budget.gz_text or depth <= 1 or pool is None or pool[1]:'''
+find = '''    if not budget.gz_text or depth <= 1 or pool is None or pool[3] or pool[1] > budget.cut_base:'''
 replace = '''    if True:'''
 
 [[proof]]
 path = "a refused run of text is a cut also in a text without gzip"
 file = "maisecrets/detection/normalise.py"
-find = '''    if not budget.gz_text or depth <= 1 or pool is None or pool[1]:'''
-replace = '''    if depth <= 1 or pool is None or pool[1]:'''
+find = '''    if not budget.gz_text or depth <= 1 or pool is None or pool[3] or pool[1] > budget.cut_base:'''
+replace = '''    if depth <= 1 or pool is None or pool[3] or pool[1] > budget.cut_base:'''
 
 [[proof]]
 path = "a refused run of no text is a cut"

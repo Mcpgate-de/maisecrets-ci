@@ -1,0 +1,47 @@
+# c1-a-late-scan-charges-the-gzip-pool-once: an invariant belief. Each mutation must turn at least one owning test red, and each owning test must be red under at least one mutation.
+belief = "c1-a-late-scan-charges-the-gzip-pool-once"
+kind = "invariant"
+control = "C1"
+serves = ["M1.3"]
+statement = "Since #250 the late rules' scan of a hinted string reads the gzip output that the first scan of the same text got from the pool (read_again): the same length, no inflate and no second charge, so a hinted result is withheld or masked as the same result without the hint. A run the first scan did not inflate is inflated and charged as before. The DER hint of the late rules is also read in the gzip output that the first scan decoded, after the stages took off a disguise (fullwidth, entity, ANSI), each output byte once, so a private key body in an unhinted gzip run is found in the copy and masked (it reached the model on next); outside a pool nothing is read for the hint. A run of text that the budget refuses in a text with gzip is a cut of that text, also after a cut of an earlier string."
+runner = ["tests/test_tool_channel_normaliser.py::ResultGzipPoolTests::test_a_hinted_string_inflates_each_gzip_run_once_and_charges_the_pool_once",
+          "tests/test_tool_channel_normaliser.py::ResultGzipPoolTests::test_a_hinted_result_near_the_pool_is_answered_as_unhinted",
+          "tests/test_tool_channel_normaliser.py::ResultGzipPoolTests::test_a_key_body_in_an_unhinted_gzip_run_is_masked",
+          "tests/test_tool_channel_normaliser.py::ResultGzipPoolTests::test_a_key_body_in_a_disguised_gzip_run_is_masked",
+          "tests/test_tool_channel_normaliser.py::ResultGzipPoolTests::test_a_cut_of_an_earlier_string_does_not_free_a_later_one",
+          "tests/test_tool_channel_normaliser.py::ResultGzipPoolTests::test_the_hint_search_reads_each_output_byte_once",
+          "tests/test_tool_channel_normaliser.py::ResultGzipPoolTests::test_a_late_scan_reads_the_gzip_output_its_first_scan_got"]
+
+[[proof]]
+path = "the late scan charges the pool again"
+file = "maisecrets/detection/late_rules.py"
+find = '''        with _read_again():
+            firsts = run(text, other_on, other) if der and (other or other_on) else []'''
+replace = '''        if True:
+            firsts = run(text, other_on, other) if der and (other or other_on) else []'''
+
+[[proof]]
+path = "the DER hint is not read in the gzip output"
+file = "maisecrets/detection/late_rules.py"
+find = '''    return channel == "tool" and gzip_der_hinted(text)'''
+replace = '''    return False'''
+
+[[proof]]
+path = "a cut of an earlier string counts for this one"
+file = "maisecrets/detection/normalise.py"
+find = '''    if not budget.gz_text or depth <= 1 or pool is None or pool[3] or pool[1] > budget.cut_base:'''
+replace = '''    if not budget.gz_text or depth <= 1 or pool is None or pool[3] or pool[1]:'''
+
+[[proof]]
+path = "the hint is searched again for each repeat of a run"
+file = "maisecrets/detection/normalise.py"
+find = '''    if end is None and len(out) > done:
+        m = DER_HINT_BYTES.search(out, max(0, done - 59))'''
+replace = '''    if True:
+        m = DER_HINT_BYTES.search(out)'''
+
+[[proof]]
+path = "the read again gives the longest output"
+file = "maisecrets/detection/normalise.py"
+find = '''        out = out[:given] if given >= 0 else out'''
+replace = '''        out = out'''
