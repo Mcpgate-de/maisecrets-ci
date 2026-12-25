@@ -2,12 +2,12 @@
 belief = "c2-a-longer-stored-value-is-masked-before-a-shorter-one-in-it"
 control = "C2"
 serves = ["M1.2"]
-statement = "The exact match replaces the stored values it finds longest first over all tokens, so a shorter stored value inside a longer one does not leave the rest of the longer one in clear (#268)."
+statement = "The exact match keeps only the places of stored values that no other place holds, so a shorter stored value inside a longer one does not leave the rest of the longer one in clear (#268; with #260 the search of redaction.py)."
 runner = ["tests/test_lone_surrogate_escape.py::EscapeTextTests::test_a_longer_stored_value_that_holds_a_shorter_one_is_masked_whole"]
 
 [proof]
-file = "maisecrets/tool_output.py"
-find = '''    for raw, key in sorted(matches, key=lambda m: -len(m[0])):
+file = "maisecrets/redaction.py"
+find = '''        if end_before < p.end and ends_here <= p.end:
 '''
-replace = '''    for raw, key in sorted(matches, key=lambda m: len(m[0])):
+replace = '''        if True:
 '''

@@ -1,0 +1,11 @@
+# c26-a-hit-and-a-value-that-cross-are-replaced-whole: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c26-a-hit-and-a-value-that-cross-are-replaced-whole"
+control = "C26"
+serves = ["M1.3"]
+statement = "A rule hit and a stored value that cross at either end become one placeholder over both: neither side stays in clear, in a tool result and in a prompt."
+runner = ["tests/test_redaction.py::OneDiscoveryTests::test_a_value_that_crosses_either_end_of_a_hit_is_masked_whole"]
+
+[proof]
+file = "maisecrets/redaction.py"
+find = "        pieces.append((a, b, m))\n"
+replace = "        pieces.append((a, mine[0].end, m))\n"

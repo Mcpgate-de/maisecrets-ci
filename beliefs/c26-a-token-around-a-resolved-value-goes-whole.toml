@@ -6,6 +6,6 @@ statement = "With a term hit in the text, a detector-shaped token that holds a s
 runner = ["tests/test_terms_hooks.py::LongestSpanTests::test_with_a_term_in_the_text_a_tool_result_takes_the_whole_token"]
 
 [proof]
-file = "maisecrets/hooks.py"
-find = "        a = min([m.start] + [x[0] for x in cover])\n"
-replace = "        if cover:\n            continue\n        a = min([m.start] + [x[0] for x in cover])\n"
+file = "maisecrets/redaction.py"
+find = "        inside = within(m, reach)\n"
+replace = "        inside = any(p.start < m.end and m.start < p.end for p in found)\n"

@@ -6,6 +6,6 @@ statement = "A term that a stored value only equals (an address stored before th
 runner = ["tests/test_terms_hooks.py::ReviewRoundTwoTests::test_a_term_that_a_stored_value_equals_stays_a_term"]
 
 [proof]
-file = "maisecrets/hooks.py"
-find = "        if inside and not (term_files.is_term_kind(m.kind) and not any(\n"
-replace = "        if inside or not (term_files.is_term_kind(m.kind) and not any(\n"
+file = "maisecrets/redaction.py"
+find = "    return not (term_files.is_term_kind(m.kind) and not any(\n"
+replace = "    return True or not (term_files.is_term_kind(m.kind) and not any(\n"
