@@ -21,6 +21,7 @@ _FINE_SPLIT_RE = _LazyRx(r"[/?&#=:@,;+|\\]")
 _LONE_RE = _LazyRx("[\ud800-\udfff]")
 # from the first backslash of a run only: a try at each backslash of a long run was quadratic (Gate B, #268)
 _ESCAPE_SPLIT_RE = _LazyRx(r"(?<!\\)\\+(?:u[0-9A-Fa-f]{4}|[nrtbf\"/])")
+_PATH_SPLIT_RE = _LazyRx(r"[/?&#]")    # the parts of a path or a query: a value keeps its own `@`, `:` or `+` (#266)
 _EXACT_MIN_LEN = 8
 _RESOLVED_MIN_LEN = 4      # a value this session resolved is masked as it is from this length on
 
@@ -84,6 +85,7 @@ def _some_candidates(token: str):
     for piece in _FINE_SPLIT_RE.split(token):
         if len(piece) >= _EXACT_MIN_LEN and piece != token:
             yield piece
+    yield from _path_parts(token)
     if "%" in token:
         from urllib.parse import unquote
         dec = unquote(token)
@@ -92,6 +94,7 @@ def _some_candidates(token: str):
             for piece in _FINE_SPLIT_RE.split(dec):
                 if len(piece) >= _EXACT_MIN_LEN and piece != dec:
                     yield piece
+            yield from _path_parts(dec)
             # a value with an encoded separator (`?t=pa%40ss…`) splits apart once decoded
             for piece in _FINE_SPLIT_RE.split(token):
                 if "%" in piece and unquote(piece) != piece:
@@ -107,6 +110,19 @@ def _some_candidates(token: str):
             if len(piece) >= _EXACT_MIN_LEN and piece != token:
                 yield piece
     yield from _decoded(token)
+
+
+def _path_parts(token: str):
+    """Each part of a path or a query in `token` that holds a character of the fine split, also without trailing
+    punctuation, and the part after its first `=` or `:`: the fine split cut `/srv/<user@host>/logs` at the value's
+    own `@` (#266)."""
+    for part in _PATH_SPLIT_RE.split(token):
+        for piece in dict.fromkeys((part, part.rstrip(".,;:)"))):     # also before trailing punctuation
+            if len(piece) >= _EXACT_MIN_LEN and piece != token and _FINE_SPLIT_RE.search(piece):
+                yield piece
+                for sep in ("=", ":"):          # the value of `k=<v>` or `k:<v>`
+                    if sep in piece:
+                        yield piece.split(sep, 1)[1]
 
 
 _HEX_RE = _LazyRx(r"(?:[0-9a-fA-F]{2}){6,}")
@@ -242,41 +258,8 @@ def known_value_spans(text: str, vault: Vault, resolved: list[tuple[str, str]] |
     resolved, and the live stored values found by fingerprint. Nothing is changed or admitted. The remote detector
     (maisecrets/remote_layer.py) sends these places as filler: a password stored with `put` has no shape, and the
     rules alone would let a name service read it (codex review of the remote detector)."""
-    needles: set = set()
-    spans: list = []
-    for value, _ref in resolved or []:
-        forms = _resolved_forms(value)
-        if value and len(value) < 4:
-            pattern = re.compile(r"(?<![^\W_])" + re.escape(value) + r"(?![^\W_])")
-            spans += [m.span() for m in pattern.finditer(text)]
-        needles.update(f for f in forms if f)
-    live = vault.live_fingerprints()
-    folds = vault.live_folds() if live else {}
-    if live:
-        tokens = list(_TOKEN_SPLIT_RE.split(text))
-        for line in text.splitlines():
-            line = line.strip()
-            tokens.append(line)
-            for sep in ("=", ":"):
-                if sep in line:
-                    tokens.append(line.split(sep, 1)[1].strip())
-        seen: set = set()
-        for token in tokens:
-            if len(token) < _EXACT_MIN_LEN:
-                continue
-            for cand in _candidates(token):
-                if len(cand) < _EXACT_MIN_LEN or cand in seen:
-                    continue
-                seen.add(cand)
-                if live.get(vault.fingerprint(cand)) is not None or (
-                        folds and " " in cand and folds.get(vault.fold_fingerprint(cand)) is not None):
-                    needles.add(cand if cand in text else _raw_form(token, cand))
-    for needle in needles:
-        at = text.find(needle)
-        while at >= 0:
-            spans.append((at, at + len(needle)))
-            at = text.find(needle, at + 1)
-    return spans
+    from . import redaction    # the places redaction.redact finds, by the same search (codex review of #265)
+    return [(p.start, p.end) for p in redaction.places(text, vault, resolved)]
 
 
 def _exact_redact(text: str, vault: Vault, session: str | None, hit: dict, entries: list,
