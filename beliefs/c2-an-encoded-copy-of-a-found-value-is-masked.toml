@@ -1,0 +1,70 @@
+# c2-an-encoded-copy-of-a-found-value-is-masked: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c2-an-encoded-copy-of-a-found-value-is-masked"
+control = "C2"
+serves = ["M1.2"]
+statement = "A base64, hex, URL-encoded or JSON-escaped copy of a value in the same text is masked, as the release before masked it: of a value a rule finds and the hook stores, and of a value stored before, also when a rule hit cuts, crosses or holds that value and the plain value stands in the text too. A URL-encoded copy is masked also in the same token as the plain value and when each of its characters is encoded, in either case of the hex digits, also a value outside ASCII and next to an invalid escape, when the decoded copy is a candidate of its own (a separator or the end of the token on each side of it); a base64 or hex copy only as a token of its own. In a tool result and in the output of a failed call, whose transcript clean takes the copy; only the encoded piece of a token, never the whole line."
+kind = "invariant"
+runner = ["tests/test_redaction.py::OneDiscoveryTests::test_an_encoded_copy_of_a_value_a_rule_finds_is_masked_too",
+          "tests/test_redaction.py::OneDiscoveryTests::test_an_encoded_copy_of_a_stored_value_a_rule_hit_cuts_is_masked",
+          "tests/test_redaction.py::OneDiscoveryTests::test_an_encoded_copy_in_the_token_of_the_plain_value_is_masked",
+          "tests/test_redaction.py::OneDiscoveryTests::test_a_fully_percent_encoded_copy_in_a_url_is_masked_and_the_line_kept"]
+
+[[proof]]
+path = "the search of the stored values takes the plain value for an encoded candidate"
+file = "maisecrets/redaction.py"
+find = "            for enc in encodings.forms(cand):\n                raws.setdefault(enc, (key, ref))\n"
+replace = ""
+
+[[proof]]
+path = "the search of the stored values passes over a copy in the token of the plain value"
+file = "maisecrets/redaction.py"
+find = "            for enc in encodings.forms(cand):\n                raws.setdefault(enc, (key, ref))\n"
+replace = "            for enc in ([] if cand in token else encodings.forms(cand)):\n                raws.setdefault(enc, (key, ref))\n"
+
+[[proof]]
+path = "the second search takes the plain value for an encoded candidate"
+file = "maisecrets/redaction.py"
+find = "            for enc in encodings.forms(cand):\n                raws.setdefault(enc, needles[v])\n"
+replace = ""
+
+[[proof]]
+path = "the second search passes over a copy in the token of the plain value"
+file = "maisecrets/redaction.py"
+find = "            for enc in encodings.forms(cand):\n                raws.setdefault(enc, needles[v])\n"
+replace = "            for enc in ([] if cand in token else encodings.forms(cand)):\n                raws.setdefault(enc, needles[v])\n"
+
+[[proof]]
+path = "no percent-encoded copy found"
+file = "maisecrets/redaction.py"
+find = "        if \"%\" in token:\n            self.decoded = _percent_decoded(token)\n"
+replace = ""
+
+[[proof]]
+path = "the hex digits in one case only"
+file = "maisecrets/redaction.py"
+find = "_HEX = set(\"0123456789abcdefABCDEF\")\n"
+replace = "_HEX = set(\"0123456789ABCDEF\")\n"
+
+[[proof]]
+path = "a base64 copy with the punctuation after it"
+file = "maisecrets/redaction.py"
+find = "        for d in _decoded(token):\n            self.by_value.setdefault(d, token.rstrip(\".,;:)\"))\n"
+replace = ""
+
+[[proof]]
+path = "an escape read with its first hex digit only"
+file = "maisecrets/redaction.py"
+find = "token[i + 1] in _HEX and token[i + 2] in _HEX"
+replace = "token[i + 1] in _HEX"
+
+[[proof]]
+path = "a character outside ASCII read as one byte"
+file = "maisecrets/redaction.py"
+find = "        for b in c.encode(\"utf-8\", \"surrogatepass\"):\n            out.append(b)\n            at.append(i)\n"
+replace = "        out.append(ord(c) & 0xFF)\n        at.append(i)\n"
+
+[[proof]]
+path = "the value looked for in Latin-1"
+file = "maisecrets/redaction.py"
+find = "            want = cand.encode(\"utf-8\", \"surrogatepass\")\n"
+replace = "            want = cand.encode(\"latin-1\", \"replace\")\n"

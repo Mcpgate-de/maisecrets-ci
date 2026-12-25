@@ -6,6 +6,6 @@ statement = "When a stored value joins a rule hit and a term hit into one span, 
 runner = ["tests/test_terms_hooks.py::ReviewRoundOneTests::test_a_union_that_holds_a_term_stays_a_term"]
 
 [proof]
-file = "maisecrets/hooks.py"
-find = "            m = m if term_files.is_term_kind(m.kind) and not term_files.is_term_kind(last.kind) else last\n"
-replace = "            m = last\n"
+file = "maisecrets/redaction.py"
+find = "            first_hit = terms[0] if terms else mine[0]\n"
+replace = "            first_hit = mine[0]\n"

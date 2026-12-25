@@ -1,0 +1,87 @@
+# c1-gzip-output-takes-nothing-from-the-runs-of-text: an invariant belief. Each mutation must turn at least one owning test red, and each owning test must be red under at least one mutation.
+belief = "c1-gzip-output-takes-nothing-from-the-runs-of-text"
+kind = "invariant"
+control = "C1"
+serves = ["M1.3"]
+statement = "Since #264 a gzip run at the top of a text (depth 2) spends a decode budget of its own, 64 candidates and 64 KB for its bytes and its output; a run of text and gzip inside a decoded run spend the budget of text. So each text decodes exactly the runs of text that the same text without its gzip runs decodes, inside a gzip pool and outside, and a key in a run after gzip is masked, or withheld where a run of text was refused, never passed unread (#263 passed a run after a larger refused one and a run past 64 runs). A gzip run past its own bounds (the 64th gzip run, output past 64 KB, a run over MAX_RUN, a gzip run after both budgets are spent) stays a cut. A broken gzip stream (bad CRC, bad length, bad block) is a cut, and in a pool a run of text that the budget of text refuses in a text with a gzip run is a cut when its bytes are text (Gate B: next withheld it); a text without gzip keeps its gap. A run of text after the spent budget of text is not decoded, and no encoded run is converted to bytes twice in one pass of the decode stage (the retries of _inflate on a broken stream have bounds of their own): the cost stays linear."
+runner = ["tests/test_tool_channel_normaliser.py::GzipHasItsOwnBudgetTests::test_the_runs_of_text_are_read_as_without_gzip",
+          "tests/test_tool_channel_normaliser.py::GzipHasItsOwnBudgetTests::test_a_run_after_a_larger_refused_run_is_not_passed_unread",
+          "tests/test_tool_channel_normaliser.py::GzipHasItsOwnBudgetTests::test_a_token_after_gzip_and_small_runs_up_to_64_is_masked",
+          "tests/test_tool_channel_normaliser.py::GzipHasItsOwnBudgetTests::test_a_token_in_a_run_after_gzip_is_masked",
+          "tests/test_tool_channel_normaliser.py::GzipHasItsOwnBudgetTests::test_a_gzip_run_past_its_own_bounds_is_a_cut",
+          "tests/test_tool_channel_normaliser.py::GzipHasItsOwnBudgetTests::test_a_gzip_run_after_a_spent_budget_of_text_is_read",
+          "tests/test_tool_channel_normaliser.py::GzipHasItsOwnBudgetTests::test_gzip_inside_a_decoded_run_takes_the_budget_of_text",
+          "tests/test_tool_channel_normaliser.py::GzipHasItsOwnBudgetTests::test_a_spent_budget_without_gzip_decodes_no_run_after_it",
+          "tests/test_tool_channel_normaliser.py::GzipHasItsOwnBudgetTests::test_a_read_again_gives_no_output_for_a_gzip_run_past_the_last_candidate",
+          "tests/test_tool_channel_normaliser.py::GzipHasItsOwnBudgetTests::test_a_broken_gzip_stream_with_a_token_is_withheld",
+          "tests/test_tool_channel_normaliser.py::GzipHasItsOwnBudgetTests::test_a_run_of_text_the_text_budget_refuses_is_a_cut_in_a_text_with_gzip"]
+
+[[proof]]
+path = "a gzip run takes the budget of text"
+file = "maisecrets/detection/normalise.py"
+find = '''    if not (budget.take_gz(len(raw)) if gzip else budget.take(len(raw))):'''
+replace = '''    if not budget.take(len(raw)):'''
+
+[[proof]]
+path = "gzip output takes the bytes of the budget of text"
+file = "maisecrets/detection/normalise.py"
+find = '''        if n_bytes > self.gz_decoded:
+            return False
+        self.gz_decoded -= n_bytes'''
+replace = '''        if n_bytes > self.decoded:
+            return False
+        self.decoded -= n_bytes'''
+
+[[proof]]
+path = "gzip inside a decoded run takes the gzip budget"
+file = "maisecrets/detection/normalise.py"
+find = '''    gzip = depth > 1 and raw[:2] == b"\x1f\x8b"'''
+replace = '''    gzip = raw[:2] == b"\x1f\x8b"'''
+
+[[proof]]
+path = "the decode stage stops at the spent budget of text"
+file = "maisecrets/detection/normalise.py"
+find = '''            out = _sub(text, RUN_RE, one, lambda: budget.spent() and budget.gz_spent())'''
+replace = '''            out = _sub(text, RUN_RE, one, budget.spent)'''
+
+[[proof]]
+path = "a run of text after the spent budget of text is decoded"
+file = "maisecrets/detection/normalise.py"
+find = '''    if budget.spent() and not (depth > 1 and _is_gzip_run(run)):
+        _refused(run, budget, depth)
+        return None'''
+replace = '''    if False:
+        _refused(run, budget, depth)
+        return None'''
+
+[[proof]]
+path = "a read again gives gzip output with no gzip candidate left"
+file = "maisecrets/detection/normalise.py"
+find = '''out = None if out is None or budget.gz_candidates <= 0 else'''
+replace = '''out = None if out is None else'''
+
+[[proof]]
+path = "a broken gzip stream is no cut"
+file = "maisecrets/detection/normalise.py"
+find = '''        elif out is None:
+            pool[1] += 1   # a broken stream (a bad CRC'''
+replace = '''        elif False:
+            pool[1] += 1   # a broken stream (a bad CRC'''
+
+[[proof]]
+path = "a refused run of text is no cut in a text with gzip"
+file = "maisecrets/detection/normalise.py"
+find = '''    if not budget.gz_text or depth <= 1 or pool is None or pool[1]:'''
+replace = '''    if True:'''
+
+[[proof]]
+path = "a refused run of text is a cut also in a text without gzip"
+file = "maisecrets/detection/normalise.py"
+find = '''    if not budget.gz_text or depth <= 1 or pool is None or pool[1]:'''
+replace = '''    if depth <= 1 or pool is None or pool[1]:'''
+
+[[proof]]
+path = "a refused run of no text is a cut"
+file = "maisecrets/detection/normalise.py"
+find = '''    if raw is not None and raw[:2] != b"\x1f\x8b" and _text(raw) is not None:'''
+replace = '''    if raw is not None:'''

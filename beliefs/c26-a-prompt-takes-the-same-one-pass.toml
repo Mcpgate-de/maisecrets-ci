@@ -1,0 +1,11 @@
+# c26-a-prompt-takes-the-same-one-pass: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c26-a-prompt-takes-the-same-one-pass"
+control = "C26"
+serves = ["M1.1"]
+statement = "A typed prompt, and the prompt the mod rewrites, take the same one pass as a tool result: a rule hit inside a stored value leaves no part of the value in clear."
+runner = ["tests/test_redaction.py::OneDiscoveryTests::test_a_rule_hit_inside_a_stored_value_leaves_no_part_of_it_in_clear"]
+
+[proof]
+file = "maisecrets/hooks.py"
+find = "exact=resolved is not None, hit=count"
+replace = "exact=False, hit=count"
