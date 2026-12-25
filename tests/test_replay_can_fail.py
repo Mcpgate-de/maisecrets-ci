@@ -897,6 +897,12 @@ class MissingOutcomeTests(unittest.TestCase):
                 self.assertIn("a report that does not fit its run", why)
         with self.subTest("premise: a fitting red is a red"):
             self.assertEqual(self.reported({guard: "fail"}, 1)[:1], (True,))
+        for name, report, code in (("a skipped subTest, a red", {guard + " [0]": "skip", guard: "fail"}, 1),
+                                   ("an unexpected success", {guard: "xpass"}, 1)):
+            with self.subTest(name):
+                ok, why, red = self.reported(report, code)
+                self.assertEqual((ok, red), (False, set()), why)
+                self.assertIn("skipped or is an expected failure", why)
 
     def test_a_cut_baseline_names_the_test_at_the_cut(self):
         # codex round 1, M3: the note of a baseline names each test by what it did

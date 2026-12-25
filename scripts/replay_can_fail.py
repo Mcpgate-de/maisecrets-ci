@@ -223,9 +223,10 @@ def _under(key: str, units: list) -> bool:
 
 
 def _owned(key: str, units: list, collected: set) -> bool:
-    """A report key the replay asked for: a collected test, a requested id with no test ("broken"), or a fixture of
-    the class or module of a collected test, written "tearDownClass (tests.test_x.T)"."""
-    if key in collected or key in units:
+    """A report key the replay asked for: a collected test or a subTest of one, a requested id with no test
+    ("broken"), or a fixture of the class or module of a collected test, written "tearDownClass (tests.test_x.T)"."""
+    # a subTest reports under its parent's id and its own label: "tests.test_x.T.test_a [0]"
+    if key in collected or key in units or key.partition(" ")[0] in collected:
         return True
     m = re.fullmatch(r"(?:setUpClass|tearDownClass|setUpModule|tearDownModule) \(([\w.]+)\)", key)
     return bool(m) and any(c.startswith(m.group(1) + ".") for c in collected)
