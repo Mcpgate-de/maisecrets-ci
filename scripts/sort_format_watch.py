@@ -398,20 +398,69 @@ def report(rows: list) -> str:
 
 
 # ------------------------------------------------------------------ GitLab
+LABEL = "format-watch"   # every issue the watch opens carries it, since its first version (aacf5697)
+RETRY = (429, 502, 503)   # a rate limit or a busy server: wait and ask again (#280)
+TRIES = 4
+WAIT_CAP = 60.0   # seconds of one wait
+WAIT_TOTAL = 120.0   # seconds of all waits of one request
+
+
+def _wait(e: urllib.error.HTTPError, attempt: int) -> float:
+    """The seconds before the next try: the server's Retry-After, else 5, 10, 20 s; at most WAIT_CAP."""
+    try:
+        given = float((e.headers or {}).get("Retry-After") or "")
+    except (TypeError, ValueError):   # absent, or an HTTP date
+        given = 5.0 * 2 ** attempt
+    return min(max(given, 0.0), WAIT_CAP)
+
+
 def _api(method: str, path: str, data: dict | None = None):
     base = os.environ.get("CI_API_V4_URL", "https://gitlab.com/api/v4")
     project = urllib.parse.quote(os.environ.get("CI_PROJECT_PATH", "Sprinterli/maisecrets"), safe="")
-    req = urllib.request.Request(f"{base}/projects/{project}{path}", method=method,
-                                 data=json.dumps(data).encode() if data is not None else None,
-                                 headers={"PRIVATE-TOKEN": os.environ["FORMAT_WATCH_TOKEN"],
-                                          "Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=60) as r:
-        return json.loads(r.read() or b"null")
+    waited = 0.0
+    for attempt in range(TRIES):
+        req = urllib.request.Request(f"{base}/projects/{project}{path}", method=method,
+                                     data=json.dumps(data).encode() if data is not None else None,
+                                     headers={"PRIVATE-TOKEN": os.environ["FORMAT_WATCH_TOKEN"],
+                                              "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                return json.loads(r.read() or b"null")
+        except urllib.error.HTTPError as e:
+            # a write is tried again only after a 429: after a 502 or 503 the server may have made the issue
+            again = e.code == 429 or (e.code in RETRY and method == "GET")
+            wait = _wait(e, attempt) if again and attempt + 1 < TRIES else None
+            if wait is None or waited + wait > WAIT_TOTAL:
+                raise
+            time.sleep(wait)
+            waited += wait
 
 
-def _issues(title: str, state: str) -> list:
-    found = _api("GET", f"/issues?state={state}&in=title&per_page=100&search=" + urllib.parse.quote(title))
-    return [i for i in found or [] if i["title"] == title]
+class Issues:
+    """The issues of the watch, read once per run by their label: one list request per 100 issues, however many rows
+    ask (#280: a title search per row ran into GitLab's search rate limit). The run's own writes go into the list, so
+    a later row sees the issue an earlier row opened or renamed."""
+
+    def __init__(self) -> None:
+        self._all: list | None = None
+
+    def all(self) -> list:
+        if self._all is None:
+            got, page = [], 1
+            while True:
+                part = _api("GET", f"/issues?state=all&labels={LABEL}&per_page=100&page={page}") or []
+                got += part
+                if len(part) < 100:
+                    break
+                page += 1
+            self._all = got
+        return self._all
+
+    def titled(self, title: str, state: str) -> list:
+        return [i for i in self.all() if i.get("title") == title and i.get("state") == state]
+
+    def made(self, issue: dict, title: str) -> None:
+        self.all().append({"state": "opened", **(issue or {}), "title": title})
 
 
 def decidable(row: dict) -> bool:
@@ -420,16 +469,18 @@ def decidable(row: dict) -> bool:
     return not row["why"].startswith("the probe failed") and holdable(row["id"])
 
 
-def decided(rows: list) -> list:
+def decided(rows: list, known: Issues | None = None) -> list:
     """The ask rows whose issue for this fingerprint a person closed: the decision is made, so the entry goes into
     the snapshot. Not an entry whose probe failed (that is no question to a person), and not one without a
     fingerprint."""
+    known = known or Issues()
     return [r for r in rows if r["kind"] == "ask" and r.get("fp") and decidable(r)
-            and not _issues(issue_title(r), "opened") and _issues(issue_title(r), "closed")]
+            and not known.titled(issue_title(r), "opened") and known.titled(issue_title(r), "closed")]
 
 
-def open_issues(rows: list) -> int:
+def open_issues(rows: list, known: Issues | None = None) -> int:
     """Open an issue per ask entry that has no open one; above MAX_ISSUES one issue lists them. The number opened."""
+    known = known or Issues()
     ask = [r for r in rows if r["kind"] == "ask"]
     if len(ask) > MAX_ISSUES:
         title = "format watch: many entries need a look"
@@ -437,32 +488,34 @@ def open_issues(rows: list) -> int:
                 "Look at the list, then take the entries with `python3 scripts/watch_formats.py update` or open "
                 "an issue for the ones that need a rule.", ""]
         body += [f"- {r['source']} `{safe(r['id'])}` ({r['change']}): {r['why']}" for r in ask]
-        kept = _issues(title, "opened")
+        kept = known.titled(title, "opened")
         if kept:   # the list of today replaces the list of an earlier day
             _api("PUT", f"/issues/{kept[0]['iid']}", {"description": "\n".join(body) + "\n"})
             print(f"issue kept and updated: {title} ({len(ask)} entries)")
             return 0
-        made = _api("POST", "/issues", {"title": title, "description": "\n".join(body) + "\n",
-                                         "labels": "format-watch"})
+        made = _api("POST", "/issues", {"title": title, "description": "\n".join(body) + "\n", "labels": LABEL})
+        known.made(made, title)
         print(f"issue opened: #{made['iid']} {title}")
         return 1
     opened = 0
     for row in ask:
         title = issue_title(row)
-        if _issues(title, "opened"):
+        if known.titled(title, "opened"):
             print(f"issue kept: {title}")
             continue
-        if not decidable(row) and _issues(title, "closed"):   # a person closed it: no new issue every day
+        if not decidable(row) and known.titled(title, "closed"):   # a person closed it: no new issue every day
             print(f"issue closed by a person, not opened again: {title}")
             continue
         stem = title.rsplit(" (", 1)[0]
-        older = [i for i in _api("GET", "/issues?state=opened&in=title&per_page=100&search="
-                                 + urllib.parse.quote(stem)) or [] if i["title"].rsplit(" (", 1)[0] == stem]
+        older = [i for i in known.all() if i.get("state") == "opened"
+                 and i.get("title", "").rsplit(" (", 1)[0] == stem]
         if older:   # the rule text changed while its issue was open: that issue now asks about this version
             _api("PUT", f"/issues/{older[0]['iid']}", {"title": title, "description": issue_body(row)})
+            older[0]["title"] = title
             print(f"issue updated to the new version: #{older[0]['iid']} {title}")
             continue
-        made = _api("POST", "/issues", {"title": title, "description": issue_body(row), "labels": "format-watch"})
+        made = _api("POST", "/issues", {"title": title, "description": issue_body(row), "labels": LABEL})
+        known.made(made, title)
         print(f"issue opened: #{made['iid']} {title}")
         opened += 1
     return opened
@@ -538,7 +591,8 @@ def publish(out: Path) -> int:
             print(f"{name} in the artifact is no snapshot: nothing published")
             return 1
         (ROOT / "docs" / name).write_text(text, encoding="utf-8")
-    took = decided(rows)
+    known = Issues()   # one read of the issues for both steps (#280)
+    took = decided(rows, known)
     if took:   # a person closed the issue: take the entry, with the fingerprint the first job read
         snap, fps = snapshot_after((ROOT / "docs" / "format-watch.txt").read_text(encoding="utf-8"),
                                    (ROOT / "docs" / "format-watch-fp.txt").read_text(encoding="utf-8"),
@@ -548,7 +602,7 @@ def publish(out: Path) -> int:
         (ROOT / "docs" / "format-watch-fp.txt").write_text(fps, encoding="utf-8")
         rows = [dict(r, kind="known", why="a person closed its issue") if r in took else r for r in rows]
     ok = open_mr(rows)
-    opened = open_issues(rows)
+    opened = open_issues(rows, known)
     return 1 if not ok else ASK if opened else 0
 
 
