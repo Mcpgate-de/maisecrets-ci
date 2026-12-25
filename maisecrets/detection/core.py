@@ -225,13 +225,13 @@ _PASSWORD_LABEL_RE = _LazyRx(r"(?i)pass|pwd|kennwort|passwort|mot de passe|contr
 _WORD_ENDS = ("s", "es", "ed", "d", "ing", "er", "ers", "ion", "ions", "ation", "ly", "able", "ment")
 
 
-_WORD_STARTS = ("un", "re", "in", "dis", "non", "pre", "mis")
+_WORD_STARTS = ("un", "re")   # the starts English joins to a verb form freely (#172, Gate B)
 _VERB_ENDS = ("ed", "d", "ing")
 
 
 def _dictionary_word(v: str) -> bool:
     """An English word of the word list, also with a common ending (resolver, configured, encryption) or a common
-    start of 5 letters or more after it (unavailable, recommended; #172)."""
+    start (un, re) and a verb ending (unsupported, reinstalled; #172), in prose case."""
     w = v.lower()
     words = english_words()
     if not words:

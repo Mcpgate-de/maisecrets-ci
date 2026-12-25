@@ -30,7 +30,7 @@ def values(text: str) -> list:
 
 class WordAfterATokenLabelTests(unittest.TestCase):
     def test_a_word_with_a_common_start_after_a_token_label_is_no_secret(self):
-        for word in ("recom" + "mended", "unsupported", "reinstalled", "disconnected"):
+        for word in ("recom" + "mended", "unsupported", "reinstalled"):
             for text in ("token: " + word, "api_key: " + word, '  "access_token": "' + word + '",'):
                 with self.subTest(text=text):
                     self.assertEqual(values(text), [])
@@ -46,14 +46,15 @@ class WordAfterATokenLabelTests(unittest.TestCase):
 
     def test_a_start_and_a_word_in_mixed_or_upper_case_stay_secrets(self):
         # only prose case counts as a word with a start: UnAvailable or UNAVAILABLE is typed as a value
-        for v in ("Un" + "Avail" + "able", "UNAVAIL" + "ABLE", "DIS" + "CONNECTED"):
+        for v in ("Un" + "Shar" + "ed", "UN" + "TRUSTED", "RE" + "SHARED"):
             with self.subTest(value=v[:4]):
                 self.assertEqual(values("token: " + v), [v])
         self.assertEqual(values("token: " + "Re" + "commend" + "ed"), [])
 
     def test_a_start_before_a_word_with_no_verb_ending_stays_a_secret(self):
         # Gate B of 51774c7a: any start and any word of 5 letters was a word (Mispassword, Unmonkey)
-        for v in ("Mis" + "password", "Un" + "monkey", "Dis" + "tokenize", "NON" + "SECRET", "Un" + "break" + "able",
+        for v in ("Mis" + "password", "Un" + "monkey", "Dis" + "tokenize",
+                  "Dis" + "shared", "In" + "rotated", "Non" + "staged", "NON" + "SECRET", "Un" + "break" + "able",
                   "un" + "avail" + "able"):
             for label in ("token: ", "API_KEY="):
                 with self.subTest(value=v[:4], label=label):
