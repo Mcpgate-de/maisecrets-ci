@@ -54,6 +54,9 @@ _ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b\r\n]*(?:\x07|\x
 # marks and embeddings, word joiner and invisible operators, byte order mark. Tag characters and variation selectors
 # leave every tool result before the detector (hooks.strip_hidden)
 _INVISIBLE_RE = re.compile("[­​-‏‪-‮⁠-⁤⁦-⁩﻿]")
+# VT, FF, NEL, U+2028 and U+2029 end a line for str.splitlines and for a renderer, not for the rules: the export and
+# table readers read a copy with each as LF (core._scan_cleaned_copy, #275)
+_LINE_END_RE = re.compile("[\x0b\x0c\x85\u2028\u2029]")
 _ENTITY_RE = re.compile(r"&(?:#\d{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});")
 _FULLWIDTH_RE = re.compile("[！-～]")
 # a label in Markdown bold: **Label:** value, **Label**: value, __Label:__ value. The copy keeps the label and its colon

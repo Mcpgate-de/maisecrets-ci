@@ -45,9 +45,12 @@ a to-do.
   separator (`a/b@c`) inside a longer path. No rule reads a value with a raw quote after `password:`, so such a value
   is masked only when it was stored before.
 - **A password export or table in other spellings of a line (#208).** An export or a bar or tab table is found at
-  the start of a text, after a line end (LF, CRLF or CR alone), at the start of a field and behind an indent. It is
-  not found when its lines end with U+2028 or U+2029, a literal `\n` or an HTML `<br>`, inside a JSON-encoded
-  string, or in base64 or gzip (reported in #208; measured for U+2028, U+2029, `\n`, `<br>` and JSON, 2026-12-24).
+  the start of a text, after a line end (LF, CRLF or CR alone), at the start of a field and behind an indent. In a
+  tool result it is also found when its lines end with VT, FF, NEL, U+2028 or U+2029, and behind a BOM or a
+  zero-width space at the start of a field (#275: the export and table readers read a copy with such a line end as
+  LF; the other rules do not, so a label and its value split by such a line end stay as before). It is not found when its lines end with
+  a literal `\n` or an HTML `<br>`, inside a JSON-encoded string (so not in layout json of findings_by_leaf), or in
+  base64 or gzip (reported in #208; measured for `\n`, `<br>` and JSON, 2026-12-24). A typed prompt reads no table.
   It is not found either when Markdown bold wraps its header row or its header cells (`**username,password**`,
   `**username**,**password**`), also alone at the start of a text (measured while #210 was fixed, 2026-12-24).
   An export whose header starts a field (fields=) behind its label is read in that field alone; the reads of all

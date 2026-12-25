@@ -60,29 +60,25 @@ def _scan_cleaned_copy(text: str, enabled, found: list, taken_starts: list, take
     except a part of a value that the copy sees whole: the whole replaces the part, or the rest reaches the model."""
     from . import core
     try:
-        from .normalise import decodes, normalise, without_decode
+        from .normalise import _LINE_END_RE, decodes, normalise, without_decode
     except ImportError:   # a copy of detect.py without its sibling modules: the raw scan alone
         return
     norm = normalise(text) if stages is None else normalise(text, stages)
-    if norm.text is text:
+    lined = _LINE_END_RE.search(norm.text) is not None
+    if norm.text is text and not lined:
         return
     by_start = {f.start: f for f in found}   # the taken spans never overlap, so a start names one
     # the record fields and the fields= spans in the offsets of the copy, once for its window scan and its export
-    starts = norm.starts
+    starts = norm.starts or range(len(text) + 1)
     fields = core.copy_fields(text, starts)
     spans = core.copy_spans(text, starts)
-    copy_hits = _changed_windows_scan(text, norm, enabled, channel, path, mapped=(fields, spans))
-    if enabled is None or core.EXPORT_RULE in enabled or core.EXPORT_KEY in enabled:
-        # a header in colour or in entities: the table is read whole in the copy, not only around changed lines; a
-        # header that starts a field there starts a line (#210)
-        extra: list = []
-        with core.window_fields(norm.text, fields, 0, len(norm.text)):
-            copy_hits = core._export_hits(norm.text, core._lower(norm.text), path, extra) + copy_hits
-        if spans:   # each fields= span of the copy alone, as in the raw scan: a header only the copy shows (#210)
-            with core.field_spans(norm.text, spans):
-                copy_hits += list(core._span_export_hits(norm.text, extra))
-        copy_hits += extra
-    plain = without_decode(text, norm)
+    copy_hits = []
+    if norm.text is not text:
+        copy_hits = _changed_windows_scan(text, norm, enabled, channel, path, mapped=(fields, spans))
+        copy_hits += core.copy_export_hits(norm.text, enabled, path, fields, spans)
+    if lined:
+        copy_hits += core.lined_table_hits(norm.text, enabled, channel, path, fields, spans)
+    plain = without_decode(text, norm) if norm.text is not text else None
 
     def hits():   # lazy: a deadline in the second scan keeps the hits of the first
         yield from ((norm, m) for m in copy_hits)
