@@ -10,7 +10,7 @@ runner = ["tests/test_odd_line_ends.py::OddLineEndsTests::test_each_shape_with_e
 
 [[proof]]
 path = "the read with odd line ends as LF"
-file = "maisecrets/detection/core.py"
+file = "maisecrets/detection/copy_scan.py"
 find = '''    lined = _LINE_END_RE.search(norm.text) is not None'''
 replace = '''    lined = False'''
 

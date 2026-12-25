@@ -129,6 +129,40 @@ a to-do.
   (fields=) that starts inside such a value is read from its own start. A string of a JSON object in layout
   json now gives the hit of layout lines where the JSON text writes a tab or a line break as an escape
   (`Basic  Bearer\t<value>`), also for the exact word: a hit that the code before #243 did not give.
+- **A password alone on the first line of a field is masked in a narrow form only (#240).** The step reads a
+  field of an API answer (findings() and findings_with() with `fields=`, and findings_by_leaf in layout lines). The
+  plugin's own hook scans a tool result without `fields=`, so it does not run this step: in Claude Code and Codex a
+  password without a label stays in the clear, as before. The step masks a token of 8 to 32 ASCII characters with
+  small and capital letters, a digit and a sign other than `- _ +`, and no code sign, path or address
+  (`" ' ( ) [ ] { } < > = , ; / \ : @ .`). Measured on 300 generated passwords for each alphabet and the lengths
+  12, 16 and 20: all of ASCII 9, 11 and 2; the default signs of a password manager (`!@#$%^&*`) 125, 160 and 168;
+  letters and digits with `- _` 0; letters and digits only 0. The order of a word, a number and a sign decides, on
+  300 each: a word, a number, a sign (`Sommer2024!`) 300; a number, a word, a sign 300; a sign, a word, a number
+  about 200; a word, a sign, a number (`Tiger$1978`, `Word!2024`) 0; two words, a number, a sign (`WordWord7!`) 0;
+  a word, a sign, a word and a number (`Word#Word7`) 0. These read as a name of parts or camelCase words, as
+  `Update7!Queue` and `isCronEnabled3?` do. To count a number alone as no part of a name found 273 of 300 of the
+  `Tiger$1978` form, but it also masked 395 of 3,170 branch names such as `User#526`: it is not in. The step also leaves
+  in the clear a token with markup or URL encoding, a first line after a blank line, a string without a label (the
+  root, an item of a list at the root), a line break other than LF or CR (U+2028), a tab and text on the first line,
+  parts of 2 to 5 letters and a number joined by `|`, `&` or `!` (`IPv6|IPv4`, `Kafka3&Zk`), a reference (a short word
+  in capitals or with a capital first, then `#` and a code, or another sign and 6 hex digits or more: `PO#A12bC3d`,
+  `Err!88E6DE68`,
+  `Build#1641rc1`, `DBG#005d3f`, `ERR#4f3a2b`, `SKU#AB12cd34`, `A#m7add9`; on generated passwords 4 of 166 and 8 of
+  266 cases of a hit lost it),
+  a field of one line, and a token where the name service of findings_with() covers a part of it. Two forms stay in
+  the clear by decision. A first line of letters and digits only: such a rule gave 3 more hits in the false-alarm
+  bank (1,634,767 lines) and masked 1,575 to 1,925 of 2,000 random ids of 12 to 24 characters. A password alone as
+  the whole field, with no line break and no label: a short JSON string without a label is often an id or a code,
+  and nothing tells the two apart; the rule found 1,372 of 2,000 random strings with a sign. In test code its
+  hit is a fixture. A word with one number and a sign has the form of the passwords it finds: it is masked, also when
+  it is an id or a word of a chat (`Gamma152*`, `Thanks42!`), and so are some ids and words of other forms
+  (`Charge!O84O9P`, `Updated!Export73`, `Duration46m55s!`), product and version names
+  (`iPhone15Pro!`, `Pixel8Pro!`, `Win10x64Pro!`, `Covid19!`, `Py311!Django4`, `Release#42rc2`),
+  chords (`Cmaj7#11`) and cell references (`Sheet1!R1C1`). The other way, two words with two numbers
+  (`Dragon19Moon81*`, `coffee42Shadow65%`) and a
+  word beside a code of hex digits (`Sommer*20e944`, `Green#b58b1`) read as names and stay in the clear. A test
+  marker in the 40 lines before the field (an indented `test(api): ...` line too) makes the hit a fixture, as it does
+  for a label rule.
 - **Terminal escapes in a tool result (#213).** The text of a window title (OSC 0,
   1 or 2) is scanned on its own, up to 512 characters and the first 64 distinct
   titles of a text; a value found there is masked at its place in the title. The text of other terminal commands (a link target of OSC 8, OSC 7, 9, 777, 1337,
@@ -159,7 +193,7 @@ a to-do.
   terminal (a push approval) can still make it wait, and so can `RequestTTY` in an ssh_config, which the hook
   does not read: the call then waits until it times out. A credential file under sudo that the name list misses
   (a system file of a service maisecrets does not know) reaches the result, and C2 does not mask a password hash
-  or a Wi-Fi key that stands without a label. `git log` over `ssh -t` starts the host's pager, which waits until the call
+  or a Wi-Fi key that stands without a label (the step of #240 reads fields of an API answer, not a tool result). `git log` over `ssh -t` starts the host's pager, which waits until the call
   times out, and with `log.showSignature` in the host's git configuration it starts gpg. A question before
   such a read gave no protection of the output either: the person approves the command, not what it prints.
 - **The status knows the mod only from its rows in `hooks.log`.** The mod
@@ -236,6 +270,11 @@ a to-do.
   (such as `Kontaktperson:` or a
   salutation) or on your term list, and a stored name of one word only in
   the same case.
+- **A label value in a file under a tests folder is taken for a fixture, also in a config file.** A grep match
+  line (`vendor/tests/prod/config.py:4:`) and, since #172, a grep context line (`…/config.py-4-`) of such a file
+  keep no label hit (a password or key found by its label); a token shape stays a hit. An `.env` file, a `.har`
+  file and a recording keep their hits. A context line is read only when exactly one split before `-N-` ends in a
+  file name with an extension.
 - **The mod's second net for tool results has limits.** It masks no image or PDF
   in a result. When the mod's own Python fails too, the AI gets no output, but
   the tool's own record of it stays in the transcript on disk. The second net
