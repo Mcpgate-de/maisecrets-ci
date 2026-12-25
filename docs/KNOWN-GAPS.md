@@ -118,7 +118,11 @@ a to-do.
   `Tiger$1978` form, but it also masked 395 of 3,170 branch names such as `User#526`: it is not in. The step also leaves
   in the clear a token with markup or URL encoding, a first line after a blank line, a string without a label (the
   root, an item of a list at the root), a line break other than LF or CR (U+2028), a tab and text on the first line,
-  a field of one line, and a token where the name service of findings_with() covers a part of it. In test code its
+  a field of one line, and a token where the name service of findings_with() covers a part of it. Two forms stay in
+  the clear by decision. A first line of letters and digits only: such a rule gave 3 more hits in the false-alarm
+  bank (1,634,767 lines) and masked 1,575 to 1,925 of 2,000 random ids of 12 to 24 characters. A password alone as
+  the whole field, with no line break and no label: a short JSON string without a label is often an id or a code,
+  and nothing tells the two apart; the rule found 1,372 of 2,000 random strings with a sign. In test code its
   hit is a fixture. A word with one number and a sign has the form of the passwords it finds: it is masked, also when
   it is an id or a word of a chat (`Gamma152*`, `Thanks42!`), and so are some ids and words of other forms
   (`Charge!O84O9P`, `Updated!Export73`, `Duration46m55s!`), product and version names
