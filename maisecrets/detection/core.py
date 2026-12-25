@@ -3154,7 +3154,7 @@ def _changed_windows_scan(text: str, norm, enabled, channel: str = "prompt", pat
                 windows.append([wa, wb])
         a = b + 1
     out = []
-    fields, spans = mapped if mapped is not None else (copy_fields(text, starts), copy_spans(text, starts))
+    fields, spans = mapped or (copy_fields(text, starts), copy_spans(text, starts))
     for wa, wb in windows:
         w = copy[wa:wb]
         with window_fields(w, fields, wa, wb), window_spans(w, spans, wa, wb):
@@ -3180,7 +3180,9 @@ def _scan_cleaned_copy(text: str, enabled, found: list, taken_starts: list, take
         return
     by_start = {f.start: f for f in found}   # the taken spans never overlap, so a start names one
     # the record fields and the fields= spans in the offsets of the copy, once for its window scan and its export
-    fields, spans = copy_fields(text, norm.starts), copy_spans(text, norm.starts)
+    starts = norm.starts
+    fields = copy_fields(text, starts)
+    spans = copy_spans(text, starts)
     copy_hits = _changed_windows_scan(text, norm, enabled, channel, path, mapped=(fields, spans))
     if enabled is None or EXPORT_RULE in enabled or EXPORT_KEY in enabled:
         # a header in colour or in entities: the table is read whole in the copy, not only around changed lines; a
