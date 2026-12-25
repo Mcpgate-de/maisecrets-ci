@@ -296,40 +296,26 @@ a to-do.
 - **A tool result with much gzip output loses its later gzip strings (#119).**
   The strings of one result share one gzip pool of 1 MB above each run's own
   4 bytes per encoded character. A string whose gzip a limit cuts short or
-  never lets start (the spent pool, the rest of the text's 64 KB, no candidate
-  left), or with bytes after its first gzip member (#214), is withheld with a
-  note. So is a gzip run that is not read in full for another reason: over
-  16,384 characters, after 64 other runs or a spent budget, or cut into lines
-  (wrapped base64); a stray byte after the member counts too. A gzip run that
-  takes the 64th run of its text is not inflated and is withheld, also when
-  bytes of the 64 KB remain: this is intentional, its output has no run left.
-  A string is also withheld when its gzip keeps a plain base64 or hex run
-  of text out of the check (#263). The check then reads the string a second
-  time, with no bytes of the 64 KB and no run of the 64 for the gzip runs
-  that are inflated, and compares the first run that each read misses. If
-  the second read misses no run, or its first missed run comes more than one
-  run after the first missed run of the first read, the string is withheld.
-  The distance counts every run, also a run of bytes that are no text.
-  In the first read, a gzip run that is inflated takes its own bytes and its
-  output from the 64 KB. The output takes no run of the 64; the gzip run
-  takes one and keeps it, while a run of bytes that are no text gives its
-  run back (#113). Gzip inside a decoded run is not inflated and counts as
-  ordinary bytes in both reads. Known gaps, where a run of text that only
-  the gzip kept out reaches the model as base64 or hex, unread (#263; the
-  same strings were not withheld before #263 either):
-  the run right before the first run that the second read misses (a small
-  gzip moves that edge by one run on ordinary data);
-  a run after that edge: a large run of text is refused in both reads, and
-  a smaller run after it would fit without the gzip (for example 3 KB of
-  gzip output, six runs of 10 KB of prose, a run of 9 KB, then a run of
-  4 KB with a key, in base64 or hex);
-  a run after the 64th run: the first read notes no missed run once the
-  64 runs are taken, so k gzip runs, 64 - k other runs and then a run with
-  a token are not withheld, although without the gzip runs all of them
-  would be read. A string without gzip whose
-  runs of text pass 64 KB or 64 runs is not withheld: the runs past that
-  bound reach the model as base64 or hex, unread. Not covered, as
-  before: gzip inside a decoded run or inside gzip output is not inflated a
+  never lets start (the spent pool, the rest of the text's 64 KB of gzip, no
+  gzip run left), or with bytes after its first gzip member (#214), is withheld
+  with a note. So is a gzip run that is not read in full for another reason:
+  over 16,384 characters, after 63 other gzip runs, or cut into lines (wrapped
+  base64); a stray byte after the member counts too. The 64th gzip run of a
+  text is not inflated and is withheld, also when bytes of the 64 KB remain:
+  this is intentional, its output has no run left.
+  A gzip run that is inflated spends a budget of its own (#264): 64 runs and
+  64 KB for its bytes and its output. So gzip keeps no plain base64 or hex
+  run of text out of the check: a text reads its runs of text as the same
+  text without gzip does, and a key in such a run is masked. Gzip inside a
+  decoded run is not inflated and counts as ordinary bytes of the text.
+  A broken gzip stream (a bad CRC or length, a bad block) is withheld:
+  `gzip -dc` prints its data before the error. In a text with a gzip run, a
+  run of text past 64 KB or 64 runs of text is withheld too. A string with no
+  gzip run whose runs of text pass that bound is not withheld: the runs past
+  it reach the model as base64 or hex, unread. Not covered, as
+  before: gzip whose output is not text (a .tar.gz, output with about 20 %
+  binary bytes) joins no copy, and its text parts reach the model in gzip
+  form; gzip inside a decoded run or inside gzip output is not inflated a
   second time (a Helm release secret is base64 of base64 gzip), a text over
   1 MB is not decoded, a zlib stream without the gzip header is not inflated,
   and a run glued to other run characters is no run; their bytes reach the
@@ -340,10 +326,7 @@ a to-do.
   shares 64 KB of gzip output across the records of one call. After that, each
   gzip run is read to 4 bytes per encoded character: a key file (about 1 byte)
   is read whole, but a token at the end of a log that compresses more than 4:1
-  is not found. The record scan gives no signal either for a plain base64 or
-  hex run that gzip in its string pushes out of the string's 64 KB: it reads
-  the string without that run (#263). Only the result hook withholds such a
-  string.
+  is not found.
 - **`@file` mentions** inline a file outside the hook pipeline. The prompt
   hook blocks them when the path exists; ask Claude to read the file instead.
   An `@` before slashes alone, as in the sed expression `s/=.*@/x/`, names no
