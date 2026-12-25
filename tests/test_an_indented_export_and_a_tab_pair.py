@@ -42,6 +42,20 @@ class CopyTests(Base):
                 self.assertIn(PW, self.found(text))
 
 
+class FieldTests(Base):
+    """An indented export in a field of fields= behind its label: its rows only add, and they come from the reading of
+    the field alone (#228: no test failed when that reading dropped them)."""
+
+    def test_an_indented_export_in_a_field_behind_its_label_is_found(self):
+        for pad in ("    ", "\t"):
+            body = f"{pad}username,password\n{pad}alice,{PW}\n"
+            with self.subTest(pad=repr(pad)):
+                self.assertEqual(self.found("notes:\n" + body), [PW], "premise: on a line of its own it is found")
+                text = "notes: " + body + "status: ok"
+                ms = self.d.findings(text, "tool", fields=[(7, 7 + len(body), ("notes",))])
+                self.assertEqual([text[m.start:m.end] for m in ms if m.type == "SECRET"], [PW])
+
+
 class IndentedHeaderTests(Base):
     def test_an_export_behind_spaces_is_found(self):
         for pad in ("  ", "    ", " " * 12, "\t", "\t\t", "  \t"):    # a tab too (#228)
