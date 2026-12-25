@@ -28,6 +28,13 @@ a to-do.
   into a valid one (`x%2` and `2…` read as `x%22…`, a quote), the decoded token holds no copy, and the rest of the
   value stays in the clear. The release before masked the whole token there, because it masked a token whole when its
   decoded copy held the value anywhere; Gate B of #260, round 4, named that a defect (a line is a token too).
+- **A stored value with a quote or a separator in it, in some joins (#265, #266).** The fingerprint search takes a
+  run of a JSON string body that holds an escaped quote (`"v": "ab\"cd"`) and each part of a path or a query
+  (`/srv/<user@host>/logs`, `?u=<a:b>&z=1`) as a candidate. Still in the clear: a value with a quote that a JSON text
+  escapes twice (a JSON document inside a JSON string, `\\\"`); a value with a quote and a space, or one of
+  `'`, `<`, `>`, brackets, `,` or `;`, in a JSON string; and a value that holds `/`, `?`, `&` or `#` and another
+  separator (`a/b@c`) inside a longer path. No rule reads a value with a raw quote after `password:`, so such a value
+  is masked only when it was stored before.
 - **A password export or table in other spellings of a line (#208).** An export or a bar or tab table is found at
   the start of a text, after a line end (LF, CRLF or CR alone), at the start of a field and behind an indent. It is
   not found when its lines end with U+2028 or U+2029, a literal `\n` or an HTML `<br>`, inside a JSON-encoded
