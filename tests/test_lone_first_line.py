@@ -150,7 +150,8 @@ class LoneFirstLineTests(unittest.TestCase):
             text = (pw + "\n") * n
             return text, [(i * (len(pw) + 1), len(text), ("notes",)) for i in range(n)]
 
-        assert_linear(self, step, many, 40000)
+        # 20,000: 40,000 took 1.7 s of CPU on Python 3.9 alone and 3.8 s at load 100, over the 3 s bound
+        assert_linear(self, step, many, 20000)
         assert_linear(self, step, nested, 40000)
 
         def nested_cr(n):   # the same with CR alone: the window of each hit reads to the LF, here the end
