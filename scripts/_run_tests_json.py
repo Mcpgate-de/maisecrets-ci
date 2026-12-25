@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run unittest ids and write each test's outcome as JSON: {id: "pass"|"fail"|"skip"|"broken"}.
+"""Run unittest ids and write each test's outcome as JSON: {id: "pass"|"fail"|"skip"|"broken"|"xfail"|"xpass"}.
 
 The replay needs the outcome per test, not one exit code: an invariant belief demands that
 each of its tests goes red under at least one mutation. Parsing `unittest -v` text differs
@@ -17,12 +17,38 @@ import unittest
 
 
 class _Recorder(unittest.TextTestResult):
+    # for the note of a run cut at its timeout (#276): OUT.json.progress, a small record of the test that runs now
+    # and the count of tests that ended, replaced whole at each start and end of a test
+    progress = ""
+
     def __init__(self, *a, **kw):
         super().__init__(*a, **kw)
         self.outcomes: dict[str, str] = {}
+        self.ended = 0
+
+    def _write_progress(self, running) -> None:
+        if not self.progress:
+            return
+        tmp = self.progress + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({"running": running, "ended": self.ended}, fh)
+        os.replace(tmp, self.progress)
+
+    def startTest(self, test):
+        super().startTest(test)
+        self._write_progress(test.id())
+
+    def stopTest(self, test):
+        super().stopTest(test)
+        self.ended += 1
+        self._write_progress(None)
 
     def _set(self, test, outcome: str) -> None:
         tid = test.id()
+        if _is_failed_load(test):
+            # a module that failed to import or a name that is not there: no owning test ran (#276)
+            self.outcomes[tid] = "broken"
+            return
         # a subTest failure marks the whole test red; a later pass must not undo it
         if self.outcomes.get(tid) in ("fail", "skip") and outcome == "pass":
             return
@@ -52,12 +78,14 @@ class _Recorder(unittest.TextTestResult):
         self._set(test, "skip")
 
     def addExpectedFailure(self, test, err):
+        # an expected failure, and a test marked so that passes, is no evidence either way (#276): the run's exit
+        # code does not follow it
         super().addExpectedFailure(test, err)
-        self._set(test, "fail")
+        self._set(test, "xfail")
 
     def addUnexpectedSuccess(self, test):
         super().addUnexpectedSuccess(test)
-        self._set(test, "pass")
+        self._set(test, "xpass")
 
     def addSubTest(self, test, subtest, err):
         super().addSubTest(test, subtest, err)
@@ -65,11 +93,28 @@ class _Recorder(unittest.TextTestResult):
             self._set(test, "skip" if issubclass(err[0], unittest.SkipTest) else "fail")
 
 
+def _is_failed_load(test) -> bool:
+    return type(test).__name__ == "_FailedTest"
+
+
+def _tests(suite) -> list:
+    """The concrete tests of a suite, in run order (a failed import is a test of its own there)."""
+    if isinstance(suite, unittest.TestSuite):
+        return [i for t in suite for i in _tests(t)]
+    return [suite]
+
+
 def main(argv: list[str]) -> int:
     out, ids = argv[0], argv[1:]
     # `python -m unittest` puts the working directory first on sys.path; a script gets its own dir
     sys.path.insert(0, os.getcwd())
     suite = unittest.defaultTestLoader.loadTestsFromNames(ids)
+    tests = _tests(suite)
+    # OUT.json.collected, once and before the first test: every concrete test id and each that failed to load, so
+    # a cut run still shows a load failure and the replay can tell an owning test from a foreign one (#276)
+    with open(out + ".collected", "w", encoding="utf-8") as fh:
+        json.dump({"ids": [t.id() for t in tests], "broken": [t.id() for t in tests if _is_failed_load(t)]}, fh)
+    _Recorder.progress = out + ".progress"
     runner = unittest.TextTestRunner(resultclass=_Recorder, verbosity=1, stream=sys.stderr)
     result = runner.run(suite)
     outcomes = dict(result.outcomes)
