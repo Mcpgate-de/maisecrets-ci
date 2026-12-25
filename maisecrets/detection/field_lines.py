@@ -440,8 +440,9 @@ def lone_added(text: str, hits: list, fields, channel: str, also=(), deadline=No
     code (the path or a test marker before it) a hit is a fixture, as the hit of a label rule is (core.is_fixture).
     Past the deadline (or the running scan's) it raises ScanIncomplete with `hits` and the new hits so far."""
     from . import core
+    from . import text_index as ti
     spans = sorted(set(_spans(text, fields))) if channel == "tool" else ()
-    if not spans:
+    if not spans or ti.is_test_path(path):   # in a test file each hit is a fixture: the path is read once
         return hits
     values, ids = core.allow_list()
     if core.switched_off(KIND, ids):
@@ -469,7 +470,7 @@ def lone_added(text: str, hits: list, fields, channel: str, also=(), deadline=No
         v = text[x:y]
         if v not in values and _lone_token(v):
             m = core.Match(KIND, "SECRET", v, x, y, 1.0, None)
-            if not _fixture(m, text, path, known, lambda: core._deadline.passed(deadline) and cut()):
+            if not _fixture(m, text, known, lambda: core._deadline.passed(deadline) and cut()):
                 found.append(m)
     return _lone_merge(text, hits, also, found)
 
@@ -536,16 +537,15 @@ _NOT_SPACE = re.compile(r"\S")
 _SPACE = re.compile(r"\s")
 
 
-def _break_before(text: str, lo: int, hi: int, late=None) -> int:
-    """The last LF or CR in text[lo:hi], or -1: pieces that double from 32 characters, so the search reads about the
-    distance to that break, also where one of the two signs is absent. late() checks the deadline per full piece."""
+def _lf_before(text: str, lo: int, hi: int, late=None) -> int:
+    """The last LF in text[lo:hi], or -1: pieces that double from 32 characters, so the search reads about the
+    distance to that LF. late() checks the deadline per full piece."""
     size = 32
     while hi > lo:
         a = max(lo, hi - size)
         i = text.rfind("\n", a, hi)
-        j = text.rfind("\r", max(a, i + 1), hi)
-        if i >= 0 or j >= 0:
-            return max(i, j)
+        if i >= 0:
+            return i
         hi = a
         if size >= _Index.STEP and late is not None and hi > lo:
             late()
@@ -553,68 +553,89 @@ def _break_before(text: str, lo: int, hi: int, late=None) -> int:
     return -1
 
 
-def _break_after(text: str, lo: int, hi: int, late=None) -> int:
-    """The first LF or CR in text[lo:hi], or hi: as _break_before, forward."""
-    size = 32
-    while lo < hi:
-        b = min(hi, lo + size)
-        i = text.find("\r", lo, b)
-        j = text.find("\n", lo, b if i < 0 else i)
-        if i >= 0 or j >= 0:
-            return i if j < 0 else j
-        lo = b
-        if size >= _Index.STEP and late is not None and lo < hi:
-            late()
-        size = min(2 * size, _Index.STEP)
-    return hi
+_TOKEN = re.compile(r"\s*\S*")
+_AT: dict = {}
 
 
-def _line_above(text: str, s: int, f: int, late=None) -> tuple:
-    """The start and the end of the line above the line that starts at `s` (> f), inside the field that starts at f:
-    a CR before the LF of the break belongs to the break."""
-    e = s - 1
-    if text[e] == "\n" and e > f and text[e - 1] == "\r":
-        e -= 1
-    return _break_before(text, f, e, late) + 1 or f, e
+def _at(rx):
+    """`rx` (a line pattern of text_index) for a field start inside a line, which the window of the step of before
+    read as the start of its text: the same pattern with no ^."""
+    if rx.pattern not in _AT:
+        _AT[rx.pattern] = re.compile(rx.pattern.replace("(?m)^", "(?m)", 1).replace("|^@@", "|@@", 1))
+    return _AT[rx.pattern]
 
 
-def _line_kinds(ti, line: str) -> tuple:
-    """What the line is for the test-code check: a diff file line, a test marker, a test method, a class line, a test
-    class line. Each pattern reads the line alone, from its start to its end."""
-    return (bool(ti._DIFF_FILE_RE.match(line)), bool(ti._TEST_MARKER_RE.match(line)),
-            bool(ti._TEST_METHOD_RE.match(line)), bool(ti._CLASS_LINE_RE.match(line)),
-            bool(ti._TEST_CLASS_LINE_RE.match(line)))
+def _kinds(ti, text: str, p: int, lf: bool) -> tuple:
+    """What the line that starts at `p` is: a diff file line, a test marker, a test method, a class line, a test class
+    line. `lf`: p is a line start (an LF before it, or the text start); else a field start inside a line."""
+    rxs = (ti._DIFF_FILE_RE, ti._TEST_MARKER_RE, ti._TEST_METHOD_RE, ti._CLASS_LINE_RE)
+    out = tuple(bool((rx if lf else _at(rx)).match(text, p)) for rx in rxs)
+    return out + (out[3] and bool(ti._TEST_CLASS_LINE_RE.match(text, p)),)
 
 
-def _fixture(m, text: str, path: str, known=None, late=None) -> bool:
-    """core.is_fixture for a hit of this step, which has no label rule: in test code it is a fixture. A value that a
-    shape rule finds is a hit of the scan already, so the step never adds it. One reading for each hit, which no index
-    or cache changes (#279): a line ends at an LF, a CR, a CRLF or the field end, and the field start starts one. The
-    file is a test file, the line of the hit is a grep line of one (`path:N:`, `path-N-`), or a test marker stands in
-    the line of the hit or in the 40 lines above it inside its field, after the last diff file line there. `known`,
-    one dict per text, path and record fields (lone_added), holds the line above and the kinds of each line: each line
-    is searched for and read once, and only the last token of a line can be a hit, so many hits cost linear time.
-    late() checks the deadline per full piece of a long search for a line break."""
+def _fixture(m, text: str, known=None, late=None) -> bool:
+    """core.is_fixture for a hit of this step, which has no label rule (lone_added has checked the path): in test code
+    it is a fixture. The step of before (0.9.66) read a hit in one of two ways by the state of an index: the whole text
+    (core.is_fixture), or a window from the field start to the LF after the hit. Now a hit is a fixture only if both
+    say so, whatever any index holds (#279): it never gets fewer findings than before. Both read LF lines (a CR is a
+    part of the line). The grep line (`path:N:`, `path-N-`) is the line of the hit, from its line start; for the
+    window from the field start when the field starts inside that line. The markers stand in the line of the hit and
+    the 40 lines above it, inside the field, after the last diff file line above the line of the hit (one on the line
+    of the hit does not count); for the window the field start starts a line. `known`, one dict per text and record
+    fields (lone_added), holds the line above each line start, the kinds and the grep answer of each line start, and
+    the line start of the last hit: each line is read once, and hits in the order of the text cost linear time
+    (each character is searched at most twice). late() checks the deadline per full piece of a long search for an LF."""
     from . import text_index as ti
-    if ti.is_test_path(path):
-        return True
     known = {} if known is None else known
     start = m.start
-    f, g = ti.field_start(text, start), ti.field_end(text, start)
-    s, e = _break_before(text, f, start, late) + 1 or f, _break_after(text, start, g, late)
-    line = text[s:e]
-    grep = ti._GREP_PATH_RE.match(line)
-    if ti.is_test_path(grep.group(1) if grep else ti.grep_context_path(line)):
-        return True
-    kinds = [_line_kinds(ti, line)]   # the line of the hit, then the lines above it, nearest first
+    pos, line = known.get("L", (0, 0))   # the line start of the last hit
+    if pos > start:
+        pos, line = 0, 0
+    i = _lf_before(text, pos, start, late)
+    line = i + 1 if i >= 0 else line
+    known["L"] = (start, line)
+
+    def grep(p):
+        if ("g", p) not in known:
+            g = ti._GREP_PATH_RE.match(text, p)
+            head = text[p:_TOKEN.match(text, p).end()]   # grep_context_path reads the first token: read to its end
+            known["g", p] = ti.is_test_path(g.group(1) if g else ti.grep_context_path(head))
+        return known["g", p]
+
+    def kinds(p, lf=True):
+        if ("k", p, lf) not in known:
+            known["k", p, lf] = _kinds(ti, text, p, lf)
+        return known["k", p, lf]
+
+    f = ti.field_start(text, start)
+    if f > line:   # the field starts inside the line of the hit: the whole text reads no marker of the field
+        return grep(line) and (grep(f) or _in_test(kinds(f, False)))
+    lines = [line]   # the line starts of the line of the hit and the 40 above it, nearest first
     for _ in range(ti._TEST_LOOKBACK_LINES):
-        if s <= f or kinds[-1][0] and len(kinds) > 1:
-            break   # the field start, or a diff file line: a marker of another file does not count
-        if s not in known:
-            a, b = _line_above(text, s, f, late)
-            known[s] = a, _line_kinds(ti, text[a:b])
-        s, k = known[s]
-        kinds.append(k)
+        q = lines[-1]
+        if not q:
+            break
+        if ("up", q) not in known:
+            known["up", q] = _lf_before(text, 0, q - 1, late) + 1
+        lines.append(known["up", q])
+    top = lines[-1]
+    if grep(line):
+        return True   # both read the grep line from its line start
+    inside = [kinds(q) for q in lines if q >= f]
+    if not _in_test(*inside):
+        return False
+    if f <= top or text[f - 1] == "\n":
+        return True   # the window starts at a line start: it reads what the whole text reads
+    return _in_test(*inside, kinds(f, False))
+
+
+def _in_test(*kinds) -> bool:
+    """in_test_code over the kinds of the line of the hit and the lines above it, nearest first: a test marker after
+    the last diff file line above the line of the hit, or a test method with no class nearer than a test class."""
+    for n in range(1, len(kinds)):
+        if kinds[n][0]:
+            kinds = kinds[:n + 1]
+            break
     if any(k[1] for k in kinds):
         return True
     # an indented `def test_…(self` counts when no class other than a test class stands nearer above it: a test method
@@ -657,6 +678,9 @@ def record_lone(out: list, every: list, lab, channel: str, deadline=None, path: 
     deadline it raises ScanIncomplete with `out` and the new hits so far; its `read` holds the strings that this step
     does not read or read to their end."""
     from . import core
+    from . import text_index as ti
+    if ti.is_test_path(path):   # each hit would be a fixture; the path is read once for the record, not per string
+        return []
     mine: dict = {}
     for leaf, m in out:
         if leaf is not None:
@@ -667,7 +691,7 @@ def record_lone(out: list, every: list, lab, channel: str, deadline=None, path: 
     for i, leaf in enumerate(todo):
         try:   # lone_added checks the deadline at the string's first span
             if leaf.value not in seen:
-                seen[leaf.value] = lone_added(leaf.value, [], [(0, len(leaf.value))], channel, (), deadline, path)
+                seen[leaf.value] = lone_added(leaf.value, [], [(0, len(leaf.value))], channel, (), deadline)
         except core.ScanIncomplete:   # also one of lone_added on its text: the cut is the record's, at this string
             left = {id(x) for x in todo[i:]}
             raise core.ScanIncomplete(out + new, "deadline", [x for x in every if id(x) not in left]) from None
