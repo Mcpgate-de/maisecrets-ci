@@ -62,6 +62,33 @@ class FingerprintTests(unittest.TestCase):
         changed = [x if x[1] != "a token" else ["probe", "a token", f"use  {GLPAT} now"] for x in SAMPLE]
         self.assertNotEqual(a, self.run_script(changed, "c"))         # one offset moved: the bytes differ
 
+    def test_the_recording_wrapper_takes_every_argument_of_detect_scan(self):
+        # a wrapper without fields= failed 203 recorded tests, and the recording refused to run
+        import inspect
+        sys.path.insert(0, str(ROOT / "scripts"))
+        sys.path.insert(0, str(ROOT))
+        import detection_fingerprint as F
+        from maisecrets import detect
+        got = []
+
+        def real(*args, **kw):
+            got.append(kw)
+            return []
+        seen: dict = {}
+        wrap = F.recording_scan(real, seen, "/no-such-tmp", [])
+        params = inspect.signature(detect.scan).parameters
+        mine = inspect.signature(wrap).parameters
+        for name, p in params.items():
+            if p.kind is p.KEYWORD_ONLY:
+                self.assertTrue(any(q.kind is q.VAR_KEYWORD for q in mine.values()), name)
+            else:
+                self.assertIn(name, mine, "a positional argument of detect.scan that the wrapper lacks")
+                self.assertEqual(mine[name].default, p.default, name)
+        extra = {n: object() for n, p in params.items() if p.kind is p.KEYWORD_ONLY}
+        wrap("some text", None, "tool", "", None, **extra)
+        self.assertTrue(all(got[0][n] is v for n, v in extra.items()), "a keyword argument did not pass through")
+        self.assertEqual(list(seen), [("some text", "tool", "", None)])
+
     def test_two_inputs_with_the_same_name_are_refused(self):
         samples = self.dir / "dup.json"
         samples.write_text(json.dumps([SAMPLE[0], SAMPLE[0]]), encoding="utf-8")

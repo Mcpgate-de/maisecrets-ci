@@ -194,14 +194,78 @@ def _left_behind(pgid: int, wait: float = 0.3) -> bool:
 
 
 def run_tests(ids: list[str], root: Path = ROOT, belief: str = "") -> tuple[int, dict[str, str]]:
-    """Run the owning tests once; return the exit code and each test's outcome.
+    """Run the owning tests once; return the verdict code and each test's outcome.
+
+    Only a complete run gives a verdict, and only a report that fits its run (#276): an exit code of 0 or 1 that
+    matches the outcomes, only known outcomes, and only the collected owning tests or a fixture of their class or
+    module. Anything else is a crash. A run cut at RUN_TIMEOUT gives no verdict and runs no second time; its note
+    names the test at the cut. A test that failed to load is "broken", also in a cut run.
 
     The runner starts in a process group of its own (POSIX), so a process a test left behind is found by its group.
     Every run of one tree shares one bytecode cache (_pyc_cache); each mutation has a time stamp of its own."""
-    import json
-    import tempfile
     if any(is_mod_test(t) for t in ids):
         return run_mod_tests(ids, root)
+    units = [unittest_id(t) for t in ids]
+    run = _run_once(ids, root, belief)
+    _LAST_RUN[str(root)] = run
+    if run["collected"] is not None and run["collected"]["broken"]:
+        return BROKEN, {u: "broken" for u in units}
+    if run["timeout"]:
+        return TIMED_OUT, {u: "timeout" for u in units}
+    return _run_verdict(units, run)
+
+
+_KNOWN = ("pass", "fail", "skip", "broken", "xfail", "xpass")
+
+
+def _under(key: str, units: list) -> bool:
+    return any(key == u or key.startswith(u + ".") for u in units)
+
+
+def _owned(key: str, units: list, collected: set) -> bool:
+    """A report key the replay asked for: a collected test or a subTest of one, a requested id with no test
+    ("broken"), or a fixture of the class or module of a collected test, written "tearDownClass (tests.test_x.T)"."""
+    # a subTest reports under its parent's id and its own label: "tests.test_x.T.test_a [0]"
+    if key in collected or key in units or key.partition(" ")[0] in collected:
+        return True
+    m = re.fullmatch(r"(?:setUpClass|tearDownClass|setUpModule|tearDownModule) \(([\w.]+)\)", key)
+    return bool(m) and any(c.startswith(m.group(1) + ".") for c in collected)
+
+
+def _run_verdict(units: list, run: dict) -> tuple[int, dict]:
+    """The verdict of a complete run from its report. A crash: a signal, no report or no list of collected tests, an
+    exit code other than 0 and 1, an unknown outcome, a key the replay did not ask for, a requested or collected test
+    without an outcome, exit code 1 with no failed, broken or unexpectedly passed test, exit code 0 with one."""
+    outcomes, rc, collected = run["outcomes"], run["rc"], run["collected"]
+    crash = CRASHED, {u: "crash" for u in units}
+    if outcomes is None or collected is None or rc not in (0, 1):
+        return crash
+    ids = set(collected["ids"])
+    if not all(isinstance(k, str) and v in _KNOWN and _owned(k, units, ids) for k, v in outcomes.items()):
+        return crash
+    if not all(any(_under(k, [u]) for k in outcomes) for u in units):
+        return crash
+    bad = any(v in ("fail", "broken", "xpass") for v in outcomes.values())
+    if bad != (rc == 1):
+        return crash
+    if "broken" in outcomes.values():
+        return BROKEN, outcomes
+    if not all(c in outcomes for c in ids):
+        return crash
+    # a skipped owning test is no evidence either way: without git in the CI image the skill's
+    # tests were skipped, the replay read the skip as green and failed C17 for the wrong reason,
+    # and read it as "green before the mutation" too (2026-09-27). An expected failure, or a test marked so that
+    # passes, is no evidence either (#276)
+    if any(v in ("skip", "xfail", "xpass") for v in outcomes.values()):
+        return SKIPPED, outcomes
+    return (1 if "fail" in outcomes.values() else 0), outcomes
+
+
+def _run_once(ids: list[str], root: Path, belief: str) -> dict:
+    """One run of the runner: whether it was cut, its exit code, its report (None when it gave none or was ended by a
+    signal) and its progress."""
+    import json
+    import tempfile
     posix = os.name == "posix"
     if _STOP.is_set():
         raise SystemExit("the replay was stopped")
@@ -247,29 +311,56 @@ def run_tests(ids: list[str], root: Path = ROOT, belief: str = "") -> tuple[int,
             print(f"[WARN] {belief or ', '.join(ids)}: a process of its tests still ran after the test runner ended; "
                   "a test leaves a child process behind", file=sys.stderr, flush=True)
         rc = proc.returncode
-        _LAST_RUN[str(root)] = {"rc": None if timed_out else rc, "timeout": timed_out, "limit": RUN_TIMEOUT,
-                                "lines": None, "tail": [], "what": "the Python tests"}
-        try:
-            if timed_out or (rc is not None and rc < 0):
-                # cut at its timeout or ended by a signal: a report it wrote before proves nothing
-                raise ValueError("a cut run proves nothing")
-            with open(report, encoding="utf-8") as fh:
-                outcomes = json.load(fh)
-        except (OSError, ValueError):
-            # the runner itself died (the mutation broke an import), or it was cut; every test counts as broken
-            outcomes = {unittest_id(t): "broken" for t in ids}
-    # a skipped owning test is no evidence either way: without git in the CI image the skill's
-    # tests were skipped, the replay read the skip as green and failed C17 for the wrong reason,
-    # and read it as "green before the mutation" too (2026-09-27)
-    if "skip" in outcomes.values():
-        return SKIPPED, outcomes
-    if "broken" in outcomes.values():
-        return BROKEN, outcomes
-    return (1 if "fail" in outcomes.values() or proc.returncode else 0), outcomes
+        outcomes = None
+        if not timed_out and rc is not None and rc >= 0:
+            try:
+                with open(report, encoding="utf-8") as fh:
+                    outcomes = json.load(fh)
+                if not isinstance(outcomes, dict):
+                    outcomes = None
+            except (OSError, ValueError):
+                outcomes = None
+        collected = _collected(report + ".collected")
+        running, ended = _progress(report + ".progress")
+    return {"rc": None if timed_out else rc, "timeout": timed_out, "limit": RUN_TIMEOUT, "lines": None, "tail": [],
+            "what": "the Python tests", "outcomes": outcomes, "collected": collected, "running": running,
+            "ended": ended}
+
+
+def _collected(path: str) -> dict | None:
+    """The runner's list of the concrete test ids and of the ids that failed to load; None when it is not there or
+    not of that form."""
+    import json
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or not all(
+            isinstance(data.get(k), list) and all(isinstance(i, str) for i in data[k]) for k in ("ids", "broken")):
+        return None
+    return {"ids": data["ids"], "broken": data["broken"]}
+
+
+def _progress(path: str) -> tuple[str | None, int | None]:
+    """The test that ran last and the count of tests that ended, from the runner's progress record."""
+    import json
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return None, None
+    if not isinstance(data, dict):
+        return None, None
+    running, ended = data.get("running"), data.get("ended")
+    return (running if isinstance(running, str) else None,
+            ended if isinstance(ended, int) and not isinstance(ended, bool) else None)
 
 
 SKIPPED = -1
 BROKEN = -2
+CRASHED = -3
+TIMED_OUT = -4
 _MOD_LINE = re.compile(r"^\((pass|fail|skip|todo)\) (.*?)(?: \[[0-9.]+m?s\])?$")
 
 
@@ -355,17 +446,34 @@ def run_note(root: Path, ids: list[str], outcomes: dict[str, str], green: bool =
     """Why the owning tests have no outcome: the tests without one, and how the run that gave them ended: the shared
     green run of the mod (`green`), else the last run in `root`."""
     run = _LAST_RUN.get("green") if green else _LAST_RUN.get(str(root))
-    missing = [t.partition("::")[2] or t for t in ids
-               if outcomes.get(t, outcomes.get(outcome_id(t))) in ("broken", None)]
+
+    def of(kinds):
+        return [t.partition("::")[2] or t for t in ids if outcomes.get(t, outcomes.get(outcome_id(t))) in kinds]
+    # each missing outcome by its cause (#276): not collected or its class set-up failed, a run that crashed or was
+    # ended by a signal or whose report does not fit it, a run cut at RUN_TIMEOUT
+    parts = [f"{label}: {'; '.join(names)[:300]}" for label, names in (
+        ("no outcome for", of(("broken", None))), ("no valid report for", of(("crash",))),
+        ("no verdict for", of(("timeout",)))) if names]
+    head = "; ".join(parts) or "no outcome for: "
     if run is None:
-        return f" (no outcome for: {'; '.join(missing)[:300]}; no run recorded)"
-    limit = run.get("limit", RUN_TIMEOUT)
-    how = (f"timed out after {limit} s (scripts/replay_can_fail.py RUN_TIMEOUT)" if run["timeout"]
-           else f"ended with exit code {run['rc']}")
+        return f" ({head}; no run recorded)"
+    if run["timeout"]:
+        told = f"{run.get('what', 'the run')} timed out after {run.get('limit', RUN_TIMEOUT)} s " \
+               "(scripts/replay_can_fail.py RUN_TIMEOUT)"
+        if "ended" in run:
+            # from the runner's progress record and its list of the collected tests
+            total = len(run["collected"]["ids"]) if run.get("collected") else None
+            running, ended = run.get("running"), run.get("ended")
+            told += f"; the test running at the cut: {running.rpartition('.')[2] if running else 'none'}"
+            told += f"; tests that ended: {ended if ended is not None else 'unknown'}"
+            if total is not None and ended is not None:
+                told += f"; not started: {max(total - ended - (1 if running else 0), 0)}"
+    else:
+        told = f"{run.get('what', 'the run')} ended with exit code {run['rc']}"
     lines = "" if run.get("lines") is None else f", {run['lines']} test lines"
     tail = " | ".join(run["tail"])[-1500:]
     end = f"; end of its output: {tail}" if tail else ""
-    return f" (no outcome for: {'; '.join(missing)[:300]}; {run.get('what', 'the run')} {how}{lines}{end})"
+    return f" ({head}; {told}{lines}{end})"
 
 
 def _green_suite(root: Path = ROOT) -> dict[str, str] | None:
@@ -556,13 +664,23 @@ def _replay_one(belief: dict, proof: dict, root: Path = ROOT) -> tuple[bool, str
     if _text(target) != original:
         return False, "the file was not restored", set()
     if rc == SKIPPED:
-        return False, "an owning test was skipped under the mutation; a skip is no evidence", set()
+        return False, ("an owning test was skipped or is an expected failure under the mutation; that is no "
+                       "evidence"), set()
     if rc == BROKEN:
         return False, ("the mutation broke an import or a class set-up, so the owning tests did not run; "
                        "a red there proves nothing" + run_note(root, belief["runner"], outcomes)), set()
+    if rc == CRASHED:
+        return False, ("the test runner crashed, was ended by a signal or wrote a report that does not fit its run "
+                       "under the mutation; a red there proves nothing" + run_note(root, belief["runner"], outcomes)),\
+            set()
+    if rc == TIMED_OUT:
+        return False, ("the owning tests did not end in time under the mutation; a cut run is no evidence"
+                       + run_note(root, belief["runner"], outcomes)), set()
     red = {tid for tid, o in outcomes.items() if o == "fail"}
     if rc == 0:
         return False, "the owning tests stayed GREEN under the mutation: they do not carry this belief", red
+    if not red:   # a red needs a failed test, never an exit code alone (#276)
+        return False, "no owning test failed under the mutation; no evidence", set()
     return True, "red", red
 
 
@@ -570,13 +688,13 @@ def _answered_by_green(belief: dict, green: dict[str, str] | None) -> bool:
     return green is not None and any(is_mod_test(t) for t in belief["runner"])
 
 
-def _green_run(belief: dict, root: Path, green: dict[str, str] | None) -> int:
-    """The exit code of the owning tests on the unmutated tree. The mod's suite runs every *.test.ts at once, so one
-    run of the unmutated tree (`green`) answers the baseline of every belief of the mod: each belief ran the same 229
-    tests again, 36 runs of about 40 s in the harness_claude job (#122)."""
+def _green_run(belief: dict, root: Path, green: dict[str, str] | None) -> tuple[int, dict[str, str]]:
+    """The verdict code and the outcomes of the owning tests on the unmutated tree. The mod's suite runs every
+    *.test.ts at once, so one run of the unmutated tree (`green`) answers the baseline of every belief of the mod:
+    each belief ran the same 229 tests again, 36 runs of about 40 s in the harness_claude job (#122)."""
     if green is not None and any(is_mod_test(t) for t in belief["runner"]):
-        return run_mod_tests(belief["runner"], root, suite=green)[0]
-    return run_tests(belief["runner"], root, belief["belief"])[0]
+        return run_mod_tests(belief["runner"], root, suite=green)
+    return run_tests(belief["runner"], root, belief["belief"])
 
 
 def replay(belief: dict, root: Path = ROOT, green: dict[str, str] | None = None) -> tuple[bool, str]:
@@ -586,12 +704,16 @@ def replay(belief: dict, root: Path = ROOT, green: dict[str, str] | None = None)
         n = anchor_count(_text(target), proof["find"])
         if n != 1:
             return False, f"anchor occurs {n} times in {proof['file']} (must be exactly once)"
-    first = _green_run(belief, root, green)
+    first, seen = _green_run(belief, root, green)
     if first == SKIPPED:
         return False, "an owning test was skipped here (a missing tool?); a skip is no evidence"
     if first == BROKEN:
         return False, "an owning test cannot run here (an import or a class set-up fails); no evidence" + \
-            run_note(root, belief["runner"], {}, green=_answered_by_green(belief, green))
+            run_note(root, belief["runner"], seen, green=_answered_by_green(belief, green))
+    if first in (CRASHED, TIMED_OUT):
+        cause = "a crash" if first == CRASHED else "a timeout"
+        return False, ("the owning tests gave no verdict before the mutation (" + cause + "); no evidence"
+                + run_note(root, belief["runner"], seen, green=_answered_by_green(belief, green)))
     if first != 0:
         return False, "the owning tests are red before the mutation; no evidence"
     killed: set[str] = set()
@@ -630,12 +752,16 @@ def _baseline(belief: dict, root: Path, green: dict[str, str] | None = None) -> 
         n = anchor_count(_text(root / proof["file"]), proof["find"])
         if n != 1:
             return f"anchor occurs {n} times in {proof['file']} (must be exactly once)"
-    first = _green_run(belief, root, green)
+    first, seen = _green_run(belief, root, green)
     if first == SKIPPED:
         return "an owning test was skipped here (a missing tool?); a skip is no evidence"
     if first == BROKEN:
         return "an owning test cannot run here (an import or a class set-up fails); no evidence" + \
-            run_note(root, belief["runner"], {}, green=_answered_by_green(belief, green))
+            run_note(root, belief["runner"], seen, green=_answered_by_green(belief, green))
+    if first in (CRASHED, TIMED_OUT):
+        cause = "a crash" if first == CRASHED else "a timeout"
+        return ("the owning tests gave no verdict before the mutation (" + cause + "); no evidence"
+                + run_note(root, belief["runner"], seen, green=_answered_by_green(belief, green)))
     if first != 0:
         return "the owning tests are red before the mutation; no evidence"
     return None

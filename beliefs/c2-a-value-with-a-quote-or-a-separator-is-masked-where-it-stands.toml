@@ -1,0 +1,57 @@
+# c2-a-value-with-a-quote-or-a-separator-is-masked-where-it-stands: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c2-a-value-with-a-quote-or-a-separator-is-masked-where-it-stands"
+control = "C2"
+serves = ["M1.2"]
+statement = "A stored value with a quote is masked in a JSON string, written as \\\" or as \\u0022, and a stored value with @, : or + is masked as a part of a path or a query, also before trailing punctuation and after k: or k= in that part. A decoded value with a quote never takes a quote of the JSON around it (also one that starts with a quote and stands escaped in its token), and one whose quotes stand between letters or digits is masked also where it stands in plain text. The filler for a name service covers exactly these places, by the same search."
+kind = "invariant"
+runner = ["tests/test_redaction.py::JoinedValueTests::test_a_stored_value_with_a_quote_in_a_json_string_is_masked",
+          "tests/test_redaction.py::JoinedValueTests::test_a_stored_value_with_a_separator_in_a_slash_path_is_masked",
+          "tests/test_redaction.py::JoinedValueTests::test_a_joined_value_before_sentence_punctuation_is_masked",
+          "tests/test_redaction.py::JoinedValueTests::test_many_distinct_joined_parts_are_found_each_and_in_linear_time",
+          "tests/test_redaction.py::JoinedValueTests::test_a_value_that_ends_in_a_quote_never_takes_a_quote_of_the_json",
+          "tests/test_redaction.py::JoinedValueTests::test_a_value_with_a_quote_at_an_edge_keeps_the_json_whole",
+          "tests/test_redaction.py::JoinedValueTests::test_the_filler_covers_both_escapes_of_a_quote_in_either_order",
+          "tests/test_redaction.py::JoinedValueTests::test_the_filler_covers_a_percent_encoded_joined_value_exactly",
+          "tests/test_redaction.py::JoinedValueTests::test_the_filler_for_a_name_service_covers_these_values_too"]
+
+[[proof]]
+path = "no run of a JSON string body is a token"
+file = "maisecrets/redaction.py"
+find = "        tokens += [r for r in _JSON_RUN.findall(text)"
+replace = "        tokens += [r for r in []"
+
+[[proof]]
+path = "a run of a JSON string body starts at the letter of an escape"
+file = "maisecrets/redaction.py"
+find = "|\\\\.?\", re.DOTALL)"
+replace = "\", re.DOTALL)"
+
+[[proof]]
+path = "no part of a path is a candidate"
+file = "maisecrets/tool_output.py"
+find = "    for part in _PATH_SPLIT_RE.split(token):\n"
+replace = "    for part in []:\n"
+
+[[proof]]
+path = "a part of a path keeps its trailing punctuation"
+file = "maisecrets/tool_output.py"
+find = "dict.fromkeys((part, part.rstrip(\".,;:)\")))"
+replace = "(part,)"
+
+[[proof]]
+path = "a decoded value with a quote is searched everywhere"
+file = "maisecrets/redaction.py"
+find = "    if '\"' not in cand or not _LOOSE_QUOTE.search(cand):\n        return [cand]\n"
+replace = "    return [cand]\n"
+
+[[proof]]
+path = "a decoded value with a quote between letters is not searched where it stands in plain text"
+file = "maisecrets/redaction.py"
+find = "    if '\"' not in cand or not _LOOSE_QUOTE.search(cand):\n"
+replace = "    if '\"' not in cand:\n"
+
+[[proof]]
+path = "a candidate whose first quote an escape before it holds is searched without that escape"
+file = "maisecrets/redaction.py"
+find = "token[j:at] + cand if (at - j) % 2 and cand[lead:lead + 1] == '\"' else cand"
+replace = "cand"

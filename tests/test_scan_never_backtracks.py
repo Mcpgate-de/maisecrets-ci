@@ -227,16 +227,27 @@ class ThaiLabelTests(unittest.TestCase):
             return [line.split("\t")[0] for line in f if line.strip() and not line.startswith("#")]
 
     def test_a_long_run_after_a_thai_label_scans_in_linear_time(self):
+        # the first red shape ends the test: under a mutation each further shape backtracks too, and the test took 318 s
+        # to fail, past the replay's limit on a loaded runner (#276). A green run still reads every label and shape
+        red = []
+
+        def check(make, n, **at):
+            with self.subTest(**at):
+                try:
+                    assert_linear(self, lambda text: self.TH.findings(text, channel="tool"), make, n)
+                except AssertionError:
+                    red.append(at)
+                    raise
+            return not red
         for label in self.labels():
             for make in (lambda n: label + self.KO * n + "`", lambda n: label * (n // len(label)) + "`",
                          lambda n: (label + self.KO * 50) * (n // (len(label) + 50)) + "`",
                          lambda n: label + (self.KO + self.MARK) * (n // 2) + "="):
-                with self.subTest(label=label, shape=make(20)[:12]):
-                    assert_linear(self, lambda text: self.TH.findings(text, channel="tool"), make, 2000)
+                if not check(make, 2000, label=label, shape=make(20)[:12]):
+                    return
             # the label repeated: each later label in a failed run read the run again, which 8000 characters show
-            with self.subTest(label=label, shape="repeated"):
-                assert_linear(self, lambda text: self.TH.findings(text, channel="tool"),
-                              lambda n: label * (n // len(label)) + "`", 8000)
+            if not check(lambda n: label * (n // len(label)) + "`", 8000, label=label, shape="repeated"):
+                return
 
     def test_a_run_just_below_the_threshold_costs_no_more_than_one_above_it(self):
         # Thai letters and 130 Latin letters after the label, 80 times: below a threshold the vendored regex split them

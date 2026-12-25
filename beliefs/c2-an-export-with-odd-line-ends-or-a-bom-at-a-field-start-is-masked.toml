@@ -21,7 +21,7 @@ find = '''        if (moved or ob - oa != b - a'''
 replace = '''        if (ob - oa != b - a'''
 
 [[proof]]
-path = "the copy's export read keeps the fields of a record scan"
-file = "maisecrets/detection/export_cells.py"
-find = '''    with window_fields(c, copy_fields(text, norm.starts), 0, len(c)), \'''
-replace = '''    with window_fields(c, None, 0, len(c)), \'''
+path = "the copy's export read keeps the fields of a record scan (#210)"
+file = "maisecrets/detection/core.py"
+find = '''        with window_fields(norm.text, fields, 0, len(norm.text)):'''
+replace = '''        with contextlib.nullcontext():'''

@@ -188,6 +188,19 @@ def next_value(text: str, pos: int) -> int:
     return fields[2][i] if i < len(fields[2]) else len(text)
 
 
+def previous_value(text: str, pos: int) -> tuple:
+    """(start, end) of the string before the one that starts at `pos` in a record scan: from its start to the line
+    start of the field at `pos`; (pos, pos) when `pos` starts no string or the first one. An export whose rows stand in
+    the string before its header (#238)."""
+    fields = _FIELDS.get()
+    if fields is None or fields[0] is not text or len(fields[1]) != len(fields[2]):
+        return pos, pos
+    i = bisect.bisect_left(fields[2], pos)
+    if i < 1 or i >= len(fields[2]) or fields[2][i] != pos or fields[2][i - 1] >= fields[1][i]:
+        return pos, pos
+    return fields[2][i - 1], fields[1][i]
+
+
 @contextlib.contextmanager
 def record_fields(text: str, starts: list, values: list = ()):
     """In this block, field_start() knows the fields of `text` (the line start of each one, ascending) and

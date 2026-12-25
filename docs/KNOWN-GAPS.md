@@ -17,7 +17,16 @@ a to-do.
   around an address the cell is masked whole as a password). A password part can still stay in the
   clear beside an address where the row is not taken: a cell with a space in it after CR CR LF, a bar table in the
   next field, and a row behind spaces whose cell does not read as a password. A row whose name cell starts with `password:` can leave the part
-  before the comma in the clear (as in 0.9.64).
+  before the comma in the clear (as in 0.9.64). Rows in the string before the one with the header (#238)
+  are found only when that string holds nothing but rows of the header's width and one of them shows a password (a
+  URL or a value of three kinds of characters); a string with a line of prose before the rows gives nothing. One
+  Markdown row `| Password | value |` is found (#239) on the tool channel only when it stands alone: no bar row
+  directly before or after it in its string. Its value needs a sign, or lower and upper case and a digit with no run
+  of three letters of one case: a value with no sign such as `Summer2025` or `Kq7abcW9` is not masked there, because
+  it reads like a type or a release name (`OAuth2Token`, `Ubuntu22.04`). A tab pair needs a sign in every case.
+  Rows before the header take the same URL rule as rows after it: with a column of URLs, a word in the password
+  column of such a row is masked, as with the header first. In layout json a CSV table split
+  over two strings gives nothing, also with the header first (as before #238).
 - **The automaton of a search of many values takes about 250 bytes per node (#260).** It is built only for at most
   as many value characters as the text has and 65,536 more: 1 MB of distinct values on a text of 1 MB took 228 MB.
 - **Some URL-encoded copies of a stored value stay in the clear (#260).** A copy with each character encoded is
@@ -28,12 +37,25 @@ a to-do.
   into a valid one (`x%2` and `2…` read as `x%22…`, a quote), the decoded token holds no copy, and the rest of the
   value stays in the clear. The release before masked the whole token there, because it masked a token whole when its
   decoded copy held the value anywhere; Gate B of #260, round 4, named that a defect (a line is a token too).
+- **A stored value with a quote or a separator in it, in some joins (#265, #266).** The fingerprint search takes a
+  run of a JSON string body that holds an escaped quote (`"v": "ab\"cd"`) and each part of a path or a query
+  (`/srv/<user@host>/logs`, `?u=<a:b>&z=1`) as a candidate. Still in the clear: a value with a quote that a JSON text
+  escapes twice (a JSON document inside a JSON string, `\\\"`); a value with a quote and a space, or one of
+  `'`, `<`, `>`, brackets, `,` or `;`, in a JSON string; and a value that holds `/`, `?`, `&` or `#` and another
+  separator (`a/b@c`) inside a longer path. No rule reads a value with a raw quote after `password:`, so such a value
+  is masked only when it was stored before.
 - **A password export or table in other spellings of a line (#208).** An export or a bar or tab table is found at
   the start of a text, after a line end (LF, CRLF or CR alone), at the start of a field and behind an indent. In a
   tool result it is also found when its lines end with VT, FF, NEL, U+2028 or U+2029, and behind a BOM or a
   zero-width space at the start of a field (#275: the cleaned copy reads them). It is not found when its lines end with
   a literal `\n` or an HTML `<br>`, inside a JSON-encoded string (so not in layout json of findings_by_leaf), or in
   base64 or gzip (reported in #208; measured for `\n`, `<br>` and JSON, 2026-12-24). A typed prompt reads no table.
+  It is not found either when Markdown bold wraps its header row or its header cells (`**username,password**`,
+  `**username**,**password**`), also alone at the start of a text (measured while #210 was fixed, 2026-12-24).
+  An export whose header starts a field (fields=) behind its label is read in that field alone; the reads of all
+  fields share one budget of 100,000 characters plus 8 per character of the text. Fields that do not overlap never
+  spend it. Only a caller that gives overlapping fields with many different starts can spend it: the fields after
+  that are then read only as part of the whole text, where a header behind a label is not found.
 - **The middle of three `password=` values on one line.** In a line of three `password=<value>` pairs (each value of 30
   characters) the keyword rules read the first and the last value, not the middle one, also when no token is in it. A token inside the middle
   value keeps its own hit, and the rest of that value stays in the clear (#262 adds only what such a value would get).
@@ -47,6 +69,14 @@ a to-do.
   of a dict result on its own, without its key, the string `abc.<token>.xyz` under the key `password` has no label:
   the token keeps its hit and `abc.` and `.xyz` stay in the clear (as before #262). The library's findings_by_leaf
   reads a string after its key and masks the whole value.
+- **A Redis password outside a redis.conf line (#237).** The whole last word after `requirepass` or `masterauth` is
+  masked when the keyword starts the line, also behind a grep prefix (`file:`, `file:N:`, `N:` and the context forms
+  with `-`; a file name without a line number needs a `.` or a `/`). These stay in the clear unless another rule finds
+  the value: a quoted password with a space in it, a password of letters alone (`foobared`, also with a sign of a
+  sentence after it), a password shorter than 6 characters, a password with a word or a comment after it on the line,
+  a value that is a template or a marker as a whole (`<password>`, `${VAR}`), a line behind a log label without a dot
+  (`INFO: requirepass ...`), `CONFIG SET requirepass`, `redis-server --requirepass` and the sentinel keywords
+  (`sentinel auth-pass`).
 - **A Gitea or Forgejo access token without its name (#258).** A personal access token is 40 hex digits, the shape
   of a git commit id, so it is masked only where its context names it: after a key name with forgejo, codeberg or
   gitea (also the key of a structured field), after `Authorization: token`, in the line of `admin user
@@ -365,6 +395,13 @@ a to-do.
 - **An image in an MCP tool result passes as it is.** `read_image` acts on
   the Read tool, on a Bash output that Claude Code marks as an image, and on
   the images of a notebook; not on an MCP result.
+- **A large image as text is withheld (#206).** An image of about 2 MB or
+  more as base64 in a place that the AI reads as text (a shell output, an MCP
+  text block) uses up the 16 s of the tool-result check: the rules read it at
+  6 to 8 s per MB (measured). The result is then withheld, so nothing leaks,
+  but the image is lost. An image at a place the client sends as an image (an
+  MCP image block) is not read as text. A follow-up will let the rules read
+  only the parts of such an image that can spell a value.
 - **`block` stops the Read tool, not a shell read.** `pdftotext x.pdf -` or
   `strings` give the AI the text of the file; only secrets of a known form in
   it are masked. On Codex the PDF and image settings act on nothing measured.

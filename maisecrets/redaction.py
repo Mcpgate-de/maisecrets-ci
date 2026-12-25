@@ -533,10 +533,19 @@ def _shown(text: str, resolved: list) -> str:
     return "".join(parts) + text[end:] if parts else text
 
 
+# a run of a JSON string body: an escaped quote, backslash or slash, or a \uXXXX escape, stays in the run; any other
+# escape (`\n`, `\t`) is taken whole, so no run starts at its letter; it and the token separators end a run. Each
+# character starts at most one try, so the search is linear (#265)
+_JSON_RUN = re.compile(r"((?:\\[\"\\/]|\\u[0-9a-fA-F]{4}|[^\s\"'`<>()\[\]{},;\\])+)|\\.?", re.DOTALL)
+
+
 def _tokens(text: str) -> list:
     """The tokens whose candidates the fingerprint search tries: a value with spaces or quotes survives no tokenizer;
-    the rest of a KEY=value line does."""
+    the rest of a KEY=value line does, and a run of a JSON string body that holds an escaped quote (#265: the split at
+    the quote cut `"v": "ab\\"cd"` in two, and the escaped copy of a value with a quote stayed in clear)."""
     tokens = list(_TOKEN_SPLIT_RE.split(text))
+    if "\\" in text:
+        tokens += [r for r in _JSON_RUN.findall(text) if '\\"' in r or "\\u0022" in r]
     for line in text.splitlines():
         line = line.strip()
         tokens.append(line)
@@ -601,26 +610,50 @@ class _Encodings:
         if "%" in token:
             self.decoded = _percent_decoded(token)
 
-    def forms(self, cand: str) -> list:
-        """The pieces of the token that are an encoded copy of `cand`: each percent-encoded one (Gate B of #260, round
-        4: `?u=<v>&next=%2Fp%2F<v encoded>`), the JSON-escaped one, or the whole token as base64 or hex. Never the
-        whole token: a line is a token too, and a copy that no piece showed masked the whole line (Gate B, round 4)."""
+    def forms(self, cands: list) -> dict:
+        """{candidate: the pieces of the token that are an encoded copy of it}: each percent-encoded one (Gate B of
+        #260, round 4: `?u=<v>&next=%2Fp%2F<v encoded>`), the JSON-escaped one, or the whole token as base64 or hex.
+        Never the whole token: a line is a token too, and a copy that no piece showed masked the whole line (Gate B,
+        round 4). One search of the decoded token for all candidates: a find per candidate was quadratic in a path of
+        many values (codex review of #265)."""
         if self.by_value is None:
             self._build()
-        out = []
+        out: dict = {c: [] for c in cands}
         data, at = self.decoded
-        if data:
-            want = cand.encode("utf-8", "surrogatepass")
-            i = data.find(want)
-            while i >= 0:
-                a = at[i]
-                b = at[i + len(want)]
-                out.append(self.token[a:b])      # the plain value too: it stands in the text, and is masked anyway
-                i = data.find(want, i + len(want))
-        enc = self.by_value.get(cand)
-        if enc is not None and enc != cand:
-            out.append(enc)
+        if data and cands:
+            # latin-1 maps each byte to one character, so a place in the string is a place in the bytes
+            by_bytes = {c.encode("utf-8", "surrogatepass").decode("latin-1"): c for c in cands}
+            for i, want in occurrences(data.decode("latin-1"), by_bytes):
+                # the plain value too: it stands in the text, and is masked anyway
+                out[by_bytes[want]].append(self.token[at[i]:at[i + len(want)]])
+        for c in cands:
+            enc = self.by_value.get(c)
+            if enc is not None and enc != c:
+                out[c].append(enc)
         return out
+
+
+_LOOSE_QUOTE = re.compile(r'(?<![^\W_])"|"(?![^\W_])')     # a quote without a letter or digit on each side
+
+
+def _plain_forms(cand: str, token: str) -> list:
+    """The forms of a candidate that are searched as they are everywhere. A candidate with a quote that valid JSON
+    could write as its own (at an edge, or next to a character that is no letter or digit) only as it stands in the
+    token: `<v>"` decoded from `<v>\\"` took the closing quote of a later string `"<v>"` (codex review of #265). Where
+    a backslash run before the candidate escapes its first quote, the form takes that run: `"<v>` stands in `\\"<v>`
+    and took the opening quote of a later string `"<v>"` (Gate B of #265)."""
+    if '"' not in cand or not _LOOSE_QUOTE.search(cand):
+        return [cand]
+    lead = len(cand) - len(cand.lstrip("\\"))
+    out: dict = {}
+    at = token.find(cand)
+    while at >= 0:
+        j = at
+        while j > 0 and token[j - 1] == "\\":
+            j -= 1
+        out[token[j:at] + cand if (at - j) % 2 and cand[lead:lead + 1] == '"' else cand] = None
+        at = token.find(cand, at + 1)
+    return list(out)
 
 
 def _fingerprint_places(text: str, vault, prompt: bool, guard: _Guard, resolved: list = ()) -> list:
@@ -642,6 +675,7 @@ def _fingerprint_places(text: str, vault, prompt: bool, guard: _Guard, resolved:
         if _short(token, folds):
             continue
         encodings = _Encodings(token)
+        found: dict = {}
         for cand in dict.fromkeys(_candidates(token)):      # each candidate once per token
             if _short(cand, folds):
                 continue
@@ -656,12 +690,14 @@ def _fingerprint_places(text: str, vault, prompt: bool, guard: _Guard, resolved:
             # the encoded copy (base64, hex, URL, JSON escape) of the value in this token, also when the plain value
             # stands in the same token or elsewhere (Gate B of #260, rounds 2 and 3); the plain value is searched
             # where it stands
-            ref = Entry.from_meta(vault._index["entries"][key]).ref
-            for enc in encodings.forms(cand):
-                raws.setdefault(enc, (key, ref))
+            found[cand] = (key, Entry.from_meta(vault._index["entries"][key]).ref)
+        for cand, encs in encodings.forms(list(found)).items():
+            for enc in encs:
+                raws.setdefault(enc, found[cand])
             # the plain value where it stands; one that is absent from the text is found nowhere, at no scan of its
             # own (codex review of #260, round 6: a scan per distinct value was quadratic in their number)
-            raws.setdefault(cand, (key, ref))
+            for form in _plain_forms(cand, token):
+                raws.setdefault(form, found[cand])
     out = []
     for at, raw in occurrences(text, raws, guard.limit if guard.spans else None):
         key, ref = raws[raw]
@@ -1000,14 +1036,17 @@ def _again(text: str, pieces: list, kept: list, prompt: bool) -> list:
         if _short(token, folds):
             continue
         encodings = _Encodings(token)
+        found = {}
         for cand in dict.fromkeys(_candidates(token)):
             v = cand if cand in needles else folds.get(cand.casefold()) if folds and " " in cand else None
-            if v is None:
-                continue
-            # the encoded copy and the plain value, as above
-            for enc in encodings.forms(cand):
-                raws.setdefault(enc, needles[v])
-            raws.setdefault(cand, needles[v])
+            if v is not None:
+                found[cand] = needles[v]
+        # the encoded copy and the plain value, as above
+        for cand, encs in encodings.forms(list(found)).items():
+            for enc in encs:
+                raws.setdefault(enc, found[cand])
+            for form in _plain_forms(cand, token):
+                raws.setdefault(form, found[cand])
     needles = raws
     if not needles:
         return []
