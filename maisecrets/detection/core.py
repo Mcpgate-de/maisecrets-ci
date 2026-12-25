@@ -81,7 +81,7 @@ from .vendored_patches import (BETTERLEAKS_PATCHES, BETTERLEAKS_GLOBAL_FILTER_PA
 # defines it.
 from .text_index import (  # noqa: F401
     _NL_RE, _TEXT_INDEX, _text_index, _newlines, _line_start, _line_end, _positions, LABEL_RULES, KEYWORD_RULES,
-    _TEST_PATH_RE, _REAL_VALUE_FILE_RE, _TEST_MARKER_RE, _TEST_METHOD_RE, _CLASS_LINE_RE, _TEST_CLASS_LINE_RE,
+    _TEST_PATH_RE, _TEST_MARKER_RE, _TEST_METHOD_RE, _CLASS_LINE_RE, _TEST_CLASS_LINE_RE,
     _DIFF_FILE_RE, _GREP_PATH_RE, _TEST_LOOKBACK_LINES, is_test_path, in_test_code, field_start, copy_spans,
     window_spans, copy_fields, window_fields, field_spans,
 )

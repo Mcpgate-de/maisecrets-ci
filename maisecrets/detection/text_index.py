@@ -69,12 +69,13 @@ LABEL_RULES = _registry.LABEL_PREFIXES
 KEYWORD_RULES = _registry.KEYWORD_PREFIXES
 _TEST_PATH_RE = _LazyRx(r"(?:^|[/\\])(?i:tests?|__tests__|spec|testdata|test_data|e2e)[/\\]"
                            r"|(?:^|[/\\]|[a-z])Tests?\.\w+$"
-                           r"|(?:^|[/\\])[^/\\]*[._-]e2e[._-][^/\\]*$"
                            r"|(?:^|[/\\])(?:test_[^/\\]*|[^/\\]*_test\.\w+|[^/\\]*\.(?:test|spec)\.\w+|conftest\.py)$")
+# is_test_path reads these in the file name alone: in the whole path each start read the rest of its part (#279)
+_E2E_NAME_RE = _LazyRx(r"[._-]e2e[._-]")
 # a file of real values even under tests/: an .env, a recorded HTTP cassette (review, 2026-09-29)
-_REAL_VALUE_FILE_RE = _LazyRx(r"(?i)(?:^|[/\\])(?:\.env[^/\\]*|[^/\\]*\.env(?:\.[^/\\]*)?|[^/\\]*\.har"
-                                 r"|[^/\\]*\.har\.\w+|(?:cassettes?|(?:__)?recordings?(?:__)?|recorded|tapes|vcr"
-                                 r"|__nock-fixtures__)[/\\].*)$")
+_REAL_VALUE_NAME_RE = _LazyRx(r"(?i)(?:\.env[^/\\]*|[^/\\]*\.env(?:\.[^/\\]*)?|[^/\\]*\.har|[^/\\]*\.har\.\w+)$")
+_REAL_VALUE_DIR_RE = _LazyRx(r"(?i)(?:^|[/\\])(?:cassettes?|(?:__)?recordings?(?:__)?|recorded|tapes|vcr"
+                             r"|__nock-fixtures__)[/\\]")
 _TEST_MARKER_RE = _LazyRx(
     r"(?m)^(?:(?:async[ \t]+)?def[ \t]+test_?\w*[ \t]*\(|[ \t]*class[ \t]+Tests?(?:[A-Z_(:]|$)|[ \t]*@pytest\."
     r"|[ \t]*@Test\b|[ \t]*#\[test\]"
@@ -233,53 +234,28 @@ def record_fields(text: str, starts: list, values: list = ()):
 
 
 def is_test_path(path: str) -> bool:
-    return bool(path) and bool(_TEST_PATH_RE.search(path)) and not _REAL_VALUE_FILE_RE.search(path)
+    if not path:
+        return False
+    name = path[max(path.rfind("/"), path.rfind("\\")) + 1:]
+    if not (_TEST_PATH_RE.search(path) or _E2E_NAME_RE.search(name)):
+        return False
+    lf = path.rfind("\n", 0, len(path) - 1)   # a folder of real values counts with no LF after it but a last one
+    return not (_REAL_VALUE_NAME_RE.match(name) or _REAL_VALUE_DIR_RE.search(path, lf + 1))
 
 
-def in_test_code(text: str, start: int, path: str = "", known: dict | None = None) -> bool:
+def in_test_code(text: str, start: int, path: str = "") -> bool:
     """Whether the hit at `start` sits in test code: the file is a test file, a grep line names one, or a test
-    marker (`def test_`, `assert`, `describe(` …) stands in its line or in the 40 lines before it. `known`, a dict
-    that a caller keeps for many hits of one text and one path, holds the answer of the grep line once per line and
-    the answer of the markers once per line and field start: these read the whole line (#279). In a record scan the
-    grep line starts at the field start when the field starts inside the line: the path of an earlier field is no
-    path of this one, as for a window that starts at the field start."""
+    marker (`def test_`, `assert`, `describe(` …) stands in its line or in the 40 lines before it."""
     if is_test_path(path):
         return True
     line_start = _line_start(text, start)
-    grep_start = max(line_start, field_start(text, start))
-    if known is None or grep_start not in known:
-        grep = _grep_line_in_tests(text, grep_start, start)
-        if known is not None:
-            known[grep_start] = grep
-    else:
-        grep = known[grep_start]
-    if grep:
-        return True
-    if known is None:
-        return _markers_in_tests(text, start, line_start)
-    key = (line_start, field_start(text, start))   # all that the markers read of `start`
-    if key not in known:
-        known[key] = _markers_in_tests(text, start, line_start)
-    return known[key]
-
-
-def _grep_line_in_tests(text: str, line_start: int, start: int) -> bool:
-    """Whether the line of the hit is a grep line of a test file: `path:N:` or `path-N-` (a context line). It reads
-    the line inside the field of the hit: many fields on one line read their own part, not the rest of the line each
-    (#279)."""
-    end = min(_line_end(text, start), field_end(text, start))
-    m = _GREP_PATH_RE.match(text, line_start, end)
+    m = _GREP_PATH_RE.match(text, line_start)
     if m and is_test_path(m.group(1)):
         return True
     if not m:
-        ctx = grep_context_path(text[line_start:end])
+        ctx = grep_context_path(text[line_start:_line_end(text, start)])
         if ctx and is_test_path(ctx):   # as a match line (KNOWN-GAPS: a tests folder above a config file)
             return True
-    return False
-
-
-def _markers_in_tests(text: str, start: int, line_start: int) -> bool:
-    """Whether a test marker stands in the line of the hit or in the 40 lines before it, inside its field."""
     nl = _newlines(text)
     i = bisect.bisect_left(nl, line_start)       # the line of the hit is line i
     begin = nl[i - _TEST_LOOKBACK_LINES - 1] + 1 if i > _TEST_LOOKBACK_LINES else 0
