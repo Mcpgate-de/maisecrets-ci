@@ -153,6 +153,11 @@ a to-do.
     `\n` of the raw text inside JSON. As before #282, the label counts only after an odd run of backslashes.
   - a value that runs into a next label (`<value>/Authorization: bearer <value>`, also with `=`) is masked with
     that label up to its colon, as before #282; the value after the next label is a hit of its own.
+- **A name that is a scheme word, right before a credential stand-in (#243, #285).** The name service does not mask
+  a first name or a surname such as Basic, Bearer or Token when spaces and the stand-in of a credential follow it (a
+  secret key, an intact reference, `<CREDENTIAL_` and 12 hex digits, or a reference that a gateway pass rewrote). The
+  stand-in is in the text only after a tool or the gateway replaced a secret. Since #243 this holds for intact
+  references too; #285 adds the rewritten form. After another name span the surname stays a name.
 - **A private key after a key cut short (#252).** A key cut short is a BEGIN line with no END line. A full key after
   it is masked when its body reads as key material (docs/DETECTION.md). These keys after a cut key stay in the clear,
   as in the release before #252:
