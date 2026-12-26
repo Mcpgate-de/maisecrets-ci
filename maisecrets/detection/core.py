@@ -1755,9 +1755,9 @@ class Detector(_LabelNumbers):
                 t, channel, path, fields=f, deadline=deadline), deadline)) is not None:
             return lf   # #253
         from .remote import OFF, Result
-        from .field_lines import _LONE_HELD, after_keys, lone_after
+        from .field_lines import _LONE_HELD, Deferred, after_keys, lone_after
         with _timing.counted(text) as done, _reuse(text, channel):   # where the time went (#114); copies once (#67)
-            held = _LONE_HELD.set(True)   # #240 runs after the remote answer: its hits never hide a span from it
+            held = _LONE_HELD.set(deferred := Deferred())   # #240 and #284 run after the remote answer: lone_after
             try:
                 with _late.held():   # the answer is read against these, as before the key rule; the key parts come last
                     found = self.findings(text, channel, path, fields=fields, deadline=deadline)
@@ -1782,7 +1782,8 @@ class Detector(_LabelNumbers):
                          if text[s:e] not in allowed]
                 found = sorted(found + extra, key=lambda m: (m.start, m.end)) if extra else found
             if fields:
-                found = self._run(lone_after, text, found, fields, channel, keys, deadline, path, status, wide)
+                found = self._run(lone_after, text, found, fields, channel, keys, deadline, path, status, wide,
+                                  deferred)
             done(n)   # after the last step: a cut in it reports no full count
         return Result(_enclosing.merge(text, _late.last(text, found, keys), wide), status)
 

@@ -897,14 +897,19 @@ def _by_leaf(detector, obj, channel: str, layout: str, numbers: bool, label, kwa
         if jtext is not None or run is None:   # a detector of your own that wraps one: no last step (#245)
             return found
         held = _hold_count(rec, outer, counted_from)   # a string is scanned to its end after the last step only
+        later: list = []   # the hits of #284: admitted after every step of before (_union_last)
         try:
-            out = _added_last(run, found, every, lab, channel, kwargs)
+            out = _added_last(run, found, every, lab, channel, kwargs, later)
         except ScanIncomplete as e:   # the step of #240 did not run: no string that it reads is read to its end
             from .field_lines import lone_waits
             waiting = lone_waits(lab)
             e.read = [x for x in e.read or () if not waiting(x)]
-            raise
-        res = _lone_last(run, out, every, lab, channel, kwargs.get("deadline"), kwargs.get("path", ""))
+            raise _unread(e, later) from None
+        try:
+            res = _lone_last(run, out, every, lab, channel, kwargs.get("deadline"), kwargs.get("path", ""))
+            res = _union_last(run, res, every, later, channel, kwargs)
+        except ScanIncomplete as e:
+            raise _unread(e, later) from None
         if held:
             rec.add(chars_scanned=held)
         return res
@@ -918,20 +923,20 @@ def _hold_count(rec, outer: bool, counted_from: int) -> int:
     return held
 
 
-def _added_last(run, found: list, every: list, lab, channel: str, kwargs: dict) -> list:
-    """A string with a line break after its label read alone, as at a line start; its new values spread (#245)."""
-    from .field_lines import record_added, replaced
+def _added_last(run, found: list, every: list, lab, channel: str, kwargs: dict, later=None) -> list:
+    """A string with a line break after its label read alone, as at a line start; its new values spread (#245).
+    `later` gets the hits of #284 for _union_last."""
+    from .field_lines import record_added
     read = None
     try:
         with read_again():
-            new = run(record_added, found, every, lab, channel, kwargs)
+            new = run(record_added, found, every, lab, channel, kwargs, later)
     except ScanIncomplete as e:
         if len(e.findings) == len(found):
             raise _timing.attach(e) from None
         new, read = e.findings[len(found):], {id(x) for x in e.read}   # the new values spread before it raises
     out = found
     if new:
-        found = replaced(found, new)   # a longer hit took the union with the findings it overlaps (#284)
         try:
             out = _spread(found + new, every, new, kwargs.get("deadline"))
         except ScanIncomplete as e:
@@ -940,6 +945,38 @@ def _added_last(run, found: list, every: list, lab, channel: str, kwargs: dict) 
     if read is not None:
         raise _timing.attach(ScanIncomplete(out, "deadline", [x for x in every if id(x) in read]))
     return out
+
+
+def _unread(e: ScanIncomplete, later: list) -> ScanIncomplete:
+    """A cut after record_added: a string with a hit of #284 is not read to its end (_union_last did not finish)."""
+    if later and e.read:
+        wait = {id(leaf) for leaf, _m, _lone in later}
+        e.read = [x for x in e.read if id(x) not in wait]
+    return e
+
+
+def _union_last(run, res: list, every: list, later: list, channel: str, kwargs: dict) -> list:
+    """#284, after #245, #240 and their spreads: the hits of `later` that add to `res` (record_union), without the
+    findings a union replaced; the new values spread as found (exact), into free characters only (_spread_exact: one
+    lookup per run of a string, also for many unions that share their runs; codex round 4: the rarest-run index of
+    _spread tried each union in each string that held its runs)."""
+    from .field_lines import record_union, replaced
+    if not later:
+        return res
+    try:
+        new = run(record_union, res, every, later, channel, kwargs)
+    except ScanIncomplete as e:
+        raise _timing.attach(e) from None
+    if not new:
+        return res
+    out = replaced(res, new) + new
+    source = [(leaf, m) for leaf, m in new if _RUN.search(leaf.value, m.start, m.end)]   # _spread_exact needs a run
+    if not source:
+        return out
+    try:
+        return _spread(out, every, source, kwargs.get("deadline"), True)
+    except ScanIncomplete as e:
+        raise _timing.attach(e) from None
 
 
 def _lone_last(run, out: list, every: list, lab, channel: str, deadline, path: str = "") -> list:

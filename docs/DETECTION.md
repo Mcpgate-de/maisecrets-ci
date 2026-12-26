@@ -242,20 +242,24 @@ d.findings("0171 4829173", channel="tool")                                      
   string gives the output that the record scan inflated from its pool: the step inflates no run again. A hit inside
   the string is added where it overlaps no finding (in findings_with, no key part either). Then (#284) a string
   with a lone CR is read a second time, where a lone CR ends a line as an LF does (a CR at the end of the string
-  too); the first read keeps its hits, as a rule of your own may take a CR inside a value. A hit that holds each
-  finding it overlaps whole and reaches past them replaces them with one finding of its span (`requirepass
-  <IBAN>-…` is one SECRET, not an IBAN and a clear tail), but only after every hit of the first read of every span
-  is added (a union never takes their characters), only up to a closing tag (`</`) in it, and only where the string
-  alone, read once by the rules of the step and the rules of those findings, gives the hit too, so a rule that ranks
-  before it and holds a part of it keeps its finding. Not by every rule: that read was a second scan of each such
-  string (1 MB: seven times the time of the scan of before). A hit of the second read is added on free characters
-  or as such a union. The finding takes the rule and type of the longest SECRET among them (a card
+  too); the first read keeps its hits, as a rule of your own may take a CR inside a value. The hits of #284 wait
+  until every step of before ran: this step and its spread, and the password alone on a first line (#240) and its
+  spread (in findings_with after the name service). Only then a hit of the second read is added on free characters,
+  and a hit that holds each finding it overlaps whole and reaches past them replaces them with one finding of its
+  span (`requirepass <IBAN>-…` is one SECRET, not an IBAN and a clear tail). So each character that a step of before
+  masked stays masked. A union ends before a closing tag (`</`) in it and, with `fields=`, before a field that starts
+  inside it (at the first separator after the findings it holds: `,next=ok` after the value stays out). It is taken
+  only where the string alone, read once by the rules of the step and the rules of those findings, gives the hit
+  too, so a rule that ranks before it and holds a part of it keeps its finding. Not by every rule: that read would be
+  a second full scan of each such string. The finding takes the rule and type of the longest SECRET among them (a card
   number inside a password is no card of a person), else of the longest; the hit on a tie. Every other finding of the
   scan of before stays as it was. A label-rule hit is a fixture as in the scan
   of the text (with `fields=` a test marker before the span counts). In a record a new value spreads to the other
-  strings as any value does. A detector of your own that wraps one (no `_run`) does not take the step in a record.
+  strings as any value does; a value of #284 spreads as found (exact, as for #240), into free characters only, with
+  one lookup per run of a string. A detector of your own that wraps one (no `_run`) does not take the step in a record.
   Past the deadline the step and its spread raise ScanIncomplete; `read` leaves out each string that the step has not
-  read yet and each string that the spread of its values has not searched. A cut keeps the hits of the spans read
+  read yet, each string that the spread of its values has not searched, and each string with a hit of #284 when the
+  cut comes before those hits were admitted (they are then not added). A cut keeps the hits of the spans read
   before it (their fixture check runs to its end) and the findings of the scan before the step, also where they stand
   after a span that the step has not read. A span apart from the spans before it is
   always read; spans that nest are read up to twice the text's length and 4,096 characters more (their own characters),

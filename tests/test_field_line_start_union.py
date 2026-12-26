@@ -260,11 +260,45 @@ class TheCostOfAUnion(unittest.TestCase):
             return real_on(part, rules)
         with mock.patch.object(field_lines, "_alone", alone), mock.patch.object(field_lines, "_on", on):
             got = record(self.d, CONTAINERS["description"](text), text)
-        self.assertEqual(len(got), lines, "premise: a union per line")
+        values = [f"{IBAN}-x{i}" for i in range(lines)]
+        want = sorted((text.index(v + "\r"), text.index(v + "\r") + len(v), "SECRET") for v in values)
+        self.assertEqual(got, want, "premise: a union per line, the whole password")   # next: the IBANs only
         # the read as the text is, the read where a lone CR ends a line, the confirmation of the unions
         self.assertEqual(len(calls["alone"]), 3)
         self.assertNotIn(None, calls["alone"])
         self.assertLessEqual(calls["on"], 3)   # per read of the string, never per union
+
+    def test_many_unions_that_share_their_runs_spread_in_linear_time(self):
+        # codex round 4 HIGH: unions that differ only in their signs share every run, and the rarest-run index of
+        # _spread tried each of them in each string that holds those runs: 4,000 lines took 4.9 s in the spread, the
+        # exact spread of #240 takes 0.05 s (one lookup per run of a string)
+        import time
+        from unittest import mock
+        signs = "!#$%&+-./:=?@^~"   # no `*`: three of them are Markdown emphasis
+
+        def mark(i: int) -> str:
+            out = ""
+            for _ in range(12):
+                out, i = out + signs[i % len(signs)], i // len(signs)
+            return out
+        n = 4000
+        values = [f"{IBAN}{mark(i)}commonsuffix" for i in range(n)]
+        obj = {"notes": "note\n" + "".join(f"requirepass {v}\r" for v in values),
+               "copies": [f"{IBAN} and commonsuffix {i}" for i in range(n)]}
+        real, spent = leaves._spread, [0.0]
+
+        def spread(*a, **k):
+            t0 = time.process_time()
+            try:
+                return real(*a, **k)
+            finally:
+                spent[0] += time.process_time() - t0
+        with mock.patch.object(leaves, "_spread", spread):
+            got = leaves.findings_by_leaf(self.d, obj, "tool")
+        unions = {leaf.value[m.start:m.end] for leaf, m in got if leaf is not None and leaf.path == ("notes",)
+                  and m.type == "SECRET"}
+        self.assertEqual(unions, set(values), "premise: a union per line")
+        self.assertLess(spent[0], 1.0)
 
 
 def given(patterns) -> Detector:
@@ -327,6 +361,61 @@ class NoCharacterOfNextIsLost(unittest.TestCase):
         for how, got in reads(d, text).items():
             with self.subTest(read=how):
                 self.assertEqual(got, [(start, start + len(value), "SECRET")])
+
+    def test_a_value_of_the_second_read_spreads_only_after_the_password_alone_on_a_first_line(self):
+        # codex round 4 BLOCKER 1, built-in rules: the Redis value that the read where a lone CR ends a line found in
+        # one string spread into another before #240 read it, and took the place of its longer finding there
+        d = detector()
+        value = "Ab3d" + "E5gH" + "9k"
+        body = value + "!" + "Xy7" + "Zq2" + "\nnext"
+        for order in ("notes", "body"):
+            obj = {"issue": {"notes": "x\rrequirepass " + value + "\rmore", "body": body}}
+            if order == "body":
+                obj = {"issue": {"body": body, "notes": obj["issue"]["notes"]}}
+            got = {(tuple(leaf.path), m.start, m.end) for leaf, m in leaves.findings_by_leaf(d, obj, "tool")
+                   if leaf is not None}
+            with self.subTest(first=order):
+                self.assertIn((("issue", "body"), 0, 17), got)   # next: [0,17), the password alone on its line
+                self.assertNotIn((("issue", "body"), 0, 10), got)
+                self.assertIn((("issue", "notes"), 14, 24), got)
+
+    def test_a_value_of_the_second_read_spreads_into_free_characters(self):
+        # after every step of before, a value of #284 spreads to the other strings of the record as found (exact)
+        d = detector()
+        value = "Ab3d" + "E5gH" + "9k"
+        obj = {"issue": {"notes": "x\nnote\rrequirepass " + value + "\rmore", "title": f"see {value} there"}}
+        got = sorted((tuple(leaf.path), m.start, m.end) for leaf, m in leaves.findings_by_leaf(d, obj, "tool")
+                     if leaf is not None)
+        self.assertEqual(got, [(("issue", "notes"), 19, 29), (("issue", "title"), 4, 14)])   # next: none
+
+    def test_a_hit_of_the_second_read_takes_no_place_of_the_password_alone_on_a_first_line(self):
+        # codex round 4 BLOCKER 2, a rule of your own: the read where a lone CR ends a line gave a short capture, and
+        # #240 then refused its longer finding of the whole first line (next: [0,13)) in each API
+        d = given((r"(?m)^([A-Za-z0-9]{6})(?=.{7}$)",))
+        body = "Ab3d" + "E5" + "!" + "Gh7J" + "k9" + "\r" + "synth-ticket" + "\n" + "more"
+        self.assertEqual(spans_with_fields(d, body, (0,)), [(0, 13)])
+        text = "notes: " + body
+        got = d.findings_with(text, "tool", fields=[(7, len(text), ("notes",))]).findings
+        self.assertEqual([(m.start - 7, m.end - 7) for m in got], [(0, 13)])
+        got = sorted((m.start, m.end) for leaf, m in leaves.findings_by_leaf(d, {"title": "t", "notes": body}, "tool")
+                     if leaf is not None and leaf.value == body)
+        self.assertEqual(got, [(0, 13)])
+
+    def test_a_union_stops_before_a_field_that_starts_inside_it(self):
+        # codex round 4 MEDIUM: the Redis rule takes one word, and `,next=ok` after the value is a field of its own
+        d = detector()
+        value = IBAN + "-extra-testpass9"
+        pre, body = "description: ", f"requirepass {value},next=ok\nbind x"
+        text = pre + body
+        k, start = text.index("ok\n"), len(pre) + 12
+        outer = (len(pre), len(text), ("description",))
+        for inner in ((k, k + 2), (text.index("next="), k + 2)):
+            got = [(m.start, m.end, m.type)
+                   for m in d.findings(text, "tool", fields=[outer, (*inner, ("description", "next"))])]
+            with self.subTest(inner=inner):
+                self.assertEqual(got, [(start, start + len(value), "SECRET")])
+        # with no field inside it the comma may be a part of the password: the union holds it
+        self.assertEqual([(m.start, m.end) for m in d.findings(text, "tool", fields=[outer])], [(start, k + 2)])
 
     def test_a_long_run_of_cr_before_an_lf_costs_linear_time(self):
         # e7f2d8ae's pattern `\r+(?![\r\n])` retried the run from each of its CRs: the square of the run (10.9 s)

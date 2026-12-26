@@ -159,7 +159,7 @@ replace = '''    return added(text, kept, [sp[:2] for sp in spans], channel, pat
 [[proof]]
 path = "a record scan reads its strings"
 file = "maisecrets/detection/leaves.py"
-find = '''            new = run(record_added, found, every, lab, channel, kwargs)
+find = '''            new = run(record_added, found, every, lab, channel, kwargs, later)
 '''
 replace = '''            new = []
 '''
@@ -179,7 +179,7 @@ replace = '''    hits = list(hits)'''
 [[proof]]
 path = "a deadline in a span stops the scan"
 file = "maisecrets/detection/field_lines.py"
-find = '''        raise core.ScanIncomplete(_in_order(out, taken.gone), cut.reason) from None'''
+find = '''        raise core.ScanIncomplete(sorted(out, key=lambda m: (m.start, m.end)), cut.reason) from None'''
 replace = '''        return out'''
 
 [[proof]]
@@ -288,8 +288,8 @@ replace = '''    if True:'''
 [[proof]]
 path = "the fixtures are checked after every read"
 file = "maisecrets/detection/field_lines.py"
-find = '''            todo.append((a, got, extra))'''
-replace = '''            out += _kept(text, path, taken, [(a, got, extra)])'''
+find = '''            todo.append((a, got, extra, part, ("", tail) if tail else ("",)))'''
+replace = '''            out += _kept(text, path, taken, [(a, got, extra, part, ("", tail) if tail else ("",))], items)'''
 
 [[proof]]
 path = "a cut of findings_with keeps the key parts"
@@ -300,7 +300,7 @@ replace = '''            pass'''
 [[proof]]
 path = "a cut keeps the hits of the spans read before it"
 file = "maisecrets/detection/field_lines.py"
-find = '''        out += _kept(text, path, taken, todo, whole)
+find = '''        out += _kept(text, path, taken, todo)
         raise core.ScanIncomplete('''
 replace = '''        raise core.ScanIncomplete('''
 
@@ -359,8 +359,8 @@ replace = '''            steps += 1 if by_key else 0'''
 [[proof]]
 path = "the fixture check of the step runs with no deadline"
 file = "maisecrets/detection/field_lines.py"
-find = '''    out, held, whole, later = [], _DEADLINE.set(None), whole or {}, []'''
-replace = '''    out, held, whole, later = [], _DEADLINE.set(_DEADLINE.get()), whole or {}, []'''
+find = '''    out, held = [], _DEADLINE.set(None)'''
+replace = '''    out, held = [], _DEADLINE.set(_DEADLINE.get())'''
 
 [[proof]]
 path = "a few places of a key run, not 64, take the path of the places"
