@@ -221,14 +221,26 @@ COMMANDS_COWORK = ("When you name a maisecrets command to the user, write /maise
 NAMES_OFF_COWORK = "maisecrets masks no names in this Cowork task: {why}."
 
 
+def _ssh_form_rule(cfg: dict | None) -> str:
+    """#281: the ssh form the hook reads, for the session text of Claude Code (the ask goes to the person only; Codex
+    reads the form in its refusal). Imported only with ssh_consent on; a failure costs this sentence only."""
+    if not (cfg or {}).get("ssh_consent"):
+        return ""
+    try:
+        from . import consent_lessons
+        return " " + consent_lessons.FORM_RULE
+    except Exception as exc:  # noqa: BLE001 - the session start must not depend on the lesson module
+        _debug(f"ssh form rule: {type(exc).__name__}")
+        return ""
+
+
 def session_context(cfg: dict | None = None, client: str = "claude") -> str:
     """What the model reads at the session start: the primer, the form of a command for the person, and in Cowork,
     while no name source is set, that names are not masked there and why (cowork.names_off)."""
-    from . import consent_lessons, cowork
+    from . import cowork
     if client == "codex":
         return primer(cfg, client) + " " + COMMANDS_CODEX
-    # #281: the ask goes to the person only; Codex reads the form in its refusal
-    ssh = " " + consent_lessons.FORM_RULE if (cfg or {}).get("ssh_consent") else ""
+    ssh = _ssh_form_rule(cfg)
     if not cowork.active():
         return primer(cfg, client) + " " + COMMANDS_CLAUDE + ssh
     text = primer(cfg, client) + " " + COMMANDS_COWORK + ssh

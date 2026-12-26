@@ -5,22 +5,28 @@ Claude Code shows the ssh consent question to the person only. The agent reads t
 record (pend), and the PostToolUse or PostToolUseFailure of the same call takes it once (take).
 
 The records live in a file of their own, never in the consent store: a lesson that fails, a malformed record or a
-file that cannot be read costs the lesson only, never an approval, a code or an ask count. Best effort: the post path
-reads the file once with no retry, a lock waits LOCK_SECONDS at most, and a record lives LESSON_SECONDS. A record holds
-the lesson's kind and its expiry; its key is a hash of session, agent and call id. No host, no command, no value.
+file that cannot be read costs the lesson only, never an approval, a code or an ask count. Strictly best effort, as
+pend runs on the path of the ask (Codex review round 3, M3): each operation runs in a worker thread that the hook
+waits for BUDGET_SECONDS at most; the lock does not wait (busy: no lesson); a file over MAX_BYTES is not parsed; the
+write has no fsync and one rename with no retry; any error costs the lesson. A record lives LESSON_SECONDS. A record
+holds the lesson's kind and its expiry; its key is a hash of session, agent and call id. No host, no command, no value.
 """
 from __future__ import annotations
 
 import hashlib
 import json
+import os
+import threading
 import time
 
-from .vault import HOME, _lock_for, atomic_write
+from .vault import HOME, _lock_for
 
 STORE = "consent-lessons.json"
+LOCK = ".consent-lessons.lock"
 LESSON_SECONDS = 3600           # a call that never reports back (the person said no)
 MAX_RECORDS = 64                # abandoned asks: the earliest expiry goes first
-LOCK_SECONDS = 0.5
+MAX_BYTES = 16384               # 64 records take about 6 KB; a larger file is not parsed on the ask path
+BUDGET_SECONDS = 0.2            # the longest a hook waits for a lesson operation
 
 FORM_RULE = ("Start ssh as its own command, as ssh HOST 'remote command'. With . or source, an alias, eval or a "
              "variable as the program in the same command, maisecrets cannot read the call and asks the user.")
@@ -36,7 +42,7 @@ LESSONS = {
                 "real change to ~/.ssh still asks."),
 }
 # the lesson of each reason category of ssh_consent (Call.cat); a category not listed here gets no lesson:
-# a startup file, rsync's own remote shell, a transport setting (GIT_SSH_COMMAND), any new reason
+# "none" (no advice fits), a startup file, rsync's own remote shell, a transport setting, any new reason
 BY_CATEGORY = {"form": "form", "length": "length", "ssh-dir": "ssh-dir"}
 
 _now = time.time
@@ -70,47 +76,90 @@ def _live(data: object) -> dict:
 
 
 def _read() -> dict | None:
-    """One read, no retry: the records, {} for a missing or malformed file, None for a file that cannot be read."""
+    """One read of at most MAX_BYTES, no retry: the records, {} for a missing or malformed file, None for a file that
+    cannot be read or is too large (left as it is)."""
     try:
-        text = _path().read_text(encoding="utf-8")
+        with _path().open("rb") as f:
+            raw = f.read(MAX_BYTES + 1)
     except FileNotFoundError:
         return {}
     except OSError:
         return None
+    if len(raw) > MAX_BYTES:
+        return None
     try:
-        return _live(json.loads(text))
+        return _live(json.loads(raw.decode("utf-8")))
     except ValueError:
         return {}
 
 
+def _write(data: dict) -> None:
+    """A temp file and one rename: no fsync and no retry (a lost lesson is the price; the consent store keeps both)."""
+    path = _path()
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(json.dumps(data, sort_keys=True))
+        os.replace(tmp, path)
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def _bounded(fn, *args):
+    """Run fn in a daemon thread and wait BUDGET_SECONDS at most: a stalled disk costs the lesson, never the ask or
+    the result (the hook has a timeout of its own). An error, or no answer in time, gives None."""
+    out: list = []
+
+    def run():
+        try:
+            out.append(fn(*args))
+        except Exception:  # noqa: BLE001 - best effort: any error costs the lesson only
+            pass
+
+    worker = threading.Thread(target=run, name="maisecrets-consent-lesson", daemon=True)
+    worker.start()
+    worker.join(BUDGET_SECONDS)
+    return out[0] if out else None
+
+
+def _pend(key: str, kind: str) -> None:
+    with _lock_for(HOME / LOCK).held(0):        # busy: LockTimeout, no lesson
+        data = _read()
+        if data is None:
+            return                              # a file that cannot be read is left as it is
+        data[key] = {"kind": kind, "until": _now() + LESSON_SECONDS}
+        if len(data) > MAX_RECORDS:
+            data = dict(sorted(data.items(), key=lambda kv: kv[1]["until"])[-MAX_RECORDS:])
+        _write(data)
+
+
 def pend(session: str | None, agent: str | None, call: str | None, kind: str | None) -> None:
-    """PreToolUse returned the question for this call: its lesson waits for the call's post event."""
+    """PreToolUse returns the question for this call: its lesson waits for the call's post event."""
     if not (isinstance(session, str) and session and isinstance(call, str) and call and isinstance(kind, str)
             and kind in LESSONS):
         return
-    with _lock_for(HOME / ".consent-lessons.lock").held(LOCK_SECONDS):
-        data = _read()
-        if data is None:
-            return                   # a file that cannot be read is left as it is
-        data[_key(session, agent, call)] = {"kind": kind, "until": _now() + LESSON_SECONDS}
-        if len(data) > MAX_RECORDS:
-            data = dict(sorted(data.items(), key=lambda kv: kv[1]["until"])[-MAX_RECORDS:])
-        atomic_write(_path(), json.dumps(data, sort_keys=True))
+    _bounded(_pend, _key(session, agent, call), kind)
 
 
-def take(session: str | None, agent: str | None, call: str | None) -> str | None:
-    """The lesson of this call, once; None without one. A miss reads the file once: no lock, no write, no parse of
-    the command."""
-    if not (isinstance(session, str) and session and isinstance(call, str) and call):
-        return None
-    key = _key(session, agent, call)
+def _take(key: str) -> str | None:
     data = _read()
     if not data or key not in data:
-        return None
-    with _lock_for(HOME / ".consent-lessons.lock").held(LOCK_SECONDS):
+        return None                             # a miss: one read, no lock, no write
+    with _lock_for(HOME / LOCK).held(0):
         data = _read()
         rec = (data or {}).pop(key, None)
         if rec is None:
             return None
-        atomic_write(_path(), json.dumps(data, sort_keys=True))
+        _write(data)
     return LESSONS[rec["kind"]]
+
+
+def take(session: str | None, agent: str | None, call: str | None) -> str | None:
+    """The lesson of this call, once; None without one. No parse of the command."""
+    if not (isinstance(session, str) and session and isinstance(call, str) and call):
+        return None
+    return _bounded(_take, _key(session, agent, call))

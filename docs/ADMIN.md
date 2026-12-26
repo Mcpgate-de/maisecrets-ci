@@ -390,13 +390,15 @@ nothing (#141). A comment after the remote words (`ssh lb1 uptime # note`) is no
   start. After a question about an unreadable form that you allowed, it reads
   the form again in the result of that call; after a no, only the session
   start tells it. This is best effort: the lesson waits at most one hour for
-  the result, in a small file of its own (`consent-lessons.json`), and a
-  file that cannot be read costs the lesson, never an approval. A subagent
+  the result, in a small file of its own (`consent-lessons.json`). A file
+  that is busy, slow or cannot be read costs the lesson, never an approval,
+  and it never delays the question. A subagent
   does not get the session start text (maisecrets has no SubagentStart
   hook); it reads the form only in the result of an allowed call. A command
   over the length limit gets "shorten the command", a script whose text
-  names a path under `~/.ssh` gets "use the file edit tool", and a startup
-  file, `rsync -e`, a transport setting (`GIT_SSH_COMMAND`,
+  names a path under `~/.ssh` (a path part exactly `.ssh`) gets "use the
+  file edit tool", and a startup file, `rsync -e` or `RSYNC_RSH`, a name
+  such as `report.sshlog`, a transport setting (`GIT_SSH_COMMAND`,
   `core.sshCommand`) or any other reason gets nothing. Other questions (a
   write, changed ssh files, a value) still come. Codex keeps its own
   refusal, which names the form `ssh HOST 'remote command'` for every

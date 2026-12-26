@@ -9,6 +9,7 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -2231,6 +2232,10 @@ class AgentLearnsTheReadableFormOfIssue281Tests(unittest.TestCase):
     def setUp(self):
         _reset()
         self.addCleanup(_unserve_all)
+        # a loaded test machine must not cost a lesson that these tests expect; the budget tests set it back
+        budget = mock.patch.object(consent_lessons, "BUDGET_SECONDS", 10)
+        budget.start()
+        self.addCleanup(budget.stop)
 
     def test_the_session_text_names_the_readable_form_where_consent_asks(self):
         from maisecrets import cowork
@@ -2244,6 +2249,19 @@ class AgentLearnsTheReadableFormOfIssue281Tests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"CLAUDE_CODE_ENTRYPOINT": cowork.ENTRYPOINT}):
             self.assertIn(_FORM_281, hooks.session_context(ON, "claude"), "Cowork runs Claude Code and asks too")
         self.assertNotIn("Start ssh", hooks.session_context(ON, "codex"), "Codex reads the form in its refusal")
+
+    def test_a_lesson_module_that_fails_to_import_never_stops_the_session_start(self):
+        # Opus review round 3, LOW-2: imported only with consent on, and its failure costs the sentence only
+        import maisecrets
+        saved = maisecrets.__dict__.pop("consent_lessons")
+        self.addCleanup(setattr, maisecrets, "consent_lessons", saved)
+        with mock.patch.dict(sys.modules, {"maisecrets.consent_lessons": None}), \
+                mock.patch.dict(os.environ, {"CLAUDE_CODE_ENTRYPOINT": "cli"}):
+            off = hooks.session_context({}, "claude")
+            on = hooks.session_context(ON, "claude")
+        self.assertTrue(off and on)
+        self.assertNotIn("Start ssh", on, "the import failed: no sentence, and no error")
+        self.assertEqual(on, off)
 
     def test_after_an_ask_for_an_unread_form_the_result_names_why_and_the_form_once(self):
         pre, (out, again) = _pair_281(_UNREAD_281, posts=2)
@@ -2269,6 +2287,46 @@ class AgentLearnsTheReadableFormOfIssue281Tests(unittest.TestCase):
                 pre, (out,) = _pair_281(command, call="tu281f")
                 self.assertTrue(_asked_form(pre), pre)
                 self.assertEqual(_context_281(out).count(_FORM_281), 1, pre)
+
+    def test_every_unread_reason_names_its_category(self):
+        # Codex review round 3, L1: a reason with no category and a reason with no advice look the same; "none" says
+        # it on purpose. Statically, every unread Call and every reason of _starts_here names one ...
+        import ast
+        tree = ast.parse(Path(ssh_consent.__file__).read_text(encoding="utf-8"))
+        bare = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "Call":
+                kind = node.args[2] if len(node.args) > 2 else None
+                fixed = isinstance(kind, ast.Constant) and kind.value in ("read", "write", "deny")
+                if not fixed and len(node.args) < 5 and not any(k.arg == "cat" for k in node.keywords):
+                    bare.append(node.lineno)
+        for fn in (n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)
+                   and n.name in ("_starts_here", "_write_runs")):     # _program_change: _start_cat at its caller
+            for ret in (n for n in ast.walk(fn) if isinstance(n, ast.Return) and n.value is not None):
+                values = [ret.value.body, ret.value.orelse] if isinstance(ret.value, ast.IfExp) else [ret.value]
+                bare += [ret.lineno for v in values if isinstance(v, ast.JoinedStr)
+                         or isinstance(v, ast.Constant) and v.value]
+        self.assertEqual(bare, [], "lines of maisecrets/ssh_consent.py with an unread reason and no category")
+        # ... and in real verdicts, each unknown call carries a category from the known set
+        known = {"form", "length", "ssh-dir", "startup", "rsync-shell", "transport", "none"}
+        commands = [_UNREAD_281, 'eval "ssh web1 uptime"', "echo 'ssh web1 uptime' | bash", "CMD=ssh; $CMD web1 x",
+                    "ssh -o ProxyCommand=x web1 uptime", "ssh", "ssh 'web$1' uptime", "ssh -l a b@web1 uptime",
+                    "sudo -u bob ssh web1 uptime", "mosh --ssh='ssh -p 2' web1", "sftp -b cmds web1",
+                    "scp 'a b':x .", "RSYNC_RSH=ssh rsync -a . web1:/x", "rsync -e 'ssh -p 2' . web1:/x",
+                    "PATH=./x:$PATH ssh web1 uptime", "export GIT_SSH_COMMAND='ssh -i k'; git push",
+                    "find . -exec ssh web1 uptime \\;", "docker run img ssh web1", "git -c core.sshCommand=x push",
+                    "echo ok > report.sshlog", "sed -i s/a/b/ ~/.ssh/ms281_known", 'echo "ssh web1" >> ~/.bashrc',
+                    "echo " + "a" * (ssh_consent.MAX_READ + 10) + "; ssh web1 uptime",
+                    "trap 'ssh web1 reboot' EXIT; eval x", "bash -c 'ssh web1 uptime'", "fish -C'ssh web1 uptime'"]
+        seen = set()
+        for command in commands:
+            verdict = ssh_consent.classify(command, parse)
+            for call in verdict.calls:
+                if call.kind == "unknown":
+                    with self.subTest(command, why=call.why):
+                        self.assertIn(call.cat, known)
+                    seen.add(call.cat)
+        self.assertTrue({"form", "length", "ssh-dir", "none", "rsync-shell", "transport"} <= seen, seen)
 
     def test_the_record_of_an_ask_holds_no_session_host_call_or_command(self):
         self.assertTrue(_asked_form(_pre(_UNREAD_281, tool_use_id="tu281")))
@@ -2342,7 +2400,8 @@ class AgentLearnsTheReadableFormOfIssue281Tests(unittest.TestCase):
 
         def rewritten(pre: dict) -> None:
             # Codex review L1: the case holds only where the route really rewrote the command it ran
-            self.assertNotEqual(_decision(pre), "deny", pre)
+            # Codex review round 3, L3: the exact decision: none, the rewritten input goes to the client's own rules
+            self.assertEqual(_decision(pre), "none", pre)
             self.assertFalse(_asked_form(pre))
             ran = pre["hookSpecificOutput"]["updatedInput"]["command"]
             self.assertNotEqual(ran, command)
@@ -2375,7 +2434,11 @@ class AgentLearnsTheReadableFormOfIssue281Tests(unittest.TestCase):
         no_lesson = {"a transport setting": "export GIT_SSH_COMMAND='ssh -i ./ms281-key'; git push origin main",
                      # Codex review M3: the existing fixtures of the classifier tests
                      "a startup file": 'echo "ssh web1 reboot" >> ~/.bashrc',
-                     "rsync's own remote shell": "rsync -e 'ssh -p 2222' ms281-dir web1:/tmp/"}
+                     "rsync's own remote shell": "rsync -e 'ssh -p 2222' ms281-dir web1:/tmp/",
+                     # Codex review round 3: M1, the fixture of the classifier tests; M2, a name that is no ~/.ssh path
+                     "RSYNC_RSH": "RSYNC_RSH=ssh rsync -a . web1:/x",
+                     "a file name with .ssh in it": "echo ok > report.sshlog",
+                     "a script that names .sshrc": "sed -i s/a/b/ notes/.sshrc-ms281"}
         for name, command in no_lesson.items():
             for failed in (False, True):
                 with self.subTest(name, failed=failed):
@@ -2430,11 +2493,89 @@ class AgentLearnsTheReadableFormOfIssue281Tests(unittest.TestCase):
         self.assertTrue(consent_store.covered("S1", None, ["web1"]), "the approval survives")
         lessons = Path(HOME, consent_lessons.STORE)
         lessons.write_text("{}")
-        with mock.patch.object(Path, "read_text", side_effect=PermissionError("locked")):
+        real_open = Path.open
+
+        def locked(path, *a, **k):
+            if path.name == consent_lessons.STORE:
+                raise PermissionError("locked")
+            return real_open(path, *a, **k)
+
+        with mock.patch.object(Path, "open", locked), mock.patch("time.sleep") as sleep:
             consent_lessons.pend("S1", None, "tu281u", "form")
             self.assertIsNone(consent_lessons.take("S1", None, "tu281u"))
+        sleep.assert_not_called()               # Codex review round 3, L2: no retry
         self.assertEqual(lessons.read_text(), "{}", "a file that cannot be read is left as it is")
+        lessons.write_text(json.dumps({"x" * 64: {"kind": "form", "until": time.time() + 600}}) + " " * 20000)
+        before = lessons.read_text()
+        consent_lessons.pend("S1", None, "tu281o", "form")
+        self.assertIsNone(consent_lessons.take("S1", None, "tu281o"))
+        self.assertEqual(lessons.read_text(), before, "a file over MAX_BYTES is neither parsed nor rewritten")
         self.assertTrue(consent_store.covered("S1", None, ["web1"]))
+
+    def test_a_stalled_disk_or_a_held_lock_never_delays_the_ask(self):
+        # Codex review round 3, M3: pend runs on the path of the ask; the hook has a timeout that blocks the call
+        from maisecrets.vault import _lock_for
+        consent_lessons.BUDGET_SECONDS = 0.2    # the shipped budget (setUp raised it)
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def stalled(*_a, **_k):
+            release.wait(4)
+            raise OSError("stalled")
+
+        real_open = Path.open
+
+        def stalled_read(path, *a, **k):
+            return stalled() if path.name == consent_lessons.STORE else real_open(path, *a, **k)
+
+        for name, patch in (("a stalled read", mock.patch.object(Path, "open", stalled_read)),
+                            ("a stalled write", mock.patch.object(consent_lessons, "_write", stalled))):
+            with self.subTest(name), patch:
+                start = time.monotonic()
+                pre = _pre(_UNREAD_281, tool_use_id="tu281s")
+                spent = time.monotonic() - start
+                self.assertEqual(_decision(pre), "ask", "the ask stands")
+                self.assertLess(spent, 2.0, f"{name} took {spent:.2f}s")
+            release.set()
+            for t in threading.enumerate():
+                if t.name == "maisecrets-consent-lesson":
+                    t.join(5)
+            release.clear()
+        _reset()
+        held, done = threading.Event(), threading.Event()
+
+        def holder():
+            with _lock_for(Path(HOME, consent_lessons.LOCK)).held(1):
+                held.set()
+                done.wait(30)
+
+        worker = threading.Thread(target=holder)
+        worker.start()
+        self.addCleanup(worker.join, 5)
+        self.addCleanup(done.set)
+        self.assertTrue(held.wait(5))
+        start = time.monotonic()
+        pre = _pre(_UNREAD_281, tool_use_id="tu281h")
+        out = _post_281(_UNREAD_281, call="tu281h")
+        spent = time.monotonic() - start
+        self.assertEqual(_decision(pre), "ask")
+        self.assertNotIn(_FORM_281, json.dumps(out), "a busy lock costs the lesson")
+        self.assertLess(spent, 0.4, f"a held lock cost {spent:.3f}s (Opus round 3: 511 ms)")
+
+    def test_a_miss_reads_once_and_takes_no_lock_and_writes_nothing(self):
+        # Codex review round 3, L2 and Opus LOW-3
+        consent_lessons.pend("S1", None, "tu281-there", "form")
+        lessons = Path(HOME, consent_lessons.STORE)
+        mtime = lessons.stat().st_mtime_ns
+        with mock.patch.object(consent_lessons, "_read", wraps=consent_lessons._read) as read, \
+                mock.patch.object(consent_lessons, "_lock_for") as lock, \
+                mock.patch.object(consent_lessons, "_write") as write:
+            self.assertIsNone(consent_lessons.take("S1", None, "tu281-none"))
+            self.assertEqual(_context_281(_post_281(_UNREAD_281, call="tu281-none")), "")
+        self.assertEqual(read.call_count, 2, "one read for each of the two misses")
+        lock.assert_not_called()
+        write.assert_not_called()
+        self.assertEqual(lessons.stat().st_mtime_ns, mtime)
 
     def test_records_expire_after_the_window_and_the_store_keeps_at_most_the_cap(self):
         clock = [1_000_000.0]
