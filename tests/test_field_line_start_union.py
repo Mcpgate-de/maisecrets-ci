@@ -255,9 +255,14 @@ class WhatStaysAsItWas(unittest.TestCase):
         # findings_with() passes the key parts of the late rules as taken: a hit of the step never widens one
         from maisecrets.detection import core, field_lines
         text = "abcdefghijklmnop"
-        taken = field_lines._Taken([(4, 10)], len(text), [])
+        before = [core.Match("synthetic-iban", "IBAN", text[3:6], 3, 6, 1.0, None)]
+        taken = field_lines._Taken([(8, 11)], len(text), before)
         self.assertIsNone(taken.widen(core.Match("synthetic-step", "SECRET", text[2:14], 2, 14, 1.0, None)))
+        self.assertEqual(taken.gone, set())
         self.assertFalse(taken.take(2, 14))
+        # without the key part the same hit takes the union
+        taken = field_lines._Taken([], len(text), before)
+        self.assertIsNotNone(taken.widen(core.Match("synthetic-step", "SECRET", text[2:14], 2, 14, 1.0, None)))
 
 
 if __name__ == "__main__":
