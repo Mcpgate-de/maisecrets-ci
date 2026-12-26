@@ -7,5 +7,5 @@ runner = ["tests/test_ssh_consent.py::AgentLearnsTheReadableFormOfIssue281Tests:
 
 [proof]
 file = "maisecrets/hooks.py"
-find = '''    ssh = " " + consent_store.FORM_RULE if (cfg or {}).get("ssh_consent") else ""'''
+find = '''    ssh = " " + consent_lessons.FORM_RULE if (cfg or {}).get("ssh_consent") else ""'''
 replace = '''    ssh = ""'''

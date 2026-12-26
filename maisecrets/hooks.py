@@ -224,11 +224,11 @@ NAMES_OFF_COWORK = "maisecrets masks no names in this Cowork task: {why}."
 def session_context(cfg: dict | None = None, client: str = "claude") -> str:
     """What the model reads at the session start: the primer, the form of a command for the person, and in Cowork,
     while no name source is set, that names are not masked there and why (cowork.names_off)."""
-    from . import consent_store, cowork
+    from . import consent_lessons, cowork
     if client == "codex":
         return primer(cfg, client) + " " + COMMANDS_CODEX
     # #281: the ask goes to the person only; Codex reads the form in its refusal
-    ssh = " " + consent_store.FORM_RULE if (cfg or {}).get("ssh_consent") else ""
+    ssh = " " + consent_lessons.FORM_RULE if (cfg or {}).get("ssh_consent") else ""
     if not cowork.active():
         return primer(cfg, client) + " " + COMMANDS_CLAUDE + ssh
     text = primer(cfg, client) + " " + COMMANDS_COWORK + ssh
@@ -1299,12 +1299,12 @@ def _ssh_consent(payload: dict, cfg: dict, command: str) -> dict | None:
     covered = v.kind == "write" and (_autonomous(v.hosts, cfg) or
                                      consent_store.covered(payload.get("session_id"), payload.get("agent_id"), hosts))
     inner = None if v.kind in ("none", "read") or covered else \
-        {"kind": v.kind, "hosts": hosts, "named": v.hosts, "why": v.why, "covered": False}
+        {"kind": v.kind, "hosts": hosts, "named": v.hosts, "why": v.why, "cat": v.cat, "covered": False}
     if files:
         # #231: every route asks, an approved or autonomous host too; the question names the change
         return {"kind": "unknown", "hosts": [], "named": [], "why": files[1][0], "covered": False, "files": files,
                 "inner": inner}
-    return {"kind": v.kind, "hosts": hosts, "named": v.hosts, "why": v.why, "covered": covered}
+    return {"kind": v.kind, "hosts": hosts, "named": v.hosts, "why": v.why, "cat": v.cat, "covered": covered}
 
 
 def _ssh_files_changed() -> tuple | None:
@@ -2685,14 +2685,12 @@ def _ssh_hint(payload: dict) -> str | None:
 def _pend_lesson(payload: dict, consent: dict) -> None:
     """#281: this Claude Code ask names a form the hook cannot read (alone, or after a change of the ssh files): its
     PostToolUse or PostToolUseFailure gives the agent the lesson once. A store that fails costs the lesson only."""
-    c = consent.get("inner") if consent.get("files") else consent
     try:
-        from . import consent_store
-        kind = consent_store.lesson_kind(c) if c else None
+        from . import consent_lessons
+        kind = consent_lessons.kind_of(consent.get("inner") if consent.get("files") else consent)
         if kind:
-            consent_store.pend_lesson(payload.get("session_id"), payload.get("agent_id"), payload.get("tool_use_id"),
-                                      kind)
-    except Exception as exc:  # noqa: BLE001 - the ask stands; only the lesson is lost
+            consent_lessons.pend(payload.get("session_id"), payload.get("agent_id"), payload.get("tool_use_id"), kind)
+    except Exception as exc:  # noqa: BLE001 - the ask stands; only the lesson is lost (its own store, consent_lessons)
         _debug(f"ssh form lesson pend: {type(exc).__name__}")
 
 
@@ -2701,8 +2699,8 @@ def _ssh_form_lesson(payload: dict) -> str | None:
     question goes to the person only). No parse here: the record of the ask decides, not the command as it is now."""
     if payload.get("tool_name") != "Bash" or client_of(payload) == "codex":
         return None
-    from . import consent_store
-    return consent_store.take_lesson(payload.get("session_id"), payload.get("agent_id"), payload.get("tool_use_id"))
+    from . import consent_lessons
+    return consent_lessons.take(payload.get("session_id"), payload.get("agent_id"), payload.get("tool_use_id"))
 
 
 def _with_context(result: dict, event: str, text: str) -> dict:
