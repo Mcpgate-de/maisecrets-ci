@@ -511,6 +511,41 @@ class RemoteDetectorTests(unittest.TestCase):
         self.assertEqual(status.state, "ok")
         self.assertEqual(spans, [])
 
+    def test_each_guard_of_a_rewritten_sref_holds_on_its_own(self):
+        # Gate A and B of the rewritten reference: each credential type of the gateway, alone; the separator, the
+        # outer brackets, the underscore before ASCII hex digits, and the hint grammar of an intact reference
+        lb, rb = "\u27e6", "\u27e7"
+        hexd = "0123456789ab"
+        types = ("CREDENTIAL", "API_KEY", "JWT", "OAUTH_TOKEN", "AWS_KEY", "GITHUB_TOKEN", "GITHUB_FINE_GRAINED_PAT",
+                 "NPM_TOKEN", "SLACK_TOKEN", "STRIPE_KEY", "GOOGLE_API_KEY", "GITLAB_PAT", "GITLAB_TOKEN",
+                 "LLM_API_KEY", "GATEWAY_TOKEN", "GATEWAY_HANDOVER_TOKEN")
+
+        def sref(inner, hint=None):
+            return lb + "sref" + ":" + inner + ("" if hint is None else ":" + hint) + rb
+
+        def drops(after, word="Bearer"):
+            return rm.is_no_person_in("Authorization: " + word + after, 15, 15 + len(word))
+        for t in types:
+            pseudonym = "<" + t + "_" + hexd + ">"
+            for after in (" " + sref(pseudonym), " " + pseudonym):
+                with self.subTest(after=after):
+                    self.assertTrue(drops(after))
+        api = "<API_KEY_" + hexd + ">"
+        good = (" " + sref(api), "\t" + sref(api), " \t " + sref(api), " " + sref(api, "h"),
+                " " + sref(api, "h" * 256))
+        bad = (sref(api), "<API_KEY_" + hexd + ">",                           # no space or tab before the stand-in
+               " " + sref("<API_KEY" + hexd + ">"), " <API_KEY" + hexd + ">",  # no underscore before the hex
+               " " + sref("<API_KEY_" + hexd[:11] + "\u0663>"), " <API_KEY_" + hexd[:11] + "\uff13>",  # Unicode digits
+               " sref" + ":" + api + rb, " " + lb + "sref" + ":" + api, " sref" + ":" + api,  # an outer bracket missing
+               " " + sref(api, "h" * 257), " " + sref(api, ""),
+               " " + sref(api, "a" + lb + "b"),   # a closing bracket in a hint only ends the reference early
+               " " + sref(api, "a\rb"), " " + sref(api, "a\nb"),
+               " " + sref(api, "a\u2028b"), " " + sref(api, "a\u2029b"),
+               " " + sref("<AWS_KEYS_" + hexd + ">"), " " + sref("<KEY_" + hexd + ">"))
+        for after, want in [(g, True) for g in good] + [(b, False) for b in bad]:
+            with self.subTest(after=after[:48], want=want):
+                self.assertEqual(drops(after), want)
+
     def test_an_auth_scheme_word_is_dropped_on_the_remote_path_and_a_person_stays(self):
         text = "Authorization: Bearer \u27e6SECRET_c1\u27e7 was sent. Ask Token about it."
         phrases = (("Bearer", 0), ("Token", 0))
