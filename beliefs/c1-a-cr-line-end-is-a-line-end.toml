@@ -1,0 +1,497 @@
+# c1-a-cr-line-end-is-a-line-end: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c1-a-cr-line-end-is-a-line-end"
+control = "C1"
+serves = ["M1.2", "M1.3"]
+statement = "A text with \\r\\n line ends, or with lone \\r line ends and no \\n, is read twice: as given, the exact call of the release before (with its fields=), then in its LF form, whose hits are put back in the text. Each hit of the first read stays as it is, so a filter after the scan (is_fixture on the hook path) sees the hits of the release before; of a hit of the LF form only the characters no hit covers are added, as hits of their own that overlap nothing, and only when each hit it overlaps has its type; a part of white space only and an AUTH before a SASL mechanism of the IANA list, an RFC or an HTTP version name (in any case, also before signs) are no addition; where hits of two types touch, nothing is added there. This holds at scan(), findings() with and without fields=, findings_with() (the remote detector reads the text as given once; its status, also one of the caller's own, stays) and the record scan (layouts lines and json, json fields= put in the JSON text of the copy, a caller's label asked once per path; each pair holds the caller's leaf, found by its place in the JSON text, also with the keys 1 and \"1\"), on both channels. A Redis AUTH line and a password after its label are masked whole; no character the release before masked in crlf_next_baseline.json is unmasked. A cut or an ordinary failure of the second read leaves every hit of the first (and the remote status of findings_with), and a cut of the merge of a record names the leaves it finished as read; the merge uses one index over all types, counts its work and stops at the deadline, also inside one long addition; json fields= cost linear time. In a text with \\n line ends a lone \\r and a \\r\\r\\n stay as before (#257 stays open). A text without a \\r is scanned as before (#253)."
+kind = "invariant"
+runner = ["tests/test_crlf_line_ends.py::EachLineEnd::test_each_shape_masks_the_characters_of_its_lf_form_at_every_entry_point",
+          "tests/test_crlf_line_ends.py::EachLineEnd::test_a_redis_auth_line_with_crlf_is_found",
+          "tests/test_crlf_line_ends.py::EachLineEnd::test_a_lone_cr_keeps_the_span_of_the_text_as_given",
+          "tests/test_crlf_line_ends.py::EachLineEnd::test_a_span_at_a_line_end_leaves_out_its_cr_and_one_over_lines_holds_each_crlf",
+          "tests/test_crlf_line_ends.py::TheWayBack::test_each_offset_maps_into_the_lf_form_and_back",
+          "tests/test_crlf_line_ends.py::TheWayBack::test_a_lone_cr_is_a_line_end_only_in_a_text_without_lf",
+          "tests/test_crlf_line_ends.py::TheWayBack::test_a_cr_cr_lf_stays_as_before",
+          "tests/test_crlf_line_ends.py::TheWayBack::test_a_progress_line_inside_a_table_keeps_the_rows_after_it",
+          "tests/test_crlf_line_ends.py::TheWayBack::test_a_fields_span_maps_into_the_lf_form",
+          "tests/test_crlf_line_ends.py::Records::test_each_leaf_holds_its_own_string_and_its_key_as_given",
+          "tests/test_crlf_line_ends.py::Records::test_a_deadline_cut_of_a_record_gives_its_spans_and_leaves_in_the_strings",
+          "tests/test_crlf_line_ends.py::Records::test_a_deadline_cut_in_the_lf_read_gives_the_callers_leaves_in_read",
+          "tests/test_crlf_line_ends.py::Records::test_a_deadline_cut_of_findings_gives_its_spans_in_the_text",
+          "tests/test_crlf_line_ends.py::Records::test_a_later_cut_masks_no_less",
+          "tests/test_crlf_line_ends.py::NeverLessThanBefore::test_a_quoted_value_over_a_lone_cr_stays_masked_whole",
+          "tests/test_crlf_line_ends.py::NeverLessThanBefore::test_each_leaf_is_the_callers_leaf_also_with_number_keys",
+          "tests/test_crlf_line_ends.py::FindingsWith::test_the_remote_reads_the_text_as_given_and_its_status_stays",
+          "tests/test_crlf_line_ends.py::FindingsWith::test_a_status_of_the_callers_own_passes_as_it_is",
+          "tests/test_crlf_line_ends.py::FindingsWith::test_fields_are_checked_before_the_lf_form",
+          "tests/test_crlf_line_ends.py::NeverLessThanBefore::test_a_document_that_names_its_standard_after_auth_gets_no_new_finding",
+          "tests/test_crlf_line_ends.py::NeverLessThanBefore::test_the_first_read_is_the_rule_of_the_release_before",
+          "tests/test_crlf_line_ends.py::NeverLessThanBefore::test_an_added_hit_of_another_type_takes_no_place",
+          "tests/test_crlf_line_ends.py::NeverLessThanBefore::test_the_merge_costs_linear_time",
+          "tests/test_crlf_line_ends.py::FindingsWith::test_the_label_of_a_path_is_asked_once",
+          "tests/test_crlf_line_ends.py::FindingsWith::test_a_failed_second_read_leaves_the_hits_of_the_first",
+          "tests/test_crlf_line_ends.py::FindingsWith::test_the_second_json_read_gets_fields_of_its_own_text",
+          "tests/test_crlf_line_ends.py::NeverLessThanBefore::test_each_hit_of_the_first_read_stays_and_only_uncovered_characters_are_added",
+          "tests/test_crlf_line_ends.py::NeverLessThanBefore::test_a_fixture_filter_after_the_scan_keeps_what_the_release_before_kept",
+          "tests/test_crlf_line_ends.py::SecondReadCut::test_read_lf_gives_the_first_read_its_fields_and_keeps_its_hits_on_a_cut",
+          "tests/test_crlf_line_ends.py::SecondReadCut::test_read_lf_with_keeps_the_first_read_on_a_cut",
+          "tests/test_crlf_line_ends.py::SecondReadCut::test_findings_by_leaf_keeps_the_first_read_on_a_cut",
+          "tests/test_crlf_line_ends.py::SecondReadCut::test_the_keys_1_and_text_1_keep_their_own_leaf_in_either_order",
+          "tests/test_crlf_line_ends.py::NeverLessThanBefore::test_the_merge_costs_linear_time_with_a_type_for_each_hit",
+          "tests/test_crlf_line_ends.py::NeverLessThanBefore::test_the_merge_stops_at_its_deadline_inside_one_long_addition",
+          "tests/test_crlf_line_ends.py::SecondReadFails::test_each_entry_point_keeps_the_first_read_when_the_second_fails",
+          "tests/test_crlf_line_ends.py::SecondReadFails::test_json_fields_of_many_spans_cost_linear_time",
+          "tests/test_crlf_line_ends.py::HookFinalText::test_a_password_cut_at_its_line_end_is_masked_whole_in_the_final_text",
+          "tests/test_crlf_line_ends.py::SecondReadFails::test_the_merge_gets_the_deadline_of_the_caller_at_each_entry_point",
+          "tests/test_crlf_line_ends.py::SecondReadFails::test_a_merge_cut_of_a_record_keeps_the_first_read_and_its_finished_leaves",
+          "tests/test_crlf_line_ends.py::SecondReadFails::test_a_cut_while_the_pairs_are_put_back_keeps_each_one_in_its_place",
+          "tests/test_crlf_line_ends.py::NeverLessThanBefore::test_a_word_that_only_starts_like_a_mechanism_is_masked_as_with_lf",
+          "tests/test_crlf_line_ends.py::SecondReadFails::test_hits_of_two_types_that_touch_take_no_addition",
+          "tests/test_crlf_line_ends.py::SecondReadFails::test_a_short_merge_past_its_deadline_stops_too",
+          "tests/test_crlf_line_ends.py::SecondReadFails::test_the_work_after_a_cut_has_a_short_grace",
+          "tests/test_crlf_line_ends.py::SecondReadFails::test_putting_back_pairs_and_fields_stops_at_the_deadline",
+          "tests/test_crlf_line_ends.py::SecondReadFails::test_many_hits_in_one_string_compare_it_once",
+          "tests/test_crlf_line_ends.py::SecondReadFails::test_many_fields_in_one_string_compare_it_once",
+          "tests/test_crlf_line_ends.py::SecondReadFails::test_the_copy_of_an_object_stops_at_the_deadline",
+          "tests/test_crlf_line_ends.py::SecondReadFails::test_a_cut_of_the_copy_reads_the_object_as_the_release_before",
+          "tests/test_crlf_line_ends.py::SecondReadFails::test_a_cut_while_the_second_read_is_prepared_keeps_the_first_read",
+          "tests/test_crlf_line_ends.py::SecondReadFails::test_a_cut_while_the_fields_are_put_in_the_copy_keeps_the_first_read",
+          "tests/test_crlf_next_baseline.py::NoCharacterLost::test_each_character_the_release_before_masked_is_masked",
+          "tests/test_crlf_line_ends.py::CutInsideTheConversion::test_the_conversion_looks_at_the_clock",
+          "tests/test_crlf_line_ends.py::CutInsideTheConversion::test_a_cut_of_the_second_read_keeps_the_part_its_conversion_made",
+          "tests/test_crlf_line_ends.py::CutInsideTheConversion::test_a_cut_of_the_conversion_keeps_the_first_read",
+          "tests/test_crlf_line_ends.py::CutInsideTheConversion::test_a_cut_of_the_conversion_keeps_the_first_read_of_findings_with",
+          "tests/test_crlf_line_ends.py::CutInsideTheConversion::test_a_cut_of_a_records_conversion_keeps_the_first_read"]
+
+[[proof]]
+path = "scan() reads the text both ways"
+file = "maisecrets/detection/core.py"
+find = '''    if lf is not None:
+        return lf   # read as its LF form (#253)
+'''
+replace = '''    if False:
+        return lf   # read as its LF form (#253)
+'''
+
+[[proof]]
+path = "findings() reads the text both ways, also in its last step after a label"
+file = "maisecrets/detection/core.py"
+find = '''    if lf is not None:
+        return lf   # #253
+    outer = not _IN_SCAN.get()
+    with _reuse(text, channel)'''
+replace = '''    if False:
+        return lf   # #253
+    outer = not _IN_SCAN.get()
+    with _reuse(text, channel)'''
+
+[[proof]]
+path = "the LF read of findings_with() asks no remote detector"
+file = "maisecrets/detection/core.py"
+find = '''                t, channel, path, fields=f, deadline=deadline), deadline)) is not None:'''
+replace = '''                t, channel, path, fields=f, remote=remote, deadline=deadline), deadline)) is not None:'''
+
+[[proof]]
+path = "the record scan reads the object both ways"
+file = "maisecrets/detection/leaves.py"
+find = '''        lf, changed = (obj, False) if _BOTH.get() else lf_object(obj, kwargs.get("deadline"))
+'''
+replace = '''        lf, changed = obj, False
+'''
+
+[[proof]]
+path = "a pair holds the leaf object of the first read"
+file = "maisecrets/detection/leaves.py"
+find = '''        both.keep(found)
+'''
+replace = '''        pass
+'''
+
+[[proof]]
+path = "the first read is the text as given"
+file = "maisecrets/detection/line_ends.py"
+find = '''        found = run(text, fields)
+'''
+replace = '''        found = []
+'''
+
+[[proof]]
+path = "inside a read of both ways a scan takes the path of the release before"
+file = "maisecrets/detection/line_ends.py"
+find = '''    if not isinstance(text, str) or "\r" not in text or _BOTH.get():'''
+replace = '''    if not isinstance(text, str) or "\r" not in text:'''
+
+[[proof]]
+path = "a hit of the LF copy is put back in the caller's string"
+file = "maisecrets/detection/line_ends.py"
+find = '''            same = self.same[i] = self.raw[i].value == self.lf_leaves[i].value
+'''
+replace = '''            same = self.same[i] = True
+'''
+
+[[proof]]
+path = "read holds the caller's leaves"
+file = "maisecrets/detection/line_ends.py"
+find = '''        return read if not read else [x for x in (self.leaf(y)[0] for y in read) if x is not None]'''
+replace = '''        return read'''
+
+[[proof]]
+path = "a lone CR is a line end in a text without LF"
+file = "maisecrets/detection/line_ends.py"
+find = '''            self.lf = text.replace("\r", "\n")'''
+replace = '''            self.lf = text.replace("\r", " ")'''
+
+[[proof]]
+path = "a lone CR in a text with LF stays"
+file = "maisecrets/detection/line_ends.py"
+find = '''            self.lf = _CRLF.sub("\n", text) if cut else text'''
+replace = '''            self.lf = (_CRLF.sub("\n", text) if cut else text).replace("\r", "\n")'''
+
+[[proof]]
+path = "a CR CR LF stays as before"
+file = "maisecrets/detection/line_ends.py"
+find = '''_CRLF = _LazyRx(r"(?<!\r)\r\n")'''
+replace = '''_CRLF = _LazyRx(r"\r\n")'''
+
+[[proof]]
+path = "a span start at a CRLF starts at its CR"
+file = "maisecrets/detection/line_ends.py"
+find = '''        return j + bisect.bisect_left(self.lf_at, j)
+'''
+replace = '''        return j + bisect.bisect_right(self.lf_at, j)
+'''
+
+[[proof]]
+path = "a span end leaves out the CR after it"
+file = "maisecrets/detection/line_ends.py"
+find = '''        return j + bisect.bisect_right(self.lf_at, j - 1)'''
+replace = '''        return j + bisect.bisect_right(self.lf_at, j)'''
+
+[[proof]]
+path = "a fields= span maps into the LF form"
+file = "maisecrets/detection/line_ends.py"
+find = '''        return pos - bisect.bisect_left(self.cut, pos)'''
+replace = '''        return pos - bisect.bisect_right(self.cut, pos)'''
+
+[[proof]]
+path = "the merge stops at its deadline"
+file = "maisecrets/detection/line_ends.py"
+find = '''        if self.n >= 256:
+'''
+replace = '''        if False:
+'''
+
+[[proof]]
+path = "json fields= are put in the JSON text of the copy"
+file = "maisecrets/detection/leaves.py"
+find = '''                more["fields"] = both.fields(more["fields"], deadline)
+'''
+replace = '''                pass
+'''
+
+[[proof]]
+path = "a failed second read leaves the first read's hits"
+file = "maisecrets/detection/leaves.py"
+find = '''        except Exception:   # the second read only adds'''
+replace = '''        except ZeroDivisionError:   # the second read only adds'''
+
+[[proof]]
+path = "the LF form adds the characters no hit covers"
+file = "maisecrets/detection/line_ends.py"
+find = '''        while at < m.end:
+'''
+replace = '''        while False:
+'''
+
+[[proof]]
+path = "a part stops at the next hit of the first read, which stays as it is"
+file = "maisecrets/detection/line_ends.py"
+find = '''            stop = cover[j][0] if j < len(cover) and cover[j][0] < m.end else m.end
+'''
+replace = '''            stop = m.end
+'''
+
+[[proof]]
+path = "an added hit that overlaps a hit of another type adds nothing"
+file = "maisecrets/detection/line_ends.py"
+find = '''            if t is _MIXED or t != m.type or (other[i] < len(cover) and cover[other[i]][0] < m.end):
+'''
+replace = '''            if False:
+'''
+
+[[proof]]
+path = "a part of white space only is no hit"
+file = "maisecrets/detection/line_ends.py"
+find = '''            if stop > at and m.value[at - m.start:stop - m.start].strip():
+'''
+replace = '''            if stop > at:
+'''
+
+[[proof]]
+path = "no part overlaps another part"
+file = "maisecrets/detection/line_ends.py"
+find = '''        done = max(done, m.end)
+'''
+replace = '''        pass
+'''
+
+[[proof]]
+path = "the LF form adds no AUTH before a document name"
+file = "maisecrets/detection/line_ends.py"
+find = '''        if m.end <= m.start or m.end <= done or _no_addition(m):
+'''
+replace = '''        if m.end <= m.start or m.end <= done:
+'''
+
+[[proof]]
+path = "the first read gets the fields as given"
+file = "maisecrets/detection/line_ends.py"
+find = '''        found = run(text, fields)
+'''
+replace = '''        found = run(text, None)
+'''
+
+[[proof]]
+path = "a cut of the second read keeps the hits of the first (read_lf)"
+file = "maisecrets/detection/line_ends.py"
+find = '''            e.findings = union_cut(found, converted(ends.matches, e.findings or [], rec), rec)
+'''
+replace = '''            e.findings = converted(ends.matches, e.findings or [], rec)
+'''
+
+[[proof]]
+path = "a cut of the second read keeps the hits of the first (findings_with)"
+file = "maisecrets/detection/line_ends.py"
+find = '''            e.findings = union_cut(res.findings, converted(ends.matches, e.findings or [], rec), rec)
+'''
+replace = '''            e.findings = converted(ends.matches, e.findings or [], rec)
+'''
+
+[[proof]]
+path = "a cut of the second read keeps the hits of the first (records)"
+file = "maisecrets/detection/leaves.py"
+find = '''            e.findings = both.cut(found, converted(both.pairs, e.findings or [], rec), rec)
+'''
+replace = '''            e.findings = converted(both.pairs, e.findings or [], rec)
+'''
+
+[[proof]]
+path = "the merge starts at the first hit of the first read that can reach"
+file = "maisecrets/detection/line_ends.py"
+find = '''        j = max(bisect.bisect_right(starts, at) - 1, 0)
+'''
+replace = '''        j = 0
+'''
+
+[[proof]]
+path = "a json fields= span after a string moves by what the strings so far lost"
+file = "maisecrets/detection/line_ends.py"
+find = '''                return p - (raw.end - lf.end)
+'''
+replace = '''                return p
+'''
+
+[[proof]]
+path = "an ordinary failure of the second read leaves the first read (read_lf)"
+file = "maisecrets/detection/line_ends.py"
+find = '''        except Exception:   # the second read only adds: its failure never takes the first read's hits away
+            return found
+'''
+replace = '''        except ZeroDivisionError:
+            return found
+'''
+
+[[proof]]
+path = "an ordinary failure of the second read leaves the first read and its remote status (findings_with)"
+file = "maisecrets/detection/line_ends.py"
+find = '''        except Exception:   # the second read only adds: the first read and its remote status stay
+'''
+replace = '''        except ZeroDivisionError:
+'''
+
+[[proof]]
+path = "a hit of one type checks the next interval of another type"
+file = "maisecrets/detection/line_ends.py"
+find = '''        other[i] = i + 1 if (t is _MIXED or u is _MIXED or t != u) else other[i + 1]
+'''
+replace = '''        other[i] = len(cover)
+'''
+
+[[proof]]
+path = "json fields= of one string share one LineEnds"
+file = "maisecrets/detection/line_ends.py"
+find = '''                    ends = self.ends[i] = LineEnds(raw.value)
+'''
+replace = '''                    ends = LineEnds(raw.value)
+'''
+
+[[proof]]
+path = "read_lf merges with the caller's deadline"
+file = "maisecrets/detection/line_ends.py"
+find = '''        return union(found, added, deadline)   # a cut there'''
+replace = '''        return union(found, added)   # a cut there'''
+
+[[proof]]
+path = "the record scan merges with the caller's deadline"
+file = "maisecrets/detection/leaves.py"
+find = '''        return both.union(found, added, deadline)
+'''
+replace = '''        return both.union(found, added)
+'''
+
+[[proof]]
+path = "a merge cut of a record keeps the first read"
+file = "maisecrets/detection/line_ends.py"
+find = '''                raise ScanIncomplete(found + new + [(leaf, m) for m in e.findings if id(m) not in have], "deadline",
+'''
+replace = '''                raise ScanIncomplete(new + [(leaf, m) for m in e.findings if id(m) not in have], "deadline",
+'''
+
+[[proof]]
+path = "a merge cut of a record names the leaves it finished"
+file = "maisecrets/detection/line_ends.py"
+find = '''                                     done) from None
+'''
+replace = '''                                     []) from None
+'''
+
+[[proof]]
+path = "a cut while the pairs are put back merges the converted part once"
+file = "maisecrets/detection/leaves.py"
+find = '''            raise ScanIncomplete(both.cut(found, e.findings, rec), "deadline", []) from None'''
+replace = '''            raise ScanIncomplete(both.cut(found, both.pairs(e.findings), rec), "deadline", []) from None'''
+
+[[proof]]
+path = "the AUTH filter is the IANA list, not a prefix"
+file = "maisecrets/detection/line_ends.py"
+find = '''    return word.upper() in _SASL or _DOC_AFTER_AUTH.fullmatch(word) is not None'''
+replace = '''    return word.upper() in _SASL or word.upper().startswith(("OAUTH", "PLAIN", "RFC-4954")) or _DOC_AFTER_AUTH.fullmatch(word) is not None'''
+
+[[proof]]
+path = "the JSON fields compare each string once"
+file = "maisecrets/detection/line_ends.py"
+find = '''            if not self.is_same(i):
+                ends = self.ends.get(i)'''
+replace = '''            if raw.value != lf.value and not self.is_same(i):
+                ends = self.ends.get(i)'''
+
+[[proof]]
+path = "each string is compared once"
+file = "maisecrets/detection/line_ends.py"
+find = '''        same = self.same.get(i)
+'''
+replace = '''        same = None
+'''
+
+[[proof]]
+path = "a short merge looks at the clock at its end"
+file = "maisecrets/detection/line_ends.py"
+find = '''    late.now()
+    return'''
+replace = '''    return'''
+
+[[proof]]
+path = "hits of two types that touch are one mixed place"
+file = "maisecrets/detection/line_ends.py"
+find = '''        if out and x.start <= out[-1][1]:'''
+replace = '''        if out and x.start < out[-1][1]:'''
+
+[[proof]]
+path = "the work after a cut has a short grace"
+file = "maisecrets/detection/line_ends.py"
+find = '''_GRACE = 0.25'''
+replace = '''_GRACE = 0.0'''
+
+[[proof]]
+path = "putting back the pairs stops at the deadline"
+file = "maisecrets/detection/line_ends.py"
+find = '''                raise ScanIncomplete(out, "deadline", [])
+            own, ends = self.leaf(leaf)'''
+replace = '''                pass
+            own, ends = self.leaf(leaf)'''
+
+[[proof]]
+path = "the walk for a CR looks at the clock"
+file = "maisecrets/detection/line_ends.py"
+find = '''        n += 1
+        _past(deadline, n)
+        x = todo.pop()'''
+replace = '''        n += 1
+        x = todo.pop()'''
+
+[[proof]]
+path = "the copy looks at the clock"
+file = "maisecrets/detection/line_ends.py"
+find = '''        n += 1
+        _past(deadline, n)
+        src, dst = work.pop()'''
+replace = '''        n += 1
+        src, dst = work.pop()'''
+
+[[proof]]
+path = "no second walk after the deadline"
+file = "maisecrets/detection/line_ends.py"
+find = '''        self.raw = walk(obj)
+        _past(deadline, 255)
+'''
+replace = '''        self.raw = walk(obj)
+'''
+
+[[proof]]
+path = "a cut of the preparation keeps the first read"
+file = "maisecrets/detection/leaves.py"
+find = '''        except ScanIncomplete:
+            return found
+        try:
+            lf_pairs'''
+replace = '''        except ScanIncomplete:
+            raise
+        try:
+            lf_pairs'''
+
+[[proof]]
+path = "a cut of the copy takes the path of the release before"
+file = "maisecrets/detection/leaves.py"
+find = '''        lf, changed = obj, False
+    if not changed:'''
+replace = '''        raise
+    if not changed:'''
+
+[[proof]]
+path = "the conversion of the second read's hits looks at the clock"
+file = "maisecrets/detection/line_ends.py"
+find = "            if deadline is not None and n % 256 == 255 and time.monotonic() > deadline:\n                raise ScanIncomplete(out, \"deadline\")\n"
+replace = "            if False:\n                raise ScanIncomplete(out, \"deadline\")\n"
+
+[[proof]]
+path = "a cut of the conversion after a cut of the second read keeps the part converted"
+file = "maisecrets/detection/line_ends.py"
+find = "        return convert(items, rec)\n    except ScanIncomplete as e:\n        return e.findings\n"
+replace = "        return convert(items, rec)\n    except ScanIncomplete as e:\n        return []\n"
+
+[[proof]]
+path = "a cut of the conversion keeps the first read"
+file = "maisecrets/detection/line_ends.py"
+find = "            raise ScanIncomplete(union_cut(found, e.findings, rec), \"deadline\") from None\n"
+replace = "            raise ScanIncomplete(e.findings, \"deadline\") from None\n"
+
+[[proof]]
+path = "a cut of the conversion keeps the first read of findings_with"
+file = "maisecrets/detection/line_ends.py"
+find = "            raise ScanIncomplete(union_cut(res.findings, e.findings, rec), \"deadline\") from None\n"
+replace = "            raise ScanIncomplete(e.findings, \"deadline\") from None\n"
+
+[[proof]]
+path = "a cut of a record's conversion keeps the first read"
+file = "maisecrets/detection/leaves.py"
+find = "            raise ScanIncomplete(both.cut(found, e.findings, rec), \"deadline\", []) from None\n"
+replace = "            raise ScanIncomplete(e.findings, \"deadline\", []) from None\n"
+
+[[proof]]
+path = "a caller's label is asked once per path, for both reads"
+file = "maisecrets/detection/enclosing.py"
+find = '''    def once(path):
+        if path not in seen:
+'''
+replace = '''    def once(path):
+        if True:
+'''

@@ -89,7 +89,7 @@ def run() -> list[str]:
     bodies = [f.read_text(encoding="utf-8", errors="replace") for f in sorted(out.glob("request_*.json"))]
     if len(bodies) < 4:
         failures.append(f"{len(bodies)} model requests, not the 4 of the scenario: a command did not run")
-    if any(BAND in b for b in bodies):
+    if any(BAND in b for b in bodies + S.token_counts(out)):
         failures.append("the band reached the model")
     if failures:
         failures.append(f"run folder: {run_dir}")

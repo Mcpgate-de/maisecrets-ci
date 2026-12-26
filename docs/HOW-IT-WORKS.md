@@ -354,13 +354,14 @@ a run inside the text is decoded once more). A hit in the copy redacts the origi
 characters with it; a value in a decoded run takes the whole run, as in a Kubernetes Secret or a
 docker `auth` field. The copy is only scanned around the lines that changed. Bounds: a text over 1
 MB is not cleaned, a run over 16,384 characters (an image) is not decoded, and at most 64 runs,
-64 KB of decoded bytes per text. The records of a JSON object that the library scans record by
+64 KB of decoded bytes per text, and as much again for its gzip runs, which have a budget of their own, so
+gzip never keeps a run of text from being decoded (#264). The records of a JSON object that the library scans record by
 record (`findings_by_leaf`) share one pool of 64 KB for their gzip output; each gzip run may also
 inflate 4 bytes per character of its own encoding. A key file inflates to about 1 byte per
 character, so records that spend the pool do not hide it; text that compresses more than 4:1 is
 read only to that point then. The result hook scans the strings of one tool result inside one gzip pool of
-1 MB above each run's own 4 bytes per character (#119): a string whose gzip a limit cuts short or never lets start (the spent pool, the rest of the text's 64 KB, no
-candidate left), with bytes after its first gzip member, or with a gzip run it cannot read in full for another
+1 MB above each run's own 4 bytes per character (#119): a string whose gzip a limit cuts short or never lets start (the spent pool, the rest of the text's 64 KB of gzip, no
+gzip run left), with bytes after its first gzip member, or with a gzip run it cannot read in full for another
 reason (over 16,384 characters, cut into lines) (#214), is withheld with a note; gzip inside a decoded run is not
 inflated a second time, and goes to a name service as filler only. The bounds count work, not time, so a busy machine decodes the
 same. A text whose every line changes (a log in colour) is scanned twice, which about doubles its
@@ -598,7 +599,9 @@ Four sources, one scanner (`maisecrets/detection/core.py`):
   key pair within a few lines after its `AKIA…` id (at most 4 lines on, and at most
   400 characters into its line, so a long line scans in linear time; the `-p` of mysql and
   the `-a` of redis-cli count only within 400 characters after the command word, for the same
-  reason), and full-length GitLab
+  reason), the password after `requirepass` or `masterauth` in a redis.conf line (the
+  keyword starts the line, also behind a grep prefix, and the whole last word of the line is
+  the value, with its escapes and signs), and full-length GitLab
   runner and deploy tokens.
 - Keys that a label names in a form the label rules do not read (0.6.16): each key in a list
   after a label that names secrets and nothing else (`"api_keys": ["…", "…"]`, `passwords =

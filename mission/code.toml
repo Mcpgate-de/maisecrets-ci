@@ -70,12 +70,16 @@
 "maisecrets/detection/checksums.py" = { controls = ["C1"] }
 "maisecrets/detection/company_numbers.py" = { controls = ["C1"] }
 "maisecrets/detection/contract.py" = { none = "the JSON entry point of the library (docs/DETECTION.md) for other callers; no hook of the plugin runs it" }
+"maisecrets/detection/copy_scan.py" = { controls = ["C1", "C2"] }
 "maisecrets/detection/core.py" = { controls = ["C1", "C2", "C25", "C26", "I4"] }
 "maisecrets/detection/deadline.py" = { none = "a time budget that only a library caller sets (a gateway); a hook of the plugin scans without one" }
+"maisecrets/detection/term_claims.py" = { controls = ["C26"] }
 "maisecrets/detection/timing.py" = { none = "numbers on where the time of a scan went, for a library caller (a gateway); a hook of the plugin asks for none" }
 "maisecrets/detection/encoded_mail.py" = { controls = ["C1"] }
+"maisecrets/detection/enclosing.py" = { controls = ["C1"] }
 "maisecrets/detection/presidio_regex.py" = { controls = ["C1"] }
 "maisecrets/detection/export_cells.py" = { controls = ["C2"] }
+"maisecrets/detection/field_lines.py" = { controls = ["C1"] }
 "maisecrets/detection/fields.py" = { controls = ["C1"] }
 "maisecrets/detection/holder_line.py" = { controls = ["C1"] }
 "maisecrets/detection/id_labels.py" = { controls = ["C1"] }
@@ -91,10 +95,13 @@
 "maisecrets/detection/normalise.py" = { controls = ["C1", "C2"] }
 "maisecrets/detection/osc_titles.py" = { controls = ["C2"] }
 "maisecrets/detection/own_rules.py" = { controls = ["C1"] }
+"maisecrets/detection/pem_matches.py" = { controls = ["C1"] }
+"maisecrets/detection/rule_of_your_own.py" = { none = "user_rule, the API for a library caller to make a rule of its own; no hook of the plugin calls it" }
 "maisecrets/detection/personal.py" = { controls = ["C1"] }
 "maisecrets/detection/phone_forms.py" = { controls = ["C1"] }
 "maisecrets/detection/prefilter.py" = { controls = ["C1"] }
 "maisecrets/detection/public_values.py" = { controls = ["C1"] }
+"maisecrets/detection/line_ends.py" = { controls = ["C1"] }
 "maisecrets/detection/regions.py" = { controls = ["C1"] }
 "maisecrets/detection/registry.py" = { controls = ["C1", "C26"] }
 "maisecrets/detection/remote.py" = { controls = ["C1", "C30"] }
@@ -141,6 +148,7 @@
 "maisecrets/placeholder.py" = { controls = ["C26", "C31"] }
 "maisecrets/prompt_commands.py" = { controls = ["C1", "C22", "C29"] }
 "maisecrets/prompt_values.py" = { controls = ["C22"] }
+"maisecrets/redaction.py" = { controls = ["C2", "C4", "C26", "C31", "I1"] }
 "maisecrets/regions.py" = { none = "an old module name: the same module object as maisecrets/detection/regions.py" }
 "maisecrets/registry.py" = { none = "an old module name: the same module object as maisecrets/detection/registry.py" }
 "maisecrets/rehydration.py" = { controls = ["C16"] }
@@ -170,7 +178,7 @@
 "maisecrets/terms.py" = { controls = ["C26"] }
 "maisecrets/terms_cli.py" = { controls = ["C26"] }
 "maisecrets/tips.py" = { none = "the welcome and the tip of the day at a session start" }
-"maisecrets/tool_output.py" = { controls = ["C2", "C4", "C20", "C28", "C31", "I1"] }
+"maisecrets/tool_output.py" = { controls = ["C2", "C20", "C28", "C31", "I1"] }
 "maisecrets/tool_withhold.py" = { controls = ["C30", "C30a"] }
 "maisecrets/transcript_scrub.py" = { controls = ["C3", "C33", "I4"] }
 "maisecrets/user_rules.py" = { controls = ["C25"] }

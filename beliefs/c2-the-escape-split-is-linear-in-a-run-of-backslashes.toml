@@ -1,0 +1,13 @@
+# c2-the-escape-split-is-linear-in-a-run-of-backslashes: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c2-the-escape-split-is-linear-in-a-run-of-backslashes"
+control = "C2"
+serves = ["M1.2"]
+statement = "The split of a token at its JSON escapes starts only at the first backslash of a run, so a long run of backslashes is checked in linear time and the hook does not run into its watchdog (#268)."
+runner = ["tests/test_lone_surrogate_escape.py::EscapeTextTests::test_a_long_run_of_backslashes_is_checked_in_linear_time"]
+
+[proof]
+file = "maisecrets/tool_output.py"
+find = '''_ESCAPE_SPLIT_RE = _LazyRx(r"(?<!\\)\\+(?:u[0-9A-Fa-f]{4}|[nrtbf\"/])")
+'''
+replace = '''_ESCAPE_SPLIT_RE = _LazyRx(r"\\+(?:u[0-9A-Fa-f]{4}|[nrtbf\"/])")
+'''

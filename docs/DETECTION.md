@@ -3,6 +3,41 @@
 `maisecrets/detection/` is the detector: it finds secrets and personal data in text. It holds no plugin, no home
 folder and no reference form of its own. The plugin gives those to it; a library caller can give its own.
 
+The core finds hits; it does not replace them. The plugin replaces them in `maisecrets/redaction.py` (#260), for a
+tool result, for the output of a failed call and for a prompt (also through the mod), in these steps, each on the
+text as it came:
+
+1. It finds every place: the rule hits, and the stored and resolved values at every place they stand.
+2. It joins the places that overlap into components and stores the new values in one write. A component longer
+   than 512 characters and than twice its longest part is not one value: each rule hit grown over the stored values
+   it reaches is one, and the rest of each stored value shows its own reference.
+3. It searches the text once more for the values that step 2 stored, outside every component: in the candidates of
+   each token, as they stand and as a base64, hex, URL-encoded or JSON-escaped copy (the release before found them
+   again by their fingerprint in the same candidates). Step 1 finds a stored value the same way, and an encoded
+   copy is found by its encoded piece also when the plain value stands in the text too; a URL-encoded copy also in
+   the same token and with each character encoded when the decoded copy is a candidate of its own (KNOWN-GAPS.md),
+   a base64 or hex copy only as a token of its own. A token is a run between separators, a line, the rest of a line
+   after `=` or `:`, or a run of a JSON string body that holds an escaped quote (#265); its candidates include each
+   part of a path or a query, also before trailing punctuation and after `k=` or `k:` in that part, so a value keeps
+   its own `@`, `:` or `+` there (#266). A decoded value with a quote is searched as it is only where its token holds
+   it so, or where each of its quotes stands between letters or digits, so it never takes a quote of the JSON around it;
+   where a backslash before it in the token escapes its first quote, it is searched with that backslash. The filler for a name service is the places of this step.
+   All candidates
+   are looked for in one walk over the text through a tree of their characters, and the encoded copies of a token
+   are worked out once. At each place the longest candidate that touches no trusted reference and crosses no
+   component wins. A find per candidate, as the release before searched, is the floor. From 9 candidates there
+   are three ways. If the estimate of the finds is below 1 ms, the finds run alone for 1 ms first. Each way runs alone for twice
+   its estimate (a heuristic, scaled by a speed measure taken once per process), the lowest first; if none has ended,
+   the ways take turns, the finds for twice the CPU time of each other, the time doubled at each turn, and
+   the first that ends gives the result: the finds; a walk through a tree of the candidates' characters (a place costs the
+   branch points on the way of the longest prefix of a candidate that the text follows there); and an automaton
+   (Aho and Corasick, one reading of the text) for at most as many candidate characters as the text has and 65,536
+   more, which drops out when a limit makes it follow more than one link per character. Where a text makes the
+   estimates wrong, the search costs at most 12 times the fastest way, plus twice the estimates of the ways that
+   ran alone; it is linear in the text only where the automaton ends first (a run of one character, a deep tree of
+   branches).
+4. It replaces each component and each place of step 3 once, from right to left, and builds the output once.
+
 ## Use it as a library
 
 `pyproject.toml` builds the core as a wheel. It holds `maisecrets/__init__.py` and `maisecrets/detection/` with its
@@ -61,6 +96,32 @@ for m in d.findings(text, channel="tool", path="notes.txt"):
 | `ScanTiming`, `scan_timing` | Where the time of a scan went: the rule pass, the name service and the stage where a deadline stopped it, below |
 
 The rule tables and the helpers of `core.py` are no API: they change with the rules.
+
+**Line ends** (since the next release, #253): the rules end a line at `\n`, so with `\r\n` line ends
+`AUTH <value>\r\n` was no Redis line and a password after its label was cut. Now `scan`, `findings` (with and
+without `fields`), `findings_with` and `leaves.findings_by_leaf` read a text with `\r\n` line ends, or with lone `\r`
+line ends and no `\n`, twice (`line_ends.py`). The first read is the exact call of the release before, `fields`
+included. The second reads the LF form (the `\r` of each `\r\n` dropped; in a text with no `\n` each `\r` as
+`\n`) and puts each hit back in the caller's text. Each hit of the first read stays as it is, so a filter after the
+scan, such as `is_fixture` on the hook path, sees the hits of the release before. Of a hit of the LF form only the
+characters that no hit covers are added, as hits of their own that overlap nothing, and only when each hit it
+overlaps has its type (where hits of two types touch, nothing is added there): a password cut at its line end gets
+its rest as a second hit. A part of white space only, and an AUTH before a SASL mechanism of the IANA list, an RFC
+or an HTTP version name (in any case, also before signs), are no addition. The merge sorts the hits once and then
+uses one index over all types; it counts its work and stops at the deadline. A cut of the merge of a record names the
+leaves it finished in `read`. A cut or an ordinary failure of the second read leaves every hit of the first, and
+`findings_with` keeps its remote status. After a cut, the hits found in time are put back once and merged within one
+recovery deadline. A record also looks at the deadline while it makes the LF copy and while it lays out both
+objects for the second read; a cut there gives the first read as the release before gave it. These bounds are the
+library's: the cost of a hook that redacts the hits is the hook's. In a tool
+result, a rule hit that overlaps a stored value (resolved in this session, or found by its fingerprint) grows over
+the whole chain of stored values and hits that overlap it, so no part of the chain stays in clear
+(`hooks._join_exact_places`). A run of `\r` before a `\n` and a
+lone `\r` in a text with `\n` stay as they are, and a hit that ran past a lone `\r` before still does (#257 is
+open). `findings_with` asks the remote detector once, with the text as given, and returns its status as it is.
+`findings_by_leaf` asks a caller's `label` once per path and puts `fields` (layout json) in the JSON text of the
+copy; each pair holds the caller's leaf. A text with a CR line end costs two reads; a text without a `\r` is
+scanned as before.
 
 `core.py` keeps ten parts in modules of their own, so that each file stays readable: `value_checks.py` (the
 checks of a value), `own_rules.py` (`OWN_RULES`, `FALLBACK_RULES`), `text_index.py` (the index of a text and the
@@ -167,6 +228,64 @@ d.findings("0171 4829173", channel="tool")                                      
   `api_key`, `secret_key` are labels as in text, and so is `token` alone), the cursor of a paged list
   (`nextPageToken`, `syncToken`, `continuationToken`, `purchaseToken`; not `PrevAuthToken`), and a name with a line
   break, `:`, `=` or a quote, or longer than 64 characters. `build_number` stays text.
+- **A string after its label starts a line** (since the next release, #245): in findings() and findings_with() with
+  `fields=` (a span with or without a label) and in findings_by_leaf (layout lines), a span or a string that holds a
+  line break, whose first line holds more than blanks and whose start no line break comes just before (`notes: AUTH
+  …`, `notes: | Date of Birth | … |`) is read once more alone, after the whole scan and its late step, as the
+  gateway's second scan reads it: after a line break. In a record a line break follows it. With `fields=` the span is
+  read with the text after it (up to 256 characters) and with nothing after it, and a hit counts only if both reads
+  give it: no match runs past the span, and a cut tail is no end of the text. It is read by each rule that reads a line
+  start (`^` in multi-line mode, or a lookbehind that tells a line break from a space: `(?<![^\n])`, `(?<=\n)`; a
+  rule of your own too, while its time budget holds), the label and literal rules (a Kubernetes env entry), the
+  key/value and bank-block readers (when the first line holds `:` or `=`, the string starts with a base64 or hex run,
+  or the string names an IBAN, a Konto or an account) and the Markdown key/value rows. In a record a gzip run in the
+  string gives the output that the record scan inflated from its pool: the step inflates no run again. A hit inside the string is added only where it overlaps no finding (in
+  findings_with, no key part either): the scan of before stays as it was. A label-rule hit is a fixture as in the scan
+  of the text (with `fields=` a test marker before the span counts). In a record a new value spreads to the other
+  strings as any value does. A detector of your own that wraps one (no `_run`) does not take the step in a record.
+  Past the deadline the step and its spread raise ScanIncomplete; `read` leaves out each string that the step has not
+  read yet and each string that the spread of its values has not searched. A cut keeps the hits of the spans read
+  before it (their fixture check runs to its end) and the findings of the scan before the step, also where they stand
+  after a span that the step has not read. A span apart from the spans before it is
+  always read; spans that nest are read up to twice the text's length and 4,096 characters more (their own characters),
+  and past that a nested span is not read alone.
+  A rule of your own that goes over its time budget in these reads leaves the detector as in any scan, also where the
+  scan of before alone would have kept it. `scan(fields=)` and layout "json" do not take this step. A hit that a
+  finding covers in part adds nothing, a match that needs the text after a `fields=` span (a lookahead that must see
+  it) is not read, and a value that only the record around the string gives (a key/value block of several fields)
+  stays with the record scan.
+- **A password alone on the first line of a field** (since the next release, #240): in findings(), findings_with()
+  with `fields=` and findings_by_leaf (layout lines, a string after its label: also an item of a list under a key,
+  not the root string or an item of a list at the root), the tool channel only. The plugin's hook scans a tool result
+  without `fields=` and does not run it. A span that does not start inside a token (no letter, digit or one of
+  `_ - . + / % # $ ! & * @ ~ ^` before it), whose label does not keep its value, whose first line after blanks is one
+  token, with a line break after it and another token after that line break inside the span (blank lines and blanks
+  of any length between them). The label is the one the field or the string reads (`fields.named_key`: no list
+  index, also one given as a string, and no wrapper such as `value`); it keeps its value when it names a cursor that
+  ends in `token` (`nextPageToken`, also `NextToken`), the key of a file or a component, an id or the time or state
+  after a word of a credential (`api_key_id`, `token_expires_at`), or is a lone `key`. A plain `id`, `request_id`,
+  `cursor`, `next_cursor`, `expires_at` or `revision` keeps nothing. In findings_by_leaf(label=...) the caller's
+  label is the label. The token: 8 to 32 printable ASCII
+  characters with small and capital letters, a digit and a sign other than `- _ +` (an id of base64 or base64url has
+  these only), no code sign, path or address (`" ' ( ) [ ] { } < > = , ; / \ : @ .`), not `#` or `-` first and no
+  `++` or `--` last, no markup around it or doubled in it (`**Deploy1**`, `` `x` ``), no URL encoding (`%3D`), no ticket key (`PBE-2738...`) or type prefix (`cus_`, `prod_`) first, and no name: two parts or
+  more between signs where each part is words, short runs of letters in one case and numbers, a hex number or a code
+  of hex digits beside a word (`Linux-x86_64`, `FRITZ!Box-7590`, `Done!Merged2PR`, `Error#0x80004005`, `WARN#E42a7`),
+  words in camelCase (`isCronEnabled3?`), or two numbers with a word that starts with a capital letter after each
+  (`Win11Pro22H2!`, `v2Beta3!`). It also refuses a run of 12 letters and digits whose base64 is printable text, and
+  it needs the evidence of chance of a value without a label (`bare_value_is_a_credential`). It is a `SECRET` of the
+  kind `lone-first-line`. It runs last: after the fixture check, the step above, its spread in a record and the name
+  service of findings_with() (its hit hides no span from the service), and it adds a hit only where no finding lies:
+  a span of the service over a part of the token leaves the step nothing to add.
+  In a record its value then spreads as found, with its signs (`Gamma152*`, not `Gamma152`), into free characters
+  only, and not into a string whose label keeps its value (as above, or as for the spread of other values). The
+  allow list holds back its exact value, and the rule id `lone-first-line` switches it off. In test code (the path,
+  or a test marker before the field: `in_test_code`) its hit is a fixture, as a label rule's hit is. Past the
+  deadline of the call (it wins over a deadline around it) it raises ScanIncomplete with the findings so far, in all
+  three calls; it checks the deadline also while it reads a long string, and a record string it reads only to the
+  token after its first line. After a name service that timed out, or past the deadline when the step starts,
+  findings_with() adds nothing and returns its Result, as without the step; in a record its hits so far spread first, and `read` holds the strings read to their end. A field of one line is not read: an id looks the same. The form is narrow: the limits and the measured share
+  of generated passwords are in KNOWN-GAPS.md.
 - **Without `fields`** (or with an empty list) a scan is the one of before: `scripts/detection_fingerprint.py` gives
   the same bytes. Each field costs two scans of its value, one with the label and one bare. In `findings()` with no
   `path`, a field over the whole text costs one, since the scan of the text is its bare scan; `scan(..., fields=)`
@@ -364,7 +483,77 @@ for leaf, m in findings_by_leaf(detector, response):     # layout "lines", the d
   the constant is below 2; 4 since 0.9.61 (the scan of the cleaned copy, for a value in HTML entities or with a
   zero-width space, and the parent of an XML element keep the fields of the record, #198); 5 since the next release (a
   terminal OSC escape that opens in one field and closes in a later one no longer takes the fields between them out
-  of the cleaned copy, #199); 6 since the next release (an unclosed vCard in one field ends with that field, #204).
+  of the cleaned copy, #199); 6 since the next release (an unclosed vCard in one field ends with that field, #204);
+  7 since the next release (a private key's match ends with the field it starts in, so it hides no phone number or
+  IBAN of a later field; a full key after a key cut short, or glued to the END line of a key, is masked whole in
+  each field it is in when key material follows its BEGIN line. The check of key material reads whole lines (of
+  at most 64 characters each, a longer line in parts of 64) until it holds 64 characters or more, so at most 127:
+  base64 lines of 64 characters, or of 8 or more before a line break (not before a space or a `|`), all of one
+  width but the first and the last, no line the same as the line before, and a second line not the same as the
+  first. These characters hold at least 40, not all hex digits, with an upper and a lower case letter and a digit,
+  `+` or `/`. A `/` is in no more than one of 12 characters, and two or more lines under 64 hold a `+` or a `/` or
+  start as DER (`M`) or OpenSSH. After the armor of an encrypted PEM key (`Proc-Type: 4,ENCRYPTED`, then
+  `DEK-Info:` with a known CBC cipher and an IV of one cipher block in hex) three rules do not apply (the `/` rule,
+  the rule for lines under 64 and the start check below) when the body decodes to whole blocks of that cipher, or,
+  for a body cut short, when its characters look like random bytes: at least one sixth capital letters, one sixth
+  small letters and one 24th digits. Such a body is still no cipher text when a padded key line has a padded line of
+  the same length after it (a list of padded digests), or when it starts as a DER SEQUENCE (a length of the
+  supported DER length subset: the short form or a long form of 1 to 3 bytes) with a SEQUENCE or an INTEGER inside
+  that starts no key and runs into its last line (a certificate, a public key or an RSA public key). Other armor
+  lines (`Version:`, `Comment:`) change no rule: the body of a PGP
+  block starts with its secret key packet. Under 64 characters, only the end, a `-----` line, a quote or a last
+  short line may follow. The lines of a key cut short after its match then follow the same rules line by line: the
+  key ends before a line longer than the others, after a shorter line, after a line that ends in `=` padding, or
+  after more than 64 characters of line breaks; then a last short line (before the end or a line break, not after
+  padding) and, only in a PGP block, the checksum line (`=` and 4 characters). A line that
+  comes again in these lines (A, A or A, B, A, B) makes them no key lines at all. So words, a table, a log line, a
+  path or a list of ids after a header is no key body. The first bytes of the material are those of a private key:
+  a DER SEQUENCE (`0x30`) with a length of the supported DER length subset in its shortest form, then the
+  version 0 or 1 (PKCS#1, PKCS#8, SEC1) or the
+  SEQUENCE of a PKCS#5 or PKCS#12 encryption algorithm (an encrypted PKCS#8 key); an OpenPGP secret key or secret
+  subkey packet (tag 5 or 7, old or new format, version 3 to 6, a known public key algorithm); or `openssh-key-v1`.
+  A line that ends in `=` padding is the last one. So distinct ids, base64 of text, JSON or counting bytes, lists
+  of digests (sha256, sha384, sha512), certificates and public keys are no key body. After the armor of an encrypted
+  PEM key, some digest lists are whole cipher blocks of random bytes, so they are masked (docs/KNOWN-GAPS.md). A
+  longer line ends the key also at the end of the text. The private-key regex runs first, exactly as before this
+  change, with its own placeholder and other checks;
+  its findings come first. The pieces of key material come in the last step, with the `late` rules: a piece is
+  cut at the bounds of the regex's matches and judged by the same checks, and only its parts that no finding
+  covers are added. A piece that fails a check adds nothing. A regex match that a finding of another rule
+  overlaps stays as before; only the BEGIN line of a key whose lines go on past that match is added.
+  A match that is one whole key with key material keeps the parts that no finding covers, also where another rule
+  overlaps it: in a later string of a record, core judged the match of the record, not this one. A piece that is
+  a whole regex match adds something only if it has key material after one of its BEGIN lines, or if it is one
+  whole key (its BEGIN and END lines, no BEGIN between) whose body starts a key (lines joined with spaces) or that a
+  private-key finding before it runs into: in the same text the
+  regex step judged it, and in a string of `findings_by_leaf` the release before read it only as a part of the
+  record.
+  `findings_with()` adds the same parts as `findings()`. Past the deadline, the late step gives the parts of the
+  passes that ran to their end. So every character that a finding masked before stays masked, in each channel, in
+  a text, with `fields=`, in `findings_with()` and in both layouts of `findings_by_leaf`.
+  `tests/test_pem_next_baseline.py` checks this against the spans that the release before (8d845f94) itself wrote
+  for 80 cases; random texts are compared against that release's regex path patched into this tree. `findings_by_leaf` reads each string alone for this
+  step. In a record scan a regex match that runs past its field ends at that field end; it is judged on the
+  whole match, as before. Where that field holds only the BEGIN line (with its armor lines and a closing quote),
+  the finding stays only if the release before reported a private-key finding at that start: a second scan of the
+  record under the regex path of the release before decides it, once per record and only for such a field. So a
+  header alone in a field is no new finding in either layout. Before the
+  material, armor header lines (`Name: value`, such as `Proc-Type:`, `Version:`, `Comment:`) and line breaks are
+  skipped. A line break is a real one, `\n` or `\r` escaped, `\u000a`, `&#10;`, `%0A`, ` | ` or `|`, and between
+  key lines also a tag of 1 to 4 letters (`</td><td>`, `<span>`). An armor value ends at the next line break of
+  the kind before its header (`<br>`, `<p>` and `<div>` for HTML, the same tag for another tag), so a `<b>`, a `|`
+  or a `%` of another kind is text in it. A real line break ends a value of every kind. A value has at most 1,024
+  characters, the line break after it not counted; where no line break came yet, it is one word. A token glued
+  to the END line stays in the key's finding as before, a `-----BEGIN` glued to it included. A key cut short
+  alone in its field stays as before, #252).
+  A private key with key material after its BEGIN line is no placeholder: `/fake`, `+dummy` or `sample` in its
+  base64 is noise, and the key stays masked (#254). A key with no key material (`your-private-key-here`) is a
+  placeholder, as before. A key written as a list, one string per line, is read as one key: findings_by_leaf joins
+  a string that is a private BEGIN line alone and the strings after it in the same list, up to the first with an
+  END line, scans them as one text, and adds the key's part in each string that no finding covers (#256). Only
+  the key of that text is added: a private key, or the body of one with no END line that the base64 key rules
+  read (a list cut before its END item). The step checks the deadline every 256 strings and before each run;
+  a deadline names no string of a key list as read.
   Some exclusions read past their field on purpose: record context that marks a value as no person's or as no
   secret. A scan of the field alone does not see that context and reports the value (#195, #198):
   - a Figma file, component or style key (22 to 24 letters and digits, or 40 hex) after `key` or `file_key` when a
@@ -439,7 +628,11 @@ and while it prepares the scan (since 0.9.42, #152): before the JSON text, after
 the response. A deadline that has passed at the call stops there, with no findings, before any text is built; in layout
 `lines` this holds also for an object with no string, which returned `[]` before. The step of the personal data
 checks it at each hit of each of its regular expressions too, and a cut step frees no number of a company (since the
-next release, #203). How far past the deadline a scan can run is the time of the step that is running then; a regular
+next release, #203). The last step (the late rules) makes no copy of a text without its disguise characters past the
+deadline (since the next release, #258), in `findings()`, `findings_with()` and `findings_by_leaf()` alike, also in
+the hints before it and in the strings that a cut scan reports as read: in the tool channel, a text with a character that the copy takes out or
+changes (any non-ASCII character, `&` or ESC) then stops with ScanIncomplete, also when the copy would hold no word
+that starts a late rule (`Grüße aus München`, `a=1&b=2`). How far past the deadline a scan can run is the time of the step that is running then; a regular
 expression of one rule always runs over the whole text. Measured on the reference host (`bench/`, a quiet Zen 5 core)
 on synthetic tool results of 1, 2 and 4 MiB (code, a password export, a password table over the whole text, prose,
 one run of characters without a space, a table of names, addresses and passwords), deadlines of 0.5 s and 2 s, the
@@ -723,6 +916,43 @@ neither a count nor a credential) or `count`; it is `None` for every other findi
 other texts can copy only a `credential` one (#169). A response carries it as `provenance.label`. They are not in `__all__`; a
 change to them goes into the changelog under "API" without a deprecation until a minor release makes them stable.
 `tests/test_remote_detector.py` holds the points above against a fake service of each format.
+
+## A token inside a longer credential (since the next release, #262)
+
+A token rule runs before the password and URL rules and takes its span first. In `password=abc.<token>.xyz` or
+`https://user:<token>!xyz@host` the wider password hit then overlapped it and was dropped, so `abc.` and `.xyz` stayed
+in the clear. Each entry point (`scan`, `findings`, with or without `fields=`, `findings_with`, `findings_by_leaf` in
+both layouts) now adds, as its last step, the parts of the wider value that no finding covers
+(`maisecrets/detection/enclosing.py`):
+
+- **When:** a SECRET hit of a shape rule that is not alone on its line, in a window that holds a word of a password,
+  key, token or Authorization label in any label language (the prefilter literals of `rules/labels/` and the password
+  words of the keyword rules), a curl user option or a URL user part (`enclosing._hint()`; for fields= also the field
+  name). A URL path or the end of a sentence costs no second scan. In a quoted value a comma, an `@`, an `&`, a
+  colon or a blank does not end the value: the scan below decides where it ends.
+- **How:** the text around it is scanned once more, late rules included, with the token replaced by a neutral value
+  of its length. The window is up to 200 characters on each side; a line start or end up to 200 characters further is
+  taken in. Joined windows stop at 1,600 characters; the next one reads back over the last. Where the windows cover
+  more than a third of the text, one copy of the whole text is scanned instead, with each token neutral, and a wider
+  hit is clipped to the window of its token. Measured cost on 2,000 repeats of a shape, against the release before: 1.3 to 2.2 times base on long lines with
+  tokens and label words; about 4 times where every 40 characters hold a token in a password, because each such
+  password is a hit that the allow list checks; linear in the length of the text. For findings_by_leaf the string is read after its key. A SECRET hit there that holds the token and more
+  is the wider hit, if a credential rule made it: a label or keyword rule, or a rule that reads a value from the
+  structure of a credential (`enclosing.CREDENTIAL_SHAPES`: URL user parts, connection strings, curl options). Each
+  of its parts that no finding covers and that holds a letter or digit becomes a finding of its rule. After `bearer`
+  in another case a DER key body and its rest stay the late auth rule's own case (a rest of 16 characters and more).
+- **findings_with:** the parts are found before the name service is asked. They go out as `hide`, as the key parts,
+  where the service's ask() names it, so a name beside a part keeps its span; any other service gets them as
+  occupied spans, and drops a name that touches one (docs/KNOWN-GAPS.md). They come back whole: the 16 characters that a rest of auth-scheme-any-case needs after the
+  name service do not apply to them, so findings_with masks what findings masks.
+- **findings_by_leaf:** the wider value spreads to the other strings that hold it as a whole word, as the values of
+  the other findings spread. The caller's label is asked once for each path.
+- **What it never does:** change the span, rule or type of a finding, or add a part of a value that the allow list
+  names, an address around a token, or a hit of another shape rule that the neutral value makes. Past the deadline it
+  raises `ScanIncomplete` with the findings of before.
+
+`tests/test_token_inside_a_password.py` checks every prefix family of `rules/prefixes.txt` in composite passwords, URL
+credentials and quoted values: the masked characters are a superset of those of the same text with a neutral value.
 
 ## The old names
 

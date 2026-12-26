@@ -35,9 +35,10 @@ CORE_MODULES = ("checksums", "lazy_regex", "normalise", "regions", "registry", "
 CORE_PARTS = ("value_checks", "own_rules", "text_index", "encoded_mail", "fields", "prefilter", "keyword_tail",
               "business", "public_values", "wordlists",
               "deadline", "export_cells", "presidio_regex", "timing", "phone_forms", "card_shape", "label_number",
-              "secret_table", "vendored_patches",
+              "secret_table", "vendored_patches", "enclosing",
               "holder_line", "role_names", "id_labels", "key_values", "street_forms", "user_forms", "anchor_lines",
-              "label_starts", "company_numbers", "osc_titles", "late_rules")
+              "label_starts", "company_numbers", "osc_titles", "late_rules", "field_lines", "pem_matches", "line_ends",
+              "copy_scan", "term_claims", "rule_of_your_own")
 CORE = frozenset({"__init__", "detect", "detection", "detection.core", "detection.vocabulary", *CORE_MODULES,
                   *(f"detection.{m}" for m in CORE_MODULES + CORE_PARTS)})
 # the modules of the plugin that a plain scan still imports. Each is a later step: the config read for the regions

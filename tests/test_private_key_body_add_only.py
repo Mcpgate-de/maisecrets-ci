@@ -803,11 +803,15 @@ class LateStepTests(unittest.TestCase):
         self.assertTrue(lay.status.available)
         self.assertEqual([line for line in rsa + [one] for t in sent if line[8:40] in t], [])
 
-    def test_no_late_rule_is_a_label_rule(self):
-        """So the check of the fixtures, which drops only hits of label rules, never takes a late part."""
+    def test_a_late_label_rule_goes_through_the_check_of_the_fixtures(self):
+        """The only late label rule is auth-scheme-any-case (#243), and final() checks its parts as findings() checks
+        the other hits: in test code a hit of it is dropped, as one of auth-scheme."""
         from maisecrets.detection import registry
         self.assertTrue(late_rules.LATE_IDS)
-        self.assertFalse([r for r in late_rules.LATE_IDS if registry.is_label(r)])
+        self.assertEqual([r for r in late_rules.LATE_IDS if registry.is_label(r)], ["auth-scheme-any-case"])
+        text = "'Authorization: bearer " + "T243" + "9f3a7c1e5b" * 4 + "'"
+        self.assertEqual(Detector().findings(text, "tool", "tests/test_api.py"), [])
+        self.assertEqual([m.kind for m in Detector().findings(text, "tool", "src/api.py")], ["auth-scheme-any-case"])
 
     def test_a_record_scan_covers_a_key_with_the_hits_of_its_own_string_only(self):
         """A password in another string at the same offsets as the first line of the key does not cover that line."""

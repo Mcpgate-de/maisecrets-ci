@@ -1,0 +1,27 @@
+# c2-an-export-with-odd-line-ends-or-a-bom-at-a-field-start-is-masked: an invariant belief. Each mutation must turn at least one owning test red.
+belief = "c2-an-export-with-odd-line-ends-or-a-bom-at-a-field-start-is-masked"
+kind = "invariant"
+control = "C2"
+serves = ["M1.2"]
+statement = "In a tool result, a password export or a bar or tab table whose lines end with VT, FF, NEL, U+2028 or U+2029, also beside an LF or CRLF, is masked as with LF, in a text, a fields= span and a record scan. The export and table readers alone read a copy with each such line end as one line end, and its hits only add (#275)."
+runner = ["tests/test_odd_line_ends.py::OddLineEndsTests::test_each_shape_with_each_line_end_is_masked_whole_in_a_scan",
+          "tests/test_odd_line_ends.py::OddLineEndsTests::test_a_field_behind_its_label_and_a_record_scan_find_them",
+          "tests/test_odd_line_ends.py::OddLineEndsTests::test_an_odd_end_beside_a_line_end_is_one_line_end"]
+
+[[proof]]
+path = "the read with odd line ends as LF"
+file = "maisecrets/detection/copy_scan.py"
+find = '''    lined = _LINE_END_RE.search(norm.text) is not None'''
+replace = '''    lined = False'''
+
+[[proof]]
+path = "the table readers read the copy with LF"
+file = "maisecrets/detection/export_cells.py"
+find = '''            hits += _scan(lc, set(want), _copy=True, channel=channel, path=path)'''
+replace = '''            hits += []'''
+
+[[proof]]
+path = "an odd end beside a line end is one line end"
+file = "maisecrets/detection/export_cells.py"
+find = '''    lc = _LINED_RE.sub(lambda m: "\r" * (len(m.group()) - 1) + "\n", c)'''
+replace = '''    lc = _LINED_RE.sub(lambda m: "\n" * len(m.group()), c)'''

@@ -1,0 +1,22 @@
+# c1-a-late-scan-inflates-no-gzip-run-again: an invariant belief. Each mutation must turn at least one owning test red, and each owning test must be red under at least one mutation.
+belief = "c1-a-late-scan-inflates-no-gzip-run-again"
+kind = "invariant"
+control = "C1"
+serves = ["M1.3"]
+statement = "Inside a gzip pool, zlib inflates the same gzip bytes once: a later read of them (the same run in another string) takes the output from the pool's memo (its longest inflate of those bytes) whenever that output decides the answer for its own cap exactly, cut to that cap, and is charged and counted as an inflate; zlib runs again after a smaller first cap and for a stream that breaks within the cap. So each scan decodes, finds and withholds what it did with a new inflate. The late rules' scan of a hinted string reads the first scan's output with no inflate and no charge (read_again, #250; c1-a-late-scan-charges-the-gzip-pool-once)."
+runner = ["tests/test_tool_channel_normaliser.py::ResultGzipPoolTests::test_a_memo_inflate_answers_as_zlib_for_every_cap",
+          "tests/test_tool_channel_normaliser.py::ResultGzipPoolTests::test_the_memo_falls_back_to_zlib_where_it_does_not_hold_the_answer",
+          "tests/test_tool_channel_normaliser.py::ResultGzipPoolTests::test_the_memo_lives_only_in_its_pool",
+          "tests/test_tool_channel_normaliser.py::ResultGzipPoolTests::test_a_repeated_run_leaves_the_pool_as_next_after_each_read"]
+
+[[proof]]
+path = "zlib runs again for each read"
+file = "maisecrets/detection/normalise.py"
+find = '''    got = None if memo is None else memo.get(raw)'''
+replace = '''    got = None'''
+
+[[proof]]
+path = "a read from the memo is not cut to its cap"
+file = "maisecrets/detection/normalise.py"
+find = '''            return out[:cap], cap, False, False'''
+replace = '''            return out, len(out), False, False'''

@@ -17,7 +17,172 @@ a to-do.
   around an address the cell is masked whole as a password). A password part can still stay in the
   clear beside an address where the row is not taken: a cell with a space in it after CR CR LF, a bar table in the
   next field, and a row behind spaces whose cell does not read as a password. A row whose name cell starts with `password:` can leave the part
-  before the comma in the clear (as in 0.9.64).
+  before the comma in the clear (as in 0.9.64). Rows in the string before the one with the header (#238)
+  are found only when that string holds nothing but rows of the header's width and one of them shows a password (a
+  URL or a value of three kinds of characters); a string with a line of prose before the rows gives nothing. One
+  Markdown row `| Password | value |` is found (#239) on the tool channel only when it stands alone: no bar row
+  directly before or after it in its string. Its value needs a sign, or lower and upper case and a digit with no run
+  of three letters of one case: a value with no sign such as `Summer2025` or `Kq7abcW9` is not masked there, because
+  it reads like a type or a release name (`OAuth2Token`, `Ubuntu22.04`). A tab pair needs a sign in every case.
+  Rows before the header take the same URL rule as rows after it: with a column of URLs, a word in the password
+  column of such a row is masked, as with the header first. In layout json a CSV table split
+  over two strings gives nothing, also with the header first (as before #238).
+- **The automaton of a search of many values takes about 250 bytes per node (#260).** It is built only for at most
+  as many value characters as the text has and 65,536 more: 1 MB of distinct values on a text of 1 MB took 228 MB.
+- **Some URL-encoded copies of a stored value stay in the clear (#260).** A copy with each character encoded is
+  masked when the decoded copy is a candidate of its own: a separator or the end of the token on each side of it.
+  Not masked, before and after #260: a value with `+`, `@` or `/` encoded behind an encoded separator
+  (`?n=%2F<value with each character encoded>`), a copy encoded twice (`%2541…`), and a copy next to an invalid escape
+  (`%ZZ<value>`, `<value>%G0`, `x%2<value>`). When such an invalid escape joins the first character of the value
+  into a valid one (`x%2` and `2…` read as `x%22…`, a quote), the decoded token holds no copy, and the rest of the
+  value stays in the clear. The release before masked the whole token there, because it masked a token whole when its
+  decoded copy held the value anywhere; Gate B of #260, round 4, named that a defect (a line is a token too).
+- **A stored value with a quote or a separator in it, in some joins (#265, #266).** The fingerprint search takes a
+  run of a JSON string body that holds an escaped quote (`"v": "ab\"cd"`) and each part of a path or a query
+  (`/srv/<user@host>/logs`, `?u=<a:b>&z=1`) as a candidate. Still in the clear: a value with a quote that a JSON text
+  escapes twice (a JSON document inside a JSON string, `\\\"`); a value with a quote and a space, or one of
+  `'`, `<`, `>`, brackets, `,` or `;`, in a JSON string; and a value that holds `/`, `?`, `&` or `#` and another
+  separator (`a/b@c`) inside a longer path. No rule reads a value with a raw quote after `password:`, so such a value
+  is masked only when it was stored before.
+- **A password export or table in other spellings of a line (#208).** An export or a bar or tab table is found at
+  the start of a text, after a line end (LF, CRLF or CR alone), at the start of a field and behind an indent. In a
+  tool result it is also found when its lines end with VT, FF, NEL, U+2028 or U+2029, and behind a BOM or a
+  zero-width space at the start of a field (#275: the export and table readers read a copy with such a line end as
+  LF; the other rules do not, so a label and its value split by such a line end stay as before). It is not found when its lines end with
+  a literal `\n` or an HTML `<br>`, inside a JSON-encoded string (so not in layout json of findings_by_leaf), or in
+  base64 or gzip (reported in #208; measured for `\n`, `<br>` and JSON, 2026-12-24). A typed prompt reads no table.
+  It is not found either when Markdown bold wraps its header row or its header cells (`**username,password**`,
+  `**username**,**password**`), also alone at the start of a text (measured while #210 was fixed, 2026-12-24).
+  An export whose header starts a field (fields=) behind its label is read in that field alone; the reads of all
+  fields share one budget of 100,000 characters plus 8 per character of the text. Fields that do not overlap never
+  spend it. Only a caller that gives overlapping fields with many different starts can spend it: the fields after
+  that are then read only as part of the whole text, where a header behind a label is not found.
+- **The middle of three `password=` values on one line.** In a line of three `password=<value>` pairs (each value of 30
+  characters) the keyword rules read the first and the last value, not the middle one, also when no token is in it. A token inside the middle
+  value keeps its own hit, and the rest of that value stays in the clear (#262 adds only what such a value would get).
+  Two pairs can also leave a rest: in `password=abc, pwd=-LEUA<token>;` #262 masks `-LEUA` for 291 of 300 random
+  runner tokens. For the other 9 the copy with the neutral value gets no hit there, and `-LEUA` stays in the clear.
+- **A name beside the rest of a password, with a name service of the caller that has no `hide`.** findings_with
+  sends the rest around a token as occupied spans to such a service, and it drops a name that touches one: in
+  `password: abc.<token>.x%-Ada Lovelace` the name stays in the clear (as for any other finding there). The
+  built-in RemoteDetector takes the rest as `hide` and keeps the name.
+- **A token inside a password in a string of a structured tool result read alone.** Where the hook scans each string
+  of a dict result on its own, without its key, the string `abc.<token>.xyz` under the key `password` has no label:
+  the token keeps its hit and `abc.` and `.xyz` stay in the clear (as before #262). The library's findings_by_leaf
+  reads a string after its key and masks the whole value.
+- **A Redis password outside a redis.conf line (#237).** The whole last word after `requirepass` or `masterauth` is
+  masked when the keyword starts the line, also behind a grep prefix (`file:`, `file:N:`, `N:` and the context forms
+  with `-`; a file name without a line number needs a `.` or a `/`). These stay in the clear unless another rule finds
+  the value: a quoted password with a space in it, a password of letters alone (`foobared`, also with a sign of a
+  sentence after it), a password shorter than 6 characters, a password with a word or a comment after it on the line,
+  a value that is a template or a marker as a whole (`<password>`, `${VAR}`), a line behind a log label without a dot
+  (`INFO: requirepass ...`), `CONFIG SET requirepass`, `redis-server --requirepass` and the sentinel keywords
+  (`sentinel auth-pass`).
+- **A Gitea or Forgejo access token without its name (#258).** A personal access token is 40 hex digits, the shape
+  of a git commit id, so it is masked only where its context names it: after a key name with forgejo, codeberg or
+  gitea (also the key of a structured field), after `Authorization: token`, in the line of `admin user
+  generate-access-token`, and in the JSON text of the API answer (`"sha1"` right before `"token_last_eight"`). The
+  bare value, and the API answer given to `findings_by_leaf` as an object (each field is read alone, so `sha1` has no
+  `token_last_eight` beside it), stay in the clear unless another rule finds the value. The name must start at a
+  word edge: a camel prefix (`myForgejoPat`) gives no hit, as `MY_FORGEJO_PAT` does. A word that names a digest as the
+  segment right before the provider (`HASH_FORGEJO_PAT`, `SHA256_FORGEJO_PAT`, `MD5SUM_FORGEJO_PAT`), or a digest word
+  with `of` between (`SHA_OF_FORGEJO_PAT`, `shaOf_FORGEJO_PAT`), refuses the name. A short word alone (`SHA_`, `FP_`,
+  `MD5_`) and a digest word elsewhere (`FP_GROWTH_FORGEJO_PAT`) do not; nor a digest word after another provider
+  (`GITEA_HASH_FORGEJO_PAT`: the name starts at `GITEA`). A plural (`HASHES_FORGEJO_PAT`) and a digest word in parts
+  (`SHA_256_SUM_FORGEJO_PAT`, `sha 256 sum`) are not read as a digest word: the value is masked, the safe side. Before `key` only `public` and `pub` refuse the name (`FORGEJO_PUBLIC_KEY`); before
+  token, secret, access or pat no word does (`FORGEJO_PUBLIC_PAT`, `FORGEJO_HASH_PAT`). Past the deadline, a tool-channel
+  text with a non-ASCII character, `&` or ESC now ends with ScanIncomplete where the base returned complete (no copy).
+- **A value past a lone carriage return in a record field stays masked (#257).** A finding of the record scan can run
+  past a lone `\r` into the next line, so more text is masked than the value. Nothing leaks. maisecrets does not cut
+  such a finding at the `\r`: a cut cannot tell a new field from a continuation of the value (`SSN=078-05\r  -1120`),
+  a shorter value no longer spreads to its copies in other fields, and with nested field spans a later hit could take
+  the place of a longer one.
+- **A value from a server that holds half a surrogate pair withholds the result (#268).** The encoded forms of a value
+  a server gave the session (base64, hex, URL) need its UTF-8 bytes, and half a pair has none. In a PostToolUse
+  result that holds such a value, the hook fails closed and withholds the whole result. Nothing leaks. In the
+  payload of PostToolUse, PostToolUseFailure, UserPromptSubmit and the mod's rewrite, half a pair is written as its
+  escape text first; a result with no hit then passes as the client sent it, and a prompt with no hit goes through.
+  A PreToolUse call is not changed: its arguments run, and they keep the client's form.
+- **A stored value that held half a surrogate pair resolves to its escape text (#268).** The hook stores it as the
+  six characters of its escape, so its placeholder gives the escape text back, not the original character.
+- **The PreToolUse hook has no escape step for half a surrogate pair (#268).** No path to a raise was found there; if
+  one is found, the hook fails closed.
+- **A scheme word in another case outside an Authorization header (#243).** `Bearer` and `Basic` mark the value
+  after them anywhere (rule auth-scheme). `bearer`, `BASIC` and the other cases mark it only after an
+  `Authorization:` or `Proxy-Authorization:` label (also quoted, in curl -H, as a JSON key or an assignment, or after
+  an escaped line break of JSON text) or anywhere in the value of a field of that name, and then read it as the exact
+  word does. The label and the word
+  match in ASCII case only. Not read as such a label:
+  `'Authorization' => 'bearer <value>'`, `Authorization: [bearer <value>]`, another header that ends in the word
+  (`X-Authorization:`), and a HAR header pair (`{"name": "authorization", "value": "bearer <value>"}`). There, and at
+  the start of a text or in a sentence, the value after a scheme word in another case stays in the clear unless another
+  rule finds it. Where another rule finds a part of the value first (a DER key body, a GitHub token), that hit keeps
+  its span and kind. Beside a token the rest of the value is added whole (#262); beside a DER key body only with 16
+  characters and more: `bearer <DER body>abcd` leaves `abcd` in the clear, where `Bearer` covers the whole value with
+  one hit. A rest that the name service leaves
+  needs the same 16 characters. Also not read as a label: a key in backticks (`` `Authorization`: bearer <value> ``).
+  A label or a scheme word in another case inside a base64, hex or gzip run is not read, also in the value of an
+  Authorization field; the exact word is read there. A field (fields=) that ends inside the value gives a hit up to the field end only; the
+  strings of a JSON object do not end inside a value. Two forms give one more hit than the exact words would: in
+  `basic <value>/Bearer <value>` (one word in another case) the first word reads its value with `/Bearer`, and the
+  exact `Bearer` still marks the value after it, where `Basic <value>/Bearer <value>` gives one hit; and a field
+  (fields=) that starts inside such a value is read from its own start. A string of a JSON object in layout
+  json now gives the hit of layout lines where the JSON text writes a tab or a line break as an escape
+  (`Basic  Bearer\t<value>`), also for the exact word: a hit that the code before #243 did not give.
+- **A private key after a key cut short (#252).** A key cut short is a BEGIN line with no END line. A full key after
+  it is masked when its body reads as key material (docs/DETECTION.md). These keys after a cut key stay in the clear,
+  as in the release before #252:
+  - an EC key in PKCS#8 with explicit curve parameters, and a DH key with the ffdhe2048 prime. The run of `/` in
+    the prime breaks the path rule.
+  - a gpg export with lines of 33 characters, joined with spaces.
+  - an encrypted traditional PEM key whose cipher text starts as a DER SEQUENCE with a SEQUENCE or an INTEGER
+    inside that runs into its last line. Measured on random cipher text: about 0.1 of 10,000 whole P-256 keys,
+    under 0.05 of 10,000 other whole keys, and 0.1 to 0.2 of 10,000 keys cut to two lines. An encrypted key cut
+    short whose body does not look like random bytes stays clear too.
+  - in findings_by_leaf (layouts lines and json), an encrypted key cut short in a later string, as in the release
+    before.
+  - a full key after a lone BEGIN line and a password line, in a text or with fields=.
+
+  The release before #252 masked no encrypted key after a cut key. After the armor of an encrypted PEM key
+  (`Proc-Type: 4,ENCRYPTED`, then `DEK-Info` with a known cipher and IV), base64 lines of random bytes in whole
+  cipher blocks are masked as cipher text. A list of digests can be such a body, so it is masked there: sha384 lists
+  of 64 characters each, lists that mix sha512 with sha384 or sha256, and sha512 lines with file names
+  (`cksum --base64 --untagged`). A certificate and a public key there stay clear in a text. In a later string of a
+  record, a whole block with its END line after encrypted armor is masked (also a certificate or a public key).
+- **A password alone on the first line of a field is masked in a narrow form only (#240).** The step reads a
+  field of an API answer (findings() and findings_with() with `fields=`, and findings_by_leaf in layout lines). The
+  plugin's own hook scans a tool result without `fields=`, so it does not run this step: in Claude Code and Codex a
+  password without a label stays in the clear, as before. The step masks a token of 8 to 32 ASCII characters with
+  small and capital letters, a digit and a sign other than `- _ +`, and no code sign, path or address
+  (`" ' ( ) [ ] { } < > = , ; / \ : @ .`). Measured on 300 generated passwords for each alphabet and the lengths
+  12, 16 and 20: all of ASCII 9, 11 and 2; the default signs of a password manager (`!@#$%^&*`) 125, 160 and 168;
+  letters and digits with `- _` 0; letters and digits only 0. The order of a word, a number and a sign decides, on
+  300 each: a word, a number, a sign (`Sommer2024!`) 300; a number, a word, a sign 300; a sign, a word, a number
+  about 200; a word, a sign, a number (`Tiger$1978`, `Word!2024`) 0; two words, a number, a sign (`WordWord7!`) 0;
+  a word, a sign, a word and a number (`Word#Word7`) 0. These read as a name of parts or camelCase words, as
+  `Update7!Queue` and `isCronEnabled3?` do. To count a number alone as no part of a name found 273 of 300 of the
+  `Tiger$1978` form, but it also masked 395 of 3,170 branch names such as `User#526`: it is not in. The step also leaves
+  in the clear a token with markup or URL encoding, a first line after a blank line, a string without a label (the
+  root, an item of a list at the root), a line break other than LF or CR (U+2028), a tab and text on the first line,
+  parts of 2 to 5 letters and a number joined by `|`, `&` or `!` (`IPv6|IPv4`, `Kafka3&Zk`), a reference (a short word
+  in capitals or with a capital first, then `#` and a code, or another sign and 6 hex digits or more: `PO#A12bC3d`,
+  `Err!88E6DE68`,
+  `Build#1641rc1`, `DBG#005d3f`, `ERR#4f3a2b`, `SKU#AB12cd34`, `A#m7add9`; on generated passwords 4 of 166 and 8 of
+  266 cases of a hit lost it),
+  a field of one line, and a token where the name service of findings_with() covers a part of it. Two forms stay in
+  the clear by decision. A first line of letters and digits only: such a rule gave 3 more hits in the false-alarm
+  bank (1,634,767 lines) and masked 1,575 to 1,925 of 2,000 random ids of 12 to 24 characters. A password alone as
+  the whole field, with no line break and no label: a short JSON string without a label is often an id or a code,
+  and nothing tells the two apart; the rule found 1,372 of 2,000 random strings with a sign. In test code its
+  hit is a fixture. A word with one number and a sign has the form of the passwords it finds: it is masked, also when
+  it is an id or a word of a chat (`Gamma152*`, `Thanks42!`), and so are some ids and words of other forms
+  (`Charge!O84O9P`, `Updated!Export73`, `Duration46m55s!`), product and version names
+  (`iPhone15Pro!`, `Pixel8Pro!`, `Win10x64Pro!`, `Covid19!`, `Py311!Django4`, `Release#42rc2`),
+  chords (`Cmaj7#11`) and cell references (`Sheet1!R1C1`). The other way, two words with two numbers
+  (`Dragon19Moon81*`, `coffee42Shadow65%`) and a
+  word beside a code of hex digits (`Sommer*20e944`, `Green#b58b1`) read as names and stay in the clear. A test
+  marker in the 40 lines before the field (an indented `test(api): ...` line too) makes the hit a fixture, as it does
+  for a label rule.
 - **Terminal escapes in a tool result (#213).** The text of a window title (OSC 0,
   1 or 2) is scanned on its own, up to 512 characters and the first 64 distinct
   titles of a text; a value found there is masked at its place in the title. The text of other terminal commands (a link target of OSC 8, OSC 7, 9, 777, 1337,
@@ -48,7 +213,7 @@ a to-do.
   terminal (a push approval) can still make it wait, and so can `RequestTTY` in an ssh_config, which the hook
   does not read: the call then waits until it times out. A credential file under sudo that the name list misses
   (a system file of a service maisecrets does not know) reaches the result, and C2 does not mask a password hash
-  or a Wi-Fi key that stands without a label. `git log` over `ssh -t` starts the host's pager, which waits until the call
+  or a Wi-Fi key that stands without a label (the step of #240 reads fields of an API answer, not a tool result). `git log` over `ssh -t` starts the host's pager, which waits until the call
   times out, and with `log.showSignature` in the host's git configuration it starts gpg. A question before
   such a read gave no protection of the output either: the person approves the command, not what it prints.
 - **The status knows the mod only from its rows in `hooks.log`.** The mod
@@ -125,6 +290,11 @@ a to-do.
   (such as `Kontaktperson:` or a
   salutation) or on your term list, and a stored name of one word only in
   the same case.
+- **A label value in a file under a tests folder is taken for a fixture, also in a config file.** A grep match
+  line (`vendor/tests/prod/config.py:4:`) and, since #172, a grep context line (`…/config.py-4-`) of such a file
+  keep no label hit (a password or key found by its label); a token shape stays a hit. An `.env` file, a `.har`
+  file and a recording keep their hits. A context line is read only when exactly one split before `-N-` ends in a
+  file name with an extension.
 - **The mod's second net for tool results has limits.** It masks no image or PDF
   in a result. When the mod's own Python fails too, the AI gets no output, but
   the tool's own record of it stays in the transcript on disk. The second net
@@ -211,12 +381,29 @@ a to-do.
 - **A tool result with much gzip output loses its later gzip strings (#119).**
   The strings of one result share one gzip pool of 1 MB above each run's own
   4 bytes per encoded character. A string whose gzip a limit cuts short or
-  never lets start (the spent pool, the rest of the text's 64 KB, no candidate
-  left), or with bytes after its first gzip member (#214), is withheld with a
-  note. So is a gzip run that is not read in full for another reason: over
-  16,384 characters, after 64 other runs or a spent budget, or cut into lines
-  (wrapped base64); a stray byte after the member counts too. Not covered, as
-  before: gzip inside a decoded run or inside gzip output is not inflated a
+  never lets start (the spent pool, the rest of the text's 64 KB of gzip, no
+  gzip run left), or with bytes after its first gzip member (#214), is withheld
+  with a note. So is a gzip run that is not read in full for another reason:
+  over 16,384 characters, after 63 other gzip runs, or cut into lines (wrapped
+  base64); a stray byte after the member counts too. The 64th gzip run of a
+  text is not inflated and is withheld, also when bytes of the 64 KB remain:
+  this is intentional, its output has no run left.
+  A gzip run that is inflated spends a budget of its own (#264): 64 runs and
+  64 KB for its bytes and its output. So gzip keeps no plain base64 or hex
+  run of text out of the check: a text reads its runs of text as the same
+  text without gzip does, and a key in such a run is masked. Gzip inside a
+  decoded run is not inflated and counts as ordinary bytes of the text.
+  A broken gzip stream (a bad CRC or length, a bad block) is withheld:
+  `gzip -dc` prints its data before the error. In a text with a gzip run, a
+  run of text past 64 KB or 64 runs of text is withheld too. A string with no
+  gzip run whose runs of text pass that bound is not withheld: the runs past
+  it reach the model as base64 or hex, unread.
+  A private key body without its header inside a gzip run is found in the
+  inflated copy (#250); outside a gzip pool (a prompt) a gzip run is not read
+  for it. Not covered, as
+  before: gzip whose output is not text (a .tar.gz, output with about 20 %
+  binary bytes) joins no copy, and its text parts reach the model in gzip
+  form; gzip inside a decoded run or inside gzip output is not inflated a
   second time (a Helm release secret is base64 of base64 gzip), a text over
   1 MB is not decoded, a zlib stream without the gzip header is not inflated,
   and a run glued to other run characters is no run; their bytes reach the
@@ -271,6 +458,13 @@ a to-do.
 - **An image in an MCP tool result passes as it is.** `read_image` acts on
   the Read tool, on a Bash output that Claude Code marks as an image, and on
   the images of a notebook; not on an MCP result.
+- **A large image as text is withheld (#206).** An image of about 2 MB or
+  more as base64 in a place that the AI reads as text (a shell output, an MCP
+  text block) uses up the 16 s of the tool-result check: the rules read it at
+  6 to 8 s per MB (measured). The result is then withheld, so nothing leaks,
+  but the image is lost. An image at a place the client sends as an image (an
+  MCP image block) is not read as text. A follow-up will let the rules read
+  only the parts of such an image that can spell a value.
 - **`block` stops the Read tool, not a shell read.** `pdftotext x.pdf -` or
   `strings` give the AI the text of the file; only secrets of a known form in
   it are masked. On Codex the PDF and image settings act on nothing measured.

@@ -217,6 +217,29 @@ agent or dynamic source is refused as well, an over-refusal. Codex sends no `mcp
 connectors (behind OpenAI's apps gateway) relay a call the same way, and maisecrets does not detect them
 (KNOWN-GAPS).
 
+## Claude Code: a result of tool definitions (ToolSearch)
+
+Claude Code sends the result of `ToolSearch` to the API as `tool_reference`
+blocks only. The client can put the `additionalContext` of a `PostToolUse`
+answer as a text block into the same `tool_result`, and the API refuses a text
+block next to tool definitions (400, "Tool definitions/code execution functions
+cannot be mixed with other content"). The session then stays broken until a
+rewind (#255). So for a `ToolSearch` result in its known shape (`matches`, a
+list of tool names, and `query` and `total_deferred_tools`), the result hook
+answers nothing (`tool_withhold.definitions_only`): no masking and no masking
+note, no note of unchecked names, no withheld output, no note of a withheld MCP
+result. A value in `query` stays: the API gets only the tool names, and the
+model wrote the query itself. The hook still marks the call as run. Another
+shape and any other tool take the usual way. The mod's second net leaves a `ToolSearch`
+row of `tool_reference` blocks only as it is, also when its handler throws.
+Codex has no `ToolSearch`; its answers do not change.
+
+Some failure answers still replace such a result with one text: the watchdog
+and a crash of the hook (`_fail_closed`, `_failure`), the launcher that cannot
+load the code (`hooks/dispatch.py`), and the fallback of `hooks/hooks.json` when
+the plugin folder is gone. The API accepts a result of text only, so the session
+goes on, but the tools of that search do not load.
+
 ## Sessions, subagents and headless runs
 
 A reference resolves in the session that created it or admitted it. A Claude

@@ -1,0 +1,11 @@
+# c17-the-session-audit-names-a-store-file-without-its-name: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c17-the-session-audit-names-a-store-file-without-its-name"
+control = "C17"
+serves = ["M1.8"]
+statement = "The session audit names a file of a store besides the transcripts (paste cache, file history, debug log ...) by the client, the store and a session id or a number of the run, never by its file name: the client names a paste or a file backup by a hash of its content."
+runner = ["tests/test_audit_stores.py::AuditStoresTests::test_no_value_and_no_store_path_in_the_output"]
+
+[proof]
+file = "skills/secret-hygiene/scripts/audit_transcripts.py"
+find = "        return f\"{label} {n}\""
+replace = "        return f\"{label} {path.name}\""

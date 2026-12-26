@@ -399,6 +399,8 @@ beliefs_can_fail_replay:
   artifacts: *tested_record
   variables:
     NIGHTLY_REPLAY: "true"   # the schedule nightly-replay runs this job (.tested_when_changed)
+  # every baseline and mutation of the job; a run cut at RUN_TIMEOUT gives no verdict (#276)
+  timeout: 3h
   # every belief in beliefs/*.toml: the owning tests go green, the guarded code is mutated as
   # declared, the tests must go red, the file is restored. A test that stays green under the
   # mutation does not carry the control it claims (borrowed from the ai-gateway beliefs layer)
@@ -452,6 +454,9 @@ harness_claude:
     - python3 harness/hint_screen.py
     # the band of a name check that left a rest (#105, B11): above the prompt, gone after a result without a rest
     - python3 harness/band_screen.py
+    # a command moved to the background for a waiting message (#242, 2.1.352): its output reaches the model masked.
+    # On the pinned 2.1.330 it prints SKIP; it tests the move only once the pin passes 2.1.352 (CLAUDE.md watch list)
+    - python3 harness/background_move_screen.py
     - python3 scripts/ci_reuse.py record
 
 harness_codex:
@@ -650,6 +655,8 @@ format_watch_publish:
   stage: validate
   tags: [docker]
   interruptible: false
+  # one publisher at a time: two would read the same issue list and open the same issue twice (#280)
+  resource_group: format_watch_publish
   needs:
     - job: format_watch
       artifacts: true

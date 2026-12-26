@@ -1941,6 +1941,42 @@ test('a result with no receipt is masked by the second net: no maisecrets hook r
   expect(toasts[0]).not.toContain('TOKENWORD')
 })
 
+test('a ToolSearch row of tool_reference blocks only stays as it is: no note, no withheld text (#255)', async ($, on) => {
+  const runs: any[] = []
+  const NAMES_NOTE = 'maisecrets: the name service did not check the names in this tool result'
+  netWorld(on, 'net-255', ($, e) => {
+    runs.push(e)
+    const q = JSON.parse(e.init.stdin)
+    return resultAnswer({ texts: q.texts, changed: false, note: NAMES_NOTE })
+  })
+  const refs = (names) => names.map(n => ({ type: 'tool_reference', tool_name: n }))
+  const one = refs(['mcp__notes__get_page'])
+  const three = refs(['mcp__notes__get_page', 'mcp__notes__search', 'SendMessage'])
+  expect(stored(await $.session.append(resultRow('tu-255-1', one, 'ToolSearch')))).toEqual(one)
+  expect(stored(await $.session.append(resultRow('tu-255-3', three, 'ToolSearch')))).toEqual(three)
+  expect(asks(runs).length).toBe(0)
+  // the control: a text row with no receipt gets the note of the unchecked names
+  expect(JSON.stringify(stored(await $.session.append(resultRow('tu-255-t'))))).toContain(NAMES_NOTE)
+  expect(asks(runs).length).toBe(1)
+  // the same blocks from another tool are no ToolSearch result: they go to Python as any row
+  await $.session.append(resultRow('tu-255-m', one, 'mcp__tools__search'))
+  expect(asks(runs).length).toBe(2)
+})
+
+test('when the second net throws, its catch withholds every row but keeps the tool definitions of ToolSearch (#255)',
+  async ($, on) => {
+    const runs: any[] = []
+    netWorld(on, 'net-255c', ($, e) => { runs.push(e); return resultAnswer({ texts: [], changed: false, note: 'x' }) })
+    const one = [{ type: 'tool_reference', tool_name: 'mcp__notes__get_page' }]
+    // a second block whose content is no string and no list: putting the texts back throws inside the handler
+    const row = resultRow('tu-255-c', one, 'ToolSearch')
+    row.message.content.push({ type: 'tool_result', tool_use_id: 'tu-255-d', content: {} })
+    const r = await $.session.append(row)
+    expect(asks(runs).length).toBe(1)
+    expect(r.message.content[0].content).toEqual(one)
+    expect(r.message.content[1].content).toBe(WITHHELD_TEXT)
+  })
+
 test('a row that is not the one the receipt names is masked: another hook changed it, or the client dropped the answer',
   async ($, on) => {
     const runs: any[] = []

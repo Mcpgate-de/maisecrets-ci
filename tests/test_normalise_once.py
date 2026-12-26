@@ -9,6 +9,7 @@ Every value is built at run time from parts, so no literal sits in the tree and 
 from __future__ import annotations
 
 import base64
+import contextlib
 import os
 import random
 import string
@@ -245,6 +246,214 @@ class WithoutDecodeTests(unittest.TestCase):
             old = hits()
         self.assertEqual(new, old)
         self.assertTrue(new)
+
+
+def late_text() -> str:
+    """A tool result that each late scan reads whole (#67): a disguise (the copies differ from the text), the word
+    authorization, a Forgejo key name and the start of a DER body, between ordinary lines."""
+    tok = _rand(24)
+    der = "M" + "I" + base64.b64encode(bytes(RNG.getrandbits(8) for _ in range(60))).decode()[:58]
+    key = _rand(40, string.hexdigits[:16])
+    lines = [f"{ESC}[1mbuild{ESC}[0m ok", "Authorization: bearer " + tok, "FORGEJO_PAT=" + key,
+             der, f"a{ZW}b &amp; c", "**Note:** plain"]
+    return "\n".join(lines + [f"line {i} of the log" for i in range(300)]) + "\n"
+
+
+class ReuseTests(unittest.TestCase):
+    """An entry point cleans its text once: the late scans (der, auth without decode, the Gitea rules) read the copies
+    of the first scan (normalise.reuse, #67). Before, a 1 MB tool result was cleaned five times."""
+
+    def runs(self, call, text):
+        """How often the stages ran on the text object itself during call(), and call()'s result."""
+        seen = []
+        real = N._stages
+
+        def spy(t, stages, every_other):
+            if t is text:
+                seen.append(tuple(stages))
+            return real(t, stages, every_other)
+        with mock.patch.object(N, "_stages", spy):
+            got = call()
+        return seen, got
+
+    @staticmethod
+    def rows(found):
+        return [(m.kind, m.type, m.value, m.start, m.end) for m in found]
+
+    def test_an_entry_point_cleans_its_text_once(self):
+        from maisecrets.detection import Detector
+        text = late_text()
+        calls = {"findings": lambda: detect.findings(text, channel="tool"),
+                 "scan": lambda: detect.scan(text, channel="tool"),
+                 "findings_with": lambda: Detector().findings_with(text, "tool").findings}
+        for name, call in calls.items():
+            with self.subTest(entry=name):
+                seen, got = self.runs(call, text)
+                self.assertEqual(len(seen), 1, seen)
+                kinds = {m.kind for m in got}
+                # not vacuous: each late scan ran on the text
+                self.assertLessEqual({"auth-scheme-any-case", "gitea-access-token-label"}, kinds)
+                with mock.patch.object(N, "reuse", lambda t: contextlib.nullcontext()):
+                    again, old = self.runs(call, text)
+                self.assertGreater(len(again), 3, again)   # the late scans clean it again without reuse
+                self.assertEqual(self.rows(got), self.rows(old))
+
+    def test_a_late_scan_without_decode_cleans_once_outside_reuse(self):
+        # core._scan with the stages of the late auth scan: the copy without decode is its own copy, no second run
+        from maisecrets.detection import core
+        text = late_text()
+        seen, _got = self.runs(lambda: core._scan(text, {"auth-scheme-any-case"}, channel="tool",
+                                                  stages=N._NO_DECODE), text)
+        self.assertEqual(seen, [N._NO_DECODE])
+
+    def test_each_copy_is_its_own(self):
+        text = synthetic()["mix"]
+        with N.reuse(text):
+            first, second = N.normalise(text), N.normalise(text)
+            self.assertIsNot(second.starts, first.starts)
+            second.starts[0] = second.ends[0] = -1
+            third = N.normalise(text)
+            self.assertEqual((third.text, third.starts, third.ends), (first.text, first.starts, first.ends))
+            plain = N.normalise(text, N._NO_DECODE)
+            old = N.normalise("".join(list(text)), N._NO_DECODE)   # another object: a run of its own
+            self.assertEqual((plain.text, plain.starts, plain.ends), (old.text, old.starts, old.ends))
+
+    def test_decode_in_a_pool_and_another_text_run_again(self):
+        t = synthetic()
+        text = t["ansi before base64"]
+        with N.one_gzip_pool(), N.reuse(text):
+            seen, _ = self.runs(lambda: [N.normalise(text), N.normalise(text), N.normalise(text, N._NO_DECODE),
+                                         N.normalise(text, N._NO_DECODE)], text)
+        # decode charges the pool each time; the stages without it are the same
+        self.assertEqual(seen, [N.STAGES, N.STAGES, N._NO_DECODE])
+        other = "".join(list(text))
+        with N.reuse(text):
+            seen, _ = self.runs(lambda: [N.normalise(other), N.normalise(other)], other)
+        self.assertEqual(len(seen), 2)
+
+    def record_text(self):
+        """64 base64 notes, then a base64 token line: alone in a field of its own, the field's own decode budget reads
+        it; in one text the 64 notes spend the budget first (gate A of #67)."""
+        notes = [_b64(f"an ordinary note number {i} {_rand(20)}") for i in range(N.MAX_CANDIDATES)]
+        last = _b64("token=" + "gh" + "p_" + _rand(36))
+        text = "\n".join(notes) + "\n" + last + "\n"
+        return text, [0, text.index(last)]
+
+    def test_a_record_scan_inside_reuse_reads_its_own_fields(self):
+        from maisecrets.detection.text_index import record_fields
+        text, starts = self.record_text()
+        with record_fields(text, starts):
+            want = self.rows(detect.scan(text, channel="tool"))
+        self.assertTrue(want, "the premise: the field of its own is decoded")
+        self.assertFalse(detect.scan(text, channel="tool"), "the premise: one text spends the budget first")
+        with N.reuse(text):
+            N.normalise(text)   # the copy outside the record first
+            N.normalise(text, N._NO_DECODE)
+            with record_fields(text, starts):
+                self.assertEqual(self.rows(detect.scan(text, channel="tool")), want)
+
+    def test_entering_leaving_and_changing_the_record_gives_each_its_own_copy(self):
+        from maisecrets.detection.text_index import record_fields
+        vcard = "BEGIN:VCARD\nFN:Test Person\n"   # unclosed in the first field: the record ends it there
+        text = vcard + "  folded line\nEND:VCARD\n" + self.record_text()[0]
+        cuts = {"outside": None, "one field": [0], "two fields": [0, len(vcard)],
+                "three fields": [0, len(vcard), text.index("END:VCARD")]}
+
+        def copies():
+            out = {}
+            for name, starts in list(cuts.items()) + [("outside again", None)]:
+                with record_fields(text, starts) if starts else contextlib.nullcontext():
+                    for stages in (N.STAGES, N._NO_DECODE):
+                        n = N.normalise(text, stages)
+                        out[(name, len(stages))] = (n.text, n.starts, n.ends)
+            return out
+        want = copies()
+        self.assertNotEqual(want[("outside", 7)], want[("two fields", 7)], "the premise: the fields change the copy")
+        self.assertNotEqual(want[("outside", 6)], want[("two fields", 6)], "the premise: the unfold too")
+        with N.reuse(text):
+            self.assertEqual(copies(), want)
+            self.assertEqual(copies(), want)   # a second round reads what the first one left
+
+    def test_a_context_copied_inside_reuse_keeps_nothing_after_it(self):
+        import contextvars
+        text = synthetic()["mix"]
+        for fail in (False, True):
+            with self.subTest(exception=fail):
+                try:
+                    with N.reuse(text):
+                        N.normalise(text)
+                        ctx = contextvars.copy_context()
+                        if fail:
+                            raise ValueError("a scan that fails")
+                except ValueError:
+                    pass
+                held = ctx.run(N._REUSE.get)
+                self.assertEqual(held, [None, {}], "the text and its copies are dropped")
+                seen, _ = ctx.run(self.runs, lambda: [N.normalise(text), N.normalise(text)], text)
+                self.assertEqual(len(seen), 2, "an ended holder answers nothing")
+                seen, _ = ctx.run(self.runs, lambda: self._in_reuse(text), text)
+                self.assertEqual(len(seen), 1, "a new block opens in that context")
+
+    def test_a_run_busy_in_a_copied_context_when_the_block_ends_leaves_no_copy(self):
+        # codex round 2 of #67: the run ended after the block and filled the holder of the copied context
+        import contextvars
+        import threading
+        text = synthetic()["mix"]
+        started, ended = threading.Event(), threading.Event()
+        real = N._normalise
+
+        def slow(t, stages):
+            started.set()
+            self.assertTrue(ended.wait(10))
+            return real(t, stages)
+        with mock.patch.object(N, "_normalise", slow):
+            with N.reuse(text):
+                ctx = contextvars.copy_context()
+                failed = []
+
+                def work():
+                    try:
+                        ctx.run(N.normalise, text)
+                    except BaseException as e:   # a worker that fails must fail the test
+                        failed.append(e)
+                worker = threading.Thread(target=work)
+                worker.start()
+                self.assertTrue(started.wait(10))
+            ended.set()
+            worker.join(10)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(failed, [])
+        self.assertEqual(ctx.run(N._REUSE.get), [None, {}], "no copy and no text after the block")
+
+    @staticmethod
+    def _in_reuse(text):
+        with N.reuse(text):
+            return [N.normalise(text), N.normalise(text)]
+
+    def test_the_late_scan_without_decode_finds_what_the_second_copy_found(self):
+        # the copy of every stage but decode skips without_decode (copy_scan, #67): against the old path, with no reuse
+        from maisecrets.detection import copy_scan, late_rules
+        scanned = 0
+        for name, text in CORPUS:
+            if len(text) > N.MAX_TEXT or N.normalise(text).text is text:
+                continue
+            text = "Authorization: bearer " + _rand(24) + "\n" + text   # the late auth scan reads the whole text
+            self.assertTrue(late_rules._auth_hinted(text, "tool"))
+            new = self.rows(detect.findings(text, channel="tool"))
+            with mock.patch.object(copy_scan, "_no_decode", lambda t, s: False), \
+                    mock.patch.object(N, "reuse", lambda t: contextlib.nullcontext()):
+                old = self.rows(detect.findings(text, channel="tool"))
+            self.assertEqual(new, old, name)
+            scanned += 1
+        self.assertGreater(scanned, 30)
+
+    def test_a_str_subclass_takes_no_reuse(self):
+        class Text(str):
+            pass
+        text = Text(synthetic()["mix"])
+        with N.reuse(text):
+            seen, _ = self.runs(lambda: [N.normalise(text), N.normalise(text)], text)
+        self.assertEqual(len(seen), 2)
 
 
 if __name__ == "__main__":

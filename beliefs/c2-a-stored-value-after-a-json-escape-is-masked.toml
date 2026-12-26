@@ -1,0 +1,13 @@
+# c2-a-stored-value-after-a-json-escape-is-masked: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c2-a-stored-value-after-a-json-escape-is-masked"
+control = "C2"
+serves = ["M1.2"]
+statement = "A stored value right before or after a JSON escape written as text (a line break, a tab, a quote, a pair, half a pair) is masked: the exact match also tries the pieces of a token between its escapes (#268)."
+runner = ["tests/test_lone_surrogate_escape.py::EscapeTextTests::test_a_stored_value_right_after_a_json_escape_is_masked"]
+
+[proof]
+file = "maisecrets/tool_output.py"
+find = '''        for piece in _between_escapes(token):
+'''
+replace = '''        for piece in ():
+'''

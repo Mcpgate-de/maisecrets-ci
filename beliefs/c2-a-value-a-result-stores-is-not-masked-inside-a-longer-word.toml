@@ -1,0 +1,11 @@
+# c2-a-value-a-result-stores-is-not-masked-inside-a-longer-word: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c2-a-value-a-result-stores-is-not-masked-inside-a-longer-word"
+control = "C2"
+serves = ["M1.2"]
+statement = "A value a result stores is masked at its other places only where it is a candidate of a token, as the fingerprint search of the release before found it: it does not mask the start of a longer word that holds it."
+runner = ["tests/test_redaction.py::OneDiscoveryTests::test_a_value_a_rule_finds_is_not_hunted_inside_a_longer_word_alone"]
+
+[proof]
+file = "maisecrets/redaction.py"
+find = "    needles = raws\n    if not needles:\n        return []\n    guard = _Guard(text)\n    ends ="
+replace = "    needles = {**needles, **raws}\n    if not needles:\n        return []\n    guard = _Guard(text)\n    ends ="
