@@ -98,13 +98,16 @@ a to-do.
   a shorter value no longer spreads to its copies in other fields, and with nested field spans a later hit could take
   the place of a longer one.
 - **A password that holds a card number, an IBAN or a phone number, where no line start is read (#284).** At a field
-  start with a line break in the field, `requirepass <IBAN>-extra-testpass9` is masked whole since #284. Three forms
+  start with a line break in the field, `requirepass <IBAN>-extra-testpass9` is masked whole since #284. Four forms
   still mask only the card, IBAN or phone part, and the rest of the value stays in clear. (1) A field of one line
   (`description: requirepass <IBAN>-extra-testpass9`): #245 reads only a field with a line break as a line start, as
   the gateway's own second scan did; a field of one line has the form of an id or a title. (2) A Redis `AUTH` line
   with CRLF line ends, and any such line with a lone CR in a text with no field: the rule finds the value only in the
   LF form of #253, which adds a hit only where each hit it overlaps has its type. (3) A copy of the value in another
-  field of the record: a value spreads only into free characters. A phone number with spaces (`+49 30 …`) in such a
+  field of the record: a value spreads only into free characters. (4) A Redis line (`AUTH`, `requirepass`,
+  `masterauth`) that ends in `\r\r\n`, before and after #284: the rules end a line at one CR before an LF at most, and
+  #253 reads `\r\r\n` as one line end, so the step leaves it as it is (reading its first CR as an LF lost a key value
+  of the CRLF corpus). A phone number with spaces (`+49 30 …`) in such a
   value is no Redis value at all (the rule takes one word). `AUTH my-test-token-…` stays text by design: the value
   names itself as a test value, at any line start.
 - **A value from a server that holds half a surrogate pair withholds the result (#268).** The encoded forms of a value

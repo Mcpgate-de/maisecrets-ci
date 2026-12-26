@@ -240,11 +240,12 @@ d.findings("0171 4829173", channel="tool")                                      
   key/value and bank-block readers (when the first line holds `:` or `=`, the string starts with a base64 or hex run,
   or the string names an IBAN, a Konto or an account) and the Markdown key/value rows. In a record a gzip run in the
   string gives the output that the record scan inflated from its pool: the step inflates no run again. A lone CR ends
-  a line in the string read alone, as an LF does (#284). A hit inside the string is added where it overlaps no finding
+  a line in the string read alone, as an LF does, a CR at the end of the string too (#284). A hit inside the string is added where it overlaps no finding
   (in findings_with, no key part either). A hit that holds each finding it overlaps whole and reaches past them
   replaces them with one finding of its span (#284: `requirepass <IBAN>-…` is one SECRET, not an IBAN and a clear
-  tail), but only where the string alone read by every rule gives the hit too, so a rule that ranks before it and
-  holds a part of it keeps its finding. The finding takes the rule and type of the longest SECRET among them (a card
+  tail), but only where the string alone, read once by the rules of the step and the rules of those findings, gives
+  the hit too, so a rule that ranks before it and holds a part of it keeps its finding. Not by every rule: that read
+  was a second scan of each such string (1 MB: seven times the time of the scan of before). The finding takes the rule and type of the longest SECRET among them (a card
   number inside a password is no card of a person), else of the longest; the hit on a tie. Every other finding of the
   scan of before stays as it was. A label-rule hit is a fixture as in the scan
   of the text (with `fields=` a test marker before the span counts). In a record a new value spreads to the other

@@ -176,6 +176,32 @@ class ALoneCarriageReturn(unittest.TestCase):
                        for m in self.d.findings(text, "tool", fields=[(a, len(text), ("description",))])]
                 self.assertEqual(got, [(start, start + len(sample), "SECRET")])
 
+    def test_a_password_line_last_in_the_field_with_a_lone_cr_after_it_is_masked(self):
+        # Gate B F1: a record reads the string before a line break of its own; a CR at the end of the string is lone
+        # there too (it read "\r" + "\n" as a CRLF, and the AUTH rule ends at an LF only)
+        sample = "Synth-Pass-424242-Kp7x"
+        for form, shape in (("requirepass", "note\nrequirepass {v}{e}"), ("masterauth", "note\nmasterauth {v}{e}"),
+                            ("auth", "note\nAUTH {v}{e}")):
+            for vname, value in (("sample", sample), ("iban", VALUES["iban"])):
+                for ename, end in (("cr", "\r"), ("cr_cr", "\r\r")):
+                    text = shape.format(v=value, e=end)
+                    start = text.index(value)
+                    for how, got in reads(self.d, text).items():
+                        with self.subTest(form=form, value=vname, end=ename, read=how):
+                            self.assertEqual(got, [(start, start + len(value), "SECRET")])
+
+    def test_the_value_of_a_hit_read_in_the_lf_form_is_text_of_the_string(self):
+        # a hit read in the LF form gives the value of the string: a CR that the read saw as an LF stays a CR
+        from maisecrets.detection import core, field_lines
+        w = "\nAUTH a\rb\r"
+        lf = "\nAUTH a\nb\n"
+        hit = core.Match("k", "SECRET", "a\nb", 6, 9, 1.0, "")
+        self.assertEqual(field_lines._text_of(hit, w, lf), "a\rb")
+        inner = core.Match("k", "SECRET", "b", 6, 9, 1.0, "")   # a capture inside the hit
+        self.assertEqual(field_lines._text_of(inner, w, lf), "b")
+        own = core.Match("k", "SECRET", "decoded", 6, 9, 1.0, "")   # a value of its own
+        self.assertEqual(field_lines._text_of(own, w, lf), "decoded")
+
     def test_a_cr_before_a_crlf_is_no_line_end_of_its_own(self):
         # "\r\r\n" is one line end for #253: a first version that read its first CR as an LF lost this finding
         import crlf_cases
@@ -194,6 +220,50 @@ class ALoneCarriageReturn(unittest.TestCase):
                 self.assertEqual(got, [(5, 5 + len(sample), "SECRET")])
 
 
+class TheCostOfAUnion(unittest.TestCase):
+    """Gate B F2: a string with a union per line cost the square of its lines (replaced) and a second scan by every
+    rule; a read of a string with N unions is linear now."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.d = detector()
+
+    def test_replaced_is_linear_in_the_findings_and_unions_of_a_string(self):
+        # 40,000 unions over 40,000 findings of one string: the pairwise test of e7f2d8ae took 22 s here, this 0.1 s
+        import time
+        from maisecrets.detection import core, field_lines
+        leaf, n = object(), 40000
+        found = [(leaf, core.Match("iban", "IBAN", "x", 10 * i + 2, 10 * i + 5)) for i in range(n)]
+        new = [(leaf, core.Match("redis", "SECRET", "x", 10 * i, 10 * i + 8)) for i in range(n)]
+        t0 = time.process_time()
+        left = field_lines.replaced(found + [(leaf, core.Match("iban", "IBAN", "x", 10 * n + 2, 10 * n + 5))], new)
+        self.assertLess(time.process_time() - t0, 2.0)
+        self.assertEqual([(m.start, m.end) for _leaf, m in left], [(10 * n + 2, 10 * n + 5)])
+
+    def test_a_string_with_a_union_per_line_reads_once_per_string(self):
+        # one step read and one confirmation read per string, each by the step's rules and the rules of the findings
+        # of before: never a read by every rule, never a read per union
+        from unittest import mock
+        from maisecrets.detection import field_lines
+        lines = 200
+        text = "note\n" + "".join(f"requirepass {IBAN}-x{i}\r" for i in range(lines))
+        real_alone, real_on, calls = field_lines._alone, field_lines._on, {"alone": [], "on": 0}
+
+        def alone(part, on, *a, **k):
+            calls["alone"].append(on)
+            return real_alone(part, on, *a, **k)
+
+        def on(part, rules):
+            calls["on"] += 1
+            return real_on(part, rules)
+        with mock.patch.object(field_lines, "_alone", alone), mock.patch.object(field_lines, "_on", on):
+            got = record(self.d, CONTAINERS["description"](text), text)
+        self.assertEqual(len(got), lines, "premise: a union per line")
+        self.assertEqual(len(calls["alone"]), 2)
+        self.assertNotIn(None, calls["alone"])
+        self.assertLessEqual(calls["on"], 2)
+
+
 class WhatStaysAsItWas(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -207,6 +277,16 @@ class WhatStaysAsItWas(unittest.TestCase):
         for how, got in reads(self.d, text).items():
             with self.subTest(read=how):
                 self.assertEqual(got, [])
+
+    def test_a_redis_line_ended_by_cr_cr_lf_keeps_its_reading(self):
+        # Gate B F3: "\r\r\n" is one line end for #253, and the rules end a line at one CR before an LF at most; the
+        # step leaves it as origin/next (b2021045) read it (docs/KNOWN-GAPS.md)
+        for form, shape in ANCHORED.items():
+            text = shape.format(v=VALUES["iban"], e="\r\r\n")
+            start = shape.index("{v}")
+            for how, got in reads(self.d, text).items():
+                with self.subTest(form=form, read=how):
+                    self.assertEqual(got, [(start, start + len(IBAN), "IBAN")])
 
     def test_a_string_of_one_line_keeps_its_reading(self):
         # #245 reads only a string with a line break; a string of one line is no line start (docs/KNOWN-GAPS.md)
