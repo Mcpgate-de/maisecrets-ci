@@ -70,8 +70,8 @@ replace = '''r"(?i:(?:proxy-)?authorization)(?:'''
 [[proof]]
 path = "the scheme word matches in Unicode case"
 file = "maisecrets/detection/own_rules.py"
-find = '''r"(?<![\w-])(?ai:Bearer|Basic)[ \t]+'''
-replace = '''r"(?<![\w-])(?i:Bearer|Basic)[ \t]+'''
+find = '''r"(?<![\w-])(?:(?ai:Bearer|Basic)[ \t]+'''
+replace = '''r"(?<![\w-])(?:(?i:Bearer|Basic)[ \t]+'''
 
 [[proof]]
 path = "a label after an escaped line break is no label"

@@ -9,8 +9,8 @@ runner = ["tests/test_detect_rules.py::AuthSchemeAnyCaseTests::test_a_scheme_wor
 [[proof]]
 path = "the scheme word in exact case only"
 file = "maisecrets/detection/own_rules.py"
-find = '''r"(?<![\w-])(?ai:Bearer|Basic)[ \t]+([A-Za-z0-9._~+/=-]{16,})"},'''
-replace = '''r"(?<![\w-])(?:Bearer|Basic)[ \t]+([A-Za-z0-9._~+/=-]{16,})"},'''
+find = '''r"(?<![\w-])(?:(?ai:Bearer|Basic)[ \t]+|'''
+replace = '''r"(?<![\w-])(?:(?:Bearer|Basic)[ \t]+|'''
 
 [[proof]]
 path = "the rule has no filter of auth-scheme"

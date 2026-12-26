@@ -389,13 +389,18 @@ OWN_RULES: list[dict] = [
     # auth-scheme; `late`: it adds only where no hit is. A zero-width character before the scheme word does not stop
     # it in the prompt channel, as it does not stop auth-scheme there. ASCII case only (?ai): no dotless i, no long s.
     # After an escaped line break or tab of JSON text (a raw HTTP request in a tool result) the label counts too: an
-    # odd run of one, three or five backslashes before n, r or t (an even run is an escaped backslash)
+    # odd run of one, three or five backslashes before n, r or t (an even run is an escaped backslash).
+    # Token and OAuth (a token_type of some providers) read as Bearer (#282), but not an OAuth 1.0 list (oauth_ pairs,
+    # RFC 5849). Digest (RFC 7616) carries key=value
+    # pairs: only its response= digest, 32 to 128 hex digits, is the value; a lone value after Digest is none
     {"id": "auth-scheme-any-case", "type": "SECRET", "secret_group": 1, "late": True,
      "regex": r"(?:(?:(?<=(?<!\\)\\[nrt])|(?<=(?<!\\)\\\\\\[nrt])|(?<=(?<!\\)\\\\\\\\\\[nrt])"
               r"|(?<![\w!#$%&*+.^|~-])(?<![\w!#$%&'*+.^|~`-]['`]))"
               r"(?ai:(?:proxy-)?authorization)(?:\\?[\"'])?\]?[ \t]*[:=]"
               r"[ \t\u200b-\u200d\u2060\ufeff]*(?:\\?[\"'`])?)"
-              r"(?<![\w-])(?ai:Bearer|Basic)[ \t]+([A-Za-z0-9._~+/=-]{16,})"},
+              r"(?<![\w-])(?:(?ai:Bearer|Basic)[ \t]+|(?ai:Token|OAuth)[ \t]+(?!(?ai:oauth_))"
+              r"|(?ai:Digest)[ \t]+[^\n]{0,400}?(?<![\w-])(?ai:response)[ \t]*=[ \t]*\\{0,5}[\"']?"
+              r"(?=[0-9A-Fa-f]{32,128}(?![\w.~+/=-])))([A-Za-z0-9._~+/=-]{16,})"},
     # token formats whose literal prefix is shorter than four characters, so not in rules/prefixes.txt (0.6.20). The
     # character after the prefix is checked by a lookbehind written after the prefix, so the regex still starts with
     # its literal and the engine skips a text without it. Sources: crates.io and NuGet from Nosey Parker (Apache-2.0),

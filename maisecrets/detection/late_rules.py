@@ -48,12 +48,13 @@ _GITEA_NAME_RE = _LazyRx(GITEA_NAME + r"\Z")
 # an escaped line break or tab of JSON text: an odd run of 1, 3 or 5 backslashes before n, r or t (as the rule)
 _AUTH_ESC = r"(?<=(?<!\\)\\[nrt])|(?<=(?<!\\)\\\\\\[nrt])|(?<=(?<!\\)\\\\\\\\\\[nrt])"
 _AUTH_HINT_RE = _LazyRx(r"(?:(?<![A-Za-z0-9_])|" + _AUTH_ESC + r")(?ai:authorization)(?![A-Za-z0-9_])")
-_SCHEME_RE = _LazyRx(r"(?ai:bearer|basic)")   # ASCII case only, as the rule
+_SCHEME_RE = _LazyRx(r"(?ai:bearer|basic|token|oauth|digest)")   # ASCII case only, as the rule
 # a scheme word anywhere in the value of an Authorization field, as auth-scheme reads the exact word anywhere: the
 # matches of auth-scheme's own regex in ASCII case, found as finditer finds them (a scheme word inside a match is not
 # read again, `basic /bearer <value>` fails at basic and matches at bearer); each, with the run up to the next white
-# space after it (_FIELD_TAIL_RE, the context the filters read), is scanned after _AUTH_LABEL
-_FIELD_SCHEME_RE = _LazyRx(r"(?<![\w-])(?ai:bearer|basic)[ \t]+[A-Za-z0-9._~+/=-]{16,}")
+# space after it (_FIELD_TAIL_RE, the context the filters read), is scanned after _AUTH_LABEL. A Digest list is read
+# at the start of the field only
+_FIELD_SCHEME_RE = _LazyRx(r"(?<![\w-])(?ai:bearer|basic|token|oauth)[ \t]+[A-Za-z0-9._~+/=-]{16,}")
 _FIELD_TAIL_RE = _LazyRx(r"\S*")
 _DISGUISE_RE = _LazyRx(r"[^\x00-\x7f]|[&\x1b]")   # a character that normalise.py can take out or change
 AUTH_ID = "auth-scheme-any-case"

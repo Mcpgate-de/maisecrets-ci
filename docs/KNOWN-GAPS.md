@@ -129,6 +129,14 @@ a to-do.
   (fields=) that starts inside such a value is read from its own start. A string of a JSON object in layout
   json now gives the hit of layout lines where the JSON text writes a tab or a line break as an escape
   (`Basic  Bearer\t<value>`), also for the exact word: a hit that the code before #243 did not give.
+- **Token, OAuth and Digest (#282).** `Token` and `OAuth` in any case mark the value after them only where
+  `bearer` does: after an Authorization label or in the value of a field of that name, with the same value class,
+  length and filter. With no label they are words (`Token expired <value>` stays in the clear unless another rule
+  finds the value). An OAuth 1.0 list (`OAuth oauth_consumer_key="…", oauth_signature="…"`) gives no value to the
+  word; its pairs are read by the other rules, and `oauth_signature` stays in the clear. After `Digest` only the
+  `response=` digest (32 to 128 hex digits) is masked, within 400 characters of the word; a lone value after
+  `Digest` is no Digest credential and stays in the clear unless its shape is a known token. In a field, a Digest
+  list is read only at the start of the value.
 - **A private key after a key cut short (#252).** A key cut short is a BEGIN line with no END line. A full key after
   it is masked when its body reads as key material (docs/DETECTION.md). These keys after a cut key stay in the clear,
   as in the release before #252:

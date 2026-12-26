@@ -1,0 +1,68 @@
+# c1-token-oauth-and-a-digest-response-are-masked-after-an-authorization-label: an invariant belief. Each mutation must turn at least one owning test red, and each owning test must be red under at least one mutation.
+belief = "c1-token-oauth-and-a-digest-response-are-masked-after-an-authorization-label"
+kind = "invariant"
+control = "C1"
+serves = ["M1.3"]
+statement = "Since #282, auth-scheme-any-case reads the scheme words Token and OAuth in any ASCII case where it reads bearer: after an Authorization or Proxy-Authorization label (a header line, a quoted or JSON or escaped JSON value, curl -H, an assignment, after an escaped line break) and anywhere in the value of a field of that name, at core.scan, core.findings, Detector.findings_with, findings_by_leaf and in the PostToolUse hook, with the value class, minimum length and filter of auth-scheme, so each value that a review of #243 named reads after Token and OAuth as after the exact word Bearer. An OAuth 1.0 list (oauth_ pairs) gives no value to the word. After Digest it reads only the response= digest of 32 to 128 hex digits within 400 characters; a lone value after Digest, a Digest list with no label, and a response that is no hex digest give no hit of the rule. Without a label, Token and OAuth are words. The name service's OAuth before a credential stand-in is no person."
+runner = ["tests/test_auth_token_scheme.py::TokenAndOAuthSchemeTests::test_a_value_after_token_or_oauth_in_any_case_after_the_label_is_one_hit", "tests/test_auth_token_scheme.py::TokenAndOAuthSchemeTests::test_the_rule_itself_reads_token_and_oauth_in_any_case", "tests/test_auth_token_scheme.py::TokenAndOAuthSchemeTests::test_every_entry_point_reads_a_field_named_authorization", "tests/test_auth_token_scheme.py::TokenAndOAuthSchemeTests::test_a_scheme_word_later_in_an_authorization_field_reads_as_bearer", "tests/test_auth_token_scheme.py::TokenAndOAuthSchemeTests::test_the_hook_masks_the_value_in_a_command_output_and_a_tool_result", "tests/test_auth_token_scheme.py::TokenAndOAuthSchemeTests::test_every_gate_value_after_token_or_oauth_reads_as_after_the_exact_word_bearer", "tests/test_auth_token_scheme.py::TokenAndOAuthSchemeTests::test_an_oauth_one_header_is_no_value_after_the_word", "tests/test_auth_token_scheme.py::TokenAndOAuthSchemeTests::test_an_auth_scheme_word_oauth_before_a_stand_in_is_no_person", "tests/test_auth_token_scheme.py::TokenAndOAuthSchemeTests::test_the_late_hint_of_a_field_reads_the_new_words", "tests/test_auth_token_scheme.py::DigestTests::test_the_response_of_a_digest_header_is_masked_in_any_case", "tests/test_auth_token_scheme.py::DigestTests::test_the_response_of_a_digest_field_is_masked_at_every_entry_point", "tests/test_auth_token_scheme.py::DigestTests::test_a_lone_value_after_digest_and_a_digest_list_with_no_label_give_no_hit_of_the_rule"]
+
+[[proof]]
+path = "Token and OAuth are no scheme words of the rule"
+file = "maisecrets/detection/own_rules.py"
+find = '''|(?ai:Token|OAuth)[ \t]+(?!(?ai:oauth_))"'''
+replace = '''"'''
+
+[[proof]]
+path = "Token and OAuth in exact case only"
+file = "maisecrets/detection/own_rules.py"
+find = '''|(?ai:Token|OAuth)[ \t]+'''
+replace = '''|(?:Token|OAuth)[ \t]+'''
+
+[[proof]]
+path = "an OAuth 1.0 list gives its first pair as the value"
+file = "maisecrets/detection/own_rules.py"
+find = '''[ \t]+(?!(?ai:oauth_))"'''
+replace = '''[ \t]+"'''
+
+[[proof]]
+path = "the response of a Digest list is not read"
+file = "maisecrets/detection/own_rules.py"
+find = '''r"|(?ai:Digest)[ \t]+[^\n]{0,400}?(?<![\w-])(?ai:response)[ \t]*=[ \t]*\\{0,5}[\"']?"
+              r"(?=[0-9A-Fa-f]{32,128}(?![\w.~+/=-])))'''
+replace = '''r")'''
+
+[[proof]]
+path = "a lone value after Digest is read"
+file = "maisecrets/detection/own_rules.py"
+find = '''r"|(?ai:Digest)[ \t]+[^\n]{0,400}?'''
+replace = '''r"|(?ai:Digest)[ \t]+|(?ai:Digest)[ \t]+[^\n]{0,400}?'''
+
+[[proof]]
+path = "a response of any shape is read"
+file = "maisecrets/detection/own_rules.py"
+find = '''(?=[0-9A-Fa-f]{32,128}(?![\w.~+/=-]))'''
+replace = '''(?=[A-Za-z0-9]{16,})'''
+
+[[proof]]
+path = "another key that ends in response counts"
+file = "maisecrets/detection/own_rules.py"
+find = '''(?<![\w-])(?ai:response)'''
+replace = '''(?ai:response)'''
+
+[[proof]]
+path = "a field with Token or OAuth is not scanned"
+file = "maisecrets/detection/late_rules.py"
+find = '''_SCHEME_RE = _LazyRx(r"(?ai:bearer|basic|token|oauth|digest)")'''
+replace = '''_SCHEME_RE = _LazyRx(r"(?ai:bearer|basic)")'''
+
+[[proof]]
+path = "Token or OAuth after the start of a field is not read"
+file = "maisecrets/detection/late_rules.py"
+find = '''(?ai:bearer|basic|token|oauth)[ \t]+[A-Za-z0-9._~+/=-]{16,}")'''
+replace = '''(?ai:bearer|basic)[ \t]+[A-Za-z0-9._~+/=-]{16,}")'''
+
+[[proof]]
+path = "OAuth before a stand-in stays a name"
+file = "maisecrets/detection/remote.py"
+find = '''token oauth apikey'''
+replace = '''token apikey'''
