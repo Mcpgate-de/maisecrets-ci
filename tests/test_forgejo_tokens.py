@@ -927,6 +927,50 @@ class KeywordStartTests(unittest.TestCase):
         for rid in self.IDS:   # each rule on its own
             self.assertGreater(hits[rid], 500, (rid, hits))
 
+    def test_a_text_dense_with_keywords_turns_to_finditer_and_finds_the_same(self):
+        # one Python step per keyword cost more than finditer on "gitea" * N (Gate A and B of #67): after
+        # _KEYWORD_START_TRIES keywords the rest is finditer from the same place
+        import dataclasses
+        from maisecrets.detection import core
+        cap = core._KEYWORD_START_TRIES
+        tok = access_token(671)
+        unit = {"gitea-access-token-label": "x gitea GITEA_TOKEN=%s y forgejo " % tok,
+                "gitea-access-token-created": "Access token was successfully created: %s gitea " % tok}
+        dense = {"gitea-access-token-label": "gitea", "gitea-access-token-created": "Access token was successfully created: x "}
+        for rid, rule in self.rules().items():
+            for n in (cap // 3 - 1, cap // 3, cap // 3 + 1, cap, 3 * cap):
+                text = unit[rid] * n + dense[rid] * cap + unit[rid] * 3
+                want = self.found(rule.regex._get().finditer(text))
+                self.assertGreater(len(want), n, (rid, n))
+                self.assertEqual(self.found(core._matches(rule, text, "tool")), want, (rid, n))
+            # the turn falls next to a match: the next one starts where the last try ended
+            glued = {"gitea-access-token-label": "GITEA_TOKEN=%s " % tok,
+                     "gitea-access-token-created": "Access token was successfully created: %s " % tok}
+            for n in (cap - 2, cap - 1, cap):
+                text = dense[rid] * n + " " + glued[rid] * 4
+                want = self.found(rule.regex._get().finditer(text))
+                self.assertEqual(len(want), 4, (rid, n))
+                self.assertEqual(self.found(core._matches(rule, text, "tool")), want, (rid, n))
+            tried = []
+
+            class Spy(core._Lazy):   # counts the keyword places tried before the turn to finditer
+                def _for(self, t):
+                    rx = core._Lazy._for(self, t)
+
+                    class Rx:
+                        def match(_s, t, pos):
+                            tried.append(pos)
+                            return rx.match(t, pos)
+
+                        def finditer(_s, t, pos):
+                            tried.append("finditer")
+                            return rx.finditer(t, pos)
+                    return Rx()
+            spy = dataclasses.replace(rule, regex=Spy(rule.regex.pattern))
+            list(core._matches(spy, dense[rid] * (4 * cap), "tool"))
+            self.assertEqual(len(tried), cap + 1, rid)
+            self.assertEqual(tried[-1], "finditer", rid)
+
     def test_a_changed_pattern_or_a_rule_of_your_own_takes_the_whole_text(self):
         import dataclasses
         import re

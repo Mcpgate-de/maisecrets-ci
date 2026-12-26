@@ -2078,12 +2078,16 @@ def _keyword_start(rule: Rule):
     return kw
 
 
+_KEYWORD_START_TRIES = 256   # then finditer: a text dense with keywords costs a Python step per keyword (#67)
+
+
 def _at_keywords(rule: Rule, kw: re.Pattern, text: str):
     """The matches of rule.regex.finditer(text), tried only where kw matches: no match starts elsewhere, a look-behind
-    reads the text before the place, and after a match the next one starts at its end or later, as in finditer."""
+    reads the text before the place, and after a match the next one starts at its end or later, as in finditer. After
+    _KEYWORD_START_TRIES keywords the rest is finditer from the same place, so no text costs much more than finditer."""
     rx = rule.regex._for(text)
     pos = 0
-    while True:
+    for _ in range(_KEYWORD_START_TRIES):
         k = kw.search(text, pos)
         if k is None:
             return
@@ -2091,6 +2095,7 @@ def _at_keywords(rule: Rule, kw: re.Pattern, text: str):
         if m is not None:
             yield m
         pos = k.start() + 1 if m is None else max(m.end(), k.start() + 1)
+    yield from rx.finditer(text, pos)
 
 
 def _windowed(rule: Rule, kw: re.Pattern, text: str):

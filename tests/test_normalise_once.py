@@ -394,6 +394,29 @@ class ReuseTests(unittest.TestCase):
                 seen, _ = ctx.run(self.runs, lambda: self._in_reuse(text), text)
                 self.assertEqual(len(seen), 1, "a new block opens in that context")
 
+    def test_a_run_busy_in_a_copied_context_when_the_block_ends_leaves_no_copy(self):
+        # codex round 2 of #67: the run ended after the block and filled the holder of the copied context
+        import contextvars
+        import threading
+        text = synthetic()["mix"]
+        started, ended = threading.Event(), threading.Event()
+        real = N._normalise
+
+        def slow(t, stages):
+            started.set()
+            self.assertTrue(ended.wait(10))
+            return real(t, stages)
+        with mock.patch.object(N, "_normalise", slow):
+            with N.reuse(text):
+                ctx = contextvars.copy_context()
+                worker = threading.Thread(target=lambda: ctx.run(N.normalise, text))
+                worker.start()
+                self.assertTrue(started.wait(10))
+            ended.set()
+            worker.join(10)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(ctx.run(N._REUSE.get), [None, {}], "no copy and no text after the block")
+
     @staticmethod
     def _in_reuse(text):
         with N.reuse(text):

@@ -601,8 +601,8 @@ def reuse(text: str):
     try:
         yield
     finally:
-        holder[0] = None
-        holder[1].clear()
+        copies, holder[0], holder[1] = holder[1], None, {}   # a run still busy in a copied context fills only `copies`
+        copies.clear()
         _REUSE.reset(token)
 
 
@@ -623,14 +623,17 @@ def normalise(text: str, stages=STAGES) -> Normalised:
     if memo is not None and memo[0] is text and ("decode" not in stages or _POOL.get() is None) \
             and not in_record(text):
         key = tuple(s for s in STAGES if s in stages)
-        got = memo[1].get(key)
+        copies = memo[1]   # the dict of this block: after its exit the holder has a new, empty one
+        got = copies.get(key)
         if got is not None:
             return _copy(got)
         done = _normalise(text, stages)
-        memo[1][key] = _copy(done)
-        if done.before_decode is not None and _NO_DECODE not in memo[1]:
+        if memo[0] is not text:   # the block ended while this run was busy
+            return done
+        copies[key] = _copy(done)
+        if done.before_decode is not None and _NO_DECODE not in copies:
             _src, cur, starts, ends = done.before_decode
-            memo[1][_NO_DECODE] = _copy(Normalised(cur, starts, ends))
+            copies[_NO_DECODE] = _copy(Normalised(cur, starts, ends))
         return done
     return _normalise(text, stages)
 
