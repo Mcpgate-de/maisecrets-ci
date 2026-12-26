@@ -52,10 +52,17 @@ on the same git tree exists (the release then reuses it). A merge without a rele
   product promises (`mission/*.toml`) that it proves. The replay runs the tests green,
   applies the mutation, demands red, and restores the file. A skipped test is no evidence.
 - **Copies of the tree.** With more than one job, each worker replays in its own copy of the
-  tree, without `.git`. A copy runs the tests of a belief green before it runs a mutation of
-  that belief. A belief that is not green in a copy replays in this tree, as with `--jobs 1`.
+  tree, without `.git`. One mutation in all, or a temporary folder inside the tree, keeps the
+  replay in this tree. A copy runs the tests of a belief green before it runs a mutation of
+  that belief. If that green run is red, skipped or broken, the belief replays in this tree
+  after the copies, as with `--jobs 1`, if it is green here. If it timed out or crashed, the
+  belief fails, as with `--jobs 1`.
   A test that only does less without `.git` (it skips a check, but stays green) is not seen:
   such a test must fail without the repository, or its belief must be replayed with `--jobs 1`.
+  The replay restores the mutated file only. If a test leaves state outside that file under one
+  mutation, a later mutation of the same belief sees that state with `--jobs 1` and may not see
+  it in a copy, so the verdicts can differ. The serial verdict then comes from leaked state too:
+  such a test must clean up what it writes.
   The mutations of one belief run at the same time. A test with a deadline of wall time (7 s a
   call in `tests/_timing.py`, 60 s in `finishes()` of `tests/test_scan_never_backtracks.py`)
   that a loaded runner crosses fails like a kill, so a mutation without effect can pass. No such
