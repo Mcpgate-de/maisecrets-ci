@@ -135,8 +135,8 @@ replace = '''            part, tail = text[a:b], text[b:b + 2]'''
 [[proof]]
 path = "a record string is read before a line break"
 file = "maisecrets/detection/field_lines.py"
-find = '''_on(leaf.value, on), channel, kwargs.get("path", ""), "\n")'''
-replace = '''_on(leaf.value, on), channel, kwargs.get("path", ""), "")'''
+find = '''                got = _alone(v, _on(v, on), channel, p, "\n")'''
+replace = '''                got = _alone(v, _on(v, on), channel, p, "")'''
 
 [[proof]]
 path = "the string alone is read after a line break"
@@ -288,8 +288,8 @@ replace = '''    if True:'''
 [[proof]]
 path = "the fixtures are checked after every read"
 file = "maisecrets/detection/field_lines.py"
-find = '''            todo.append((a, seen[part, tail]))'''
-replace = '''            out += _kept(text, path, taken, [(a, seen[part, tail])])'''
+find = '''            todo.append((a, got, extra))'''
+replace = '''            out += _kept(text, path, taken, [(a, got, extra)])'''
 
 [[proof]]
 path = "a cut of findings_with keeps the key parts"
@@ -359,8 +359,8 @@ replace = '''            steps += 1 if by_key else 0'''
 [[proof]]
 path = "the fixture check of the step runs with no deadline"
 file = "maisecrets/detection/field_lines.py"
-find = '''    out, held, whole = [], _DEADLINE.set(None), whole or {}'''
-replace = '''    out, held, whole = [], _DEADLINE.set(_DEADLINE.get()), whole or {}'''
+find = '''    out, held, whole, later = [], _DEADLINE.set(None), whole or {}, []'''
+replace = '''    out, held, whole, later = [], _DEADLINE.set(_DEADLINE.get()), whole or {}, []'''
 
 [[proof]]
 path = "a few places of a key run, not 64, take the path of the places"

@@ -136,8 +136,10 @@ class TheUnionOfAnOverlap(unittest.TestCase):
         self.assertEqual(m.value, leaf.value[m.start:m.end])
         self.assertEqual(m.kind, "label-redis-conf-password")
         pre = "description: "
-        for m in self.d.findings(pre + text, "tool", fields=[(len(pre), len(pre) + len(text), ("description",))]):
-            self.assertEqual(m.value, (pre + text)[m.start:m.end])
+        got = self.d.findings(pre + text, "tool", fields=[(len(pre), len(pre) + len(text), ("description",))])
+        self.assertEqual([(m.start, m.end, m.type, m.kind, m.value) for m in got],
+                         [(len(pre) + 12, len(pre) + 12 + len(VALUES["iban"]), "SECRET", "label-redis-conf-password",
+                           VALUES["iban"])])
 
     def test_the_union_spreads_only_into_free_characters(self):
         # a value found by the step spreads to the other strings of the record into free characters only (#245): in
@@ -259,9 +261,77 @@ class TheCostOfAUnion(unittest.TestCase):
         with mock.patch.object(field_lines, "_alone", alone), mock.patch.object(field_lines, "_on", on):
             got = record(self.d, CONTAINERS["description"](text), text)
         self.assertEqual(len(got), lines, "premise: a union per line")
-        self.assertEqual(len(calls["alone"]), 2)
+        # the read as the text is, the read where a lone CR ends a line, the confirmation of the unions
+        self.assertEqual(len(calls["alone"]), 3)
         self.assertNotIn(None, calls["alone"])
-        self.assertLessEqual(calls["on"], 2)
+        self.assertLessEqual(calls["on"], 3)   # per read of the string, never per union
+
+
+def given(patterns) -> Detector:
+    """A detector with rules of your own, in this order, each with its secret in group 1."""
+    from maisecrets.detection import Sources, user_rule
+    rules = [user_rule(f"synth-ticket-{i}", "SECRET", p, keywords=("synth-ticket",), secret_group=1)
+             for i, p in enumerate(patterns)]
+
+    class Given(Sources):
+        def user_rules(self):
+            return rules
+    return Detector(regions=Active(regions=("generic",), languages=("en",), source="test"), sources=Given(),
+                    references=NO_REFERENCES, host=Host(user="", year=2026))
+
+
+def spans_with_fields(d, body: str, starts, prefix="notes: ") -> list:
+    text = prefix + body
+    fields = [(len(prefix) + s, len(text), ("notes",)) for s in starts]
+    return sorted((m.start - len(prefix), m.end - len(prefix)) for m in d.findings(text, "tool", fields=fields)
+                  if m.end > len(prefix))
+
+
+class NoCharacterOfNextIsLost(unittest.TestCase):
+    """Codex Gate A of #284: two cases where the first version masked fewer characters than origin/next (b2021045),
+    with rules of your own. The values in brackets are the spans of next, frozen."""
+
+    def setUp(self):
+        from unittest import mock
+        from maisecrets.detection import core
+        self.budget = mock.patch.object(core, "USER_RULE_BUDGET", 60.0)   # the rules here are not about their time
+        self.budget.start()
+        self.addCleanup(self.budget.stop)
+
+    def test_a_union_of_one_span_hides_no_hit_of_a_later_span(self):
+        d = given((r"(?m)^synth-ticket (X12345 Y67890)", r"(?m)^X12345 (Y67890 Z11111)", r"synth-ticket (X12345)"))
+        got = spans_with_fields(d, "synth-ticket X12345 Y67890 Z11111\nsynth-ticket", (0, 13))
+        covered = {i for s, e in got for i in range(s, e)}
+        self.assertLessEqual(set(range(13, 19)) | set(range(20, 33)), covered)   # next: [13,19) and [20,33)
+
+    def test_a_rule_that_takes_a_cr_inside_a_value_keeps_its_hit(self):
+        d = given((r'(?m)^synth-ticket "([^"\n]+)"',))
+        body = 'synth-ticket "alpha\rbeta"\nok'
+        self.assertEqual(spans_with_fields(d, body, (0,)), [(14, 24)])   # next: [14,24)
+        got = sorted((m.start, m.end) for leaf, m in leaves.findings_by_leaf(d, {"title": "t", "notes": body}, "tool")
+                     if leaf is not None and leaf.value == body)
+        self.assertEqual(got, [(14, 24)])
+
+    def test_a_union_stops_before_a_closing_tag(self):
+        # Codex Gate A of #284: the Redis rule takes one word, and in HTML `</code>` stands right after the value
+        d = detector()
+        value = IBAN + "-xyz"
+        text = f"<code>\rrequirepass {value}</code>\nnext"
+        start = text.index(value)
+        for how, got in reads(d, text).items():
+            with self.subTest(read=how):
+                self.assertEqual(got, [(start, start + len(value), "SECRET")])
+
+    def test_a_long_run_of_cr_before_an_lf_costs_linear_time(self):
+        # the pattern without its lookbehind retried the run from each of its CRs: the square of the run
+        import time
+        from maisecrets.detection import field_lines
+        for n in (40000,):
+            text = "\r" * n + "\n"
+            t0 = time.process_time()
+            self.assertEqual(field_lines._LONE_CR.sub(field_lines._as_lf, text), text)
+            self.assertLess(time.process_time() - t0, 1.0)
+        self.assertEqual(field_lines._LONE_CR.sub(field_lines._as_lf, "a\r\rb\r\r\nc\r"), "a\n\nb\r\r\nc\n")
 
 
 class WhatStaysAsItWas(unittest.TestCase):

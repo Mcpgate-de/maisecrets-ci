@@ -3,13 +3,16 @@ belief = "c1-a-longer-hit-at-a-field-start-takes-the-union-of-the-findings-it-ho
 kind = "invariant"
 control = "C1"
 serves = ["M1.3"]
-statement = "In findings() with fields= and in a record scan (findings_by_leaf, layout lines), a hit of the step of #245 that holds each finding of before it overlaps whole and reaches past them replaces them with one finding of its span, where the string alone read by the rules of the step and of those findings gives that hit too: a Redis requirepass, masterauth or AUTH value that holds a card number, an IBAN or a phone number is masked whole, with LF, CRLF or a lone CR, also as the last line of the field. The finding is a SECRET when any of them is one, and its value is its text. A hit that a finding covers in part, that the findings cover whole, or that touches a key part of findings_with adds nothing, and a lone CR ends a line in the string read alone, a CR at its end too (#284)."
+statement = "In findings() with fields= and in a record scan (findings_by_leaf, layout lines), a hit of the step of #245 that holds each finding of before it overlaps whole and reaches past them replaces them with one finding of its span, where the string alone read by the rules of the step and of those findings gives that hit too: a Redis requirepass or masterauth value that holds a card number, an IBAN or a phone number is masked whole with LF, CRLF or a lone CR line ends, and an AUTH value with LF or a lone CR (not CRLF, and no line ended by CR CR LF: docs/KNOWN-GAPS.md), also as the last line of the field; a union stops before a closing tag. The finding is a SECRET when any of them is one, and its value is its text. A hit that a finding covers in part, that the findings cover whole, or that touches a key part of findings_with or a hit of the read as the text is adds nothing. A lone CR ends a line in a second read of the string alone, a CR at its end too; the read as the text is keeps its hits (#284)."
 runner = ["tests/test_field_line_start_union.py::TheUnionOfAnOverlap::test_a_password_that_holds_a_card_iban_or_phone_is_masked_whole_at_a_field_start",
           "tests/test_field_line_start_union.py::TheUnionOfAnOverlap::test_the_value_of_the_union_is_its_text",
           "tests/test_field_line_start_union.py::ALoneCarriageReturn::test_a_lone_cr_in_a_text_with_lf_lines_ends_the_line_of_the_field",
           "tests/test_field_line_start_union.py::ALoneCarriageReturn::test_a_cr_before_a_crlf_is_no_line_end_of_its_own",
           "tests/test_field_line_start_union.py::ALoneCarriageReturn::test_a_password_line_last_in_the_field_with_a_lone_cr_after_it_is_masked",
           "tests/test_field_line_start_union.py::ALoneCarriageReturn::test_the_value_of_a_hit_read_in_the_lf_form_is_text_of_the_string",
+          "tests/test_field_line_start_union.py::NoCharacterOfNextIsLost::test_a_union_of_one_span_hides_no_hit_of_a_later_span",
+          "tests/test_field_line_start_union.py::NoCharacterOfNextIsLost::test_a_rule_that_takes_a_cr_inside_a_value_keeps_its_hit",
+          "tests/test_field_line_start_union.py::NoCharacterOfNextIsLost::test_a_union_stops_before_a_closing_tag",
           "tests/test_field_line_start_union.py::WhatStaysAsItWas::test_a_hit_inside_a_finding_adds_nothing",
           "tests/test_field_line_start_union.py::WhatStaysAsItWas::test_a_hit_that_a_finding_covers_in_part_adds_nothing",
           "tests/test_field_line_start_union.py::WhatStaysAsItWas::test_the_union_is_a_secret_when_any_part_is_one",
@@ -19,13 +22,14 @@ runner = ["tests/test_field_line_start_union.py::TheUnionOfAnOverlap::test_a_pas
 [[proof]]
 path = "a span of fields= takes the union"
 file = "maisecrets/detection/field_lines.py"
-find = '''            elif got := taken.widen(m, lambda: (m.kind, m.start - a, m.end - a) in whole.get(n, ())):'''
+find = '''            elif got := taken.widen(_cut(m, text), lambda m=m, a=a, n=n, lone=lone:
+                                    (m.kind, m.start - a, m.end - a) in whole.get(n, {}).get(lone, ())):'''
 replace = '''            elif False:'''
 
 [[proof]]
 path = "a record string takes the union"
 file = "maisecrets/detection/field_lines.py"
-find = '''        elif text is not None and (got := taken.widen(m, ok and (lambda m=m: ok(m)))):'''
+find = '''        elif got := taken.widen(_cut(m, text), ok and (lambda m=m, lone=lone: ok(m, lone))):'''
 replace = '''        elif False:'''
 
 [[proof]]
@@ -91,8 +95,8 @@ replace = '''            rules.append(_on(value, on))'''
 [[proof]]
 path = "a CR at the end of a record string is lone before the record's line break"
 file = "maisecrets/detection/field_lines.py"
-find = '''    lf = _LONE_CR.sub(_as_lf, "\n" + part) + _LONE_CR.sub(_as_lf, tail) if "\r" in w else w'''
-replace = '''    lf = _LONE_CR.sub(_as_lf, w) if "\r" in w else w'''
+find = '''    lf = _LONE_CR.sub(_as_lf, "\n" + part) + _LONE_CR.sub(_as_lf, tail) if lone_cr and "\r" in w else w'''
+replace = '''    lf = _LONE_CR.sub(_as_lf, w) if lone_cr and "\r" in w else w'''
 
 [[proof]]
 path = "a hit read in the LF form keeps the text of the string as its value"
@@ -103,11 +107,23 @@ replace = '''    return m.value'''
 [[proof]]
 path = "a CR before a CRLF is no line end of its own"
 file = "maisecrets/detection/field_lines.py"
-find = '''_LONE_CR = re.compile(r"\r+(?![\r\n])")'''
+find = '''_LONE_CR = re.compile(r"(?<!\r)\r+(?![\r\n])")'''
 replace = '''_LONE_CR = re.compile(r"\r(?!\n)")'''
 
 [[proof]]
 path = "a lone CR ends a line in the string alone"
 file = "maisecrets/detection/field_lines.py"
-find = '''    lf = _LONE_CR.sub(_as_lf, "\n" + part) + _LONE_CR.sub(_as_lf, tail) if "\r" in w else w'''
+find = '''    lf = _LONE_CR.sub(_as_lf, "\n" + part) + _LONE_CR.sub(_as_lf, tail) if lone_cr and "\r" in w else w'''
 replace = '''    lf = w'''
+
+[[proof]]
+path = "a span of fields= keeps the hits of its read as the text is"
+file = "maisecrets/detection/field_lines.py"
+find = '''                got = _alone(part, _on(part, on), channel, path, "", fixtures=False)'''
+replace = '''                got = _alone(part, _on(part, on), channel, path, "", fixtures=False, lone_cr=True)'''
+
+[[proof]]
+path = "a union stops before a closing tag"
+file = "maisecrets/detection/field_lines.py"
+find = '''    return m if k < 0 else core.Match(m.kind, m.type, m.value, m.start, k, m.score, m.label)'''
+replace = '''    return m'''

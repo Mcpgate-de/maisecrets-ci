@@ -24,7 +24,7 @@ except ImportError:   # pragma: no cover - Python 3.9 and 3.10
 _ANCHORED: dict = {}
 _BREAK = ("\n", "\r")
 _BREAK_RE = re.compile(r"[\r\n]")
-_LONE_CR = re.compile(r"\r+(?![\r\n])")   # a run of CR with no LF after it; a CR before CRLF stays (#253)
+_LONE_CR = re.compile(r"(?<!\r)\r+(?![\r\n])")   # a run of CR with no LF after it, from its first CR: linear
 _BLANK_FIRST = re.compile(r"[ \t]*[\r\n]")
 # the readers of the personal step that read a line start: key/value lines and a name above a bank block
 _PERSONAL = ("kv-personal-field", "name-after-label")
@@ -157,17 +157,18 @@ def _on(part: str, on: tuple) -> frozenset:
     return on[1] if _KEY_ON_FIRST_LINE.match(part) or _BANK_WORD.search(part) or RUN_RE.match(part) else on[0]
 
 
-def _alone(part: str, on: frozenset, channel: str, path: str, tail: str, fixtures=True) -> list:
+def _alone(part: str, on: frozenset, channel: str, path: str, tail: str, fixtures=True, lone_cr=False) -> list:
     """The hits of the string alone, read as the gateway's second scan reads it: after a line break, and before `tail`
     (what follows it: a line break in a record; for fields= nothing, then the text after the span, see added()). The
     rules `on`, then the table rows (their label scan with every rule), without the fixtures of a pasted test. A hit
-    outside the string is dropped. `fixtures=False`: the caller checks the fixtures in its own text."""
+    outside the string is dropped. `fixtures=False`: the caller checks the fixtures in its own text. `lone_cr`: the
+    read of #284, where a lone CR ends a line as an LF does (the same offsets; a CR at the end of the string is lone
+    before the line break that a record adds after it). It is a second read: the read as the text is keeps its hits,
+    as a rule of your own may take a CR inside a value (Codex Gate A of #284)."""
     from . import core
     from . import fields as _fields
     ch, w = "tool" if channel == "tool" else "prompt", "\n" + part + tail
-    # a lone CR ends a line as an LF does (#284), with the same offsets; a CR at the end of the string is lone before
-    # the line break that a record adds after it (Gate B: "\r" + "\n" read as CRLF)
-    lf = _LONE_CR.sub(_as_lf, "\n" + part) + _LONE_CR.sub(_as_lf, tail) if "\r" in w else w
+    lf = _LONE_CR.sub(_as_lf, "\n" + part) + _LONE_CR.sub(_as_lf, tail) if lone_cr and "\r" in w else w
     held = core._IN_SCAN.set(True)   # a scan inside a scan: no late step of its own
     try:
         hits = core._scan(lf, on, channel=ch, path=path or "")
@@ -308,7 +309,7 @@ def replaced(found: list, new: list) -> list:
     return [(leaf, m) for leaf, m in found if leaf is None or not held(leaf, m)]
 
 
-def _whole(part: str, on: frozenset, channel: str, path: str, tails, fixtures: bool) -> set:
+def _whole(part: str, on: frozenset, channel: str, path: str, tails, fixtures: bool, lone_cr=False) -> set:
     """(rule, start, end) of each hit of the string alone, as the gateway's second scan reads it, in each read of
     `tails` (#284), by the rules `on`: those of the step for the string and those of the findings of before in it. A
     hit of the step takes a union only where this read gives it too: there the rule of a finding it holds, which may
@@ -317,23 +318,50 @@ def _whole(part: str, on: frozenset, channel: str, path: str, tails, fixtures: b
     Read only for a string with a hit over findings of before."""
     out = None
     for tail in tails:
-        got = {(m.kind, m.start, m.end) for m in _alone(part, on, channel, path, tail, fixtures)}
+        got = {(m.kind, m.start, m.end) for m in _alone(part, on, channel, path, tail, fixtures, lone_cr)}
         out = got if out is None else out & got
     return out or set()
 
 
-def _add(taken: _Taken, a: int, found: list, fixture=None, text=None, ok=None) -> list:
-    """The hits of `found` (of a string alone that starts at `a`) that overlap nothing taken, in the offsets of the
-    text, and the union of a hit that holds findings of before and reaches past them (_Taken.widen, with `text`;
-    `ok(m)` as widen's ok). `fixture`: a test of a hit in the offsets of the text; a fixture is not added."""
+def _extra(part: str, on, channel: str, path: str, tail: str, fixtures: bool, got: list) -> list:
+    """The hits of the read of #284 where a lone CR ends a line (_alone, lone_cr) that the read as the text is (`got`)
+    does not give: candidates after every hit of that read. Read only for a string with a lone CR."""
+    if "\r" not in part or not _LONE_CR.search(part):   # as _alone reads it: the string first, then its tail
+        return []
+    have = {(m.kind, m.start, m.end) for m in got}
+    return [m for m in _alone(part, on, channel, path, tail, fixtures, True) if (m.kind, m.start, m.end) not in have]
+
+
+def _cut(m, text: str):
+    """A hit of a union up to a closing tag in it (`</code>` after a Redis value in HTML): the tag is markup, not
+    a part of the value (Codex Gate A of #284). The hit as it is when it holds none."""
     from . import core
-    out = []
-    for m in (core.Match(m.kind, m.type, m.value, m.start + a, m.end + a, m.score, m.label) for m in found):
-        if fixture and fixture(m):
-            continue
-        if taken.take(m.start, m.end):
+    k = text.find("</", m.start, m.end)
+    return m if k < 0 else core.Match(m.kind, m.type, m.value, m.start, k, m.score, m.label)
+
+
+def _add(taken: _Taken, a: int, found: list, fixture=None, text=None, ok=None, extra=()) -> list:
+    """The hits of `found` (of a string alone that starts at `a`) that overlap nothing taken, in the offsets of the
+    text; then (#284, with `text`) the union of a hit that holds findings of before and reaches past them
+    (_Taken.widen; `ok(m, lone_cr)` as widen's ok), and the hits of `extra` (the read where a lone CR ends a line) on
+    free characters or as such a union. Every hit of `found` is taken first: a union never takes a character that a
+    hit of the read as the text took (Codex Gate A: a union of one span hid a later hit). `fixture`: a test of a hit
+    in the offsets of the text; a fixture is not added."""
+    from . import core
+
+    def moved(hits):
+        for m in (core.Match(m.kind, m.type, m.value, m.start + a, m.end + a, m.score, m.label) for m in hits):
+            if not (fixture and fixture(m)):
+                yield m
+    out, refused = [], []
+    for m in moved(found):
+        (out if taken.take(m.start, m.end) else refused).append(m)
+    if text is None:
+        return out
+    for m, lone in [(m, False) for m in refused] + [(m, True) for m in moved(extra)]:
+        if lone and taken.take(m.start, m.end):
             out.append(m)
-        elif text is not None and (got := taken.widen(m, ok and (lambda m=m: ok(m)))):
+        elif got := taken.widen(_cut(m, text), ok and (lambda m=m, lone=lone: ok(m, lone))):
             out.append(_union(m, *got, text))
     return out
 
@@ -345,19 +373,28 @@ def _kept(text: str, path: str, taken: _Taken, todo: list, whole=None) -> list:
     its end past the deadline too: a hit read and dropped there would leave a gap before a later finding (a key part),
     and its cost is one index of the text and one test per hit read. The fixture check of a hit in test code scans the
     hit: with no deadline (as core.findings), else past it that scan raises and drops every hit (Gate B round 7).
-    `whole`: per entry of todo, the hits of its string read alone (_whole), where a hit holds findings of
-    before: such a hit takes their union (#284)."""
+    `whole`: per entry of todo and per read (False: as the text is, True: a lone CR ends a line), the hits of its
+    string read alone (_whole), where a hit holds findings of before: such a hit takes their union (#284). The hits
+    of every span are taken first, then the unions and the hits of the second read (todo's third item) in span order:
+    a union never takes a character that a hit of the read as the text took (Codex Gate A of #284)."""
     from . import core
     from .deadline import _DEADLINE
-    out, held, whole = [], _DEADLINE.set(None), whole or {}
+    out, held, whole, later = [], _DEADLINE.set(None), whole or {}, []
     try:
-        for n, m, a in ((n, m, a) for n, (a, found) in enumerate(todo) for m in found):
-            m = core.Match(m.kind, m.type, m.value, m.start + a, m.end + a, m.score, m.label)
-            if core.is_fixture(m, text, path):
-                continue
-            if taken.take(m.start, m.end):
+        for n, (a, found, *extra) in enumerate(todo):
+            for m, lone in [(m, False) for m in found] + [(m, True) for m in (extra[0] if extra else ())]:
+                m = core.Match(m.kind, m.type, m.value, m.start + a, m.end + a, m.score, m.label)
+                if core.is_fixture(m, text, path):
+                    continue
+                if not lone and taken.take(m.start, m.end):
+                    out.append(m)
+                else:
+                    later.append((n, m, a, lone))
+        for n, m, a, lone in later:
+            if lone and taken.take(m.start, m.end):
                 out.append(m)
-            elif got := taken.widen(m, lambda: (m.kind, m.start - a, m.end - a) in whole.get(n, ())):
+            elif got := taken.widen(_cut(m, text), lambda m=m, a=a, n=n, lone=lone:
+                                    (m.kind, m.start - a, m.end - a) in whole.get(n, {}).get(lone, ())):
                 out.append(_union(m, *got, text))
     finally:
         _DEADLINE.reset(held)
@@ -873,14 +910,22 @@ def _lines_added(text: str, hits: list, fields, channel: str = "tool", path: str
                 if got and tail:   # hits are rare: the read with the text after the span runs only where one is
                     full = {(m.kind, m.start, m.end) for m in _alone(part, _on(part, on), channel, path, tail, False)}
                     got = [m for m in got if (m.kind, m.start, m.end) in full]
-                seen[part, tail] = got
-            held = [o.kind for m in seen[part, tail] for o in taken.holds(m.start + a, m.end + a) or ()]
-            if held:   # rare: a hit over findings of before; the gateway's read alone, inside the deadline (#284)
-                rules = _on(part, on).union(held)
-                if (part, tail, rules) not in read:
-                    read[part, tail, rules] = _whole(part, rules, channel, path, ("", tail) if tail else ("",), False)
-                whole[len(todo)] = read[part, tail, rules]
-            todo.append((a, seen[part, tail]))
+                extra = _extra(part, _on(part, on), channel, path, "", False, got)   # #284: a lone CR ends a line
+                if extra and tail:
+                    full = {(m.kind, m.start, m.end) for m in _alone(part, _on(part, on), channel, path, tail, False,
+                                                                     True)}
+                    extra = [m for m in extra if (m.kind, m.start, m.end) in full]
+                seen[part, tail] = got, extra
+            got, extra = seen[part, tail]
+            for lone, hits_of in ((False, got), (True, extra)):
+                held = [o.kind for m in hits_of for o in taken.holds(m.start + a, m.end + a) or ()]
+                if held:   # rare: a hit over findings of before; the gateway's read alone, inside the deadline (#284)
+                    rules = _on(part, on).union(held)
+                    if (part, tail, rules, lone) not in read:
+                        read[part, tail, rules, lone] = _whole(part, rules, channel, path,
+                                                               ("", tail) if tail else ("",), False, lone)
+                    whole.setdefault(len(todo), {})[lone] = read[part, tail, rules, lone]
+            todo.append((a, got, extra))
         out += _kept(text, path, taken, todo, whole)
     except core.ScanIncomplete as cut:   # the spans read before the cut keep their hits; the cut read gives none
         out += _kept(text, path, taken, todo, whole)
@@ -930,22 +975,25 @@ def record_added(found: list, every: list, lab, channel: str, kwargs: dict) -> l
     token = core._deadline.set_for(kwargs.get("deadline"))
     new, seen, i, read = [], {}, 0, {}
 
-    def ok(m, value, olds, rules):   # the gateway's read of the string alone gives the hit too (#284)
+    def ok(m, lone, value, olds, rules):   # the gateway's read of the string alone gives the hit too (#284)
         if not rules:   # once per string: _on reads the string
             rules.append(_on(value, on).union(o.kind for o in olds))
-        if (value, rules[0]) not in read:
-            read[value, rules[0]] = _whole(value, rules[0], channel, kwargs.get("path", ""), ("\n",), True)
-        return (m.kind, m.start, m.end) in read[value, rules[0]]
+        if (value, rules[0], lone) not in read:   # no fixture test: the hit passed it in its own read, the same test
+            read[value, rules[0], lone] = _whole(value, rules[0], channel, kwargs.get("path", ""), ("\n",), False, lone)
+        return (m.kind, m.start, m.end) in read[value, rules[0], lone]
     try:
         on = _enabled()
         for i, leaf in enumerate(todo):
             if core._deadline.passed():
                 raise core.ScanIncomplete([])
             if leaf.value not in seen:
-                seen[leaf.value] = _alone(leaf.value, _on(leaf.value, on), channel, kwargs.get("path", ""), "\n")
+                v, p = leaf.value, kwargs.get("path", "")
+                got = _alone(v, _on(v, on), channel, p, "\n")
+                seen[v] = got, _extra(v, _on(v, on), channel, p, "\n", True, got)   # #284: a lone CR ends a line
+            got, extra = seen[leaf.value]
             taken = _Taken((), len(leaf.value) + 1, mine.get(id(leaf), ()))
-            new += [(leaf, m) for m in _add(taken, 0, seen[leaf.value], text=leaf.value,
-                                            ok=lambda m, v=leaf.value, o=taken.soft, r=[]: ok(m, v, o, r))]
+            new += [(leaf, m) for m in _add(taken, 0, got, text=leaf.value, extra=extra,
+                                            ok=lambda m, lone, v=leaf.value, o=taken.soft, r=[]: ok(m, lone, v, o, r))]
     except core.ScanIncomplete as cut:
         left = {id(x) for x in todo[i:]}
         raise core.ScanIncomplete(found + new, cut.reason, [x for x in every if id(x) not in left]) from None
