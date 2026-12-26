@@ -312,6 +312,12 @@ class NoCharacterOfNextIsLost(unittest.TestCase):
                      if leaf is not None and leaf.value == body)
         self.assertEqual(got, [(14, 24)])
 
+    def test_a_rule_before_the_hit_that_holds_a_part_keeps_its_finding_with_fields(self):
+        # the #245 review case "a rule before it holds a part" in a fields= read: the rule of the finding of before
+        # reads the span alone too, takes its part first, and the step's hit is no union (next: [17,20))
+        d = given((r"TICKET-\d{3}\.(\d{3})", r"(?m)^SYNTH-TICKET-(\d{3}\.\d)"))
+        self.assertEqual(spans_with_fields(d, "SYNTH-TICKET-424.242 x\nok", (0,)), [(17, 20)])
+
     def test_a_union_stops_before_a_closing_tag(self):
         # Codex Gate A of #284: the Redis rule takes one word, and in HTML `</code>` stands right after the value
         d = detector()

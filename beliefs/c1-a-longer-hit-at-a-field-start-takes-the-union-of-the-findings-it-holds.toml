@@ -13,6 +13,7 @@ runner = ["tests/test_field_line_start_union.py::TheUnionOfAnOverlap::test_a_pas
           "tests/test_field_line_start_union.py::NoCharacterOfNextIsLost::test_a_union_of_one_span_hides_no_hit_of_a_later_span",
           "tests/test_field_line_start_union.py::NoCharacterOfNextIsLost::test_a_rule_that_takes_a_cr_inside_a_value_keeps_its_hit",
           "tests/test_field_line_start_union.py::NoCharacterOfNextIsLost::test_a_union_stops_before_a_closing_tag",
+          "tests/test_field_line_start_union.py::NoCharacterOfNextIsLost::test_a_rule_before_the_hit_that_holds_a_part_keeps_its_finding_with_fields",
           "tests/test_field_line_start_union.py::WhatStaysAsItWas::test_a_hit_inside_a_finding_adds_nothing",
           "tests/test_field_line_start_union.py::WhatStaysAsItWas::test_a_hit_that_a_finding_covers_in_part_adds_nothing",
           "tests/test_field_line_start_union.py::WhatStaysAsItWas::test_the_union_is_a_secret_when_any_part_is_one",
