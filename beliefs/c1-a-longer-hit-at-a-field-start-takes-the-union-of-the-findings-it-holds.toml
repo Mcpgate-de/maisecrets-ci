@@ -38,7 +38,7 @@ find = '''        found = replaced(found, new)'''
 replace = '''        pass'''
 
 [[proof]]
-path = "the union keeps the value of its text"
+path = "the union keeps the value of its text when a finding leads it"
 file = "maisecrets/detection/field_lines.py"
 find = '''    return core.Match(lead.kind, lead.type, text[lo:hi], lo, hi, lead.score, lead.label)'''
 replace = '''    return core.Match(lead.kind, lead.type, lead.value, lo, hi, lead.score, lead.label)'''

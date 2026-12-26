@@ -248,7 +248,8 @@ class WhatStaysAsItWas(unittest.TestCase):
         inner = core.Match("synthetic-token", "SECRET", text[4:8], 4, 8, 1.0, None)
         step = core.Match("synthetic-person", "PHONE", text[2:12], 2, 12, 1.0, None)
         union = field_lines._union(step, 2, 12, [inner], text)
-        self.assertEqual((union.kind, union.type, union.start, union.end), ("synthetic-token", "SECRET", 2, 12))
+        self.assertEqual((union.kind, union.type, union.value, union.start, union.end),
+                         ("synthetic-token", "SECRET", text[2:12], 2, 12))
 
     def test_a_hit_that_overlaps_a_key_part_adds_nothing(self):
         # findings_with() passes the key parts of the late rules as taken: a hit of the step never widens one
