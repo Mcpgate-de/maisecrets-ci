@@ -2542,6 +2542,7 @@ class AgentLearnsTheReadableFormOfIssue281Tests(unittest.TestCase):
                     t.join(5)
             release.clear()
         _reset()
+        consent_lessons.BUDGET_SECONDS = 10     # the lock alone: a waiting lock must show, not hide behind the budget
         held, done = threading.Event(), threading.Event()
 
         def holder():
