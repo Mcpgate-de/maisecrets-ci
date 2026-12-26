@@ -92,6 +92,21 @@ def listed(rule_id: str, ids: frozenset) -> str:
     return rule_id if rule_id in ids or rule_id.split("#", 1)[0] in ids else SWITCHED_WITH[rule_id]
 
 
+def overlapping(rx, text: str):
+    """The matches of auth-scheme-any-case, each tried from its own label: the next search starts one character after
+    the start of a match, not at its end. After Bearer and Basic the value class of next takes `/Authorization` of a
+    next header (`<value>/Authorization: bearer <value>`); the match at that label still comes (#282). Its value starts
+    after the end of the match before, so no hit overlaps another. Each search reads a match again at most once."""
+    rx = rx._for(text) if hasattr(rx, "_for") else rx
+    pos = 0
+    while True:
+        m = rx.search(text, pos)
+        if m is None:
+            return
+        yield m
+        pos = m.start() + 1
+
+
 def auth_field(path) -> bool:
     """Whether a field path names an Authorization or Proxy-Authorization value, in any case (aUtHoRiZaTiOn,
     proxy_authorization, proxyAuthorization): its last str part, after any list index (headers.0.authorization,

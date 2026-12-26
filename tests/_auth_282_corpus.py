@@ -48,6 +48,18 @@ FRAMES = (
     "Authorization: OAuth oauth_" + "testprefix/{s} {v}", 'Authorization: Digest username="u", {s} {v}',
     "Authorization: Token x, {s} {v}", '{{"authorization": "Token oauth_{v}", "x": "{s} {v}"}}',
     "$headers = @{{ Authorization = '{s} {v}' }}", "wget --header='Authorization: {s} {v}' https://x.invalid",
+) + tuple(
+    # codex round 2, H1: a value that runs into the next label (a slash, an escaped slash, an equals sign, as a caller
+    # joins headers) must not take that label; the Bearer value after it keeps its span
+    first + "{v}" + sep + "Authorization: {s} {v}"
+    for first in ("Authorization: Token ", "Authorization: OAuth ", "Authorization: {s} ")
+    for sep in ("/", "\\/", "\\\\/", "=", ";", ",", "", " ", "/ ", "\n")
+) + (
+    '{{"authorization": "Token {v}\\/Authorization: {s} {v}"}}',
+    '{{"h": "Authorization: {s} {v}\\/Authorization: {s} {v}"}}',
+    '{{\\"h\\": \\"Authorization: Token {v}\\\\/Authorization: {s} {v}\\"}}',
+    "Authorization: Token {v}/HTTP_AUTHORIZATION={s} {v}",
+    "Authorization: Token {v}/Proxy-Authorization: {s} {v}", "Authorization: OAuth oauth_x/{s} {v}",
 )
 # the values of an Authorization field (fields= and findings_by_leaf): the field texts of #243 and #282
 FIELDS = ("{s} {v}", "x {s} {v}", "{s} token {v}", "OAuth oauth_testprefix/{s} {v}", "Token oauth_x/{s} {v}",

@@ -2210,7 +2210,7 @@ def _matches(rule: Rule, text: str, channel: str = "prompt"):
         yield from near
         return
     if matcher != "lines" or not _newlines(text):
-        yield from rule.regex.finditer(text)
+        yield from _late.overlapping(rule.regex, text) if rule.id == _late.AUTH_ID else rule.regex.finditer(text)
         return
     pos = 0
     lines, low = _split_lines(text)

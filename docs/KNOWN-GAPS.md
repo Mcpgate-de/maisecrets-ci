@@ -145,6 +145,14 @@ a to-do.
   - a scheme word and its value on two lines (`Authorization: Token` and the value on a continued line).
   - the name service drops a name `OAuth` (or `Token`, since #243) right before the stand-in of a credential, also
     outside a header; after a title, in a span of two words or before another stand-in it stays a name.
+  - in raw text, a value after `bearer` that follows an `OAuth` word and a text with the prefix `oauth_` and no `=`
+    (`OAuth oauth_x/bearer <value>`). The rule reads `oauth_x/bearer` as the opaque value of `OAuth`, and the blank
+    ends it. Shorter than 16 characters, it gives no hit. Longer (`oauth_testprefix/bearer`), only that part is
+    masked. In a field (fields=) the value after `bearer` is masked.
+  - a label after a line break that JSON inside JSON writes (`\\n`, an even run of backslashes) or after an escaped
+    `\n` of the raw text inside JSON. As before #282, the label counts only after an odd run of backslashes.
+  - a value that runs into a next label (`<value>/Authorization: bearer <value>`, also with `=`) is masked with
+    that label up to its colon, as before #282; the value after the next label is a hit of its own.
 - **A private key after a key cut short (#252).** A key cut short is a BEGIN line with no END line. A full key after
   it is masked when its body reads as key material (docs/DETECTION.md). These keys after a cut key stay in the clear,
   as in the release before #252:

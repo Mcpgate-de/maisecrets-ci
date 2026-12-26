@@ -252,6 +252,26 @@ class TokenAndOAuthSchemeTests(unittest.TestCase):
             with self.subTest(s=s, fields=True):
                 self.assertTrue(covers(spans(raw, "tool", fields=f), raw.index(VALUE), len(raw) - 2))
 
+    def test_the_value_after_a_next_label_inside_a_value_is_masked(self):
+        # codex round 2, H1: a value took the start of the next label (`<value>/Authorization`), finditer went on after
+        # it and the value of that header stayed in the clear. Each match is now tried from its own label
+        # (late_rules.overlapping), also where a caller joins the headers with ; , = or nothing, and in a long text.
+        # A line break before the label is tested raw only: escaped in JSON, a label after it reads as on next (#243)
+        pad = "Ein Satz ohne Wert. " * 400
+        second = "tok" + "entest2" + "7c1e5b9f3a" * 3
+        for first in ("Token", "OAuth", "oauth", "bearer", "Basic"):
+            for sep in ("/", "\\/", "\\\\/", "=", ";", ",", " ", "/ ", "\n", "\\n"):
+                for label in ("Authorization: bearer ", "Proxy-Authorization: Bearer ", "HTTP_AUTHORIZATION=basic "):
+                    raw = "Authorization: " + first + " " + VALUE + sep + label + second
+                    wrapped = (json.dumps({"h": raw}), json.dumps(json.dumps({"h": raw})))
+                    for text in (raw, pad + raw + pad) + (() if sep in ("\n", "\\n") else wrapped):
+                        for channel in ("tool", "prompt"):
+                            with self.subTest(text=text, channel=channel):
+                                got = spans(text, channel)
+                                for v in (VALUE, second):
+                                    at = text.index(v)
+                                    self.assertTrue(covers(got, at, at + len(v)), v)
+
     def test_a_header_pair_a_har_entry_and_a_cgi_name_read_as_a_label(self):
         # Opus round 1, H1: a quoted name with its value after a comma (setRequestHeader, a header list of Sentry, a
         # HAR or Postman entry) and the CGI name HTTP_AUTHORIZATION (Django request.META)
@@ -366,15 +386,83 @@ class DigestTests(unittest.TestCase):
 
     def test_a_long_or_continued_list_gives_its_response(self):
         # codex round 1, M2: no window; a header line continued with a line break and a blank (also escaped in JSON)
+        # and a comma before or after the break (round 2, M2); a fold right after the word (Opus round 2, F3)
         for head in ('uri="/' + "a" * 420 + '", ', 'nonce="' + "n" * 5000 + '", ', "a=b, " * 300,
                      'username="u",\r\n  nonce="n",\r\n  ', 'username="u",\n\tnonce="n",\n ', 'username="u"\r\n ,',
-                     'username="u"\r\n '):
+                     '\n username="u", ', '\r\n\tusername="u", ', '\n '):
             cred = "Digest " + head + 'response="' + DIGEST_MD5 + '"'
-            for text in ("Authorization: " + cred, json.dumps({"authorization": cred})):
+            for text in ("Authorization: " + cred, json.dumps({"authorization": cred}),
+                         json.dumps(json.dumps({"authorization": cred}))):
                 at = text.index(DIGEST_MD5)
                 with self.subTest(text=text[:60]):
                     got = [g for g in spans(text, "tool") if g[2] == DIGEST_RULE]
                     self.assertEqual(got, [(at, at + len(DIGEST_MD5), DIGEST_RULE)])
+
+    def test_an_extended_or_extension_parameter_name_is_a_parameter(self):
+        # codex round 2, H2: a parameter name is a token of RFC 9110, username* (RFC 7616 3.4) and an extension name
+        for head in ("username*=UTF-8''J%C3%A4s%C3%B8n%20Doe, ", 'x.ext="1", a*b=2, ', "realm=r, x~y=z, "):
+            cred = "Digest " + head + 'response="' + DIGEST_MD5 + '"'
+            for text in self._levels(cred):
+                at = text.index(DIGEST_MD5)
+                with self.subTest(text=text):
+                    got = [g for g in spans(text, "tool") if g[2] == DIGEST_RULE]
+                    self.assertEqual(got, [(at, at + len(DIGEST_MD5), DIGEST_RULE)])
+
+    def test_a_quote_after_an_even_run_of_escaped_backslashes_closes_the_value(self):
+        # codex round 2, H3: `"a\\"` is a value that ends with a backslash; `"a\"` holds a quote and goes on. Each
+        # level (a header line, JSON, JSON in JSON) writes them with its own backslashes (json.dumps)
+        bs = "\\"
+        other = "a1b2c3d4" * 4
+        for head in ('username="u' + bs * 2 + '", ', 'uri="/x' + bs * 2 + '", ', 'username="a' + bs + '"b' + bs * 2
+                     + '", ', 'username="' + bs * 4 + '", ', 'nonce="a' + bs + '", response=' + other + '", '):
+            cred = "Digest " + head + 'response="' + DIGEST_MD5 + '"'
+            for text in self._levels(cred):
+                at = text.index(DIGEST_MD5)
+                with self.subTest(text=text):
+                    got = [g for g in spans(text, "tool") if g[2] == DIGEST_RULE]
+                    self.assertEqual(got, [(at, at + len(DIGEST_MD5), DIGEST_RULE)])
+
+    def test_a_label_in_a_quoted_value_after_the_response_starts_no_list(self):
+        # codex round 2, M1: the list is read to its end after the response; a label in a later uri, nonce or opaque
+        # is inside the list
+        other = "a1b2c3d4" * 4
+        for name in ("uri", "nonce", "opaque"):
+            cred = ('Digest username="u", response="' + DIGEST_MD5 + '", ' + name + '="/x?Authorization: Digest '
+                    'response=' + other + '"')
+            for text in self._levels(cred):
+                at = text.index(DIGEST_MD5)
+                with self.subTest(text=text):
+                    got = [g for g in spans(text, "tool") if g[2] == DIGEST_RULE]
+                    self.assertEqual(got, [(at, at + len(DIGEST_MD5), DIGEST_RULE)])
+
+    def test_an_indented_line_after_a_list_is_no_parameter_without_a_comma(self):
+        # codex round 2, M2: an indented log line `response=<a checksum or a git SHA>` after a list continues it only
+        # with a comma before or after the break (a list of RFC 7616 is comma-separated)
+        for h in (DIGEST_MD5, "9f3a7c1e" * 5):
+            for text in ('Authorization: Digest username="u"\n  response=' + h,
+                         'Authorization: Digest username="u"\r\n\tresponse=' + h):
+                with self.subTest(text=text):
+                    self.assertNotIn(DIGEST_RULE, [g[2] for g in spans(text, "tool")])
+            text = 'Authorization: Digest username="u",\n  response=' + h
+            self.assertEqual([g for g in spans(text, "tool") if g[2] == DIGEST_RULE],
+                             [(text.index(h), len(text), DIGEST_RULE)])
+
+    def test_a_list_inside_a_value_that_never_closes_gives_its_response(self):
+        # codex round 2, H4: a value that never closes ends its list; the text is broken, so a label and a list inside
+        # that value are read, and the response there is masked (the safe side)
+        label = "Author" + "ization: "
+        for cred in ('Digest username="bob ' + label + "Digest response=" + DIGEST_MD5,
+                     'Digest realm="r", nonce="n ' + label + "Digest username=u, response=" + DIGEST_MD5):
+            for text in self._levels(cred):
+                at = text.index(DIGEST_MD5)
+                with self.subTest(text=text):
+                    got = [g for g in spans(text, "tool") if g[2] == DIGEST_RULE]
+                    self.assertEqual(got, [(at, at + len(DIGEST_MD5), DIGEST_RULE)])
+
+    @staticmethod
+    def _levels(cred: str) -> tuple:
+        return ("Authorization: " + cred, json.dumps({"authorization": cred}),
+                json.dumps(json.dumps({"Authorization": cred})))
 
     def test_a_hex_response_of_a_digest_length_is_masked_and_no_other(self):
         # codex round 1, M3: 32, 40, 64 or 128 hex digits, letters only too; no prose filter. 40 (SHA-1) is no
@@ -434,6 +522,38 @@ class DigestTests(unittest.TestCase):
         line = "Authorization: Digest " + DIGEST.format(s="", r=DIGEST_MD5)[:300] + "\n"
         assert_linear(self, scan, lambda n: (line * (n // len(line) + 1))[:n], 64000)
         assert_linear(self, scan, lambda n: "Authorization: Digest" + " " * n + "response=" + DIGEST_MD5, 64000)
+        # codex round 2, H4: values that never close, with more backslashes in each list, and a long tail: a value
+        # that does not close is read once, and the next list starts after it
+        from maisecrets.detection import digest_auth
+
+        def growing(n):
+            heads, k, size = [], 0, 0
+            while size < n // 2:
+                heads.append("Authorization: Digest a=" + "\\" * (k % 12) + '"x ' + "\\" * k + " ")
+                size += len(heads[-1])
+                k += 1
+            return "".join(heads) + "y" * (n - size)
+        assert_linear(self, lambda t: list(digest_auth.matches(t)), growing, 64000)
+        assert_linear(self, scan, growing, 64000)
+        # a value that never closes, then lists whose quotes have 1, 3 and 7 backslashes: each value reads past the
+        # quotes of the next, and a list inside it is read again (at most four values read past one place)
+        label = "Author" + "ization: "
+        unit = "".join(label + "Digest a=" + "\\" * k + '"x ' for k in (0, 1, 3, 7))
+        chain = lambda n: (unit * (n // len(unit) + 1))[:n]   # noqa: E731
+        assert_linear(self, lambda t: list(digest_auth.matches(t)), chain, 64000)
+        assert_linear(self, scan, chain, 64000)
+        assert_linear(self, scan, lambda n: ('Authorization: Digest a="x ' * (n // 27 + 1))[:n], 64000)
+
+    def test_the_search_from_each_label_scans_in_linear_time(self):
+        # codex round 2, H1: each match of auth-scheme-any-case is tried from its own label (late_rules.overlapping);
+        # values that run into the next label, and one long value, are read again at most once
+        from _timing import assert_linear
+        scan = lambda t: detect.findings(t, channel="tool")   # noqa: E731
+        label = "Author" + "ization: "
+        for word in ("Token ", "bearer "):
+            unit = label + word + "v1w2x3y4z5" * 4 + "/"
+            assert_linear(self, scan, lambda n: (unit * (n // len(unit) + 1))[:n], 64000)
+            assert_linear(self, scan, lambda n: label + word + "v" * n, 64000)
 
     def test_a_response_is_a_label_hit_that_starts_no_second_scan_of_the_text(self):
         # a shape hit beside other text starts the token step of #262 (enclosing.py): a scan of the window around it

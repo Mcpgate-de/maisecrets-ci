@@ -400,7 +400,8 @@ OWN_RULES: list[dict] = [
     # After an escaped line break or tab of JSON text (a raw HTTP request in a tool result) the label counts too: an
     # odd run of one, three or five backslashes before n, r or t (an even run is an escaped backslash).
     # Token and OAuth (a token_type of some providers) read as Bearer (#282), but not an OAuth 1.0 parameter
-    # (oauth_name=value, RFC 5849). A JSON-escaped slash (\/) is part of the value
+    # (oauth_name=value, RFC 5849). A JSON-escaped slash (\/) is part of the value. A value can run into a next label;
+    # core._matches tries each match from its own label (late_rules.overlapping), so the value after it is a hit too
     {"id": "auth-scheme-any-case", "type": "SECRET", "secret_group": 1, "late": True,
      "regex": AUTH_LABEL + r"(?:\\?[\"'`])?"
               r"(?<![\w-])(?:(?ai:Bearer|Basic)[ \t]+|(?ai:Token|OAuth)[ \t]+"
