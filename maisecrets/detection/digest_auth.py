@@ -1,5 +1,5 @@
 """The response of an HTTP Digest credential (RFC 7616 3.4) after an Authorization or Proxy-Authorization label: the
-rule auth-digest-response (#282). The response is a hash of the password, so it opens an offline guess of it; the
+rule auth-scheme-digest-response (#282). The response is a hash of the password, so it opens an offline guess of it; the
 nonce, cnonce, opaque, uri and username stay text.
 
 The list is read parameter by parameter from the word Digest. A response inside a quoted value (uri="/x?response=..")

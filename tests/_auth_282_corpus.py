@@ -115,7 +115,7 @@ if __name__ == "__main__":
         import maisecrets
         assert os.path.dirname(os.path.abspath(maisecrets.__file__)) == os.path.join(tree, "maisecrets"), maisecrets
         from maisecrets.detection import own_rules
-        assert not [d for d in own_rules.OWN_RULES if d["id"] == "auth-digest-response"], "the tree is no base"
+        assert not [d for d in own_rules.OWN_RULES if d["id"] == "auth-scheme-digest-response"], "the tree is no base"
         from maisecrets import detect
         from maisecrets.detection import leaves
         cases = covered(detect, leaves)

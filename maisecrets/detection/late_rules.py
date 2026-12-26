@@ -61,7 +61,7 @@ _FIELD_TOKEN_RE = _LazyRx(r"(?<![\w-])(?ai:token|oauth)[ \t]+(?:[A-Za-z0-9._~+/=
 _FIELD_TAIL_RE = _LazyRx(r"\S*")
 _DISGUISE_RE = _LazyRx(r"[^\x00-\x7f]|[&\x1b]")   # a character that normalise.py can take out or change
 AUTH_ID = "auth-scheme-any-case"
-DIGEST_ID = "auth-digest-response"   # the response of a Digest list after the label (#282): scanned as AUTH_ID
+DIGEST_ID = "auth-scheme-digest-response"   # the response of a Digest list after the label (#282): scanned as AUTH_ID
 AUTH_IDS = frozenset((AUTH_ID, DIGEST_ID))
 _MIN_REST = 16   # the minimum length of the value of auth-scheme and auth-scheme-any-case
 _ESCAPED_SLASH_RE = _LazyRx(r"\\{1,3}/")   # a rest from a JSON-escaped slash on continues the value before it

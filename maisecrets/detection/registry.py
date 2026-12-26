@@ -171,7 +171,7 @@ def matcher_of(rule_id: str, source: str = "") -> str:
         return "pem"       # pem_matches.py: over a next key, field by field in a record (#252)
     if rule_id == "crypto-seed-phrase":
         return "seed"
-    if rule_id == "auth-digest-response":
+    if rule_id == "auth-scheme-digest-response":
         return "digest"    # digest_auth.py: the parameters of the list after the label (#282)
     if rule_id == "generic-api-key":
         return "windowed"

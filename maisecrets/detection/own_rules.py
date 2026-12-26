@@ -407,8 +407,9 @@ OWN_RULES: list[dict] = [
               r"(?!(?ai:oauth)_[a-z_]+[ \t]*=[ \t]*(?:\\{0,5}[\"'])?[\w%.~+/-]))"
               r"((?:[A-Za-z0-9._~+/=-]|\\{1,3}/){16,})"},
     # the response of an HTTP Digest credential (RFC 7616 3.4) after the same label: a parameter of the list, never a
-    # text inside a quoted value. digest_auth.py reads the list; the regex gives the literal for the prefilter
-    {"id": "auth-digest-response", "type": "SECRET", "secret_group": 1, "late": True,
+    # text inside a quoted value. digest_auth.py reads the list; the regex gives the literal for the prefilter. The id
+    # starts with auth-scheme: a label rule (registry.LABEL_PREFIXES), so no token step widens its hit (enclosing.py)
+    {"id": "auth-scheme-digest-response", "type": "SECRET", "secret_group": 1, "late": True,
      "regex": r"(?ai:response)[ \t]*=[ \t]*(?:\\{0,7}[\"'])?([0-9A-Fa-f]{32,128})"},
     # token formats whose literal prefix is shorter than four characters, so not in rules/prefixes.txt (0.6.20). The
     # character after the prefix is checked by a lookbehind written after the prefix, so the regex still starts with

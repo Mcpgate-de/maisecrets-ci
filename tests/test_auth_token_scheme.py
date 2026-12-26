@@ -1,10 +1,10 @@
 """#282: after an Authorization or Proxy-Authorization label, the scheme words Token (Django REST framework, several
 SaaS APIs) and OAuth (Transifex and other providers whose token_type is "OAuth") read in any case as Bearer and Basic
 do: auth-scheme-any-case masks the value after them with the same value class, minimum length and filter. Digest
-carries a list of key=value pairs (RFC 7616); auth-digest-response (digest_auth.py) masks the response parameter of
-the list and reads no lone value after the word. With no label, all of these words are prose. The label also counts
-with an HTTP_ prefix and as a quoted name before a comma (a header pair, a HAR or Postman entry). No character that
-next masks after Bearer or Basic is lost (NoLossTests, tests/data/auth_282_next.json)."""
+carries a list of key=value pairs (RFC 7616); auth-scheme-digest-response (digest_auth.py) masks the response
+parameter of the list and reads no lone value after the word. With no label, all of these words are prose. The label
+also counts with an HTTP_ prefix and as a quoted name before a comma (a header pair, a HAR or Postman entry). No
+character that next masks after Bearer or Basic is lost (NoLossTests, tests/data/auth_282_next.json)."""
 from __future__ import annotations
 
 import io
@@ -30,7 +30,7 @@ import _auth_scheme_corpus  # noqa: E402
 from _hygiene import CLAUDE  # noqa: E402
 
 RULE = "auth-scheme-any-case"
-DIGEST_RULE = "auth-digest-response"
+DIGEST_RULE = "auth-scheme-digest-response"
 # synthetic, self-naming values, built from parts (scan_tree)
 VALUE = "tok" + "entest" + "9f3a7c1e5b" * 3
 OAUTH_VALUE = "1/" + "oauthtest" + "7c1e5b9f3a" * 3
@@ -314,7 +314,7 @@ class DigestTests(unittest.TestCase):
     """Digest (RFC 7616): the response is the digest of the password, the nonce and the request. With the nonce,
     the realm and the user in the same header it allows an offline guess of the password, so it is masked. A lone
     value after the word is no Digest credential: the rule does not read it (a known token shape is still masked by
-    its own rule). The rule is auth-digest-response; auth-scheme-any-case reads no Digest list."""
+    its own rule). The rule is auth-scheme-digest-response; auth-scheme-any-case reads no Digest list."""
 
     def test_the_response_of_a_digest_header_is_masked_in_any_case(self):
         for r in (DIGEST_MD5, DIGEST_SHA256, DIGEST_MD5.upper()):
@@ -434,6 +434,21 @@ class DigestTests(unittest.TestCase):
         line = "Authorization: Digest " + DIGEST.format(s="", r=DIGEST_MD5)[:300] + "\n"
         assert_linear(self, scan, lambda n: (line * (n // len(line) + 1))[:n], 64000)
         assert_linear(self, scan, lambda n: "Authorization: Digest" + " " * n + "response=" + DIGEST_MD5, 64000)
+
+    def test_a_response_is_a_label_hit_that_starts_no_second_scan_of_the_text(self):
+        # a shape hit beside other text starts the token step of #262 (enclosing.py): a scan of the window around it
+        # again, or of the whole text where the windows cover a third of it. A response is the value after its label,
+        # never a token inside a longer password: a label rule, as auth-scheme-any-case, and no second scan
+        from maisecrets.detection import core, enclosing, registry
+        self.assertEqual(registry.form_of(DIGEST_RULE), "label")
+        line = 'Authorization: Digest username="u", response="' + DIGEST_MD5 + '", nonce="n"\n'
+        text = line * 200
+        found = detect.findings(text, channel="tool")
+        self.assertEqual(sum(m.kind == DIGEST_RULE for m in found), 200)
+        self.assertEqual(enclosing._todo(text, found), [])
+        with mock.patch.object(core, "_scan", wraps=core._scan) as scans:
+            detect.findings(text, channel="tool")
+        self.assertEqual(scans.call_count, 2, "the scan and the late pass, no rescan of the token step")
 
     def test_a_lone_value_after_digest_with_a_token_shape_is_masked_by_its_shape(self):
         tok = "gh" + "p_" + "Dg282" + "a1B2c3D4e5" * 3 + "z"
