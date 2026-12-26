@@ -155,7 +155,8 @@ def matcher_of(rule_id: str, source: str = "") -> str:
     """How scan() runs a rule: `regex` (finditer), `lines` (the detect-secrets keyword rules, per line, a label at the
     end of a line with the next line), `windowed` (generic-api-key on a long text: windows around its keywords),
     `curl` (a curl command, split at its head), `list` (the values of a labelled list), `literal` (a password after a
-    password label, judged by detect._judge_literal), `seed` (a BIP39 seed phrase by its checksum)."""
+    password label, judged by detect._judge_literal), `seed` (a BIP39 seed phrase by its checksum), `pem` (the
+    private-key rule, pem_matches.py)."""
     if source == "terms":
         return "term"      # one index of every list (maisecrets/terms.py), not a regex per term
     if source == "imports":
@@ -166,6 +167,8 @@ def matcher_of(rule_id: str, source: str = "") -> str:
         return "list"
     if source == "literal":
         return "literal"
+    if rule_id == "private-key":
+        return "pem"       # pem_matches.py: over a next key, field by field in a record (#252)
     if rule_id == "crypto-seed-phrase":
         return "seed"
     if rule_id == "generic-api-key":

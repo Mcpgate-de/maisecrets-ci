@@ -483,7 +483,77 @@ for leaf, m in findings_by_leaf(detector, response):     # layout "lines", the d
   the constant is below 2; 4 since 0.9.61 (the scan of the cleaned copy, for a value in HTML entities or with a
   zero-width space, and the parent of an XML element keep the fields of the record, #198); 5 since the next release (a
   terminal OSC escape that opens in one field and closes in a later one no longer takes the fields between them out
-  of the cleaned copy, #199); 6 since the next release (an unclosed vCard in one field ends with that field, #204).
+  of the cleaned copy, #199); 6 since the next release (an unclosed vCard in one field ends with that field, #204);
+  7 since the next release (a private key's match ends with the field it starts in, so it hides no phone number or
+  IBAN of a later field; a full key after a key cut short, or glued to the END line of a key, is masked whole in
+  each field it is in when key material follows its BEGIN line. The check of key material reads whole lines (of
+  at most 64 characters each, a longer line in parts of 64) until it holds 64 characters or more, so at most 127:
+  base64 lines of 64 characters, or of 8 or more before a line break (not before a space or a `|`), all of one
+  width but the first and the last, no line the same as the line before, and a second line not the same as the
+  first. These characters hold at least 40, not all hex digits, with an upper and a lower case letter and a digit,
+  `+` or `/`. A `/` is in no more than one of 12 characters, and two or more lines under 64 hold a `+` or a `/` or
+  start as DER (`M`) or OpenSSH. After the armor of an encrypted PEM key (`Proc-Type: 4,ENCRYPTED`, then
+  `DEK-Info:` with a known CBC cipher and an IV of one cipher block in hex) three rules do not apply (the `/` rule,
+  the rule for lines under 64 and the start check below) when the body decodes to whole blocks of that cipher, or,
+  for a body cut short, when its characters look like random bytes: at least one sixth capital letters, one sixth
+  small letters and one 24th digits. Such a body is still no cipher text when a padded key line has a padded line of
+  the same length after it (a list of padded digests), or when it starts as a DER SEQUENCE (a length of the
+  supported DER length subset: the short form or a long form of 1 to 3 bytes) with a SEQUENCE or an INTEGER inside
+  that starts no key and runs into its last line (a certificate, a public key or an RSA public key). Other armor
+  lines (`Version:`, `Comment:`) change no rule: the body of a PGP
+  block starts with its secret key packet. Under 64 characters, only the end, a `-----` line, a quote or a last
+  short line may follow. The lines of a key cut short after its match then follow the same rules line by line: the
+  key ends before a line longer than the others, after a shorter line, after a line that ends in `=` padding, or
+  after more than 64 characters of line breaks; then a last short line (before the end or a line break, not after
+  padding) and, only in a PGP block, the checksum line (`=` and 4 characters). A line that
+  comes again in these lines (A, A or A, B, A, B) makes them no key lines at all. So words, a table, a log line, a
+  path or a list of ids after a header is no key body. The first bytes of the material are those of a private key:
+  a DER SEQUENCE (`0x30`) with a length of the supported DER length subset in its shortest form, then the
+  version 0 or 1 (PKCS#1, PKCS#8, SEC1) or the
+  SEQUENCE of a PKCS#5 or PKCS#12 encryption algorithm (an encrypted PKCS#8 key); an OpenPGP secret key or secret
+  subkey packet (tag 5 or 7, old or new format, version 3 to 6, a known public key algorithm); or `openssh-key-v1`.
+  A line that ends in `=` padding is the last one. So distinct ids, base64 of text, JSON or counting bytes, lists
+  of digests (sha256, sha384, sha512), certificates and public keys are no key body. After the armor of an encrypted
+  PEM key, some digest lists are whole cipher blocks of random bytes, so they are masked (docs/KNOWN-GAPS.md). A
+  longer line ends the key also at the end of the text. The private-key regex runs first, exactly as before this
+  change, with its own placeholder and other checks;
+  its findings come first. The pieces of key material come in the last step, with the `late` rules: a piece is
+  cut at the bounds of the regex's matches and judged by the same checks, and only its parts that no finding
+  covers are added. A piece that fails a check adds nothing. A regex match that a finding of another rule
+  overlaps stays as before; only the BEGIN line of a key whose lines go on past that match is added.
+  A match that is one whole key with key material keeps the parts that no finding covers, also where another rule
+  overlaps it: in a later string of a record, core judged the match of the record, not this one. A piece that is
+  a whole regex match adds something only if it has key material after one of its BEGIN lines, or if it is one
+  whole key (its BEGIN and END lines, no BEGIN between) whose body starts a key (lines joined with spaces) or that a
+  private-key finding before it runs into: in the same text the
+  regex step judged it, and in a string of `findings_by_leaf` the release before read it only as a part of the
+  record.
+  `findings_with()` adds the same parts as `findings()`. Past the deadline, the late step gives the parts of the
+  passes that ran to their end. So every character that a finding masked before stays masked, in each channel, in
+  a text, with `fields=`, in `findings_with()` and in both layouts of `findings_by_leaf`.
+  `tests/test_pem_next_baseline.py` checks this against the spans that the release before (8d845f94) itself wrote
+  for 80 cases; random texts are compared against that release's regex path patched into this tree. `findings_by_leaf` reads each string alone for this
+  step. In a record scan a regex match that runs past its field ends at that field end; it is judged on the
+  whole match, as before. Where that field holds only the BEGIN line (with its armor lines and a closing quote),
+  the finding stays only if the release before reported a private-key finding at that start: a second scan of the
+  record under the regex path of the release before decides it, once per record and only for such a field. So a
+  header alone in a field is no new finding in either layout. Before the
+  material, armor header lines (`Name: value`, such as `Proc-Type:`, `Version:`, `Comment:`) and line breaks are
+  skipped. A line break is a real one, `\n` or `\r` escaped, `\u000a`, `&#10;`, `%0A`, ` | ` or `|`, and between
+  key lines also a tag of 1 to 4 letters (`</td><td>`, `<span>`). An armor value ends at the next line break of
+  the kind before its header (`<br>`, `<p>` and `<div>` for HTML, the same tag for another tag), so a `<b>`, a `|`
+  or a `%` of another kind is text in it. A real line break ends a value of every kind. A value has at most 1,024
+  characters, the line break after it not counted; where no line break came yet, it is one word. A token glued
+  to the END line stays in the key's finding as before, a `-----BEGIN` glued to it included. A key cut short
+  alone in its field stays as before, #252).
+  A private key with key material after its BEGIN line is no placeholder: `/fake`, `+dummy` or `sample` in its
+  base64 is noise, and the key stays masked (#254). A key with no key material (`your-private-key-here`) is a
+  placeholder, as before. A key written as a list, one string per line, is read as one key: findings_by_leaf joins
+  a string that is a private BEGIN line alone and the strings after it in the same list, up to the first with an
+  END line, scans them as one text, and adds the key's part in each string that no finding covers (#256). Only
+  the key of that text is added: a private key, or the body of one with no END line that the base64 key rules
+  read (a list cut before its END item). The step checks the deadline every 256 strings and before each run;
+  a deadline names no string of a key list as read.
   Some exclusions read past their field on purpose: record context that marks a value as no person's or as no
   secret. A scan of the field alone does not see that context and reports the value (#195, #198):
   - a Figma file, component or style key (22 to 24 letters and digits, or 40 hex) after `key` or `file_key` when a
