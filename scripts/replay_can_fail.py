@@ -788,8 +788,28 @@ def _verdict(belief: dict, results: list[tuple[bool, str, set[str]]]) -> tuple[b
 def _serial(beliefs: list[dict], jobs: int) -> bool:
     """True when the replay runs in this tree, one mutation after the other: one job, or one mutation in all. One
     belief with many mutations used to run here too, whatever --jobs said: c1-a-long-run-after-a-label-scans-in-linear-
-    time (31 mutations) took 28 min alone in CI job 19304728940."""
-    return jobs <= 1 or sum(len(proofs_of(b)) for b in beliefs) <= 1
+    time (31 mutations) took 28 min alone in CI job 19304728940. A temporary folder inside this tree (TMPDIR=$PWD/tmp)
+    keeps it here too: a copy of the tree into it would copy itself."""
+    return jobs <= 1 or sum(len(proofs_of(b)) for b in beliefs) <= 1 or _temp_in_tree()
+
+
+def _temp_in_tree() -> bool:
+    import tempfile
+    tmp, root = Path(tempfile.gettempdir()).resolve(), ROOT.resolve()
+    return tmp == root or root in tmp.parents
+
+
+def _resolve(belief: dict, results: list[tuple[str, object]]) -> tuple[bool, str]:
+    """_verdict() over the tagged results of the mutations, in proof order: a mutation that raised raises here, unless
+    an earlier mutation failed first, as replay() stops at its first failure (Gate A review, M3)."""
+    plain = []
+    for tag, value in results:
+        if tag == "raised":
+            raise value
+        plain.append(value)
+        if not value[0]:
+            break
+    return _verdict(belief, plain)
 
 
 def replay_all(beliefs: list[dict], jobs: int) -> list[tuple[dict, bool, str]]:
@@ -802,10 +822,17 @@ def replay_all(beliefs: list[dict], jobs: int) -> list[tuple[dict, bool, str]]:
     shared run answered shows about 0 s, and its mutations, each a run of the whole suite, keep their order). One
     belief with 17 mutations held a
     worker for 612 s while the others waited (2026-11-01). The answer is replay()'s: the same checks, and the first
-    mutation in proof order that failed decides."""
+    mutation in proof order that failed decides.
+
+    A copy runs the mutations of a belief only after the belief's tests were green in that copy: a test can leave
+    state in its tree at the green run (Gate A review, B1). A belief that is not green in a copy replays in this tree
+    after the copies, as with one job: a copy has no .git (Gate A review, H1)."""
     # every tree is unmutated here: one run of the mod's suite serves the baseline of each belief of the mod
     many_mod = sum(is_mod_belief(b) for b in beliefs) > 1
     if _serial(beliefs, jobs):
+        if jobs > 1 and sum(len(proofs_of(b)) for b in beliefs) > 1:
+            print("the temporary folder is inside this tree; the replay runs here, one mutation after the other",
+                  file=sys.stderr, flush=True)
         green = _green_suite(ROOT) if many_mod else None
         return [(b, *replay(b, ROOT, green=green)) for b in beliefs]
     import queue
@@ -819,6 +846,7 @@ def replay_all(beliefs: list[dict], jobs: int) -> list[tuple[dict, bool, str]]:
         for n in range(jobs):
             roots.put(_tree_copy(tmp, n))
         lock = threading.Lock()
+        green_in: dict[Path, set[str]] = {}   # per copy: the beliefs whose tests were green there
 
         def in_a_tree(fn, *args):
             root = roots.get()
@@ -829,13 +857,29 @@ def replay_all(beliefs: list[dict], jobs: int) -> list[tuple[dict, bool, str]]:
 
         green = in_a_tree(_green_suite) if many_mod else None
 
+        def green_here(bel: dict, root: Path) -> str | None:
+            why = _baseline(bel, root, green)
+            if why is None:
+                with lock:
+                    green_in.setdefault(root, set()).add(bel["belief"])
+            return why
+
         def baseline(b: dict) -> tuple[str | None, float]:
             t0 = time.monotonic()
-            return in_a_tree(lambda bel, root: _baseline(bel, root, green), b), time.monotonic() - t0
+            return in_a_tree(green_here, b), time.monotonic() - t0
 
-        def mutation(task: tuple) -> tuple[bool, str, set[str]]:
-            b, proof = task
-            return in_a_tree(_replay_one, b, proof)
+        def mutate(bel: dict, proof: dict, root: Path) -> tuple[str, object]:
+            if bel["belief"] not in green_in.get(root, ()):
+                why = green_here(bel, root)
+                if why is not None:
+                    return "not green", why
+            return "done", _replay_one(bel, proof, root)
+
+        def mutation(task: tuple) -> tuple[str, object]:
+            try:
+                return in_a_tree(mutate, *task)
+            except Exception as exc:   # a stop is a SystemExit and ends the replay at once
+                return "raised", exc
 
         order = sorted(beliefs, key=lambda b: -len(proofs_of(b)) * len(b["runner"]))
         with ThreadPoolExecutor(max_workers=jobs) as pool:
@@ -845,8 +889,11 @@ def replay_all(beliefs: list[dict], jobs: int) -> list[tuple[dict, bool, str]]:
             done = dict(zip((id(t[1]) for t in tasks), pool.map(mutation, tasks)))
         out = []
         for b in beliefs:
-            why = base[b["belief"]][0]
-            ok, why = (False, why) if why is not None else _verdict(b, [done[id(p)] for p in proofs_of(b)])
+            results = [] if base[b["belief"]][0] is not None else [done[id(p)] for p in proofs_of(b)]
+            if not results or any(tag == "not green" for tag, _value in results):
+                ok, why = replay(b, ROOT)
+            else:
+                ok, why = _resolve(b, results)
             with lock:
                 print(f"[{'OK ' if ok else 'FAIL'}] {b['belief']}: {why}", flush=True)
             out.append((b, ok, why))
@@ -960,7 +1007,7 @@ def _main(args) -> int:
     if _serial(beliefs, jobs):
         for b, ok, why in results:
             print(f"[{'OK ' if ok else 'FAIL'}] {b['belief']}: {why}")
-    else:
+    elif len(beliefs) > 1:   # one belief: its line above is the whole answer, as with one job
         for b, ok, why in results:
             if not ok:
                 print(f"failed: {b['belief']}: {why}")

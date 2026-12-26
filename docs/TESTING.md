@@ -51,6 +51,11 @@ on the same git tree exists (the release then reuses it). A merge without a rele
   the tests that own it, one mutation of the guarded code, and in `serves` the parts of the
   product promises (`mission/*.toml`) that it proves. The replay runs the tests green,
   applies the mutation, demands red, and restores the file. A skipped test is no evidence.
+- **Copies of the tree.** With more than one job, each worker replays in its own copy of the
+  tree, without `.git`. A copy runs the tests of a belief green before it runs a mutation of
+  that belief. A belief that is not green in a copy replays in this tree, as with `--jobs 1`.
+  A test that only does less without `.git` (it skips a check, but stays green) is not seen:
+  such a test must fail without the repository, or its belief must be replayed with `--jobs 1`.
 - **An invariant over every path.** A mechanism belief proves one guard; an invariant belief
   (`beliefs/inv-*.toml`, `kind = "invariant"`) proves one goal over every path to it. It names
   several tests and a mutation per path (`[[proof]]`, each with a `path`). The replay runs the
