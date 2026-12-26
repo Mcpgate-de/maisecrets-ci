@@ -1,0 +1,27 @@
+# c21-after-an-unread-form-ask-the-agent-reads-the-readable-form: an invariant belief. Each mutation must turn at least one owning test red, and each owning test must be red under at least one mutation.
+belief = "c21-after-an-unread-form-ask-the-agent-reads-the-readable-form"
+kind = "invariant"
+control = "C21"
+serves = ["M3.4"]
+statement = "With ssh_consent on, after Claude Code asked the person about an ssh form the hook cannot read and the Bash call ran or failed, the agent reads one fixed text in the result: why it was asked and the form ssh HOST 'remote command' that runs without a question; no part of the command and no value. A read, a write with its host, a mention, a call with consent off, PowerShell and Codex get no such text (#281)."
+runner = ["tests/test_ssh_consent.py::AgentLearnsTheReadableFormOfIssue281Tests::test_after_an_ask_for_an_unread_form_the_result_names_why_and_the_form_once", "tests/test_ssh_consent.py::AgentLearnsTheReadableFormOfIssue281Tests::test_a_failed_call_after_the_ask_gets_the_lesson_once", "tests/test_ssh_consent.py::AgentLearnsTheReadableFormOfIssue281Tests::test_no_lesson_where_nothing_asked_about_the_form"]
+
+[[proof]]
+path = "the agent never reads the form"
+file = "maisecrets/hooks.py"
+find = '''    return consent_store.FORM_LESSON if consent_store.unread_form({"kind": v.kind, "hosts": v.hosts}) else None'''
+replace = '''    return None'''
+
+[[proof]]
+path = "a failed call gets no text"
+file = "maisecrets/hooks.py"
+find = '''    result = _with_lesson(payload, post_tool_failure(payload), "PostToolUseFailure")'''
+replace = '''    result = post_tool_failure(payload)'''
+
+[[proof]]
+path = "a call that asked nothing gets the text"
+file = "maisecrets/hooks.py"
+find = '''    if v.kind in ("none", "read", "deny"):
+        return None
+    return consent_store.FORM_LESSON'''
+replace = '''    return consent_store.FORM_LESSON'''

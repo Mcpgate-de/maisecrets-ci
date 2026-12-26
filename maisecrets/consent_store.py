@@ -155,9 +155,22 @@ _AS_WRITTEN = ("An approval and an autonomous host hold for the host as maisecre
                "name. ")
 
 
+# #281: Claude Code shows the ask to the person only; the agent reads the form in the session text and, after an ask
+# for a form the hook cannot read, in the result of that call (hooks._ssh_form_lesson). Fixed texts: no host, no value
+FORM_RULE = ("Start ssh as its own command, as ssh HOST 'remote command'. With . or source, an alias, eval or a "
+             "variable as the program in the same command, maisecrets cannot read the call and asks the user.")
+FORM_LESSON = ("maisecrets asked the user before this command ran: it starts ssh in a form the hook cannot read. "
+               + FORM_RULE + " A read-only command in that form runs without a question.")
+
+
+def unread_form(c: dict) -> bool:
+    """Whether an ask is for a form the hook cannot read (the first branch of ask_text)."""
+    return c["kind"] == "unknown" or not c["hosts"]
+
+
 def ask_text(c: dict, n: int = 1) -> str:
     """The question of a Claude Code ask for an ssh write (hooks._consent_ask_text counts n)."""
-    if c["kind"] == "unknown" or not c["hosts"]:
+    if unread_form(c):
         return (f"maisecrets: this command starts ssh in a form the hook cannot read ({c['why']}). Allow it only if "
                 "you know what it does on the remote side. The next one asks again.")
     named = ", ".join(c["named"])

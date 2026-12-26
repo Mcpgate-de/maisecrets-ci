@@ -224,12 +224,14 @@ NAMES_OFF_COWORK = "maisecrets masks no names in this Cowork task: {why}."
 def session_context(cfg: dict | None = None, client: str = "claude") -> str:
     """What the model reads at the session start: the primer, the form of a command for the person, and in Cowork,
     while no name source is set, that names are not masked there and why (cowork.names_off)."""
-    from . import cowork
+    from . import consent_store, cowork
     if client == "codex":
         return primer(cfg, client) + " " + COMMANDS_CODEX
+    # #281: the ask goes to the person only; Codex reads the form in its refusal
+    ssh = " " + consent_store.FORM_RULE if (cfg or {}).get("ssh_consent") else ""
     if not cowork.active():
-        return primer(cfg, client) + " " + COMMANDS_CLAUDE
-    text = primer(cfg, client) + " " + COMMANDS_COWORK
+        return primer(cfg, client) + " " + COMMANDS_CLAUDE + ssh
+    text = primer(cfg, client) + " " + COMMANDS_COWORK + ssh
     if cowork.names_off(cfg):
         text += " " + NAMES_OFF_COWORK.format(why=cowork.NAMES_WHY.replace("your computer", "the user's computer"))
     return text
@@ -2678,6 +2680,43 @@ def _ssh_hint(payload: dict) -> str | None:
     return settings.HINTS["ssh_consent"]["codex" if codex else "claude"]
 
 
+def _ssh_form_lesson(payload: dict) -> str | None:
+    """#281: Claude Code asked the person about an ssh form the hook cannot read, and the call ran: the agent reads why
+    and the form that runs without a question. No state records the ask, so the command is classified again, as
+    _ssh_consent does. A fixed text: no part of the command, no value."""
+    if payload.get("tool_name") != "Bash" or client_of(payload) == "codex":
+        return None
+    command = (payload.get("tool_input") or {}).get("command") if isinstance(payload.get("tool_input"), dict) else None
+    from . import consent_store, ssh_consent, ssh_files
+    if not isinstance(command, str) or not ssh_consent._TOKEN_RE.search(command):
+        return None          # most commands: no parse, no file read
+    if not load_config().get("ssh_consent"):
+        return None
+    v = ssh_consent.classify(command, _parse_for_consent, quiet_path=ssh_files.quiet_path,
+                             cwd=str(payload.get("cwd") or "") or None)
+    if v.kind in ("none", "read", "deny"):
+        return None
+    return consent_store.FORM_LESSON if consent_store.unread_form({"kind": v.kind, "hosts": v.hosts}) else None
+
+
+def _with_context(result: dict, event: str, text: str) -> dict:
+    """Add a text for the model to a PostToolUse or PostToolUseFailure answer without changing what it does."""
+    out = dict(result or {})
+    hso = dict(out.get("hookSpecificOutput") or {"hookEventName": event})
+    hso["additionalContext"] = f"{hso['additionalContext']} {text}" if hso.get("additionalContext") else text
+    out["hookSpecificOutput"] = hso
+    return out
+
+
+def _with_lesson(payload: dict, result: dict, event: str) -> dict:
+    try:
+        lesson = _ssh_form_lesson(payload)
+        return _with_context(result, event, lesson) if lesson else result
+    except Exception as exc:  # noqa: BLE001 - a lesson that fails must not change the output
+        _debug(f"ssh form lesson: {type(exc).__name__}")
+        return result
+
+
 def _file_read_hint(payload: dict) -> str | None:
     from . import file_reads
     if not file_reads.kind_of_response(payload.get("tool_name") or "", payload.get("tool_response")):
@@ -2757,6 +2796,7 @@ def _post_tool_guarded_rest(payload: dict) -> dict:
         result = _tw.with_unchecked_names(payload, result)
     except Exception as exc:  # noqa: BLE001 - a line that fails must not change the output
         _debug(f"post-tool unchecked names: {type(exc).__name__}")
+    result = _with_lesson(payload, result, "PostToolUse")
     try:
         return _with_hint(payload, result)
     except Exception as exc:  # noqa: BLE001 - a hint that fails must not withhold the output
@@ -2830,7 +2870,7 @@ def post_tool_failure(payload: dict) -> dict:
 def _post_tool_failure_observed(payload: dict) -> dict:
     _commit_destinations(payload)        # a failed call had the value: its destination counts
     _commit_ssh_files(payload)           # a failed call ran too: the files its question named are accepted
-    result = post_tool_failure(payload)
+    result = _with_lesson(payload, post_tool_failure(payload), "PostToolUseFailure")
     try:
         # its pattern break gets its hint here, not on a later call (codex review of 0.6.8). Only this hint: the
         # ssh_consent hint is for a write that ran (C22)

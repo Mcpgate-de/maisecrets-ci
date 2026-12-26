@@ -2179,6 +2179,102 @@ class ConsentFlowTests(unittest.TestCase):
             _reset()
 
 
+# #281 (field case, 2026-12-26): `. ./env.sh && ssh web1 'curl …/health'` asked the person, and the agent never learned
+# why: Claude Code shows the ask text to the person only. The host, the file and the URL are synthetic
+_UNREAD_281 = ". ./ms281-env.sh && ssh web1 'curl -s http://localhost:8080/health'"
+_FORM_281 = "ssh HOST 'remote command'"
+
+
+def _post_281(command: str, client: dict = CLAUDE, cfg: dict | None = ON, failed: bool = False,
+              stdout: str = "ok") -> dict:
+    payload = {"tool_name": "Bash", "tool_input": {"command": command}, "session_id": "S1", "tool_use_id": "tu281",
+               **client}
+    if failed:
+        payload.update(hook_event_name="PostToolUseFailure", error=f"Exit code 7\n{stdout}")
+    else:
+        payload.update(hook_event_name="PostToolUse",
+                       tool_response={"stdout": stdout, "stderr": "", "interrupted": False})
+    with mock.patch.object(hooks, "load_config", return_value={**hooks.load_config(), **(cfg or {})}):
+        return hooks.HANDLERS["post-tool-failure" if failed else "post-tool"](payload)
+
+
+def _context_281(out: dict) -> str:
+    return (out.get("hookSpecificOutput") or {}).get("additionalContext") or ""
+
+
+class AgentLearnsTheReadableFormOfIssue281Tests(unittest.TestCase):
+    """#281: a Claude Code agent learns the ssh form the hook reads: from the session text, and after an ask for a form
+    the hook cannot read from the result of that call. Codex is refused with the form and stays as it was."""
+
+    def setUp(self):
+        _reset()
+        self.addCleanup(_unserve_all)
+
+    def test_the_session_text_names_the_readable_form_where_consent_asks(self):
+        from maisecrets import cowork
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_ENTRYPOINT": "cli"}):
+            on = hooks.session_context(ON, "claude")
+            off = hooks.session_context({}, "claude")
+        self.assertIn(f"Start ssh as its own command, as {_FORM_281}.", on)
+        for word in (". ", "source", "alias", "eval", "variable as the program", "asks the user"):
+            self.assertIn(word, on[on.index("Start ssh"):])
+        self.assertNotIn(_FORM_281, off, "without ssh_consent nothing asks: the sentence is noise")
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_ENTRYPOINT": cowork.ENTRYPOINT}):
+            self.assertIn(_FORM_281, hooks.session_context(ON, "claude"), "Cowork runs Claude Code and asks too")
+        self.assertNotIn("Start ssh", hooks.session_context(ON, "codex"), "Codex reads the form in its refusal")
+
+    def test_after_an_ask_for_an_unread_form_the_result_names_why_and_the_form_once(self):
+        out = _pre(_UNREAD_281)
+        self.assertEqual(_decision(out), "ask")
+        self.assertIn("a form the hook cannot read", out["hookSpecificOutput"]["permissionDecisionReason"])
+        context = _context_281(_post_281(_UNREAD_281))
+        self.assertEqual(context.count(_FORM_281), 1, context)
+        self.assertEqual(context.count("asked the user before this command ran"), 1, context)
+        self.assertIn("a form the hook cannot read", context)
+        self.assertIn("A read-only command in that form runs without a question.", context)
+        # a fixed text: no host, file, URL or reason taken from the command
+        for part in ("web1", "ms281-env", "localhost", "8080", "curl"):
+            self.assertNotIn(part, context)
+
+    def test_the_lesson_sits_beside_a_masked_result_and_holds_no_value(self):
+        token = "ghp_" + "Zq8mT3vK1pW7nR4xL0sY6uB9cD2eF5gH1jA3"
+        out = _post_281(_UNREAD_281, stdout=f"token={token}")
+        context = _context_281(out)
+        self.assertNotIn(token, json.dumps(out))
+        self.assertIn("maisecrets masked", context)
+        self.assertEqual(context.count(_FORM_281), 1, context)
+
+    def test_a_failed_call_after_the_ask_gets_the_lesson_once(self):
+        out = _post_281(_UNREAD_281, failed=True, stdout="curl: (7) Failed to connect")
+        self.assertEqual(out["hookSpecificOutput"]["hookEventName"], "PostToolUseFailure")
+        self.assertEqual(_context_281(out).count(_FORM_281), 1)
+
+    def test_no_lesson_where_nothing_asked_about_the_form(self):
+        cases = {"a read runs": ("ssh web1 'curl -s http://localhost:8080/health'", CLAUDE, ON),
+                 "a write asks with its host": ("ssh web1 'systemctl restart nginx'", CLAUDE, ON),
+                 "no ssh": ("ls -la", CLAUDE, ON),
+                 "a mention is no call": ("grep -n 'ssh web1' README.md", CLAUDE, ON),
+                 "consent off": (_UNREAD_281, CLAUDE, {}),
+                 "Codex is refused with the form": (_UNREAD_281, CODEX, ON)}
+        for name, (command, client, cfg) in cases.items():
+            with self.subTest(name):
+                if client is CLAUDE and cfg:
+                    self.assertNotIn("a form the hook cannot read", json.dumps(_pre(command)), "the premise")
+                self.assertNotIn(_FORM_281, json.dumps(_post_281(command, client, cfg)))
+                self.assertNotIn(_FORM_281, json.dumps(_post_281(command, client, cfg, failed=True)))
+        payload = {"tool_name": "PowerShell", "tool_input": {"command": _UNREAD_281}, "session_id": "S1",
+                   "tool_response": {"stdout": "ok"}, **CLAUDE}
+        with mock.patch.object(hooks, "load_config", return_value={**hooks.load_config(), **ON}):
+            self.assertNotIn(_FORM_281, json.dumps(hooks.HANDLERS["post-tool"](payload)),
+                             "PowerShell asks with its own text (_consent_gate)")
+
+    def test_codex_keeps_its_refusal_with_the_form(self):
+        out = _pre(_UNREAD_281, client=CODEX)
+        self.assertEqual(_decision(out), "deny")
+        self.assertIn("Write the call directly, as ssh HOST 'remote command', so maisecrets can read its host.",
+                      out["hookSpecificOutput"]["permissionDecisionReason"])
+
+
 # #231 (field data, 2026-12-19): a replay of 513 Bash commands of one day found 8 ssh calls whose remote command only
 # reads and still asked. Hosts and paths are synthetic; the shapes are the field shapes.
 _FIELD_231_UNAME = ('ssh web1 \'echo "web1: running $(uname -r) | installed $(dpkg-query -W -f="\\${Version}" '

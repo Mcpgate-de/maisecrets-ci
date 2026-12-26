@@ -1,0 +1,11 @@
+# c21-the-session-text-names-the-readable-ssh-form: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c21-the-session-text-names-the-readable-ssh-form"
+control = "C21"
+serves = ["M3.4"]
+statement = "With ssh_consent on, the Claude Code and Cowork session text names the ssh form the hook reads (ssh HOST 'remote command', no . or source, alias, eval or variable as the program in the same command); without consent, and for Codex, which reads the form in its refusal, it does not (#281)."
+runner = ["tests/test_ssh_consent.py::AgentLearnsTheReadableFormOfIssue281Tests::test_the_session_text_names_the_readable_form_where_consent_asks"]
+
+[proof]
+file = "maisecrets/hooks.py"
+find = '''    ssh = " " + consent_store.FORM_RULE if (cfg or {}).get("ssh_consent") else ""'''
+replace = '''    ssh = ""'''

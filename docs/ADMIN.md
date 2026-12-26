@@ -384,7 +384,11 @@ nothing (#141). A comment after the remote words (`ssh lb1 uptime # note`) is no
   an approved alias elsewhere, and a list of writers is never complete
   (`rsync`, `tar -C`, `ln -s` …), so only reads are listed (`cat`, `ls`,
   `grep`, `head`, `diff` …), and a redirect into `.ss…` asks too. Write and
-  Edit on `~/.ssh` ask as well.
+  Edit on `~/.ssh` ask as well. In Claude Code the question goes to you
+  only, so the AI reads the form that runs without one
+  (`ssh HOST 'remote command'`, ssh as its own command) at the session start,
+  and again in the result of a call you allowed after such a question.
+  Codex refuses the form with the same advice.
 - **An ssh word asks only where a command starts it** (#15): as the command
   word; after a launcher (`env`, `xargs`, `timeout`, `setsid`, `sshpass`,
   `tmux` …) or as an argument of its own of any other program, unless it
