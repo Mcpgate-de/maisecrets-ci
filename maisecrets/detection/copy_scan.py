@@ -26,6 +26,13 @@ def reuse(text: str, channel: str):
     return _reuse(text)
 
 
+def _no_decode(text: str, stages) -> bool:
+    """Whether the copy has every stage but decode: it is its own copy without decode, so without_decode would run the
+    same stages again and give None (the late auth scan, late_rules, #67)."""
+    from .normalise import _NO_DECODE, STAGES
+    return stages is not None and type(text) is str and tuple(x for x in STAGES if x in stages) == _NO_DECODE
+
+
 def _changed_windows_scan(text: str, norm, enabled, channel: str = "prompt", path: str = "", keep=None,
                           mapped=None) -> list:
     """The hits of the cleaned copy, scanned only around its changed lines: each changed line with the whole lines
@@ -73,7 +80,7 @@ def _scan_cleaned_copy(text: str, enabled, found: list, taken_starts: list, take
     except a part of a value that the copy sees whole: the whole replaces the part, or the rest reaches the model."""
     from . import core
     try:
-        from .normalise import _LINE_END_RE, _NO_DECODE, STAGES, decodes, normalise, without_decode
+        from .normalise import _LINE_END_RE, decodes, normalise, without_decode
     except ImportError:   # a copy of detect.py without its sibling modules: the raw scan alone
         return
     norm = normalise(text) if stages is None else normalise(text, stages)
@@ -91,9 +98,7 @@ def _scan_cleaned_copy(text: str, enabled, found: list, taken_starts: list, take
         copy_hits += core.copy_export_hits(norm.text, enabled, path, fields, spans)
     if lined:
         copy_hits += core.lined_table_hits(norm.text, enabled, channel, path, fields, spans)
-    # a copy of every stage but decode is its own copy without decode: no second run (late_rules, #67)
-    once = stages is not None and type(text) is str and tuple(x for x in STAGES if x in stages) == _NO_DECODE
-    plain = without_decode(text, norm) if norm.text is not text and not once else None
+    plain = without_decode(text, norm) if norm.text is not text and not _no_decode(text, stages) else None
 
     def hits():   # lazy: a deadline in the second scan keeps the hits of the first
         yield from ((norm, m) for m in copy_hits)

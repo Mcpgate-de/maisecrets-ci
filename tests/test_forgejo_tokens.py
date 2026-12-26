@@ -852,7 +852,9 @@ class KeywordStartTests(unittest.TestCase):
 
     def rules(self):
         from maisecrets.detection import core
-        return {r.id: r for r in core.rules() if r.id in self.IDS}
+        got = {r.id: r for r in core.rules() if r.id in self.IDS}
+        self.assertEqual(set(got), set(self.IDS), "each audited rule is loaded")
+        return got
 
     @staticmethod
     def found(it):
@@ -900,7 +902,7 @@ class KeywordStartTests(unittest.TestCase):
         tails = ("_TOKEN", "_PAT", "_KEY", "Key", "Token", "PubKey", "_MONKEY", "_COMPAT", "_pubkey", "Secret", "")
         seps = ("=", ": ", ":=", "=>", '":"', '\\":\\"', "\\n:", "\r\n=\r\n", ",", "\n:\n", " ", "||", "?=")
         ends = ("", '"', "'", " ", "\r\n", ".", ". ", ",x", ";", "\\n", ")")
-        hits = 0
+        hits = collections.Counter()
         for i in range(4000):
             parts = []
             for _ in range(r.randint(0, 6)):
@@ -921,8 +923,9 @@ class KeywordStartTests(unittest.TestCase):
             for rid, rule in rules.items():
                 want = self.found(rule.regex._get().finditer(text))
                 self.assertEqual(self.found(core._matches(rule, text, "tool")), want, (rid, text[:200]))
-                hits += len(want)
-        self.assertGreater(hits, 1000)
+                hits[rid] += len(want)
+        for rid in self.IDS:   # each rule on its own
+            self.assertGreater(hits[rid], 500, (rid, hits))
 
     def test_a_changed_pattern_or_a_rule_of_your_own_takes_the_whole_text(self):
         import dataclasses
