@@ -24,7 +24,7 @@ except ImportError:   # pragma: no cover - Python 3.9 and 3.10
 _ANCHORED: dict = {}
 _BREAK = ("\n", "\r")
 _BREAK_RE = re.compile(r"[\r\n]")
-_LONE_CR = re.compile(r"(?<!\r)\r+(?![\r\n])")   # a run of CR with no LF after it, from its first CR: linear
+_LONE_CR = re.compile(r"\r(?!\n)")   # a CR with no LF right after it: "\r\r\n" reads as "\n\r\n" (#284)
 _BLANK_FIRST = re.compile(r"[ \t]*[\r\n]")
 # the readers of the personal step that read a line start: key/value lines and a name above a bank block
 _PERSONAL = ("kv-personal-field", "name-after-label")

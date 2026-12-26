@@ -3,7 +3,7 @@ belief = "c1-a-longer-hit-at-a-field-start-takes-the-union-of-the-findings-it-ho
 kind = "invariant"
 control = "C1"
 serves = ["M1.3"]
-statement = "In findings() with fields= and in a record scan (findings_by_leaf, layout lines), a hit of the step of #245 that holds each finding of before it overlaps whole and reaches past them replaces them with one finding of its span, where the string alone read by the rules of the step and of those findings gives that hit too: a Redis requirepass or masterauth value that holds a card number, an IBAN or a phone number is masked whole with LF, CRLF or a lone CR line ends, and an AUTH value with LF or a lone CR (not CRLF, and no line ended by CR CR LF: docs/KNOWN-GAPS.md), also as the last line of the field; a union stops before a closing tag. The finding is a SECRET when any of them is one, and its value is its text. A hit that a finding covers in part, that the findings cover whole, or that touches a key part of findings_with or a hit of the read as the text is adds nothing. A lone CR ends a line in a second read of the string alone, a CR at its end too; the read as the text is keeps its hits (#284)."
+statement = "In findings() with fields= and in a record scan (findings_by_leaf, layout lines), a hit of the step of #245 that holds each finding of before it overlaps whole and reaches past them replaces them with one finding of its span, where the string alone read by the rules of the step and of those findings gives that hit too: a Redis requirepass or masterauth value that holds a card number, an IBAN or a phone number is masked whole with LF, CRLF or a lone CR line ends, and an AUTH value with LF, a lone CR or CR CR LF (not CRLF: docs/KNOWN-GAPS.md); a line ended by CR CR LF is masked whole for all three, also as the last line of the field; a union stops before a closing tag. The finding is a SECRET when any of them is one, and its value is its text. A hit that a finding covers in part, that the findings cover whole, or that touches a key part of findings_with or a hit of the read as the text is adds nothing. A lone CR ends a line in a second read of the string alone, a CR at its end too; the read as the text is keeps its hits (#284)."
 runner = ["tests/test_field_line_start_union.py::TheUnionOfAnOverlap::test_a_password_that_holds_a_card_iban_or_phone_is_masked_whole_at_a_field_start",
           "tests/test_field_line_start_union.py::TheUnionOfAnOverlap::test_the_value_of_the_union_is_its_text",
           "tests/test_field_line_start_union.py::ALoneCarriageReturn::test_a_lone_cr_in_a_text_with_lf_lines_ends_the_line_of_the_field",
@@ -13,6 +13,7 @@ runner = ["tests/test_field_line_start_union.py::TheUnionOfAnOverlap::test_a_pas
           "tests/test_field_line_start_union.py::NoCharacterOfNextIsLost::test_a_union_of_one_span_hides_no_hit_of_a_later_span",
           "tests/test_field_line_start_union.py::NoCharacterOfNextIsLost::test_a_rule_that_takes_a_cr_inside_a_value_keeps_its_hit",
           "tests/test_field_line_start_union.py::NoCharacterOfNextIsLost::test_a_union_stops_before_a_closing_tag",
+          "tests/test_field_line_start_union.py::WhatStaysAsItWas::test_a_redis_line_ended_by_cr_cr_lf_is_masked_whole",
           "tests/test_field_line_start_union.py::NoCharacterOfNextIsLost::test_a_rule_before_the_hit_that_holds_a_part_keeps_its_finding_with_fields",
           "tests/test_field_line_start_union.py::WhatStaysAsItWas::test_a_hit_inside_a_finding_adds_nothing",
           "tests/test_field_line_start_union.py::WhatStaysAsItWas::test_a_hit_that_a_finding_covers_in_part_adds_nothing",
@@ -106,10 +107,10 @@ find = '''    return w[k:k + len(m.value)] if k >= 0 else m.value'''
 replace = '''    return m.value'''
 
 [[proof]]
-path = "a CR before a CRLF is no line end of its own"
+path = "a CR before a CRLF ends a line in the second read"
 file = "maisecrets/detection/field_lines.py"
-find = '''_LONE_CR = re.compile(r"(?<!\r)\r+(?![\r\n])")'''
-replace = '''_LONE_CR = re.compile(r"\r(?!\n)")'''
+find = '''_LONE_CR = re.compile(r"\r(?!\n)")'''
+replace = '''_LONE_CR = re.compile(r"\r(?![\r\n])")'''
 
 [[proof]]
 path = "a lone CR ends a line in the string alone"

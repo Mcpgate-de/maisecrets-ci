@@ -329,15 +329,15 @@ class NoCharacterOfNextIsLost(unittest.TestCase):
                 self.assertEqual(got, [(start, start + len(value), "SECRET")])
 
     def test_a_long_run_of_cr_before_an_lf_costs_linear_time(self):
-        # the pattern without its lookbehind retried the run from each of its CRs: the square of the run
+        # e7f2d8ae's pattern `\r+(?![\r\n])` retried the run from each of its CRs: the square of the run (10.9 s)
         import time
         from maisecrets.detection import field_lines
-        for n in (40000,):
-            text = "\r" * n + "\n"
-            t0 = time.process_time()
-            self.assertEqual(field_lines._LONE_CR.sub(field_lines._as_lf, text), text)
-            self.assertLess(time.process_time() - t0, 1.0)
-        self.assertEqual(field_lines._LONE_CR.sub(field_lines._as_lf, "a\r\rb\r\r\nc\r"), "a\n\nb\r\r\nc\n")
+        n = 40000
+        text = "\r" * n + "\n"
+        t0 = time.process_time()
+        self.assertEqual(field_lines._LONE_CR.sub(field_lines._as_lf, text), "\n" * (n - 1) + "\r\n")
+        self.assertLess(time.process_time() - t0, 1.0)
+        self.assertEqual(field_lines._LONE_CR.sub(field_lines._as_lf, "a\r\rb\r\r\nc\r"), "a\n\nb\n\r\nc\n")
 
 
 class WhatStaysAsItWas(unittest.TestCase):
@@ -354,15 +354,16 @@ class WhatStaysAsItWas(unittest.TestCase):
             with self.subTest(read=how):
                 self.assertEqual(got, [])
 
-    def test_a_redis_line_ended_by_cr_cr_lf_keeps_its_reading(self):
-        # Gate B F3: "\r\r\n" is one line end for #253, and the rules end a line at one CR before an LF at most; the
-        # step leaves it as origin/next (b2021045) read it (docs/KNOWN-GAPS.md)
+    def test_a_redis_line_ended_by_cr_cr_lf_is_masked_whole(self):
+        # Gate B F3: the rules end a line at one CR before an LF at most, so origin/next (b2021045) masked the IBAN
+        # only. The second read takes the first CR of "\r\r\n" as an LF; the first read keeps every hit of next (a
+        # version that read "\r\r\n" so in the only read lost a key value of the CRLF corpus: ALoneCarriageReturn)
         for form, shape in ANCHORED.items():
             text = shape.format(v=VALUES["iban"], e="\r\r\n")
             start = shape.index("{v}")
             for how, got in reads(self.d, text).items():
                 with self.subTest(form=form, read=how):
-                    self.assertEqual(got, [(start, start + len(IBAN), "IBAN")])
+                    self.assertEqual(got, [(start, start + len(VALUES["iban"]), "SECRET")])
 
     def test_a_string_of_one_line_keeps_its_reading(self):
         # #245 reads only a string with a line break; a string of one line is no line start (docs/KNOWN-GAPS.md)
