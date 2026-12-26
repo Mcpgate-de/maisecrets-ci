@@ -844,5 +844,100 @@ class ScanCostTests(unittest.TestCase):
                               lambda n, u=unit: u * n + "=x", 8000)
 
 
+class KeywordStartTests(unittest.TestCase):
+    """gitea-access-token-label and gitea-access-token-created open with look-behinds and then their keyword, so `re`
+    tried each place of a text (0.44 s on 1 MB for the label rule, #67). They are tried only where the keyword search
+    matches (core._at_keywords): the same matches as finditer over the whole text, at any length."""
+    IDS = ("gitea-access-token-label", "gitea-access-token-created")
+
+    def rules(self):
+        from maisecrets.detection import core
+        return {r.id: r for r in core.rules() if r.id in self.IDS}
+
+    @staticmethod
+    def found(it):
+        return [(m.span(), m.groups()) for m in it]
+
+    def test_the_rules_are_tried_only_where_their_keyword_stands(self):
+        import dataclasses
+        from maisecrets.detection import core
+        tok = access_token(670)
+        unit = {"gitea-access-token-label": ("x forgejo_monkey y GITEA-PAT: %s . codeberg\n" % tok, 3),
+                "gitea-access-token-created": ("Access token was successfully created: %s\n" % tok, 1)}
+        for rid, rule in self.rules().items():
+            text, per = unit[rid]
+            text = text * 40
+
+            class Spy(core._Lazy):   # counts each place tried; a scan of the whole text fails
+                tried = []
+
+                def _for(self, t):
+                    rx = core._Lazy._for(self, t)
+
+                    class Rx:
+                        def match(_s, t, pos):
+                            Spy.tried.append(pos)
+                            return rx.match(t, pos)
+
+                        def finditer(_s, t):
+                            raise AssertionError("tried at every place")
+                    return Rx()
+            spy = dataclasses.replace(rule, regex=Spy(rule.regex.pattern))
+            with self.subTest(rule=rid):
+                got = self.found(core._matches(spy, text, "tool"))
+                self.assertEqual(got, self.found(rule.regex._get().finditer(text)))
+                self.assertTrue(got)
+                self.assertEqual(len(Spy.tried), per * 40)   # once per keyword: never at the other places
+
+    def test_the_keyword_places_find_what_finditer_finds(self):
+        from maisecrets.detection import core
+        rules = self.rules()
+        r = random.Random(67)
+        names = ("forgejo", "codeberg", "gitea", "FORGEJO", "GiTeA", "g\u0130tea", "g\u0131tea", "xgitea", "gitea2")
+        heads = ("", "MY_", "sha256_", "SHA_OF_", "fp_", "hash.", "_", "-", "\u00e9_", "a.")
+        # _gitea, Codeberg: a keyword inside a match, where no next try may start
+        mids = ("", "_PUBLIC", "Pub", "Public", "_api", "_x_y", "Api", "_gitea", "Codeberg", "_forgejo_x")
+        tails = ("_TOKEN", "_PAT", "_KEY", "Key", "Token", "PubKey", "_MONKEY", "_COMPAT", "_pubkey", "Secret", "")
+        seps = ("=", ": ", ":=", "=>", '":"', '\\":\\"', "\\n:", "\r\n=\r\n", ",", "\n:\n", " ", "||", "?=")
+        ends = ("", '"', "'", " ", "\r\n", ".", ". ", ",x", ";", "\\n", ")")
+        hits = 0
+        for i in range(4000):
+            parts = []
+            for _ in range(r.randint(0, 6)):
+                k = r.random()
+                if k < 0.7:
+                    val = access_token(i * 10 + len(parts))[:r.choice((40, 40, 39))]
+                    parts.append(r.choice(heads) + r.choice(names) + r.choice(mids) + r.choice(tails)
+                                 + r.choice(seps) + r.choice(("", '"', "\\\"")) + val + r.choice(ends))
+                elif k < 0.85:
+                    parts.append("Access token was successfully created: " + access_token(i) + r.choice(ends))
+                else:
+                    parts.append(r.choice(("x", "the gitea", "forgejo.org", "\n", " ", "token")) * r.randint(1, 3))
+            text = r.choice(("", " ", "\n", "\r\n")).join(parts)
+            if r.random() < 0.2:
+                text = json.dumps(text)
+            if r.random() < 0.05:
+                text = "." * 5000 + text   # a long text too
+            for rid, rule in rules.items():
+                want = self.found(rule.regex._get().finditer(text))
+                self.assertEqual(self.found(core._matches(rule, text, "tool")), want, (rid, text[:200]))
+                hits += len(want)
+        self.assertGreater(hits, 1000)
+
+    def test_a_changed_pattern_or_a_rule_of_your_own_takes_the_whole_text(self):
+        import dataclasses
+        import re
+        from maisecrets.detection import core
+        for rule in self.rules().values():
+            with self.subTest(rule=rule.id):
+                self.assertIsNotNone(core._keyword_start(rule), "the audited pattern changed: audit it again")
+                changed = dataclasses.replace(rule, regex=core._Lazy(rule.regex.pattern + "|zz"))
+                self.assertIsNone(core._keyword_start(changed))
+                compiled = dataclasses.replace(rule, regex=re.compile(rule.regex.pattern))
+                self.assertIsNone(core._keyword_start(compiled))
+                flagged = dataclasses.replace(rule, regex=core._Lazy(rule.regex.pattern, re.IGNORECASE))
+                self.assertIsNone(core._keyword_start(flagged))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -578,6 +578,33 @@ def _fields_of(text: str, starts):
     return lambda p: field_start(text, starts[min(p, len(starts) - 1)] if starts else p)
 
 
+# the text of an entry point (reuse) and its copies by stages: its late scans read the copies of its first scan (#67)
+_REUSE: contextvars.ContextVar = contextvars.ContextVar("maisecrets_normalise_reuse", default=None)
+_NO_DECODE = tuple(s for s in STAGES if s != "decode")
+
+
+@contextlib.contextmanager
+def reuse(text: str):
+    """In the block, normalise() of this text object gives a copy of its earlier result for the same stages, with no
+    second run: the late rules scan the text of an entry point again (late_rules.added), with every stage and without
+    decode. A run with decode also gives the run without it (its state before decode). Only a str itself, and decode
+    only outside a gzip pool: there a second decode charges the pool and counts its cuts, as before. Nested: the outer
+    text holds."""
+    if _REUSE.get() is not None or type(text) is not str:
+        yield
+        return
+    token = _REUSE.set((text, {}))
+    try:
+        yield
+    finally:
+        _REUSE.reset(token)
+
+
+def _copy(n: Normalised) -> Normalised:
+    """A Normalised of its own: a caller may change its offset maps (test_normalise_once)."""
+    return Normalised(n.text, None if n.starts is None else list(n.starts), None if n.ends is None else list(n.ends))
+
+
 def normalise(text: str, stages=STAGES) -> Normalised:
     """The text after the named stages, in the order of STAGES, with its map back to text. A text that no stage
     changes comes back as the same object."""
@@ -586,6 +613,22 @@ def normalise(text: str, stages=STAGES) -> Normalised:
         raise ValueError(f"unknown normaliser stage {sorted(unknown)[0]!r}")
     if len(text) > MAX_TEXT:
         return Normalised(text)   # a larger text is scanned as it is: its offset map and a second scan cost too much
+    memo = _REUSE.get()
+    if memo is not None and memo[0] is text and ("decode" not in stages or _POOL.get() is None):
+        key = tuple(s for s in STAGES if s in stages)
+        got = memo[1].get(key)
+        if got is not None:
+            return _copy(got)
+        done = _normalise(text, stages)
+        memo[1][key] = _copy(done)
+        if done.before_decode is not None and _NO_DECODE not in memo[1]:
+            _src, cur, starts, ends = done.before_decode
+            memo[1][_NO_DECODE] = _copy(Normalised(cur, starts, ends))
+        return done
+    return _normalise(text, stages)
+
+
+def _normalise(text: str, stages) -> Normalised:
     # only while decode is the last stage: a stage after it would be missing from the state before it
     # and only for a str itself: a subclass may answer differently in a second run, which then decides
     # and only for a run with decode: the run without it (the second run of without_decode) keeps no state

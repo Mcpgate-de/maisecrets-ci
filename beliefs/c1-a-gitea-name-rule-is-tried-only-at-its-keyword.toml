@@ -1,0 +1,20 @@
+# c1-a-gitea-name-rule-is-tried-only-at-its-keyword: an invariant belief. Each mutation must turn at least one owning test red, and each owning test must be red under at least one mutation.
+belief = "c1-a-gitea-name-rule-is-tried-only-at-its-keyword"
+kind = "invariant"
+control = "C1"
+serves = ["M1.3"]
+statement = "gitea-access-token-label and gitea-access-token-created are tried only where their keyword search matches (core._at_keywords, #67): their regex opens with look-behinds and then the keyword, so no match starts elsewhere, and the places give the same matches and groups as finditer over the whole text, leftmost and apart, at any length."
+runner = ["tests/test_forgejo_tokens.py::KeywordStartTests::test_the_rules_are_tried_only_where_their_keyword_stands",
+          "tests/test_forgejo_tokens.py::KeywordStartTests::test_the_keyword_places_find_what_finditer_finds"]
+
+[[proof]]
+path = "the rules run over the whole text again"
+file = "maisecrets/detection/core.py"
+find = '''    start = _keyword_start(rule) if matcher == "regex" else None'''
+replace = '''    start = None'''
+
+[[proof]]
+path = "a try starts at a keyword inside the last match"
+file = "maisecrets/detection/core.py"
+find = '''        pos = k.start() + 1 if m is None else max(m.end(), k.start() + 1)'''
+replace = '''        pos = k.start() + 1'''

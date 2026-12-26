@@ -77,10 +77,12 @@ path = "findings() reads the text both ways, also in its last step after a label
 file = "maisecrets/detection/core.py"
 find = '''    if lf is not None:
         return lf   # #253
-    token = _deadline.set_for(deadline)'''
+    outer = not _IN_SCAN.get()
+    with _reuse(text, channel)'''
 replace = '''    if False:
         return lf   # #253
-    token = _deadline.set_for(deadline)'''
+    outer = not _IN_SCAN.get()
+    with _reuse(text, channel)'''
 
 [[proof]]
 path = "the LF read of findings_with() asks no remote detector"

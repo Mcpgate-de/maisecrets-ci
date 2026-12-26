@@ -1,0 +1,20 @@
+# c1-an-entry-point-cleans-its-text-once: an invariant belief. Each mutation must turn at least one owning test red, and each owning test must be red under at least one mutation.
+belief = "c1-an-entry-point-cleans-its-text-once"
+kind = "invariant"
+control = "C1"
+serves = ["M1.3"]
+statement = "An entry point in the tool channel (findings, scan, findings_with) runs the normaliser stages on its text once: its late scans (the DER rule, auth-scheme-any-case without decode, the Gitea rules) read copies of the first scan's result (normalise.reuse, #67), with the same findings; decode runs again inside a gzip pool, and a late scan without decode makes no second copy without decode."
+runner = ["tests/test_normalise_once.py::ReuseTests::test_an_entry_point_cleans_its_text_once",
+          "tests/test_normalise_once.py::ReuseTests::test_a_late_scan_without_decode_cleans_once_outside_reuse"]
+
+[[proof]]
+path = "each late scan cleans the text again"
+file = "maisecrets/detection/normalise.py"
+find = '''        got = memo[1].get(key)'''
+replace = '''        got = None'''
+
+[[proof]]
+path = "the late auth scan makes its copy without decode twice"
+file = "maisecrets/detection/copy_scan.py"
+find = '''    plain = without_decode(text, norm) if norm.text is not text and not once else None'''
+replace = '''    plain = without_decode(text, norm) if norm.text is not text else None'''
