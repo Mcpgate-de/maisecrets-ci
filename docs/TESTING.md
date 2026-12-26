@@ -56,6 +56,12 @@ on the same git tree exists (the release then reuses it). A merge without a rele
   that belief. A belief that is not green in a copy replays in this tree, as with `--jobs 1`.
   A test that only does less without `.git` (it skips a check, but stays green) is not seen:
   such a test must fail without the repository, or its belief must be replayed with `--jobs 1`.
+  The mutations of one belief run at the same time. A test with a deadline of wall time (7 s a
+  call in `tests/_timing.py`, 60 s in `finishes()` of `tests/test_scan_never_backtracks.py`)
+  that a loaded runner crosses fails like a kill, so a mutation without effect can pass. No such
+  kill was seen (12 mutations without effect in c1, `--jobs 6`, load up to 66, 2026-12-26).
+  On a new runner, or after a change to the timing tests, run
+  `MAISECRETS_REPLAY_STRESS=1 python3 -m unittest tests.test_replay_can_fail.TimingStressTests`.
 - **An invariant over every path.** A mechanism belief proves one guard; an invariant belief
   (`beliefs/inv-*.toml`, `kind = "invariant"`) proves one goal over every path to it. It names
   several tests and a mutation per path (`[[proof]]`, each with a `path`). The replay runs the

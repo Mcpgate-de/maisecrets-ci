@@ -22,7 +22,9 @@ mod replay, one run of the unmutated tree before the first mutation serves the b
 file is mutated, the tests run again and must fail,
 and the file is restored on every exit, signals included. With --jobs 1 the replay owns this
 working tree for its length; with more (the default: one per CPU, up to 8, or
-MAISECRETS_REPLAY_JOBS) each worker replays in a private copy and this tree is never mutated.
+MAISECRETS_REPLAY_JOBS) each worker replays in a private copy. Two cases mutate this tree with more jobs too: a
+temporary folder inside this tree (the whole replay runs here), and a belief that is not green in a copy (it
+replays here after the copies, with a warning on stderr).
 Never run it inside the test suite.
 """
 from __future__ import annotations
@@ -698,24 +700,15 @@ def _green_run(belief: dict, root: Path, green: dict[str, str] | None) -> tuple[
 
 
 def replay(belief: dict, root: Path = ROOT, green: dict[str, str] | None = None) -> tuple[bool, str]:
+    why = _baseline(belief, root, green)
+    if why is not None:
+        return False, why
+    return _mutations_here(belief, root)
+
+
+def _mutations_here(belief: dict, root: Path) -> tuple[bool, str]:
+    """replay() after its green run: each mutation in proof order, until the first that fails."""
     proofs = proofs_of(belief)
-    for proof in proofs:
-        target = root / proof["file"]
-        n = anchor_count(_text(target), proof["find"])
-        if n != 1:
-            return False, f"anchor occurs {n} times in {proof['file']} (must be exactly once)"
-    first, seen = _green_run(belief, root, green)
-    if first == SKIPPED:
-        return False, "an owning test was skipped here (a missing tool?); a skip is no evidence"
-    if first == BROKEN:
-        return False, "an owning test cannot run here (an import or a class set-up fails); no evidence" + \
-            run_note(root, belief["runner"], seen, green=_answered_by_green(belief, green))
-    if first in (CRASHED, TIMED_OUT):
-        cause = "a crash" if first == CRASHED else "a timeout"
-        return False, ("the owning tests gave no verdict before the mutation (" + cause + "); no evidence"
-                + run_note(root, belief["runner"], seen, green=_answered_by_green(belief, green)))
-    if first != 0:
-        return False, "the owning tests are red before the mutation; no evidence"
     killed: set[str] = set()
     for i, proof in enumerate(proofs, 1):
         ok, why, red = _replay_one(belief, proof, root)
@@ -746,6 +739,9 @@ def _tree_copy(tmp: str, n: int) -> Path:
     return dest
 
 
+NO_VERDICT = "the owning tests gave no verdict before the mutation"
+
+
 def _baseline(belief: dict, root: Path, green: dict[str, str] | None = None) -> str | None:
     """The checks of replay() before the first mutation; None when the mutations may run."""
     for proof in proofs_of(belief):
@@ -760,7 +756,7 @@ def _baseline(belief: dict, root: Path, green: dict[str, str] | None = None) -> 
             run_note(root, belief["runner"], seen, green=_answered_by_green(belief, green))
     if first in (CRASHED, TIMED_OUT):
         cause = "a crash" if first == CRASHED else "a timeout"
-        return ("the owning tests gave no verdict before the mutation (" + cause + "); no evidence"
+        return (NO_VERDICT + " (" + cause + "); no evidence"
                 + run_note(root, belief["runner"], seen, green=_answered_by_green(belief, green)))
     if first != 0:
         return "the owning tests are red before the mutation; no evidence"
@@ -799,6 +795,17 @@ def _temp_in_tree() -> bool:
     return tmp == root or root in tmp.parents
 
 
+def _raised_first(results: list[tuple[str, object]]) -> BaseException | None:
+    """The exception of a mutation that raised before any mutation failed, in proof order; a copy that was not green
+    does not hide it (round 2, H1)."""
+    for tag, value in results:
+        if tag == "raised":
+            return value
+        if tag == "done" and not value[0]:
+            return None
+    return None
+
+
 def _resolve(belief: dict, results: list[tuple[str, object]]) -> tuple[bool, str]:
     """_verdict() over the tagged results of the mutations, in proof order: a mutation that raised raises here, unless
     an earlier mutation failed first, as replay() stops at its first failure (Gate A review, M3)."""
@@ -813,9 +820,10 @@ def _resolve(belief: dict, results: list[tuple[str, object]]) -> tuple[bool, str
 
 
 def replay_all(beliefs: list[dict], jobs: int) -> list[tuple[dict, bool, str]]:
-    """Each belief in a worker of its own. With one job (or one mutation in all) the replay runs in this tree, as it
-    did before; with more, every worker owns a copy, and this tree is never mutated at all. One worker runs one
-    mutation at a time in its own copy, so two mutations of the same file never meet.
+    """Each belief in a worker of its own. With one job (or one mutation in all, or a temporary folder inside this
+    tree) the replay runs in this tree, as it did before; with more, every worker owns a copy, and the mutations run
+    there. One worker runs one mutation at a time in its own copy, so two mutations of the same file never meet. A
+    belief that is not green in a copy replays in this tree after the copies, with a warning on stderr.
 
     With more than one job the work is split finer than a belief: first every belief's green run, then every
     mutation on its own, the costliest first (by the time of its green run; a belief of the mod whose baseline the
@@ -825,8 +833,10 @@ def replay_all(beliefs: list[dict], jobs: int) -> list[tuple[dict, bool, str]]:
     mutation in proof order that failed decides.
 
     A copy runs the mutations of a belief only after the belief's tests were green in that copy: a test can leave
-    state in its tree at the green run (Gate A review, B1). A belief that is not green in a copy replays in this tree
-    after the copies, as with one job: a copy has no .git (Gate A review, H1)."""
+    state in its tree at the green run (Gate A review, B1). For the mod, one green run of its suite in each copy
+    serves the baselines of the mod's beliefs in that copy (round 2, B1). A belief that is not green in a copy
+    replays in this tree after the copies, as with one job: a copy has no .git (Gate A review, H1). A copy whose
+    mutation raised or was not restored is dropped, and a fresh copy takes its place (round 2, H1)."""
     # every tree is unmutated here: one run of the mod's suite serves the baseline of each belief of the mod
     many_mod = sum(is_mod_belief(b) for b in beliefs) > 1
     if _serial(beliefs, jobs):
@@ -835,6 +845,7 @@ def replay_all(beliefs: list[dict], jobs: int) -> list[tuple[dict, bool, str]]:
                   file=sys.stderr, flush=True)
         green = _green_suite(ROOT) if many_mod else None
         return [(b, *replay(b, ROOT, green=green)) for b in beliefs]
+    import itertools
     import queue
     import tempfile
     import threading
@@ -845,20 +856,40 @@ def replay_all(beliefs: list[dict], jobs: int) -> list[tuple[dict, bool, str]]:
         roots: queue.Queue = queue.Queue()
         for n in range(jobs):
             roots.put(_tree_copy(tmp, n))
+        spare = itertools.count(jobs)
         lock = threading.Lock()
         green_in: dict[Path, set[str]] = {}   # per copy: the beliefs whose tests were green there
+        suites: dict[Path, dict[str, str] | None] = {}   # per copy: the green run of the mod's suite there
+        dirty: set[Path] = set()   # copies whose mutated file was not restored
 
         def in_a_tree(fn, *args):
             root = roots.get()
+            if root is None:   # no fresh copy could be made; the replay cannot go on
+                roots.put(None)
+                raise RuntimeError("no copy of the tree is left to replay in")
+            clean = False
             try:
-                return fn(*args, root)
+                out = fn(*args, root)
+                clean = root not in dirty
+                return out
             finally:
-                roots.put(root)
-
-        green = in_a_tree(_green_suite) if many_mod else None
+                if clean:
+                    roots.put(root)
+                else:
+                    # an exception may have cut the restore: the copy may hold a mutation, so a fresh one replaces it
+                    try:
+                        roots.put(_tree_copy(tmp, next(spare)))
+                    except BaseException:
+                        roots.put(None)
+                        raise
 
         def green_here(bel: dict, root: Path) -> str | None:
-            why = _baseline(bel, root, green)
+            suite = None
+            if many_mod and is_mod_belief(bel):
+                if root not in suites:
+                    suites[root] = _green_suite(root)   # one worker holds a copy at a time
+                suite = suites[root]
+            why = _baseline(bel, root, suite)
             if why is None:
                 with lock:
                     green_in.setdefault(root, set()).add(bel["belief"])
@@ -873,7 +904,11 @@ def replay_all(beliefs: list[dict], jobs: int) -> list[tuple[dict, bool, str]]:
                 why = green_here(bel, root)
                 if why is not None:
                     return "not green", why
-            return "done", _replay_one(bel, proof, root)
+            result = _replay_one(bel, proof, root)
+            if result[1] == "the file was not restored":
+                with lock:
+                    dirty.add(root)
+            return "done", result
 
         def mutation(task: tuple) -> tuple[str, object]:
             try:
@@ -881,17 +916,40 @@ def replay_all(beliefs: list[dict], jobs: int) -> list[tuple[dict, bool, str]]:
             except Exception as exc:   # a stop is a SystemExit and ends the replay at once
                 return "raised", exc
 
+        # a belief with one mutation runs its green run and its mutation as one task in one copy, so it costs no more
+        # runs than serially; only a belief with several mutations runs its green run first, once in each copy that
+        # takes one of its mutations (round 2, MEDIUM-1: a green run per copy for every belief added 19 to 42 % runs)
         order = sorted(beliefs, key=lambda b: -len(proofs_of(b)) * len(b["runner"]))
+        many = [b for b in order if len(proofs_of(b)) > 1]
         with ThreadPoolExecutor(max_workers=jobs) as pool:
-            base = dict(zip((b["belief"] for b in order), pool.map(baseline, order)))
-            tasks = [(b, p) for b in beliefs if base[b["belief"]][0] is None for p in proofs_of(b)]
-            tasks.sort(key=lambda t: -base[t[0]["belief"]][1])
+            base = dict(zip((b["belief"] for b in many), pool.map(baseline, many)))
+            for b in order:
+                base.setdefault(b["belief"], (None, 0.0))
+            tasks = [(b, p) for b in order if base[b["belief"]][0] is None for p in proofs_of(b)]
+            tasks.sort(key=lambda t: -base[t[0]["belief"]][1])   # stable: the beliefs with one mutation keep order
             done = dict(zip((id(t[1]) for t in tasks), pool.map(mutation, tasks)))
         out = []
+        here_green: list = []   # one green run of the mod's suite in this tree serves every fallback, as serially
         for b in beliefs:
             results = [] if base[b["belief"]][0] is not None else [done[id(p)] for p in proofs_of(b)]
-            if not results or any(tag == "not green" for tag, _value in results):
-                ok, why = replay(b, ROOT)
+            not_green = [base[b["belief"]][0]] if not results else [v for tag, v in results if tag == "not green"]
+            if not_green:
+                raised = _raised_first(results)
+                if raised is not None:
+                    raise raised
+                if many_mod and not here_green and is_mod_belief(b):
+                    here_green.append(_green_suite(ROOT))
+                green = here_green[0] if here_green else None
+                if not_green[0].startswith(NO_VERDICT):
+                    # a timeout or a crash in a copy fails the belief, as serially; a replay here repeated each
+                    # timeout one after the other (round 2, HIGH-1)
+                    ok, why = False, not_green[0]
+                elif (why := _baseline(b, ROOT, green)) is not None:
+                    ok = False   # not green here either: serially it failed here too
+                else:
+                    print(f"{b['belief']} is not green in a copy of the tree but green here; it replays here, in this "
+                          "working tree", file=sys.stderr, flush=True)
+                    ok, why = _mutations_here(b, ROOT)
             else:
                 ok, why = _resolve(b, results)
             with lock:
