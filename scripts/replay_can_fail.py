@@ -785,9 +785,17 @@ def _verdict(belief: dict, results: list[tuple[bool, str, set[str]]]) -> tuple[b
     return True, "red under the mutation, green restored"
 
 
+def _serial(beliefs: list[dict], jobs: int) -> bool:
+    """True when the replay runs in this tree, one mutation after the other: one job, or one mutation in all. One
+    belief with many mutations used to run here too, whatever --jobs said: c1-a-long-run-after-a-label-scans-in-linear-
+    time (31 mutations) took 28 min alone in CI job 19304728940."""
+    return jobs <= 1 or sum(len(proofs_of(b)) for b in beliefs) <= 1
+
+
 def replay_all(beliefs: list[dict], jobs: int) -> list[tuple[dict, bool, str]]:
-    """Each belief in a worker of its own. With one job the replay runs in this tree, as it did
-    before; with more, every worker owns a copy, and this tree is never mutated at all.
+    """Each belief in a worker of its own. With one job (or one mutation in all) the replay runs in this tree, as it
+    did before; with more, every worker owns a copy, and this tree is never mutated at all. One worker runs one
+    mutation at a time in its own copy, so two mutations of the same file never meet.
 
     With more than one job the work is split finer than a belief: first every belief's green run, then every
     mutation on its own, the costliest first (by the time of its green run; a belief of the mod whose baseline the
@@ -797,7 +805,7 @@ def replay_all(beliefs: list[dict], jobs: int) -> list[tuple[dict, bool, str]]:
     mutation in proof order that failed decides."""
     # every tree is unmutated here: one run of the mod's suite serves the baseline of each belief of the mod
     many_mod = sum(is_mod_belief(b) for b in beliefs) > 1
-    if jobs <= 1 or len(beliefs) <= 1:
+    if _serial(beliefs, jobs):
         green = _green_suite(ROOT) if many_mod else None
         return [(b, *replay(b, ROOT, green=green)) for b in beliefs]
     import queue
@@ -949,7 +957,7 @@ def _main(args) -> int:
     jobs = args.jobs if args.jobs is not None else default_jobs()
     results = replay_all(beliefs, jobs)
     failures = sum(not ok for _b, ok, _why in results)
-    if jobs <= 1 or len(beliefs) <= 1:
+    if _serial(beliefs, jobs):
         for b, ok, why in results:
             print(f"[{'OK ' if ok else 'FAIL'}] {b['belief']}: {why}")
     else:

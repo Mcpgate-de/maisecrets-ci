@@ -914,5 +914,113 @@ class MissingOutcomeTests(unittest.TestCase):
                               why)
 
 
+PAR_TEST = '''import json
+import os
+import time
+import unittest
+from pathlib import Path
+
+GUARD = Path(__file__).resolve().parent.parent / "guard.txt"
+
+
+def seen(name):
+    text = GUARD.read_text()
+    start = time.time()
+    time.sleep(2.5 if "slow" in text else float(os.environ.get("PAR_SLEEP", "0")))
+    rec = {"test": name, "guard": text.strip(), "tree": str(GUARD.parent), "start": start, "end": time.time()}
+    with open(os.path.join(os.environ["PAR_DIR"], f"{os.getpid()}-{name}.json"), "w") as fh:
+        json.dump(rec, fh)
+    return text
+
+
+class T(unittest.TestCase):
+    def test_a(self):
+        self.assertNotIn("a-off", seen("a"))
+
+    def test_b(self):
+        self.assertNotIn("b-off", seen("b"))
+'''
+
+
+@unittest.skipIf(tomllib is None, "tomllib is Python 3.11+, like the replay")
+class OneBeliefManyWorkersTests(unittest.TestCase):
+    """One belief with many mutations ran one mutation after the other in this tree, whatever --jobs said (CI job
+    19304728940: 31 mutations, 28 min). Now its mutations share the workers; each worker mutates its own copy of the
+    tree, so two mutations of the same file never meet, and the answer is the serial one."""
+
+    def setUp(self):
+        from unittest import mock
+        import replay_can_fail as R
+        self.R = R
+        self.root = _tree(PAR_TEST, "test_par.py")
+        self.addCleanup(shutil.rmtree, self.root, True)
+        (self.root / "guard.txt").write_text("guard\n", encoding="utf-8")
+        self.notes = Path(tempfile.mkdtemp(prefix="maisecrets-replay-par-"))
+        self.addCleanup(shutil.rmtree, self.notes, True)
+        p = mock.patch.dict(os.environ, {"PAR_DIR": str(self.notes)})
+        p.start()
+        self.addCleanup(p.stop)
+
+    def belief(self, *replacements, runner=("a", "b")):
+        proofs = [{"file": "guard.txt", "find": "guard", "replace": r, "path": f"m{i}"}
+                  for i, r in enumerate(replacements, 1)]
+        return {"belief": "b", "control": "C1", "kind": "invariant",
+                "runner": [f"tests/test_par.py::T::test_{n}" for n in runner], "proof": proofs}
+
+    def replay(self, belief, jobs):
+        import json
+        from unittest import mock
+        for p in self.notes.glob("*.json"):
+            p.unlink()
+        stamp = (self.root / "guard.txt").stat().st_mtime_ns
+        with mock.patch.object(self.R, "ROOT", self.root), mock.patch("builtins.print"):
+            [(_b, ok, why)] = self.R.replay_all([belief], jobs)
+        self.assertEqual((self.root / "guard.txt").read_text(encoding="utf-8"), "guard\n")
+        if jobs > 1:
+            self.assertEqual((self.root / "guard.txt").stat().st_mtime_ns, stamp, "this tree was never mutated")
+        return (ok, why), [json.loads(p.read_text()) for p in self.notes.glob("*.json")]
+
+    def test_the_mutations_of_one_belief_run_at_once_each_in_its_own_tree(self):
+        from unittest import mock
+        p = mock.patch.dict(os.environ, {"PAR_SLEEP": "0.8"})
+        p.start()
+        self.addCleanup(p.stop)
+        belief = self.belief("a-off one", "a-off two", "b-off three", "b-off four")
+        verdict, runs = self.replay(belief, 4)
+        self.assertEqual(verdict, (True, "red under each of 4 mutations, every owning test killed, green restored"))
+        mutated = [r for r in runs if r["guard"] != "guard"]
+        self.assertEqual(len(mutated), 8, "each mutation runs both owning tests, whole")
+        for r in mutated:
+            # one mutation, never two: the guard of a run holds its own mutation only
+            self.assertEqual(sum(w in r["guard"] for w in ("one", "two", "three", "four")), 1, r)
+            self.assertNotEqual(Path(r["tree"]).resolve(), self.root.resolve(), "a worker mutates its own copy")
+        spans = sorted((r["start"], r["end"], r["guard"]) for r in mutated)
+        overlap = any(b[0] < a[1] and a[2] != b[2] for a, b in zip(spans, spans[1:]))
+        self.assertTrue(overlap, f"two mutations ran at the same time: {spans}")
+        self.assertGreater(len({r["tree"] for r in mutated}), 1, "more than one worker")
+
+    def test_the_answer_is_the_serial_one_for_every_count_of_jobs(self):
+        cases = (
+            self.belief("a-off b-off", "b-off"),
+            self.belief("a-off", "a-off "),                       # b is never red: ballast
+            self.belief("nothing slow", "nothing"),               # green under m1, which ends last
+            self.belief("a-off slow", "nothing", "also nothing"),  # the first that failed is m2, not m3
+        )
+        for belief in cases:
+            serial, _runs = self.replay(belief, 1)
+            for jobs in (2, 3):
+                with self.subTest(replace=[p["replace"] for p in belief["proof"]], jobs=jobs):
+                    self.assertEqual(self.replay(belief, jobs)[0], serial)
+        self.assertTrue(self.replay(cases[2], 2)[0][1].startswith("m1 (guard.txt): the owning tests stayed GREEN"))
+
+    def test_one_job_or_one_mutation_stays_in_this_tree(self):
+        one = self.belief("a-off b-off")
+        self.assertTrue(self.R._serial([one], 4), "one mutation in all")
+        single = dict(one, proof=one["proof"][0], kind="mechanism")
+        self.assertTrue(self.R._serial([single], 4))
+        self.assertTrue(self.R._serial([one, one], 1))
+        self.assertFalse(self.R._serial([self.belief("a-off", "b-off")], 2))
+
+
 if __name__ == "__main__":
     unittest.main()
