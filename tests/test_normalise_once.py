@@ -409,12 +409,20 @@ class ReuseTests(unittest.TestCase):
         with mock.patch.object(N, "_normalise", slow):
             with N.reuse(text):
                 ctx = contextvars.copy_context()
-                worker = threading.Thread(target=lambda: ctx.run(N.normalise, text))
+                failed = []
+
+                def work():
+                    try:
+                        ctx.run(N.normalise, text)
+                    except BaseException as e:   # a worker that fails must fail the test
+                        failed.append(e)
+                worker = threading.Thread(target=work)
                 worker.start()
                 self.assertTrue(started.wait(10))
             ended.set()
             worker.join(10)
         self.assertFalse(worker.is_alive())
+        self.assertEqual(failed, [])
         self.assertEqual(ctx.run(N._REUSE.get), [None, {}], "no copy and no text after the block")
 
     @staticmethod

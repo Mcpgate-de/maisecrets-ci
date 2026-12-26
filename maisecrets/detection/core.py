@@ -2078,19 +2078,24 @@ def _keyword_start(rule: Rule):
     return kw
 
 
-_KEYWORD_START_TRIES = 256   # then finditer: a text dense with keywords costs a Python step per keyword (#67)
+# then finditer: each keyword tried costs a Python step (about 0.4 us), more than finditer pays on a text dense with
+# keywords; a text with them further apart than _KEYWORD_START_GAP characters on average keeps the keyword path (#67)
+_KEYWORD_START_TRIES = 32
+_KEYWORD_START_GAP = 64
 
 
 def _at_keywords(rule: Rule, kw: re.Pattern, text: str):
     """The matches of rule.regex.finditer(text), tried only where kw matches: no match starts elsewhere, a look-behind
     reads the text before the place, and after a match the next one starts at its end or later, as in finditer. After
-    _KEYWORD_START_TRIES keywords the rest is finditer from the same place, so no text costs much more than finditer."""
+    _KEYWORD_START_TRIES keywords with less than _KEYWORD_START_GAP characters each, the rest is finditer from the
+    same place, so a text dense with keywords costs about what finditer costs."""
     rx = rule.regex._for(text)
-    pos = 0
-    for _ in range(_KEYWORD_START_TRIES):
+    pos = tries = 0
+    while tries < _KEYWORD_START_TRIES or pos >= tries * _KEYWORD_START_GAP:
         k = kw.search(text, pos)
         if k is None:
             return
+        tries += 1
         m = rx.match(text, k.start())
         if m is not None:
             yield m

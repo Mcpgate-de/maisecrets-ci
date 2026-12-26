@@ -868,7 +868,8 @@ class KeywordStartTests(unittest.TestCase):
                 "gitea-access-token-created": ("Access token was successfully created: %s\n" % tok, 1)}
         for rid, rule in self.rules().items():
             text, per = unit[rid]
-            text = text * 40
+            reps = core._KEYWORD_START_TRIES // 3   # under the turn to finditer
+            text = text * reps
 
             class Spy(core._Lazy):   # counts each place tried; a scan of the whole text fails
                 tried = []
@@ -889,7 +890,7 @@ class KeywordStartTests(unittest.TestCase):
                 got = self.found(core._matches(spy, text, "tool"))
                 self.assertEqual(got, self.found(rule.regex._get().finditer(text)))
                 self.assertTrue(got)
-                self.assertEqual(len(Spy.tried), per * 40)   # once per keyword: never at the other places
+                self.assertEqual(len(Spy.tried), per * reps)   # once per keyword: never at the other places
 
     def test_the_keyword_places_find_what_finditer_finds(self):
         from maisecrets.detection import core
@@ -970,6 +971,14 @@ class KeywordStartTests(unittest.TestCase):
             list(core._matches(spy, dense[rid] * (4 * cap), "tool"))
             self.assertEqual(len(tried), cap + 1, rid)
             self.assertEqual(tried[-1], "finditer", rid)
+            # keywords further apart keep the keyword path, at any count: a large text that names them often
+            tried.clear()
+            gap = core._KEYWORD_START_GAP
+            sparse = (unit[rid] + "." * gap * 3) * (4 * cap)
+            got = self.found(core._matches(spy, sparse, "tool"))
+            self.assertNotIn("finditer", tried, rid)
+            self.assertGreaterEqual(len(tried), 4 * cap, rid)
+            self.assertEqual(got, self.found(rule.regex._get().finditer(sparse)), rid)
 
     def test_a_changed_pattern_or_a_rule_of_your_own_takes_the_whole_text(self):
         import dataclasses

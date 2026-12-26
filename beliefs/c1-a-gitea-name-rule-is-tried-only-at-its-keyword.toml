@@ -3,7 +3,7 @@ belief = "c1-a-gitea-name-rule-is-tried-only-at-its-keyword"
 kind = "invariant"
 control = "C1"
 serves = ["M1.3"]
-statement = "gitea-access-token-label and gitea-access-token-created are tried only where their keyword search matches (core._at_keywords, #67), for the first core._KEYWORD_START_TRIES keywords of a text and then by finditer from the same place, so a text dense with keywords costs no more than finditer: their regex opens with look-behinds and then the keyword, so no match starts elsewhere, and the places give the same matches and groups as finditer over the whole text, leftmost and apart, at any length."
+statement = "gitea-access-token-label and gitea-access-token-created are tried only where their keyword search matches (core._at_keywords, #67), and by finditer from the same place once more than core._KEYWORD_START_TRIES keywords stand less than core._KEYWORD_START_GAP characters apart on average, so a text dense with keywords costs about what finditer costs: their regex opens with look-behinds and then the keyword, so no match starts elsewhere, and the places give the same matches and groups as finditer over the whole text, leftmost and apart, at any length."
 runner = ["tests/test_forgejo_tokens.py::KeywordStartTests::test_the_rules_are_tried_only_where_their_keyword_stands",
           "tests/test_forgejo_tokens.py::KeywordStartTests::test_the_keyword_places_find_what_finditer_finds",
           "tests/test_forgejo_tokens.py::KeywordStartTests::test_a_text_dense_with_keywords_turns_to_finditer_and_finds_the_same"]
@@ -23,7 +23,7 @@ replace = '''        pos = k.start() + 1'''
 [[proof]]
 path = "a text dense with keywords takes a Python step per keyword"
 file = "maisecrets/detection/core.py"
-find = '''    for _ in range(_KEYWORD_START_TRIES):'''
+find = '''    while tries < _KEYWORD_START_TRIES or pos >= tries * _KEYWORD_START_GAP:'''
 replace = '''    while True:'''
 
 [[proof]]
