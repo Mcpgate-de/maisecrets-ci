@@ -90,6 +90,8 @@ from .own_rules import (  # noqa: F401
     _CJK, _CJK_RANGES, _NOT_CJK_WORD, _CJK_CHAR_RE, _has_cjk, _without_cjk, _is_cjk, _PW_COMPOUND, _SENTENCE_VALUE,
     OWN_RULES, FALLBACK_RULES,
 )
+from .pem_matches import _Spanned, _Shifted, tail_end as _pem_tail_end  # noqa: F401
+from . import pem_matches as _pem
 from .company_numbers import COMPANY_NUMBER_TYPES, _free_company_numbers  # noqa: F401
 from .value_checks import _NESTED_TYPE_RE, go_composite_literal
 from .value_checks import (  # noqa: F401
@@ -2132,6 +2134,10 @@ def _matches(rule: Rule, text: str, channel: str = "prompt"):
     if matcher == "literal":
         yield from _literal_matches(rule.id, text, channel)
         return
+    if matcher == "pem":   # next's own path; the added parts in the late step (late_rules.added, #252)
+        yield from (_pem.pem_added(rule.regex, text) if _pem.ADD.get()
+                    else _pem.pem_matches(text, _matches(_pem.as_matcher(rule, "regex"), text, channel)))
+        return
     if matcher == "seed":
         for a, b, words in checksums.bip39_spans(text):
             # the context word stands outside the phrase: seed, phrase and wallet are words of the list
@@ -2236,40 +2242,6 @@ def _list_matches(rule: Rule, text: str):
                 break
             pos = it.end()
         done = pos
-
-
-class _Spanned:
-    """A tail match whose group 0 starts earlier, at its `curl`."""
-    __slots__ = ("_m", "_start", "_text")
-
-    def __init__(self, m: re.Match, start: int, text: str) -> None:
-        self._m, self._start, self._text = m, start, text
-
-    def group(self, i: int = 0):
-        return self._text[self._start:self._m.end()] if i == 0 else self._m.group(i)
-
-    def start(self, i: int = 0) -> int:
-        return self._start if i == 0 else self._m.start(i)
-
-    def end(self, i: int = 0) -> int:
-        return self._m.end(i)
-
-
-class _Shifted:
-    """A match object whose offsets are shifted into the enclosing text."""
-    __slots__ = ("_m", "_off")
-
-    def __init__(self, m: re.Match, off: int) -> None:
-        self._m, self._off = m, off
-
-    def group(self, i: int = 0):
-        return self._m.group(i)
-
-    def start(self, i: int = 0) -> int:
-        return self._m.start(i) + self._off
-
-    def end(self, i: int = 0) -> int:
-        return self._m.end(i) + self._off
 
 
 def _names_its_label(text: str, start: int, secret: str) -> bool:
@@ -2921,8 +2893,10 @@ def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: 
                     # "response" in a doc); after a password or secret label it is a weak password (DB_PASSWORD in a
                     # .env), and a word the person types stays a hit in a prompt (maisecrets#25)
                     continue
-            if rule.type == "SECRET" and "seed-phrase" not in filters and looks_like_placeholder(secret):
-                # the checksum of a seed phrase is its proof; "example" and "sample" are words of the list
+            if rule.type == "SECRET" and "seed-phrase" not in filters and looks_like_placeholder(secret) \
+                    and not (rule.id == "private-key" and _pem.keyed_value(text, start, end)):
+                # the checksum of a seed phrase is its proof; "example" and "sample" are words of the list. A private
+                # key with key material after its BEGIN line is no placeholder: /fake in its base64 is noise (#254)
                 continue
             labelled = rule.type == "SECRET" and form != "shape"
             # a seed phrase is compared in one form: its words with one space between them
@@ -2977,7 +2951,8 @@ def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: 
                 # value runs to the end of the token characters
                 end2 = end
                 gitlab = _GITLAB_PREFIX_RE.match(secret)
-                while end2 < len(text) and end2 - end < (400 if gitlab else 128) and _TOKEN_CHAR_RE.match(text[end2]):
+                cap = _pem_tail_end(text, end, m) if rule.id == "private-key" else len(text)   # #252
+                while end2 < cap and end2 - end < (400 if gitlab else 128) and _TOKEN_CHAR_RE.match(text[end2]):
                     end2 += 1
                 if gitlab and end2 - end > 128 and not _ROUTABLE_TAIL_RE.match(text, end2):
                     # the payload of a routable GitLab token runs up to 235 characters before its ".01.<id>" tail

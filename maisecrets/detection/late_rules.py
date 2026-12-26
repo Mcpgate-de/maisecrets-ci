@@ -1,5 +1,6 @@
 """The rules marked `late` (#236): the ordinary steps of core._scan_steps skip them, and each public entry point adds
-the parts of their hits that no other hit covers as its last step, against its final findings: core.scan() after the
+the parts of their hits that no other hit covers as its last step, against its final findings (also the added parts
+of a private key, pem_matches.pem_added, #252): core.scan() after the
 titles, core.findings() after the fields and the check of the fixtures, leaves.findings_by_leaf() per string after the
 copies, the sentences and the spread. So no hit of another rule changes its span, rule or type. Detector.findings_with()
 sends the name service the text with filler at the key parts too (keys(), ask()), reads its answer against the
@@ -26,6 +27,8 @@ IN_SCAN = contextvars.ContextVar("maisecrets_in_scan", default=False)       # a 
 # authorizationStatus), in the tool channel also in the copy without disguises (normalise.py), as the ordinary rules
 # read it; a scheme word in the value of an Authorization field
 _DER_HINT_RE = _LazyRx(r"M[A-I][A-Za-z0-9+/]{58}|b3BlbnNzaC1rZXktdjE")
+PEM_ID = "private-key"   # its added parts (pem_matches.pem_added) come last too (#252)
+_PEM_HINT_RE = _LazyRx(r"(?i)-----BEGIN[ A-Z0-9_-]{0,100}PRIVATE KEY")
 
 
 def _der_hinted(text: str, channel: str) -> bool:
@@ -34,6 +37,8 @@ def _der_hinted(text: str, channel: str) -> bool:
         return True
     from .normalise import gzip_der_hinted
     return channel == "tool" and gzip_der_hinted(text)
+
+
 # the starts of the LAST_IDS rules: gto_, the admin line, the token_last_eight field of the API answer, a name with
 # forgejo, codeberg or gitea; in the tool channel also in the copy without disguises, as for authorization
 _LAST_HINT_RE = _LazyRx(r"gto_[a-z2-7]{51}[aq]|successfully created: [0-9a-f]{40}|token_last_eight"
@@ -252,7 +257,8 @@ def hinted(text: str, auth=False, channel: str = "prompt") -> bool:
     Authorization field; or the list of field_spans."""
     if isinstance(auth, bool):
         auth = [(0, len(text))] if auth else []
-    return bool(_der_hinted(text, channel) or _auth_hinted(text, channel) or _last_hinted(text, channel)
+    return bool(_der_hinted(text, channel) or _PEM_HINT_RE.search(text) or _auth_hinted(text, channel)
+                or _last_hinted(text, channel)
                 or auth_fields(text, auth, channel) or _named(text, auth, channel))
 
 
@@ -283,20 +289,28 @@ def held():
 
 def final(text: str, hits: list, channel: str, path: str, deadline=None, auth=(), where=None) -> list:
     """The last step of an entry point: `added` with every late rule of the detector, under the deadline (past it,
-    ScanIncomplete with `hits`). auth-scheme-any-case is a label rule like auth-scheme: a part of it in test code goes
+    ScanIncomplete with `hits` and the parts of the late passes that ran to their end). auth-scheme-any-case is a
+    label rule like auth-scheme: a part of it in test code goes
     through the check of the fixtures (core.is_fixture), as findings() checks `hits` before this step. `where`: for
     one string of findings_by_leaf, a function of a part that gives (the text, start, end) where the scan of its
     layout read it, so the check reads the part where it read the hits of the other rules."""
     from . import core
+    old = {id(m) for m in hits}
     token = core._deadline.set_for(deadline)
     try:
-        got = added(text, hits, None, None, channel, path, auth)
-        if got is hits:
-            return hits
-        old = {id(m) for m in hits}
-        return [m for m in got if id(m) in old or not _fixture(m, text, path, where)]
+        try:
+            got = added(text, hits, None, None, channel, path, auth)
+        except core.ScanIncomplete as e:
+            cut = e
+        else:
+            if got is hits:
+                return hits
+            return [m for m in got if id(m) in old or not _fixture(m, text, path, where)]
     finally:
         core._deadline.reset(token)
+    # the parts of the passes before the cut, under the same check, which runs whole (as in findings()) (codex round 10)
+    raise core.ScanIncomplete([m for m in cut.findings if id(m) in old or not _fixture(m, text, path, where)],
+                              cut.reason) from None
 
 
 def _fixture(m, text: str, path: str, where) -> bool:
@@ -316,13 +330,15 @@ def _read_again():
 
 def added(text: str, hits: list, enabled, rule_list, channel: str, path: str, auth=()) -> list:
     """`hits` and each part of a hit of a `late` rule that no hit of `hits` covers (`enabled` and `rule_list` as for
-    core.scan). A hit of `hits` keeps its span, rule and type; a scan cut by its deadline gives `hits`. `auth`: the
+    core.scan). A hit of `hits` keeps its span, rule and type; a scan cut by its deadline raises ScanIncomplete with
+    `hits` and the parts of the passes before the cut. `auth`: the
     (start, end) of each value of an Authorization field, scanned once more after the label _AUTH_LABEL.
     auth-scheme-any-case runs on its own after the other late rules: a DER body that next finds after `bearer` keeps
     its hit (a whole span would change its kind), and a rest of 16 characters and more is added. The LAST_IDS rules
     run after both (last_added); a field (start, end, name) of `auth` reads as its value after that name."""
     ch = "tool" if channel == "tool" else "prompt"
     der = _der_hinted(text, ch)
+    pem = bool(_PEM_HINT_RE.search(text))
     label = _auth_hinted(text, ch)
     values = auth_fields(text, auth, ch) if auth else []
     gitea = _last_hinted(text, ch)
@@ -330,24 +346,28 @@ def added(text: str, hits: list, enabled, rule_list, channel: str, path: str, au
         named = _named(text, auth, ch, strict=True)
     except _deadline.ScanIncomplete:
         raise _deadline.ScanIncomplete(list(hits)) from None
-    if not (der or label or values or gitea or named):
+    if not (der or pem or label or values or gitea or named):
         return hits
     from . import core
+    from . import pem_matches as _pem
     if rule_list is not None:
         late_rules = [r for r in rule_list if r.id in LATE_IDS]
         other = [r for r in late_rules if r.id != AUTH_ID and r.id not in LAST_IDS]
         mine = [r for r in late_rules if r.id == AUTH_ID]
+        keys = [r for r in rule_list if r.id == PEM_ID]
         lasts = [r for r in late_rules if r.id in LAST_IDS]
-        other_on = mine_on = last_on = None
+        other_on = mine_on = keys_on = last_on = None
     else:
-        on = {r.id for r in core.rules() if r.id in LATE_IDS and (enabled is None or r.id in enabled
-                                                                    or r.key in enabled)}
-        other_on, mine_on, last_on = on - {AUTH_ID} - LAST_IDS, on & {AUTH_ID}, on & LAST_IDS
-        other = mine = lasts = None
+        on = {r.id for r in core.rules() if r.id in LATE_IDS | {PEM_ID} and (enabled is None or r.id in enabled
+                                                                             or r.key in enabled)}
+        other_on, mine_on, keys_on = on - {AUTH_ID, PEM_ID} - LAST_IDS, on & {AUTH_ID}, on & {PEM_ID}
+        last_on = on & LAST_IDS
+        other = mine = keys = lasts = None
 
     def run(t: str, on, rl, stages=None) -> list:
         return core._scan(t, on, rule_list=rl or None, channel=ch, path=path or "", stages=stages)
     token = LATE_PASS.set(True)
+    firsts, found, late, added_keys, cut = [], [], [], [], False   # each is set when its pass ran to its end
     try:
         # the first scan's gzip output, with no second charge of the pool (#250); a run it did not inflate is charged
         with _read_again():
@@ -355,24 +375,28 @@ def added(text: str, hits: list, enabled, rule_list, channel: str, path: str, au
         found = []
         if mine or mine_on:
             plain = _plain_stages()   # the late auth scans' own copies only, not a scan that a callback starts
-            if label:
-                found = run(text, mine_on, mine, plain)
+            got = run(text, mine_on, mine, plain) if label else []
             for a, b in values:   # the ordinary scan of the field after the label, with its copy and offsets
                 for x, y in [(a, b)] + _scheme_parts(text, a, b, ch):
                     shift = x - len(_AUTH_LABEL)
-                    found += [core.Match(m.kind, m.type, m.value, m.start + shift, m.end + shift)
-                              for m in run(_AUTH_LABEL + text[x:y], mine_on, mine, plain)
-                              if m.start >= len(_AUTH_LABEL)]
-        late = []
+                    got += [core.Match(m.kind, m.type, m.value, m.start + shift, m.end + shift)
+                            for m in run(_AUTH_LABEL + text[x:y], mine_on, mine, plain)
+                            if m.start >= len(_AUTH_LABEL)]
+            found = got
         if lasts or last_on:
-            if gitea:
-                late = run(text, last_on, lasts)
+            got = run(text, last_on, lasts) if gitea else []
             for a, b, name in named:   # the value after its field name, as the rule reads a name before it
                 head = name + "="   # a disguised name: the tool channel's scan reads its copy
-                late += [core.Match(m.kind, m.type, m.value, m.start - len(head) + a, m.end - len(head) + a)
-                         for m in run(head + text[a:b], last_on, lasts) if m.start >= len(head)]
-    except core.ScanIncomplete:
-        raise core.ScanIncomplete(list(hits)) from None
+                got += [core.Match(m.kind, m.type, m.value, m.start - len(head) + a, m.end - len(head) + a)
+                        for m in run(head + text[a:b], last_on, lasts) if m.start >= len(head)]
+            late = got
+        if pem and (keys or keys_on):
+            with _pem.adding():
+                got = run(text, keys_on, keys)
+            rule = next(r for r in (keys or core.rules()) if r.id == PEM_ID)
+            added_keys = _pem.taken_out(rule.regex, text, hits, got, PEM_ID)
+    except core.ScanIncomplete:   # the passes before the cut keep their parts (codex round 10)
+        cut = True
     finally:
         LATE_PASS.reset(token)
     new = [core.Match(m.kind, m.type, text[a:b], a, b) for m, a, b in pieces(text, hits, firsts)]
@@ -381,7 +405,14 @@ def added(text: str, hits: list, enabled, rule_list, channel: str, path: str, au
     new += [core.Match(m.kind, m.type, text[a:b], a, b) for m, a, b in pieces(text, list(hits) + new, _outer(found))
             if b - a >= _MIN_REST]
     new += last_added(text, list(hits) + new, late)
-    return sorted(list(hits) + new, key=lambda m: (m.start, m.end)) if new else hits
+    # the parts of a private key that the regex of next misses (a key after a key cut short): only where no hit is,
+    # so each hit keeps its span and every character next masks stays masked (#252)
+    new += [core.Match(m.kind, m.type, text[a:b], a, b)
+            for m, a, b in pieces(text, list(hits) + new, added_keys, False)]
+    out = sorted(list(hits) + new, key=lambda m: (m.start, m.end)) if new else hits
+    if cut:
+        raise core.ScanIncomplete(list(out))
+    return out
 
 
 def last_added(text: str, covered: list, late: list) -> list:
@@ -448,12 +479,16 @@ def last(text: str, hits: list, parts: list) -> list:
     from . import core
     new = [core.Match(m.kind, m.type, text[a:b], a, b) for m, a, b in pieces(text, hits, parts)
            if m.kind != AUTH_ID or b - a >= _MIN_REST] if parts else []
+    keys = [m for m in parts if m.kind == PEM_ID]   # a key part keeps its edges, as in added()
+    if keys:
+        new = [m for m in new if m.kind != PEM_ID]
+        new += [core.Match(m.kind, m.type, text[a:b], a, b) for m, a, b in pieces(text, list(hits) + new, keys, False)]
     return sorted(list(hits) + new, key=lambda m: (m.start, m.end)) if new else hits
 
 
-def pieces(text: str, hits: list, late: list) -> list:
+def pieces(text: str, hits: list, late: list, strip: bool = True) -> list:
     """(hit, start, end) for each part of a `late` hit that no hit of `hits` covers. White space and an escaped line
-    break at the ends of a part are no part of it."""
+    break at the ends of a part are no part of it (`strip`; the parts of a private key keep them, as its match)."""
     starts, ends = [], []
     for a, b in sorted((m.start, m.end) for m in hits):   # the covered runs: hits may overlap (export rows add)
         if starts and a <= ends[-1]:
@@ -472,11 +507,12 @@ def pieces(text: str, hits: list, late: list) -> list:
             i += 1
         if pos < m.end:
             parts.append((pos, m.end))
-        for a, b in parts:
+        for a, b in parts if strip else ():
             while a < b and (text[a].isspace() or text.startswith(("\\n", "\\r"), a)):
                 a += 1 if text[a].isspace() else 2
             while b > a and (text[b - 1].isspace() or text[b - 2:b] in ("\\n", "\\r")):
                 b -= 1 if text[b - 1].isspace() else 2
             if b > a:
                 out.append((m, a, b))
+        out += [] if strip else [(m, a, b) for a, b in parts]
     return out

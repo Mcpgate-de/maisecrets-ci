@@ -26,6 +26,7 @@ import json
 import re
 import time
 
+from . import deadline as _deadline
 from . import enclosing as _enclosing
 from . import normalise as _norm
 from . import timing as _timing
@@ -35,6 +36,8 @@ from .prefilter import rules_for, with_response_rules
 from .lazy_regex import LazyRx
 from .line_ends import _BOTH, Both, converted, lf_object, recovery
 from .normalise import one_gzip_pool, read_again
+from . import pem_matches as _pem
+from .pem_matches import json_leaves
 from .text_index import record_fields
 from .wordlists import words as _words
 
@@ -45,12 +48,13 @@ from .wordlists import words as _words
 # and again in normalised parts under the limit (0.9.60, #196). 4: the scan of the cleaned copy (entities, zero-width)
 # and the parent of an XML element keep the fields too (0.9.61, #198). 5: a terminal OSC escape that opens in one field
 # and closes in a later one no longer takes the fields between them out of the cleaned copy (#199). 6: an unclosed vCard
-# in one field ends with that field and folds no later field into it (#204).
+# in one field ends with that field and folds no later field into it (#204). 7: a private key's match ends with the
+# field it starts in and hides no finding of a later field (#252).
 # Not covered, by design: record context that marks a value as no person's or no secret (docs/DETECTION.md, the
 # record guarantee): a Figma key in a Figma answer (#195), a street with a company, a placeholder or a public place
 # around it, the VAT id after its company's address, single names in a form schema, a placeholder name pair, one
 # gzip pool per object (#198)
-RECORD_CONTEXT_PER_FIELD = 6
+RECORD_CONTEXT_PER_FIELD = 7
 
 _SHORT = {'"': '\\"', "\\": "\\\\", "\n": "\\n", "\r": "\\r", "\t": "\\t", "\b": "\\b", "\f": "\\f"}
 
@@ -744,7 +748,7 @@ def _scan_segments(detector, segments: list, order, channel: str, kwargs: dict) 
         rules_cm = with_response_rules(text, order) if order else contextlib.nullcontext()
         try:
             with record_fields(text, starts, values), rules_cm:
-                found = detector.findings(text, channel=channel, **kwargs)
+                found = _next_kept(text, detector.findings(text, channel=channel, **kwargs), channel, kwargs)
         except ScanIncomplete as e:
             # past the deadline: the segments before, and this one's findings so far, placed in their strings; the
             # strings of the segments before are read whole
@@ -754,6 +758,13 @@ def _scan_segments(detector, segments: list, order, channel: str, kwargs: dict) 
         if counts:
             rec.add(chars_scanned=len(text))
     return out
+
+
+def _next_kept(text: str, found: list, channel: str, kwargs: dict) -> list:
+    """The findings of a record text without a header alone in a field that next did not find (#252)."""
+    from . import core
+    ch = "tool" if channel == "tool" else "prompt"
+    return _pem.next_kept(text, found, lambda: core._scan(text, channel=ch, path=kwargs.get("path") or ""))
 
 
 def _placed(found: list, placed: list) -> list:
@@ -871,7 +882,14 @@ def _by_leaf(detector, obj, channel: str, layout: str, numbers: bool, label, kwa
                               and not (wait and wait(x))]
             raise
         try:
-            found = _late_last(detector, found, every, channel, kwargs, _layout_place(jtext, lab))
+            try:
+                found = _late_last(detector, found, every, channel, kwargs, _layout_place(jtext, lab))
+            except ScanIncomplete as e:
+                if e.read:   # a string of a key list waits for _key_lists (#256)
+                    held = {id(x) for run in _key_runs(every) for x in run}
+                    e.read = [x for x in e.read if id(x) not in held]
+                raise
+            found = _key_lists(detector, found, every, channel, kwargs)   # a key as a list of its lines (#256)
         except ScanIncomplete as e:
             if wait and e.read:
                 e.read = [x for x in e.read if not wait(x)]
@@ -947,6 +965,131 @@ def _lone_last(run, out: list, every: list, lab, channel: str, deadline, path: s
     return res
 
 
+def _key_runs(every: list, deadline=None) -> list:
+    """The runs of strings that write one private key as a list, one string per line: a string that is a private
+    BEGIN line alone, then the strings after it in the same list, up to and with the first that holds an END line.
+    Each string is looked at once; the deadline is checked every 256 strings. A deadline that passes here raises
+    ScanIncomplete with no new finding, and the strings looked at that are in no run as read whole."""
+    runs, i, n = [], 0, 0
+    while i < len(every):
+        n += 1
+        if not n % 256 and _deadline.passed(deadline):
+            raise _key_runs_stop(every, runs, i)
+        if not _pem.header_alone(every[i].value):
+            i += 1
+            continue
+        j = i
+        while j + 1 < len(every) and _next_in_list(every[j], every[j + 1]) \
+                and not _pem.header_alone(every[j + 1].value):
+            j += 1
+            n += 1
+            if not n % 256 and _deadline.passed(deadline):
+                raise _key_runs_stop(every, runs, i)
+            if "-----END" in every[j].value:
+                break
+        if j > i:
+            runs.append(every[i:j + 1])
+        i = j + 1
+    return runs
+
+
+def _key_runs_stop(every: list, runs: list, i: int) -> ScanIncomplete:
+    """The ScanIncomplete of a deadline in _key_runs before string i: no new finding; read whole are the strings
+    before i that are in no run found so far."""
+    held = {id(x) for run in runs for x in run}
+    return ScanIncomplete([], "deadline", [x for x in every[:i] if id(x) not in held])
+
+
+def _next_in_list(a, b) -> bool:
+    """Whether string b is the item after string a in the same list."""
+    pa, pb = a.path, b.path
+    return (len(pa) == len(pb) and pa[:-1] == pb[:-1] and isinstance(pa[-1], int) and isinstance(pb[-1], int)
+            and pb[-1] == pa[-1] + 1)
+
+
+# the findings of a key in the joined text of a run: a key with its END line, and the body of one with none (a list cut
+# at its end, a BEGIN line with no END item) that the base64 key rules read (Gate B of #256)
+_KEY_KINDS = frozenset({"private-key", "private-key-base64", "private-key-der-base64"})
+
+
+def _key_lists(detector, found: list, every: list, channel: str, kwargs: dict) -> list:
+    """The findings with the private key of each run of _key_runs: the run's strings joined with line breaks are
+    scanned as one text, and each finding of a key there (_KEY_KINDS) gives its part in each string that no
+    finding of that string covers. Each string alone is a line of the key, which no scan of a string or a record
+    reads as a key: the records of layout lines put each item of a list apart, and layout json ends a key with its
+    string (#256).
+    The deadline is checked before each run is joined; a deadline raises ScanIncomplete with the findings of the
+    runs before, and as read whole every string that is in no run left."""
+    dl = kwargs.get("deadline")
+    try:
+        runs = _key_runs(every, dl)
+    except ScanIncomplete as e:
+        raise _timing.attach(ScanIncomplete(found, e.reason, e.read)) from None
+    if not runs:
+        return found
+    have: dict = {}
+    for leaf, m in found:
+        if leaf is not None:
+            have.setdefault(id(leaf), []).append((m.start, m.end))
+    out = list(found)
+    for r, run in enumerate(runs):
+        try:
+            if _deadline.passed(dl):
+                raise ScanIncomplete([], "deadline")
+            text = "\n".join(x.value for x in run)
+            got = sorted((m for m in detector.findings(text, channel=channel, **kwargs) if m.kind in _KEY_KINDS),
+                         key=lambda m: m.start)
+        except ScanIncomplete as e:
+            later = {id(x) for rest in runs[r:] for x in rest}
+            raise _timing.attach(ScanIncomplete(out, e.reason, [x for x in every if id(x) not in later])) from None
+        k, at = 0, 0   # got[k] is the first finding that ends after the string at `at`: each string reads only its own
+        for x in run:
+            end = at + len(x.value)
+            while k < len(got) and got[k].end <= at:
+                k += 1
+            cover = None
+            for q in range(k, len(got)):
+                m = got[q]
+                if m.start >= end:
+                    break
+                if m.end <= at:
+                    continue
+                if cover is None:
+                    cover = _merged(have.get(id(x), []))
+                for s, e in _uncovered(max(m.start, at) - at, min(m.end, end) - at, cover):
+                    out.append((x, dataclasses.replace(m, start=s, end=e, value=x.value[s:e])))
+            at = end + 1
+    return out
+
+
+def _merged(spans: list) -> tuple:
+    """The spans sorted and merged: (starts, ends) of disjoint spans in order."""
+    starts, ends = [], []
+    for s, e in sorted(spans):
+        if ends and s <= ends[-1]:
+            ends[-1] = max(ends[-1], e)
+        else:
+            starts.append(s)
+            ends.append(e)
+    return starts, ends
+
+
+def _uncovered(a: int, b: int, cover: tuple) -> list:
+    """The parts of [a, b) outside the merged spans `cover` (_merged): a binary search for the first span that ends
+    after a, then only the spans that start before b."""
+    starts, ends = cover
+    out = []
+    i = bisect.bisect_right(ends, a)
+    while a < b and i < len(starts) and starts[i] < b:
+        if starts[i] > a:
+            out.append((a, starts[i]))
+        a = max(a, ends[i])
+        i += 1
+    if a < b:
+        out.append((a, b))
+    return out
+
+
 def _layout_place(jtext, lab):
     """A function of a string that gives a function of a part of it: (text, start, end) where the scan of the layout
     read that part. In layout "json" the JSON text, in layout "lines" the string's field after its label (a record
@@ -977,7 +1120,8 @@ def _scan_layout(detector, obj, channel: str, layout: str, lab, prep, rec, outer
     if outer:
         rec.add(chars_total=len(text))
     try:
-        found = detector.findings(text, channel=channel, **kwargs)
+        with json_leaves(text, [(x.start, x.end) for x in leaves]):   # a private key ends with its string (#252)
+            found = _next_kept(text, detector.findings(text, channel=channel, **kwargs), channel, kwargs)
     except ScanIncomplete as e:
         # one scan: none read whole
         raise _timing.attach(ScanIncomplete(_json_placed(e.findings, leaves), e.reason, [])) from None

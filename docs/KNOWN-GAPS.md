@@ -129,6 +129,26 @@ a to-do.
   (fields=) that starts inside such a value is read from its own start. A string of a JSON object in layout
   json now gives the hit of layout lines where the JSON text writes a tab or a line break as an escape
   (`Basic  Bearer\t<value>`), also for the exact word: a hit that the code before #243 did not give.
+- **A private key after a key cut short (#252).** A key cut short is a BEGIN line with no END line. A full key after
+  it is masked when its body reads as key material (docs/DETECTION.md). These keys after a cut key stay in the clear,
+  as in the release before #252:
+  - an EC key in PKCS#8 with explicit curve parameters, and a DH key with the ffdhe2048 prime. The run of `/` in
+    the prime breaks the path rule.
+  - a gpg export with lines of 33 characters, joined with spaces.
+  - an encrypted traditional PEM key whose cipher text starts as a DER SEQUENCE with a SEQUENCE or an INTEGER
+    inside that runs into its last line. Measured on random cipher text: about 0.1 of 10,000 whole P-256 keys,
+    under 0.05 of 10,000 other whole keys, and 0.1 to 0.2 of 10,000 keys cut to two lines. An encrypted key cut
+    short whose body does not look like random bytes stays clear too.
+  - in findings_by_leaf (layouts lines and json), an encrypted key cut short in a later string, as in the release
+    before.
+  - a full key after a lone BEGIN line and a password line, in a text or with fields=.
+
+  The release before #252 masked no encrypted key after a cut key. After the armor of an encrypted PEM key
+  (`Proc-Type: 4,ENCRYPTED`, then `DEK-Info` with a known cipher and IV), base64 lines of random bytes in whole
+  cipher blocks are masked as cipher text. A list of digests can be such a body, so it is masked there: sha384 lists
+  of 64 characters each, lists that mix sha512 with sha384 or sha256, and sha512 lines with file names
+  (`cksum --base64 --untagged`). A certificate and a public key there stay clear in a text. In a later string of a
+  record, a whole block with its END line after encrypted armor is masked (also a certificate or a public key).
 - **A password alone on the first line of a field is masked in a narrow form only (#240).** The step reads a
   field of an API answer (findings() and findings_with() with `fields=`, and findings_by_leaf in layout lines). The
   plugin's own hook scans a tool result without `fields=`, so it does not run this step: in Claude Code and Codex a
