@@ -1254,12 +1254,12 @@ class OneBeliefManyWorkersTests(unittest.TestCase):
         self.assertFalse(verdict[0])
         self.assertEqual(here, [], "nothing ran here")
 
-    def fake_runs(self, belief, jobs, unmutated):
+    def fake_runs(self, belief, jobs, unmutated, then=()):
         """replay_all with run_tests replaced: in a copy named in `unmutated` the green run is red ("red") or cut
         ("timeout"); a run of a mutation fails every owning test after 0.3 s. Returns the verdict and the runs here."""
         import time
         from unittest import mock
-        here, lock = [], __import__("threading").Lock()
+        here, calls, lock = [], [], __import__("threading").Lock()
 
         def run_tests(ids, root, belief_name=""):
             root = Path(root).resolve()
@@ -1270,7 +1270,14 @@ class OneBeliefManyWorkersTests(unittest.TestCase):
             if guard != "guard\n":
                 time.sleep(0.3)
                 return 1, {self.R.outcome_id(t): "fail" for t in ids}
-            how = unmutated.get(root.name) if root != self.root.resolve() else None
+            how = None
+            if root != self.root.resolve():
+                with lock:
+                    calls.append(root.name)
+                    # by copy name, or by the order of the green runs in copies: "then" holds the answers after the
+                    # first green run (the one before the mutations)
+                    how = unmutated.get(root.name) or (then[len(calls) - 2] if 2 <= len(calls) < len(then) + 2
+                                                       else None)
             if how == "timeout":
                 return self.R.TIMED_OUT, {self.R.outcome_id(t): "timeout" for t in ids}
             if how == "red":
@@ -1285,7 +1292,9 @@ class OneBeliefManyWorkersTests(unittest.TestCase):
         # round 3, H2: only the first copy that was not green was looked at; an ordinary red in one copy hid a timeout
         # in another, and the belief replayed here and passed
         belief = self.belief("a-off b-off", "a-off b-off ", "a-off b-off  ")
-        verdict, here = self.fake_runs(belief, 3, {"tree-1": "red", "tree-2": "timeout"})
+        # two copies: tree-0 is green and busy with a mutation; tree-1 answers red to m1 or m2 and, taken again at once
+        # by m3, a timeout: the ordinary red always comes first in proof order
+        verdict, here = self.fake_runs(belief, 2, {}, then=("red", "timeout"))
         self.assertFalse(verdict[0], verdict)
         self.assertIn("no verdict before the mutation (a timeout)", verdict[1])
         self.assertEqual(here, [], "nothing ran here")
