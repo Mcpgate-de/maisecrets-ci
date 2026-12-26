@@ -69,12 +69,13 @@ LABEL_RULES = _registry.LABEL_PREFIXES
 KEYWORD_RULES = _registry.KEYWORD_PREFIXES
 _TEST_PATH_RE = _LazyRx(r"(?:^|[/\\])(?i:tests?|__tests__|spec|testdata|test_data|e2e)[/\\]"
                            r"|(?:^|[/\\]|[a-z])Tests?\.\w+$"
-                           r"|(?:^|[/\\])[^/\\]*[._-]e2e[._-][^/\\]*$"
                            r"|(?:^|[/\\])(?:test_[^/\\]*|[^/\\]*_test\.\w+|[^/\\]*\.(?:test|spec)\.\w+|conftest\.py)$")
+# is_test_path reads these in the file name alone: in the whole path each start read the rest of its part (#279)
+_E2E_NAME_RE = _LazyRx(r"[._-]e2e[._-]")
 # a file of real values even under tests/: an .env, a recorded HTTP cassette (review, 2026-09-29)
-_REAL_VALUE_FILE_RE = _LazyRx(r"(?i)(?:^|[/\\])(?:\.env[^/\\]*|[^/\\]*\.env(?:\.[^/\\]*)?|[^/\\]*\.har"
-                                 r"|[^/\\]*\.har\.\w+|(?:cassettes?|(?:__)?recordings?(?:__)?|recorded|tapes|vcr"
-                                 r"|__nock-fixtures__)[/\\].*)$")
+_REAL_VALUE_NAME_RE = _LazyRx(r"(?i)(?:\.env[^/\\]*|[^/\\]*\.env(?:\.[^/\\]*)?|[^/\\]*\.har|[^/\\]*\.har\.\w+)$")
+_REAL_VALUE_DIR_RE = _LazyRx(r"(?i)(?:^|[/\\])(?:cassettes?|(?:__)?recordings?(?:__)?|recorded|tapes|vcr"
+                             r"|__nock-fixtures__)[/\\]")
 _TEST_MARKER_RE = _LazyRx(
     r"(?m)^(?:(?:async[ \t]+)?def[ \t]+test_?\w*[ \t]*\(|[ \t]*class[ \t]+Tests?(?:[A-Z_(:]|$)|[ \t]*@pytest\."
     r"|[ \t]*@Test\b|[ \t]*#\[test\]"
@@ -89,6 +90,8 @@ _DIFF_FILE_RE = _LazyRx(r"(?m)^(?:diff --git |\+\+\+ |--- a/)")
 _GREP_PATH_RE = _LazyRx(r"((?:[A-Za-z]:)?[^\s:]+):\d+[:-]")
 _GREP_CONTEXT_RE = _LazyRx(r"-\d+-")
 _FILE_NAME_RE = _LazyRx(r"(?:^|[/\\])[^/\\]*[^/\\.-]\.[A-Za-z0-9]{1,8}$")
+# the end of a part that _FILE_NAME_RE takes: it reads no character before these 10 (#279)
+_FILE_END_RE = _LazyRx(r"[^/\\.-]\.[A-Za-z0-9]{1,8}$")
 
 
 def grep_context_path(line: str) -> str:
@@ -96,8 +99,14 @@ def grep_context_path(line: str) -> str:
     with an extension. No split, or more than one, gives "" (`test_config-1-password=`, `a.py-2-b.py-3-`)."""
     head = line[:len(line) - len(line.lstrip())]
     token = line[len(head):].split(None, 1)[0] if line.strip() else ""
-    paths = [token[:m.start()] for m in _GREP_CONTEXT_RE.finditer(token) if _FILE_NAME_RE.search(token[:m.start()])]
-    return paths[0] if len(paths) == 1 else ""
+    # one pass: each split reads only the 10 characters before it, not the part before it again (#279)
+    paths = []
+    for m in _GREP_CONTEXT_RE.finditer(token):
+        if _FILE_END_RE.search(token, max(0, m.start() - 10), m.start()):
+            paths.append(token[:m.start()])
+            if len(paths) > 1:
+                return ""
+    return paths[0] if paths else ""
 _TEST_LOOKBACK_LINES = 40
 # The fields of a JSON record that leaves.findings_by_leaf scans as one text, as the start of each field's line: a
 # negative context (a test marker, a company word on the line before) counts only inside the field of the hit, so the
@@ -225,7 +234,13 @@ def record_fields(text: str, starts: list, values: list = ()):
 
 
 def is_test_path(path: str) -> bool:
-    return bool(path) and bool(_TEST_PATH_RE.search(path)) and not _REAL_VALUE_FILE_RE.search(path)
+    if not path:
+        return False
+    name = path[max(path.rfind("/"), path.rfind("\\")) + 1:]
+    if not (_TEST_PATH_RE.search(path) or _E2E_NAME_RE.search(name)):
+        return False
+    lf = path.rfind("\n", 0, len(path) - 1)   # a folder of real values counts with no LF after it but a last one
+    return not (_REAL_VALUE_NAME_RE.match(name) or _REAL_VALUE_DIR_RE.search(path, lf + 1))
 
 
 def in_test_code(text: str, start: int, path: str = "") -> bool:

@@ -5,11 +5,14 @@ No network and no catalog clone: the probe results here are synthetic, and no ro
 """
 from __future__ import annotations
 
+import email.message
 import io
 import json
 import sys
 import tempfile
 import unittest
+import urllib.error
+import urllib.parse
 from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
@@ -27,6 +30,34 @@ def row(rule="r", examples=3, found=True, built=False, bare=None, draft=None):
 
 def kinds(rows):
     return {(r["source"], r["id"]): r["kind"] for r in rows}
+
+
+def gitlab(issues, calls=None, writes=True, next_header=True):
+    """A fake _request over a list of issues ({title, state, iid, labels}): a list request gives a page of them with
+    GitLab's X-Next-Page (empty on the last page; no header with next_header=False), a title search (the form before
+    #280) the issues of any label whose title holds the term; POST and PUT are recorded."""
+    from urllib.parse import parse_qs, urlparse
+
+    def request(method, path, data=None, deadline=None):
+        if calls is not None:
+            calls.append((method, path, data))
+        if method == "GET" and path.startswith("/issues?"):
+            q = parse_qs(urlparse(path).query)
+            state = q.get("state", ["all"])[0]
+            got = [i for i in issues if state == "all" or i["state"] == state]
+            if "search" in q:
+                return [i for i in got if q["search"][0] in i["title"]][:100], {}
+            assert "labels" not in q, "the list holds the issues of any label"
+            page, per = int(q.get("page", ["1"])[0]), int(q.get("per_page", ["20"])[0])
+            more = len(got) > page * per
+            return got[(page - 1) * per:page * per], ({"X-Next-Page": str(page + 1) if more else ""}
+                                                       if next_header else {})
+        if method == "GET":
+            return [], {}
+        if not writes:
+            raise AssertionError("no issue may open or change")
+        return ({"iid": 7} if method == "POST" else {}), {}
+    return request
 
 
 class SortTests(unittest.TestCase):
@@ -223,13 +254,9 @@ class PublishTests(unittest.TestCase):
                 {"source": "veles", "id": "kept", "change": "new", "kind": "ask", "why": "a gap", "rules": []},
                 {"source": "veles", "id": "fine", "change": "new", "kind": "found", "why": "found", "rules": []}]
         calls = []
-
-        def api(method, path, data=None):
-            calls.append((method, path, data))
-            if method == "GET":
-                return [{"title": "format watch: veles kept needs a look (no fingerprint)"}] if "kept" in path else []
-            return {"iid": 7}
-        with mock.patch.object(sfw, "_api", api), redirect_stdout(io.StringIO()):
+        api = gitlab([{"title": "format watch: veles kept needs a look (no fingerprint)", "state": "opened",
+                       "iid": 1}], calls)
+        with mock.patch.object(sfw, "_request", api), redirect_stdout(io.StringIO()):
             self.assertEqual(sfw.open_issues(rows), 1)
         posted = [d["title"] for m, _, d in calls if m == "POST"]
         self.assertEqual(posted, ["format watch: veles acme needs a look (no fingerprint)"])
@@ -255,13 +282,9 @@ class PublishTests(unittest.TestCase):
         rows = [{"source": "veles", "id": "acme", "change": "changed", "kind": "ask", "why": "a gap", "rules": [],
                  "fp": "222222222222"}]
         calls = []
-
-        def api(method, path, data=None):
-            calls.append((method, path, data))
-            if method == "GET" and "222222222222" not in path:
-                return [{"title": "format watch: veles acme needs a look (111111111111)", "iid": 5}]
-            return [] if method == "GET" else {"iid": 6}
-        with mock.patch.object(sfw, "_api", api), redirect_stdout(io.StringIO()):
+        api = gitlab([{"title": "format watch: veles acme needs a look (111111111111)", "state": "opened", "iid": 5}],
+                     calls)
+        with mock.patch.object(sfw, "_request", api), redirect_stdout(io.StringIO()):
             self.assertEqual(sfw.open_issues(rows), 0)
         self.assertFalse([c for c in calls if c[0] == "POST"], "no second issue")
         put = [c for c in calls if c[0] == "PUT"]
@@ -271,39 +294,25 @@ class PublishTests(unittest.TestCase):
     def test_a_closed_issue_of_an_entry_a_close_cannot_take_is_not_opened_again(self):
         rows = [{"source": "veles", "id": "acme", "change": "new", "kind": "ask",
                  "why": "the probe failed (HTTPError)", "rules": [], "fp": "eeeeeeeeeeee"}]
-
-        def api(method, path, data=None):
-            if method == "GET" and "state=closed" in path:
-                return [{"title": "format watch: veles acme needs a look (eeeeeeeeeeee)"}]
-            if method == "GET":
-                return []
-            raise AssertionError("no issue may open")
-        with mock.patch.object(sfw, "_api", api), redirect_stdout(io.StringIO()):
+        api = gitlab([{"title": "format watch: veles acme needs a look (eeeeeeeeeeee)", "state": "closed", "iid": 2}],
+                     writes=False)
+        with mock.patch.object(sfw, "_request", api), redirect_stdout(io.StringIO()):
             self.assertEqual(sfw.open_issues(rows), 0)
 
     def test_many_entries_for_a_person_get_one_issue(self):
         rows = [{"source": "github", "id": f"acme_{i}", "change": "new", "kind": "ask", "why": "a name",
                  "rules": []} for i in range(sfw.MAX_ISSUES + 1)]
-        posted = []
-
-        def api(method, path, data=None):
-            if method == "POST":
-                posted.append(data["title"])
-                return {"iid": 9}
-            return []
-        with mock.patch.object(sfw, "_api", api), redirect_stdout(io.StringIO()):
+        calls = []
+        with mock.patch.object(sfw, "_request", gitlab([], calls)), redirect_stdout(io.StringIO()):
             self.assertEqual(sfw.open_issues(rows), 1)
-        self.assertEqual(posted, ["format watch: many entries need a look"])
-        put = []
-
-        def api2(method, path, data=None):
-            if method == "PUT":
-                put.append(path)
-            return [{"title": "format watch: many entries need a look", "iid": 4}] if method == "GET" else {}
+        self.assertEqual([d["title"] for m, _, d in calls if m == "POST"], ["format watch: many entries need a look"])
+        self.assertEqual([d["labels"] for m, _, d in calls if m == "POST"], [sfw.LABEL], "a later run must find it")
+        calls = []
         more = rows + [dict(rows[0], id="acme_more")]
-        with mock.patch.object(sfw, "_api", api2), redirect_stdout(io.StringIO()):
+        api2 = gitlab([{"title": "format watch: many entries need a look", "state": "opened", "iid": 4}], calls)
+        with mock.patch.object(sfw, "_request", api2), redirect_stdout(io.StringIO()):
             self.assertEqual(sfw.open_issues(more), 0, "a second day with another count opens no second issue")
-        self.assertEqual(put, ["/issues/4"])
+        self.assertEqual([p for m, p, _ in calls if m == "PUT"], ["/issues/4"])
 
     def test_an_entry_whose_issue_a_person_closed_goes_into_the_snapshot(self):
         rows = [{"source": "veles", "id": "acme", "change": "new", "kind": "ask", "why": "a gap", "rules": [],
@@ -314,17 +323,12 @@ class PublishTests(unittest.TestCase):
                  "fp": "cccccccccccc"},
                 {"source": "veles", "id": "flaky", "change": "new", "kind": "ask",
                  "why": "the probe failed (HTTPError)", "rules": [], "fp": "eeeeeeeeeeee"}]
-
-        def api(method, path, data=None):
-            if "acme" in path and "aaaaaaaaaaaa" in path and "state=closed" in path:
-                return [{"title": "format watch: veles acme needs a look (aaaaaaaaaaaa)"}]
-            if "flaky" in path and "state=closed" in path:   # a probe that failed is no question a person decided
-                return [{"title": "format watch: veles flaky needs a look (eeeeeeeeeeee)"}]
-            if "old" in path and "state=closed" in path:   # an issue of an earlier version of the entry decides nothing
-                return [{"title": "format watch: veles old needs a look (bbbbbbbbbbbb)"}]
-            if "open" in path and "state=opened" in path:
-                return [{"title": "format watch: veles open needs a look (dddddddddddd)"}]
-            return []
+        api = gitlab([{"title": "format watch: veles acme needs a look (aaaaaaaaaaaa)", "state": "closed", "iid": 1},
+                      # a probe that failed is no question a person decided
+                      {"title": "format watch: veles flaky needs a look (eeeeeeeeeeee)", "state": "closed", "iid": 2},
+                      # an issue of an earlier version of the entry decides nothing
+                      {"title": "format watch: veles old needs a look (bbbbbbbbbbbb)", "state": "closed", "iid": 3},
+                      {"title": "format watch: veles open needs a look (dddddddddddd)", "state": "opened", "iid": 4}])
         with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()):
             docs = Path(tmp, "docs")
             docs.mkdir()
@@ -334,7 +338,7 @@ class PublishTests(unittest.TestCase):
             out.mkdir()
             out.joinpath("sorted.json").write_text(json.dumps(rows))
             seen = {}
-            with mock.patch.object(sfw, "ROOT", Path(tmp)), mock.patch.object(sfw, "_api", api), \
+            with mock.patch.object(sfw, "ROOT", Path(tmp)), mock.patch.object(sfw, "_request", api), \
                     mock.patch.object(sfw, "open_issues", return_value=0), \
                     mock.patch.object(sfw, "open_mr", side_effect=lambda r: seen.update(rows=r) or True):
                 self.assertEqual(sfw.publish(out), 0)
@@ -410,6 +414,366 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(sfw.issue_title(r), "format watch: trufflehog acme needs a look (no fingerprint)")
         self.assertEqual(sfw.issue_title(dict(r, fp="abcdef012345")),
                          "format watch: trufflehog acme needs a look (abcdef012345)")
+
+
+def ask_row(i, fp="aaaaaaaaaaaa", why="a gap"):
+    return {"source": "veles", "id": f"acme{i}", "change": "new", "kind": "ask", "why": why, "rules": [], "fp": fp}
+
+
+class Before280:
+    """The matching of the watch before #280 (844865db), frozen: a title search per question. The reference that the
+    one list read must decide as."""
+
+    def __init__(self, api):
+        self._api = api
+
+    def _issues(self, title, state):
+        found = self._api("GET", f"/issues?state={state}&in=title&per_page=100&search=" + urllib.parse.quote(title))
+        return [i for i in found or [] if i["title"] == title]
+
+    def decided(self, rows):
+        return [r for r in rows if r["kind"] == "ask" and r.get("fp") and sfw.decidable(r)
+                and not self._issues(sfw.issue_title(r), "opened") and self._issues(sfw.issue_title(r), "closed")]
+
+    def open_issues(self, rows):
+        _api, _issues = self._api, self._issues
+        ask = [r for r in rows if r["kind"] == "ask"]
+        if len(ask) > sfw.MAX_ISSUES:
+            title = "format watch: many entries need a look"
+            body = ["The format watch could not settle these entries; most likely an upstream list was regenerated. "
+                    "Look at the list, then take the entries with `python3 scripts/watch_formats.py update` or open "
+                    "an issue for the ones that need a rule.", ""]
+            body += [f"- {r['source']} `{sfw.safe(r['id'])}` ({r['change']}): {r['why']}" for r in ask]
+            kept = _issues(title, "opened")
+            if kept:
+                _api("PUT", f"/issues/{kept[0]['iid']}", {"description": "\n".join(body) + "\n"})
+                return 0
+            _api("POST", "/issues", {"title": title, "description": "\n".join(body) + "\n", "labels": "format-watch"})
+            return 1
+        opened = 0
+        for row in ask:
+            title = sfw.issue_title(row)
+            if _issues(title, "opened"):
+                continue
+            if not sfw.decidable(row) and _issues(title, "closed"):
+                continue
+            stem = title.rsplit(" (", 1)[0]
+            older = [i for i in _api("GET", "/issues?state=opened&in=title&per_page=100&search="
+                                     + urllib.parse.quote(stem)) or [] if i["title"].rsplit(" (", 1)[0] == stem]
+            if older:
+                _api("PUT", f"/issues/{older[0]['iid']}", {"title": title, "description": sfw.issue_body(row)})
+                continue
+            _api("POST", "/issues", {"title": title, "description": sfw.issue_body(row), "labels": "format-watch"})
+            opened += 1
+        return opened
+
+
+def answers(*codes, retry_after="2", sent=None):
+    """A fake urlopen: an HTTPError for each code given, then a JSON answer; each request goes into `sent`."""
+    todo = list(codes)
+
+    class Answer(io.BytesIO):
+        headers = {"X-Next-Page": ""}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def urlopen(req, timeout=None):
+        sent.append(req)
+        if todo:
+            head = email.message.Message()
+            if retry_after is not None:
+                head["Retry-After"] = retry_after
+            raise urllib.error.HTTPError(req.full_url, todo.pop(0), "busy", head, io.BytesIO(b""))
+        return Answer(b'[{"iid": 1}]')
+    return urlopen
+
+
+class Clock:
+    """time.monotonic and time.sleep of a test: a sleep moves the clock."""
+
+    def __init__(self):
+        self.now, self.sleeps = 1000.0, []
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, s):
+        self.sleeps.append(s)
+        self.now += s
+
+
+def labelled(title, state, iid, label=True):
+    return {"title": title, "state": state, "iid": iid, "labels": [sfw.LABEL] if label else []}
+
+
+class IssueReadTests(unittest.TestCase):
+    """#280: the watch reads its issues once per step, not with a search per row, and waits out a rate limit within
+    one bound."""
+
+    def steps(self, rows, issues, new=True, threshold=None):
+        """decided() and then open_issues() on the rows not decided, as publish() runs them: (the requests, the
+        decided ids, the number opened)."""
+        calls = []
+        fake = gitlab(issues, calls)
+        with mock.patch.object(sfw, "MAX_ISSUES", threshold or sfw.MAX_ISSUES), redirect_stdout(io.StringIO()):
+            if new:
+                with mock.patch.object(sfw, "_request", fake):
+                    took = sfw.decided(rows, sfw.Issues())
+                    opened = sfw.open_issues([r for r in rows if r not in took], sfw.Issues())
+            else:
+                old = Before280(lambda m, p, d=None: fake(m, p, d)[0])
+                took = old.decided(rows)
+                opened = old.open_issues([r for r in rows if r not in took])
+        return calls, [r["id"] for r in took], opened
+
+    def test_the_requests_do_not_grow_with_the_rows(self):
+        # 250 issues of earlier runs: three list pages per step, whether 5 or 200 rows ask
+        issues = [labelled(f"format watch: veles old{i} needs a look (bbbbbbbbbbbb)", "closed", i) for i in range(250)]
+        for threshold, name in ((None, "production"), (10 ** 6, "one issue per row")):
+            gets = {}
+            for n in (5, 200):
+                calls, _, opened = self.steps([ask_row(i) for i in range(n)], issues, threshold=threshold)
+                gets[n] = sum(1 for c in calls if c[0] == "GET")
+            with self.subTest(name):
+                self.assertEqual(gets, {5: 6, 200: 6})
+
+    def test_an_issue_the_run_opened_is_seen_by_a_later_row(self):
+        calls, _, opened = self.steps([ask_row(1), ask_row(1)], [])
+        self.assertEqual((opened, sum(1 for c in calls if c[0] == "POST")), (1, 1), "the same entry twice: one issue")
+        older = sfw.issue_title(ask_row(1)).replace("aaaaaaaaaaaa", "bbbbbbbbbbbb")
+        calls, _, opened = self.steps([ask_row(1), ask_row(1)], [labelled(older, "opened", 5)])
+        self.assertEqual((opened, [c[1] for c in calls if c[0] != "GET"]), (0, ["/issues/5"]),
+                         "a renamed issue is the entry's issue for the next row")
+
+    def test_the_decisions_and_writes_are_those_of_the_search_per_row(self):
+        title = sfw.issue_title(ask_row(1))
+        other = title.replace("aaaaaaaaaaaa", "bbbbbbbbbbbb")
+        third = title.replace("aaaaaaaaaaaa", "cccccccccccc")
+        failed = ask_row(1, why="the probe failed (HTTPError)")
+        many = "format watch: many entries need a look"
+        cases = {
+            "none": ([], [ask_row(1)]),
+            "open": ([("opened", title, True)], [ask_row(1)]),
+            "closed": ([("closed", title, True)], [ask_row(1)]),
+            "open and closed": ([("opened", title, True), ("closed", title, True)], [ask_row(1)]),
+            "closed, of another fingerprint": ([("closed", other, True)], [ask_row(1)]),
+            "open, of another fingerprint": ([("opened", other, True)], [ask_row(1)]),
+            "open, of two other fingerprints": ([("opened", other, True), ("opened", third, True)], [ask_row(1)]),
+            "closed and open of other fingerprints": ([("closed", title, True), ("opened", other, True)],
+                                                      [ask_row(1)]),
+            "unlabelled open": ([("opened", title, False)], [ask_row(1)]),
+            "unlabelled closed": ([("closed", title, False)], [ask_row(1)]),
+            "unlabelled closed, failed probe": ([("closed", title, False)], [failed]),
+            "unlabelled open, of another fingerprint": ([("opened", other, False)], [ask_row(1)]),
+            "unlabelled open list of many": ([("opened", many, False)], [ask_row(i) for i in range(8)]),
+            "closed list of many": ([("closed", many, True)], [ask_row(i) for i in range(8)]),
+            "closed, failed probe": ([("closed", title, True)], [failed]),
+        }
+        for name, (have, rows) in cases.items():
+            issues = [labelled(t, st, 10 + i, lab) for i, (st, t, lab) in enumerate(have)]
+            with self.subTest(name):
+                new = self.steps(rows, [dict(i) for i in issues])
+                old = self.steps(rows, [dict(i) for i in issues], new=False)
+                self.assertEqual(new[1:], old[1:])
+                self.assertEqual([c for c in new[0] if c[0] != "GET"], [c for c in old[0] if c[0] != "GET"])
+
+    def pages(self, n, next_header=True, repeat=False):
+        calls = []
+        fake = gitlab([labelled(f"t{i}", "opened", i) for i in range(n)], calls, next_header=next_header)
+        if repeat:
+            def fake(method, path, data=None, deadline=None, inner=fake):
+                if len(calls) > 20:
+                    raise AssertionError("the list did not stop")
+                return inner(method, path, data, deadline)[0], {"X-Next-Page": "1"}
+        with mock.patch.object(sfw, "_request", fake):
+            got = sfw.Issues().all()
+        return len(got), sum(1 for c in calls if c[0] == "GET")
+
+    def test_the_list_follows_the_next_page_header(self):
+        self.assertEqual([self.pages(n) for n in (0, 99, 100, 101, 200, 250)],
+                         [(0, 1), (99, 1), (100, 1), (101, 2), (200, 2), (250, 3)])
+        # without the header a full page may have a successor: one more request, an empty page
+        self.assertEqual([self.pages(n, next_header=False) for n in (99, 100, 200)], [(99, 1), (100, 2), (200, 3)])
+
+    def test_a_short_page_with_a_successor_and_an_empty_last_page_are_read(self):
+        pages = {1: ([labelled("a", "opened", 1)] * 50, "2"), 2: ([labelled("b", "opened", 2)] * 50, "3"),
+                 3: ([], "")}
+        asked = []
+
+        def fake(method, path, data=None, deadline=None):
+            page = int(path.rsplit("page=", 1)[1])
+            asked.append(page)
+            body, nxt = pages[page]
+            return body, {"X-Next-Page": nxt}
+        with mock.patch.object(sfw, "_request", fake):
+            self.assertEqual(len(sfw.Issues().all()), 100)
+        self.assertEqual(asked, [1, 2, 3])
+
+    def test_a_next_page_that_is_no_number_ends_the_list(self):
+        for nxt in ("x", "\u00b2", "-1", "2.0"):
+            with self.subTest(nxt=nxt), mock.patch.object(
+                    sfw, "_request", lambda *a, **k: ([labelled("a", "opened", 1)] * 100, {"X-Next-Page": nxt})):
+                self.assertEqual(len(sfw.Issues().all()), 100)
+
+    def test_a_list_that_repeats_a_page_fails(self):
+        with self.assertRaises(RuntimeError):
+            self.pages(150, repeat=True)
+
+    def call(self, method, codes, retry_after="2", deadline=None, clock=None):
+        self.sent, clock = [], clock or Clock()
+        with mock.patch.object(sfw.urllib.request, "urlopen", answers(*codes, retry_after=retry_after,
+                                                                      sent=self.sent)), \
+                mock.patch.object(sfw.time, "sleep", clock.sleep), \
+                mock.patch.object(sfw.time, "monotonic", clock.monotonic), \
+                mock.patch.dict(sfw.os.environ, {"FORMAT_WATCH_TOKEN": "test-token-not-real"}):
+            got = sfw._api(method, "/issues?state=all", {"x": 1} if method != "GET" else None, deadline=deadline)
+        return got, clock.sleeps
+
+    def test_a_rate_limit_is_waited_out(self):
+        got, sleeps = self.call("GET", [429])
+        self.assertEqual((got, sleeps, len(self.sent)), ([{"iid": 1}], [2], 2))
+        got, sleeps = self.call("GET", [503, 502], retry_after=None)
+        self.assertEqual((got, sleeps), ([{"iid": 1}], [5, 10]))
+        got, sleeps = self.call("POST", [429])
+        self.assertEqual((got, len(self.sent)), ([{"iid": 1}], 2), "a write that the limit refused is sent again")
+
+    def test_a_retry_after_that_is_no_number_of_seconds_falls_back(self):
+        for given, wait in (("NaN", 5), ("-3", 5), ("soon", 5), ("1e3", 5), ("Wed, 21 Oct 2026 07:28:00 GMT", 5),
+                            ("0", 0), ("7", 7), (" 9 ", 9), ("99999999", sfw.WAIT_CAP), ("inf", 5)):
+            with self.subTest(given=given):
+                self.assertEqual(self.call("GET", [429], retry_after=given)[1], [wait])
+
+    def test_a_lasting_rate_limit_fails_within_its_bound(self):
+        for retry_after, tries in (("2", sfw.TRIES), ("1000", 3)):
+            with self.subTest(retry_after=retry_after), self.assertRaises(urllib.error.HTTPError) as cm:
+                self.call("GET", [429] * 10, retry_after=retry_after)
+            self.assertEqual(cm.exception.code, 429)
+            self.assertEqual(len(self.sent), tries)
+        with self.assertRaises(urllib.error.HTTPError):   # no wait past the caller's deadline
+            self.call("GET", [429] * 10, retry_after="30", deadline=1000.0 + 45)
+        self.assertEqual(len(self.sent), 2)
+
+    def test_other_errors_and_a_busy_write_fail_at_once(self):
+        for method, code in (("GET", 404), ("POST", 503), ("PUT", 502)):
+            with self.subTest(method=method, code=code), self.assertRaises(urllib.error.HTTPError):
+                self.call(method, [code])
+            self.assertEqual(len(self.sent), 1, "no second try: the server may have made the issue")
+
+    def merge(self, *codes, retry_after="60"):
+        """open_mr's merge step after the push, with the PUT answering `codes` and then 200: (result, clock, PUTs)."""
+        clock, self.sent = Clock(), []
+        urlopen = answers(*codes, retry_after=retry_after, sent=self.sent)
+
+        def run(cmd, **kw):
+            return mock.Mock(returncode=0, stdout=" M docs/format-watch.txt\n" if "status" in cmd else "")
+        api = sfw._api
+
+        def fake_api(method, path, data=None, deadline=None):
+            if method == "GET":
+                return []
+            if method == "POST":
+                return {"iid": 3}
+            return api(method, path, data, deadline)
+        with mock.patch.object(sfw.subprocess, "run", run), mock.patch.object(sfw, "_api", fake_api), \
+                mock.patch.object(sfw.urllib.request, "urlopen", urlopen), \
+                mock.patch.object(sfw.time, "sleep", clock.sleep), \
+                mock.patch.object(sfw.time, "monotonic", clock.monotonic), \
+                mock.patch.dict(sfw.os.environ, {"FORMAT_WATCH_TOKEN": "test-token-not-real"}), \
+                redirect_stdout(io.StringIO()):
+            try:
+                result = sfw.open_mr([])
+            except urllib.error.HTTPError as e:
+                result = e.code
+        return result, clock, len(self.sent)
+
+    def test_the_merge_step_has_one_deadline(self):
+        result, clock, puts = self.merge(*[405] * 100)
+        self.assertEqual(result, False)
+        self.assertLessEqual(sum(clock.sleeps), sfw.MERGE_WINDOW)
+        self.assertEqual((len(clock.sleeps), puts), (sfw.MERGE_WINDOW // 10, sfw.MERGE_WINDOW // 10 + 1))
+        result, clock, puts = self.merge(405, 422)
+        self.assertEqual((result, clock.sleeps, puts), (True, [10, 10], 3), "a pipeline that comes is waited for")
+        result, clock, puts = self.merge(*[429] * 100)
+        self.assertEqual(result, False, "a rate limit that outlasts the waits stops trying, not a new round of waits")
+        self.assertLessEqual(sum(clock.sleeps), sfw.WAIT_TOTAL)
+        self.assertLessEqual(puts, sfw.TRIES)
+        result, clock, puts = self.merge(502, 503)
+        self.assertEqual((result, clock.sleeps, puts), (True, [10, 10], 3), "the same PUT again after a busy server")
+        for code in (401, 403, 404, 406, 409):
+            with self.subTest(code=code):
+                result, clock, puts = self.merge(code)
+                self.assertEqual((result, clock.sleeps, puts), (False, [], 1), "waiting changes nothing")
+
+    def test_the_merge_step_ends_at_the_deadline_of_publish(self):
+        clock = Clock()
+        with mock.patch.object(sfw, "_deadline", clock.now + 35):
+            self.sent = []
+            result, clock, puts = self.merge(*[405] * 100)
+        self.assertEqual((result, clock.sleeps), (False, [10, 10, 10]))
+
+    def test_an_endless_list_stops_at_the_page_cap(self):
+        calls = []
+
+        def fake(method, path, data=None, deadline=None):
+            calls.append(path)
+            if len(calls) > sfw.PAGES + 5:
+                raise AssertionError("the list did not stop at its cap")
+            page = int(path.rsplit("page=", 1)[1])
+            return [labelled(f"t{page}", "opened", page)] * 100, {"X-Next-Page": str(page + 1)}
+        with mock.patch.object(sfw, "_request", fake), self.assertRaises(RuntimeError):
+            sfw.Issues().all()
+        self.assertEqual(len(calls), sfw.PAGES)
+
+    def test_no_request_waits_past_the_deadline_of_publish(self):
+        for retry_after, sleeps in (("60", []), ("10", [10, 10])):
+            clock = Clock()
+            with self.subTest(retry_after=retry_after), mock.patch.object(sfw, "_deadline", clock.now + 25), \
+                    self.assertRaises(urllib.error.HTTPError):
+                self.call("GET", [429] * 10, retry_after=retry_after, clock=clock)
+            self.assertEqual(clock.sleeps, sleeps)
+
+    def publish(self, merge_code):
+        """publish() of one ask row whose snapshot changed, with the merge PUT answering `merge_code` each time:
+        (exit code, the GET paths, the issues it opened)."""
+        calls, clock = [], Clock()
+
+        def fake(method, path, data=None, deadline=None):
+            calls.append((method, path))
+            if method == "GET":
+                return [], {"X-Next-Page": ""}
+            if method == "PUT" and "/merge" in path:
+                raise urllib.error.HTTPError(path, merge_code, "busy", email.message.Message(), io.BytesIO(b""))
+            return {"iid": 3}, {}
+
+        def run(cmd, **kw):
+            return mock.Mock(returncode=0, stdout=" M docs/format-watch.txt\n" if "status" in cmd else "")
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "docs").mkdir()
+            Path(tmp, "docs", "format-watch.txt").write_text("")
+            Path(tmp, "docs", "format-watch-fp.txt").write_text("")
+            Path(tmp, "sorted.json").write_text(json.dumps([ask_row(1)]))
+            with mock.patch.object(sfw, "ROOT", Path(tmp)), mock.patch.object(sfw, "_request", fake), \
+                    mock.patch.object(sfw.subprocess, "run", run), mock.patch.object(sfw.time, "sleep", clock.sleep), \
+                    mock.patch.object(sfw.time, "monotonic", clock.monotonic), redirect_stdout(io.StringIO()), \
+                    mock.patch.dict(sfw.os.environ, {"FORMAT_WATCH_TOKEN": "test-token-not-real"}):
+                code = sfw.publish(Path(tmp))
+        issues = [p for m, p in calls if m == "POST" and p == "/issues"]
+        return code, [p for m, p in calls if m == "GET"], issues
+
+    def test_a_merge_step_that_gives_up_still_opens_the_issues(self):
+        for merge_code in (429, 405):
+            with self.subTest(merge_code=merge_code):
+                code, _, issues = self.publish(merge_code)
+                self.assertEqual((code, len(issues)), (1, 1), "red as before, and the issue of the entry opens")
+
+    def test_publish_reads_the_issue_list_again_before_it_opens_issues(self):
+        _, gets, _ = self.publish(405)
+        self.assertEqual([g for g in gets if g.startswith("/issues?")],
+                         ["/issues?state=all&per_page=100&page=1"] * 2)
 
 
 if __name__ == "__main__":
