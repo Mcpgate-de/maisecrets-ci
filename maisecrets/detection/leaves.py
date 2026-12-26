@@ -920,7 +920,7 @@ def _hold_count(rec, outer: bool, counted_from: int) -> int:
 
 def _added_last(run, found: list, every: list, lab, channel: str, kwargs: dict) -> list:
     """A string with a line break after its label read alone, as at a line start; its new values spread (#245)."""
-    from .field_lines import record_added
+    from .field_lines import record_added, replaced
     read = None
     try:
         with read_again():
@@ -931,6 +931,7 @@ def _added_last(run, found: list, every: list, lab, channel: str, kwargs: dict) 
         new, read = e.findings[len(found):], {id(x) for x in e.read}   # the new values spread before it raises
     out = found
     if new:
+        found = replaced(found, new)   # a longer hit took the union with the findings it overlaps (#284)
         try:
             out = _spread(found + new, every, new, kwargs.get("deadline"))
         except ScanIncomplete as e:

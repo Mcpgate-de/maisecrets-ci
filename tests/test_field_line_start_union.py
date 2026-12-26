@@ -1,0 +1,263 @@
+"""A longer hit at a field start takes the union with the findings it overlaps (#284).
+
+The step of #245 reads a string with a line break that stands after its label once more alone, as at a line start.
+It added a hit of that read only where it overlapped no finding. A password that holds the shape of a card number, an
+IBAN or a phone number (`requirepass <IBAN>-extra-testpass9`) was found there whole by the Redis rule, but the IBAN of
+the scan of before overlapped it, so the hit was dropped and `-extra-testpass9` stayed in clear. The gateway's own
+second scan took the union of both scans and masked the whole value.
+
+Now a hit of the step that overlaps findings of before and reaches past them replaces them with one finding of the
+union. The finding is a SECRET when any of them is one: the label says that the whole value is a password, and a card
+number inside a password is no card of a person. A lone CR ends a line in the string read alone, as an LF does. The
+label forms that the scan of before masks whole (netrc, `password:`, env lines) stay as they are. Synthetic values
+only: a documented test IBAN, a card number that passes the Luhn check and is no documented one, a phone number of
+the reserved Berlin test range, and values that name themselves.
+
+Run: python3 -m unittest tests.test_field_line_start_union -v
+"""
+from __future__ import annotations
+
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _isolate  # noqa: E402,F401  first: a temp vault home, never the real one
+
+from maisecrets.detection import NO_REFERENCES, NO_SOURCES, Active, Detector, Host, leaves  # noqa: E402
+
+IBAN = "DE89" + "3704" + "0044" + "0532" + "0130" + "00"
+CARD = "4532" + "0151" + "1283" + "0366"   # passes the Luhn check; not a documented test number
+PHONE = "+4930" + "12345678"
+VALUES = {"card": CARD + "-extra-testpass9", "iban": IBAN + "-extra-testpass9", "phone": PHONE + "-extra-testpass9",
+          "testpass_iban": "testpass-" + IBAN}
+ENDS = {"lf": "\n", "crlf": "\r\n", "cr": "\r"}
+# the rules that read a line start and take the whole last word: the keyword, then the value
+ANCHORED = {"requirepass": "requirepass {v}{e}bind 127.0.0.1{e}", "masterauth": "masterauth {v}{e}bind 127.0.0.1{e}",
+            "auth": "AUTH {v}{e}PING{e}"}
+# the label forms that the scan of before masks whole: they keep their reading (frozen on origin/next b2021045)
+WHOLE = {"netrc": ("machine db.example.org login synth password {v}{e}default login x{e}", 44),
+         "password_colon": ("password: {v}{e}user: synth{e}", 10),
+         "env": ("DB_PASSWORD={v}{e}APP_ENV=local{e}", 12)}
+CONTAINERS = {"description": lambda t: {"issue": {"title": "synthetic", "description": t}},
+              "note_body": lambda t: [{"id": 7, "body": t, "author": "synthetic"}]}
+# what origin/next (b2021045) gave for the Redis forms: the card, IBAN or phone part only (the issue's shape)
+FROZEN_NEXT = {"card": (0, 16), "iban": (0, 22), "phone": (0, 13), "testpass_iban": (9, 31)}
+
+
+def detector() -> Detector:
+    return Detector(regions=Active(regions=("generic", "de"), languages=("en", "de"), source="test"),
+                    sources=NO_SOURCES, references=NO_REFERENCES, host=Host(user="", year=2026))
+
+
+def last_key(path) -> str:
+    return next((str(k) for k in reversed(path) if not isinstance(k, int)), "")
+
+
+def record(d, obj, text, label=None) -> list:
+    kw = {"label": label} if label else {}
+    return sorted((m.start, m.end, m.type) for leaf, m in leaves.findings_by_leaf(d, obj, "tool", **kw)
+                  if leaf is not None and leaf.value == text)
+
+
+def with_fields(d, text: str, path=("issue", "description")) -> list:
+    pre = f"{path[-1]}: "
+    key = pre + text
+    return sorted((m.start - len(pre), m.end - len(pre), m.type)
+                  for m in d.findings(key, "tool", fields=[(len(pre), len(key), path)]) if m.end > len(pre))
+
+
+def reads(d, text: str) -> dict:
+    """Each way the gateway reads the string: a record scan per container and label, and findings() with fields=."""
+    out = {}
+    for cname, make in CONTAINERS.items():
+        for mode, label in (("library", None), ("caller", last_key)):
+            out[cname, mode] = record(d, make(text), text, label)
+    out["fields"] = with_fields(d, text)
+    return out
+
+
+class TheUnionOfAnOverlap(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.d = detector()
+
+    def test_a_password_that_holds_a_card_iban_or_phone_is_masked_whole_at_a_field_start(self):
+        for form, shape in ANCHORED.items():
+            start = shape.index("{v}")
+            for vname, value in VALUES.items():
+                for ename, end in ENDS.items():
+                    if (form, ename) == ("auth", "crlf"):
+                        continue   # the AUTH rule ends at an LF only; docs/KNOWN-GAPS.md, and the next test
+                    text = shape.format(v=value, e=end)
+                    want = [(start, start + len(value), "SECRET")]
+                    for how, got in reads(self.d, text).items():
+                        with self.subTest(form=form, value=vname, end=ename, read=how):
+                            self.assertEqual(got, want)
+
+    def test_an_auth_line_with_crlf_keeps_its_reading_of_before(self):
+        # the AUTH rule ends a line at an LF only (no CR before it); the second read of #253 finds it in the LF form
+        # and adds only where each hit it overlaps has its type, so the IBAN stays alone (docs/KNOWN-GAPS.md)
+        text = ANCHORED["auth"].format(v=VALUES["iban"], e="\r\n")
+        for how, got in reads(self.d, text).items():
+            with self.subTest(read=how):
+                self.assertEqual(got, [(5, 5 + len(IBAN), "IBAN")])
+
+    def test_every_character_that_next_masked_stays_masked(self):
+        # the differential on the issue's shapes: next's span of the card, IBAN or phone part lies inside the union
+        for form, shape in ANCHORED.items():
+            start = shape.index("{v}")
+            for vname, value in VALUES.items():
+                a, b = FROZEN_NEXT[vname]
+                for ename, end in ENDS.items():
+                    text = shape.format(v=value, e=end)
+                    for how, got in reads(self.d, text).items():
+                        with self.subTest(form=form, value=vname, end=ename, read=how):
+                            covered = {i for s, e, _t in got for i in range(s, e)}
+                            self.assertLessEqual(set(range(start + a, start + b)), covered)
+
+    def test_a_label_form_that_was_masked_whole_keeps_its_reading(self):
+        for form, (shape, start) in WHOLE.items():
+            for vname, value in VALUES.items():
+                for ename, end in ENDS.items():
+                    text = shape.format(v=value, e=end)
+                    for how, got in reads(self.d, text).items():
+                        with self.subTest(form=form, value=vname, end=ename, read=how):
+                            self.assertEqual(got, [(start, start + len(value), "SECRET")])
+
+    def test_the_value_of_the_union_is_its_text(self):
+        text = ANCHORED["requirepass"].format(v=VALUES["iban"], e="\n")
+        obj = CONTAINERS["description"](text)
+        got = [(leaf, m) for leaf, m in leaves.findings_by_leaf(self.d, obj, "tool") if leaf is not None]
+        self.assertEqual(len(got), 1)
+        leaf, m = got[0]
+        self.assertEqual(m.value, VALUES["iban"])
+        self.assertEqual(m.value, leaf.value[m.start:m.end])
+        self.assertEqual(m.kind, "label-redis-conf-password")
+        pre = "description: "
+        for m in self.d.findings(pre + text, "tool", fields=[(len(pre), len(pre) + len(text), ("description",))]):
+            self.assertEqual(m.value, (pre + text)[m.start:m.end])
+
+    def test_the_union_spreads_only_into_free_characters(self):
+        # a value found by the step spreads to the other strings of the record into free characters only (#245): in
+        # another string the IBAN of the scan of before stays as it is (docs/KNOWN-GAPS.md)
+        value = VALUES["iban"]
+        obj = {"issue": {"description": ANCHORED["requirepass"].format(v=value, e="\n"), "note": value}}
+        got = {(tuple(leaf.path), m.start, m.end) for leaf, m in leaves.findings_by_leaf(self.d, obj, "tool")
+               if leaf is not None}
+        self.assertIn((("issue", "description"), 12, 12 + len(value)), got)
+        self.assertIn((("issue", "note"), 0, len(IBAN)), got)
+
+
+class ALoneCarriageReturn(unittest.TestCase):
+    """A lone CR ends a line in the string read alone, as an LF does."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.d = detector()
+
+    def test_a_redis_line_ended_by_a_lone_cr_is_masked_at_a_field_start(self):
+        sample = "Synth-Pass-424242-Kp7x"
+        for text, start in ((f"requirepass {sample}\rbind 127.0.0.1\r", 12), (f"AUTH {sample}\rPING\r", 5)):
+            for how, got in reads(self.d, text).items():
+                with self.subTest(text=text[:5], read=how):
+                    self.assertEqual(got, [(start, start + len(sample), "SECRET")])
+
+    def test_a_lone_cr_in_a_text_with_lf_lines_ends_the_line_of_the_field(self):
+        # the second read of #253 makes a lone CR an LF only in a text with no LF: here only the step reads it so
+        sample = "Synth-Pass-424242-Kp7x"
+        for body, start in ((f"requirepass {sample}\rbind 127.0.0.1\r", 12), (f"AUTH {sample}\rPING\r", 5)):
+            text = "title: synthetic\ndescription: " + body
+            a = len(text) - len(body)
+            with self.subTest(text=body[:5]):
+                self.assertEqual(self.d.findings(text, "tool"), [], "premise: the text alone reads no line start")
+                got = [(m.start - a, m.end - a, m.type)
+                       for m in self.d.findings(text, "tool", fields=[(a, len(text), ("description",))])]
+                self.assertEqual(got, [(start, start + len(sample), "SECRET")])
+
+    def test_a_crlf_line_end_stays_one_line_end(self):
+        # only a CR with no LF after it becomes a line end: a CRLF string reads as before
+        sample = "Synth-Pass-424242-Kp7x"
+        text = f"AUTH {sample}\r\nPING\r\n"
+        for how, got in reads(self.d, text).items():
+            with self.subTest(read=how):
+                self.assertEqual(got, [(5, 5 + len(sample), "SECRET")])
+
+
+class WhatStaysAsItWas(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.d = detector()
+
+    def test_a_value_that_names_itself_stays_text_after_auth(self):
+        # the issue's second observation: AUTH my-test-token-… under a description. The Redis rule refuses a value
+        # that names itself as a test value at a real line start too, so the step adds nothing there either
+        text = "AUTH my-test-token-4242abcd\nPING\n"
+        self.assertEqual(self.d.findings(text, "tool"), [], "premise: at a real line start too")
+        for how, got in reads(self.d, text).items():
+            with self.subTest(read=how):
+                self.assertEqual(got, [])
+
+    def test_a_string_of_one_line_keeps_its_reading(self):
+        # #245 reads only a string with a line break; a string of one line is no line start (docs/KNOWN-GAPS.md)
+        text = "requirepass " + VALUES["iban"]
+        for how, got in reads(self.d, text).items():
+            with self.subTest(read=how):
+                self.assertEqual(got, [(12, 34, "IBAN")])
+
+    def test_a_hit_inside_a_finding_adds_nothing(self):
+        # a hit of the step that a finding of before covers whole reaches past nothing: the finding stays as it is
+        from maisecrets.detection import core, field_lines
+        text = "abcdefghij"
+        before = [core.Match("synthetic-before", "SECRET", text[0:8], 0, 8, 1.0, None)]
+        taken = field_lines._Taken([], len(text), before)
+        self.assertIsNone(taken.widen(core.Match("synthetic-step", "SECRET", text[2:6], 2, 6, 1.0, None)))
+        self.assertEqual(taken.gone, set())
+        # and two findings that hold the hit between them: it reaches past nothing
+        before = [core.Match("synthetic-iban", "IBAN", text[2:4], 2, 4, 1.0, None),
+                  core.Match("synthetic-phone", "PHONE", text[4:6], 4, 6, 1.0, None)]
+        taken = field_lines._Taken([], len(text), before)
+        self.assertIsNone(taken.widen(core.Match("synthetic-step", "SECRET", text[2:6], 2, 6, 1.0, None)))
+        self.assertEqual(taken.gone, set())
+        self.assertIsNotNone(taken.widen(core.Match("synthetic-step", "SECRET", text[2:7], 2, 7, 1.0, None)))
+
+    def test_a_hit_that_a_finding_covers_in_part_adds_nothing(self):
+        # a finding that reaches out of the hit: a rule that the step does not run may hold that part in the string
+        # alone too, and both scans of the gateway then mask less than a union (#245, "a rule before it holds a part")
+        from maisecrets.detection import core, field_lines
+        text = "abcdefghijklmnop"
+        before = [core.Match("synthetic-before", "SECRET", text[8:14], 8, 14, 1.0, None)]
+        taken = field_lines._Taken([], len(text), before)
+        self.assertIsNone(taken.widen(core.Match("synthetic-step", "SECRET", text[2:10], 2, 10, 1.0, None)))
+        # and a hit that holds it whole takes the union, with the type of the SECRET
+        before = [core.Match("synthetic-iban", "IBAN", text[4:8], 4, 8, 1.0, None)]
+        taken = field_lines._Taken([], len(text), before)
+        step = core.Match("synthetic-step", "SECRET", text[2:10], 2, 10, 1.0, None)
+        got = taken.widen(step)
+        self.assertEqual(got, (2, 10, before))
+        self.assertEqual(taken.gone, {id(before[0])})
+        union = field_lines._union(step, *got, text)
+        self.assertEqual((union.kind, union.type, union.value, union.start, union.end),
+                         ("synthetic-step", "SECRET", text[2:10], 2, 10))
+
+    def test_the_union_is_a_secret_when_any_part_is_one(self):
+        # a key/value reader of a person type that holds a SECRET of before: the union keeps the strictest handling
+        from maisecrets.detection import core, field_lines
+        text = "abcdefghijklmnop"
+        inner = core.Match("synthetic-token", "SECRET", text[4:8], 4, 8, 1.0, None)
+        step = core.Match("synthetic-person", "PHONE", text[2:12], 2, 12, 1.0, None)
+        union = field_lines._union(step, 2, 12, [inner], text)
+        self.assertEqual((union.kind, union.type, union.start, union.end), ("synthetic-token", "SECRET", 2, 12))
+
+    def test_a_hit_that_overlaps_a_key_part_adds_nothing(self):
+        # findings_with() passes the key parts of the late rules as taken: a hit of the step never widens one
+        from maisecrets.detection import core, field_lines
+        text = "abcdefghijklmnop"
+        taken = field_lines._Taken([(4, 10)], len(text), [])
+        self.assertIsNone(taken.widen(core.Match("synthetic-step", "SECRET", text[2:14], 2, 14, 1.0, None)))
+        self.assertFalse(taken.take(2, 14))
+
+
+if __name__ == "__main__":
+    unittest.main()

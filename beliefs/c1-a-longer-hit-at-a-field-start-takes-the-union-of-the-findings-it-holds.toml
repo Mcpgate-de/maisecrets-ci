@@ -1,0 +1,80 @@
+# c1-a-longer-hit-at-a-field-start-takes-the-union-of-the-findings-it-holds: an invariant belief. Each mutation must turn at least one owning test red, and each owning test must be red under at least one mutation.
+belief = "c1-a-longer-hit-at-a-field-start-takes-the-union-of-the-findings-it-holds"
+kind = "invariant"
+control = "C1"
+serves = ["M1.3"]
+statement = "In findings() with fields= and in a record scan (findings_by_leaf, layout lines), a hit of the step of #245 that holds each finding of before it overlaps whole and reaches past them replaces them with one finding of its span, where the string alone read by every rule gives that hit too: a Redis requirepass, masterauth or AUTH value that holds a card number, an IBAN or a phone number is masked whole, with LF, CRLF or a lone CR. The finding is a SECRET when any of them is one. A hit that a finding covers in part, that the findings cover whole, or that touches a key part of findings_with adds nothing, and a lone CR ends a line in the string read alone (#284)."
+runner = ["tests/test_field_line_start_union.py::TheUnionOfAnOverlap::test_a_password_that_holds_a_card_iban_or_phone_is_masked_whole_at_a_field_start",
+          "tests/test_field_line_start_union.py::TheUnionOfAnOverlap::test_the_value_of_the_union_is_its_text",
+          "tests/test_field_line_start_union.py::ALoneCarriageReturn::test_a_lone_cr_in_a_text_with_lf_lines_ends_the_line_of_the_field",
+          "tests/test_field_line_start_union.py::WhatStaysAsItWas::test_a_hit_inside_a_finding_adds_nothing",
+          "tests/test_field_line_start_union.py::WhatStaysAsItWas::test_a_hit_that_a_finding_covers_in_part_adds_nothing",
+          "tests/test_field_line_start_union.py::WhatStaysAsItWas::test_the_union_is_a_secret_when_any_part_is_one",
+          "tests/test_field_line_start_union.py::WhatStaysAsItWas::test_a_hit_that_overlaps_a_key_part_adds_nothing",
+          "tests/test_field_start_is_a_line_start.py::EveryAnchoredRule::test_the_review_cases_keep_the_text_and_stay_inside_both_scans"]
+
+[[proof]]
+path = "a span of fields= takes the union"
+file = "maisecrets/detection/field_lines.py"
+find = '''            elif got := taken.widen(m, lambda: (m.kind, m.start - a, m.end - a) in whole.get(n, ())):'''
+replace = '''            elif False:'''
+
+[[proof]]
+path = "a record string takes the union"
+file = "maisecrets/detection/field_lines.py"
+find = '''        elif text is not None and (got := taken.widen(m, ok and (lambda m=m: ok(m)))):'''
+replace = '''        elif False:'''
+
+[[proof]]
+path = "a union replaces the findings of a span"
+file = "maisecrets/detection/field_lines.py"
+find = '''    return sorted((m for m in out if id(m) not in gone), key=lambda m: (m.start, m.end))'''
+replace = '''    return sorted(out, key=lambda m: (m.start, m.end))'''
+
+[[proof]]
+path = "a union replaces the findings of a record string"
+file = "maisecrets/detection/leaves.py"
+find = '''        found = replaced(found, new)'''
+replace = '''        pass'''
+
+[[proof]]
+path = "the union keeps the value of its text"
+file = "maisecrets/detection/field_lines.py"
+find = '''    return core.Match(lead.kind, lead.type, text[lo:hi], lo, hi, lead.score, lead.label)'''
+replace = '''    return core.Match(lead.kind, lead.type, lead.value, lo, hi, lead.score, lead.label)'''
+
+[[proof]]
+path = "a SECRET leads the union"
+file = "maisecrets/detection/field_lines.py"
+find = '''    pool = [o for o in every if o.type in core.SECRET_TYPES] or every'''
+replace = '''    pool = every'''
+
+[[proof]]
+path = "a finding that reaches out of the hit takes no union"
+file = "maisecrets/detection/field_lines.py"
+find = '''        if not olds or any(self.soft[i].start < x or self.soft[i].end > y for i in olds):'''
+replace = '''        if not olds:'''
+
+[[proof]]
+path = "a hit that the findings cover whole takes no union"
+file = "maisecrets/detection/field_lines.py"
+find = '''        if reach >= y or _over(firm, x, y):'''
+replace = '''        if _over(firm, x, y):'''
+
+[[proof]]
+path = "a key part of findings_with takes no union"
+file = "maisecrets/detection/field_lines.py"
+find = '''        if reach >= y or _over(firm, x, y):'''
+replace = '''        if reach >= y:'''
+
+[[proof]]
+path = "the read by every rule must give the hit"
+file = "maisecrets/detection/field_lines.py"
+find = '''        if group is None or ok is not None and not ok():'''
+replace = '''        if group is None:'''
+
+[[proof]]
+path = "a lone CR ends a line in the string alone"
+file = "maisecrets/detection/field_lines.py"
+find = '''    lf = _LONE_CR.sub("\n", w) if "\r" in w else w'''
+replace = '''    lf = w'''

@@ -239,8 +239,14 @@ d.findings("0171 4829173", channel="tool")                                      
   rule of your own too, while its time budget holds), the label and literal rules (a Kubernetes env entry), the
   key/value and bank-block readers (when the first line holds `:` or `=`, the string starts with a base64 or hex run,
   or the string names an IBAN, a Konto or an account) and the Markdown key/value rows. In a record a gzip run in the
-  string gives the output that the record scan inflated from its pool: the step inflates no run again. A hit inside the string is added only where it overlaps no finding (in
-  findings_with, no key part either): the scan of before stays as it was. A label-rule hit is a fixture as in the scan
+  string gives the output that the record scan inflated from its pool: the step inflates no run again. A lone CR ends
+  a line in the string read alone, as an LF does (#284). A hit inside the string is added where it overlaps no finding
+  (in findings_with, no key part either). A hit that holds each finding it overlaps whole and reaches past them
+  replaces them with one finding of its span (#284: `requirepass <IBAN>-…` is one SECRET, not an IBAN and a clear
+  tail), but only where the string alone read by every rule gives the hit too, so a rule that ranks before it and
+  holds a part of it keeps its finding. The finding takes the rule and type of the longest SECRET among them (a card
+  number inside a password is no card of a person), else of the longest; the hit on a tie. Every other finding of the
+  scan of before stays as it was. A label-rule hit is a fixture as in the scan
   of the text (with `fields=` a test marker before the span counts). In a record a new value spreads to the other
   strings as any value does. A detector of your own that wraps one (no `_run`) does not take the step in a record.
   Past the deadline the step and its spread raise ScanIncomplete; `read` leaves out each string that the step has not
@@ -251,7 +257,8 @@ d.findings("0171 4829173", channel="tool")                                      
   and past that a nested span is not read alone.
   A rule of your own that goes over its time budget in these reads leaves the detector as in any scan, also where the
   scan of before alone would have kept it. `scan(fields=)` and layout "json" do not take this step. A hit that a
-  finding covers in part adds nothing, a match that needs the text after a `fields=` span (a lookahead that must see
+  finding covers in part adds nothing, a union does not spread into a string where a finding of before holds a part
+  of its value, a match that needs the text after a `fields=` span (a lookahead that must see
   it) is not read, and a value that only the record around the string gives (a key/value block of several fields)
   stays with the record scan.
 - **A password alone on the first line of a field** (since the next release, #240): in findings(), findings_with()
