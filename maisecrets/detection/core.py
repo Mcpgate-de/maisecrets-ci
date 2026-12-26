@@ -132,6 +132,7 @@ from .encoded_mail import (  # noqa: F401
 )
 from .wordlists import words as _words, word_tuple as _word_tuple
 from .copy_scan import _WINDOW_BEFORE, _WINDOW_AFTER, _changed_windows_scan, _scan_cleaned_copy  # noqa: F401
+from .copy_scan import reuse as _reuse
 from .term_claims import _claim, _WORD_CHAR_RE, _term_rest  # noqa: F401
 from .rule_of_your_own import _USER_TYPE_RE, user_rule  # noqa: F401
 
@@ -1755,7 +1756,7 @@ class Detector(_LabelNumbers):
             return lf   # #253
         from .remote import OFF, Result
         from .field_lines import _LONE_HELD, after_keys, lone_after
-        with _timing.counted(text) as done:   # where the time went (#114)
+        with _timing.counted(text) as done, _reuse(text, channel):   # where the time went (#114); copies once (#67)
             held = _LONE_HELD.set(True)   # #240 runs after the remote answer: its hits never hide a span from it
             try:
                 with _late.held():   # the answer is read against these, as before the key rule; the key parts come last
@@ -2056,6 +2057,52 @@ def _keyword_window(rule: Rule):
     return kw
 
 
+# two rules of #258 whose regex opens with look-behinds and then its keyword, so every match starts where the keyword
+# search matches, and `re` found no literal to skip to (gitea-access-token-label: 0.44 s on 1 MB, #67). They are tried
+# only there (_at_keywords). Audited per pattern (sha256[:16]): a changed one runs over the whole text again
+_KEYWORD_START_RULES = {
+    "gitea-access-token-label": ("5d78d55c0fe60240", r"(?i:forgejo|codeberg|gitea)"),
+    "gitea-access-token-created": ("ebc1810c7b818f86", r"Access token was successfully created: ")}
+
+
+def _keyword_start(rule: Rule):
+    """The keyword search of an audited rule of _KEYWORD_START_RULES, or None."""
+    audited = _KEYWORD_START_RULES.get(rule.id)
+    if audited is None or not isinstance(rule.regex, _Lazy) or rule.regex.flags:
+        return None
+    key = ("start", rule.id, rule.regex.pattern)   # the cache of _keyword_window
+    kw = _KEYWORD_WINDOWS.get(key, False)
+    if kw is False:
+        ok = hashlib.sha256(rule.regex.pattern.encode("utf-8")).hexdigest()[:16] == audited[0]
+        kw = _KEYWORD_WINDOWS[key] = re.compile(audited[1]) if ok else None
+    return kw
+
+
+# then finditer: each keyword tried costs a Python step (about 0.4 us), more than finditer pays on a text dense with
+# keywords; a text with them further apart than _KEYWORD_START_GAP characters on average keeps the keyword path (#67)
+_KEYWORD_START_TRIES = 32
+_KEYWORD_START_GAP = 64
+
+
+def _at_keywords(rule: Rule, kw: re.Pattern, text: str):
+    """The matches of rule.regex.finditer(text), tried only where kw matches: no match starts elsewhere, a look-behind
+    reads the text before the place, and after a match the next one starts at its end or later, as in finditer. After
+    _KEYWORD_START_TRIES keywords with less than _KEYWORD_START_GAP characters each, the rest is finditer from the
+    same place, so a text dense with keywords costs about what finditer costs."""
+    rx = rule.regex._for(text)
+    pos = tries = 0
+    while tries < _KEYWORD_START_TRIES or pos >= tries * _KEYWORD_START_GAP:
+        k = kw.search(text, pos)
+        if k is None:
+            return
+        tries += 1
+        m = rx.match(text, k.start())
+        if m is not None:
+            yield m
+        pos = k.start() + 1 if m is None else max(m.end(), k.start() + 1)
+    yield from rx.finditer(text, pos)
+
+
 def _windowed(rule: Rule, kw: re.Pattern, text: str):
     """The matches of the rule's regex over the whole text, tried only where one can start: up to 50 characters before
     a keyword the search found (the lazy head `[\\w.-]{0,50}?`, on its line), and at the keyword. A keyword that
@@ -2145,6 +2192,10 @@ def _matches(rule: Rule, text: str, channel: str = "prompt"):
                                    or _SEED_CONTEXT_RE.search(text, b, max(b, _line_end(text, b)))):
                 continue
             yield _Spanned(_EMPTY_RE.match(text, b), a, text)
+        return
+    start = _keyword_start(rule) if matcher == "regex" else None
+    if start is not None:
+        yield from _at_keywords(rule, start, text)
         return
     kw = _WINDOWED.get(rule.id) if matcher == "windowed" else _keyword_window(rule) if matcher == "regex" else None
     if kw is not None and len(text) > 4096:
@@ -2528,26 +2579,28 @@ def scan(text: str, enabled: set[str] | None = None, channel: str = "prompt", pa
     if lf is not None:
         return lf   # read as its LF form (#253)
     outer = not _IN_SCAN.get()
-    held = _IN_SCAN.set(True), _LATE_PASS.set(False)
-    try:
-        # the channel and the path travel as arguments: a nested scan (is_fixture) or one in another thread has its own
-        # an export that starts a field starts a line (#208); without fields of its own the caller's spans hold
-        with field_spans(text, [(s, e) for s, e, _n in spans]) if spans else contextlib.nullcontext():
-            hits = _scan(text, enabled, rule_list=rule_list, channel="tool" if channel == "tool" else "prompt",
-                         path=path or "")
+    with _reuse(text, channel) if outer else contextlib.nullcontext():   # the late scans read its copies (#67)
+        held = _IN_SCAN.set(True), _LATE_PASS.set(False)
         try:
-            if spans:
-                hits = _fields.added(text, hits, spans, lambda t: scan(t, enabled, channel, "", rule_list))
-            if channel == "tool" and rule_list is None and "|" in text:
-                hits = _fields.md_key_value_hits(text, hits, lambda t: scan(t, enabled, channel, "", rule_list))
-            if channel == "tool" and rule_list is None and ("\x1b]" in text or "\x9d" in text):   # titles alone (#213)
-                hits = _titles.add(text, hits, lambda t: scan(t, enabled, channel, "", rule_list))
-        except ScanIncomplete as cut:   # fields.added gives the hits of this text, also of the rows before (#203)
-            raise ScanIncomplete(list(cut.findings if cut.findings is not None else hits)) from None
-    finally:
-        _LATE_PASS.reset(held[1])
-        _IN_SCAN.reset(held[0])
-    return _late.added(text, hits, enabled, rule_list, channel, path, _late.auth_spans(fields)) if outer else hits
+            # the channel and the path travel as arguments: a nested scan (is_fixture) or one in another thread has
+            # its own; an export that starts a field starts a line (#208); without fields of its own the caller's
+            # spans hold
+            with field_spans(text, [(s, e) for s, e, _n in spans]) if spans else contextlib.nullcontext():
+                hits = _scan(text, enabled, rule_list=rule_list, channel="tool" if channel == "tool" else "prompt",
+                             path=path or "")
+            try:
+                if spans:
+                    hits = _fields.added(text, hits, spans, lambda t: scan(t, enabled, channel, "", rule_list))
+                if channel == "tool" and rule_list is None and "|" in text:
+                    hits = _fields.md_key_value_hits(text, hits, lambda t: scan(t, enabled, channel, "", rule_list))
+                if channel == "tool" and rule_list is None and ("\x1b]" in text or "\x9d" in text):   # titles (#213)
+                    hits = _titles.add(text, hits, lambda t: scan(t, enabled, channel, "", rule_list))
+            except ScanIncomplete as cut:   # fields.added gives the hits of this text, also of the rows before (#203)
+                raise ScanIncomplete(list(cut.findings if cut.findings is not None else hits)) from None
+        finally:
+            _LATE_PASS.reset(held[1])
+            _IN_SCAN.reset(held[0])
+        return _late.added(text, hits, enabled, rule_list, channel, path, _late.auth_spans(fields)) if outer else hits
 
 
 
@@ -3150,9 +3203,14 @@ def findings(text: str, channel: str = "prompt", path: str = "", *, fields=None,
     lf = _crlf.read_lf(text, fields, lambda t, f: findings(t, channel, path, fields=f, deadline=deadline), deadline)
     if lf is not None:
         return lf   # #253
+    outer = not _IN_SCAN.get()
+    with _reuse(text, channel) if outer else contextlib.nullcontext():   # its late scans read its copies (#67)
+        return _findings(text, channel, path, fields, deadline, spans, outer)
+
+
+def _findings(text: str, channel: str, path: str, fields, deadline, spans, outer: bool) -> list[Match]:
     token = _deadline.set_for(deadline)
     cut = None
-    outer = not _IN_SCAN.get()
     try:
         with _late.held():
             with field_spans(text, [(sp[0], sp[1]) for sp in spans]):   # an export that starts a field starts a line

@@ -578,6 +578,39 @@ def _fields_of(text: str, starts):
     return lambda p: field_start(text, starts[min(p, len(starts) - 1)] if starts else p)
 
 
+# [text, {stages: copy}] of an entry point (reuse): its late scans read the copies of its first scan (#67). On exit the
+# holder drops both, so a context copied inside the block (copy_context) keeps no text and no copy
+_REUSE: contextvars.ContextVar = contextvars.ContextVar("maisecrets_normalise_reuse", default=None)
+_NO_DECODE = tuple(s for s in STAGES if s != "decode")
+
+
+@contextlib.contextmanager
+def reuse(text: str):
+    """In the block, normalise() of this text object gives a copy of its earlier result for the same stages, with no
+    second run: the late rules scan the text of an entry point again (late_rules.added), with every stage and without
+    decode. A run with decode also gives the run without it (its state before decode). Only a str itself, and decode
+    only outside a gzip pool: there a second decode charges the pool and counts its cuts, as before. Not inside a record
+    scan of the text (text_index.record_fields): its fields bound the decode budget and the vCard unfold. Nested: the
+    outer text holds."""
+    held = _REUSE.get()
+    if held is not None and held[0] is not None or type(text) is not str:
+        yield
+        return
+    holder = [text, {}]
+    token = _REUSE.set(holder)
+    try:
+        yield
+    finally:
+        copies, holder[0], holder[1] = holder[1], None, {}   # a run still busy in a copied context fills only `copies`
+        copies.clear()
+        _REUSE.reset(token)
+
+
+def _copy(n: Normalised) -> Normalised:
+    """A Normalised of its own: a caller may change its offset maps (test_normalise_once)."""
+    return Normalised(n.text, None if n.starts is None else list(n.starts), None if n.ends is None else list(n.ends))
+
+
 def normalise(text: str, stages=STAGES) -> Normalised:
     """The text after the named stages, in the order of STAGES, with its map back to text. A text that no stage
     changes comes back as the same object."""
@@ -586,6 +619,26 @@ def normalise(text: str, stages=STAGES) -> Normalised:
         raise ValueError(f"unknown normaliser stage {sorted(unknown)[0]!r}")
     if len(text) > MAX_TEXT:
         return Normalised(text)   # a larger text is scanned as it is: its offset map and a second scan cost too much
+    memo = _REUSE.get()
+    if memo is not None and memo[0] is text and ("decode" not in stages or _POOL.get() is None) \
+            and not in_record(text):
+        key = tuple(s for s in STAGES if s in stages)
+        copies = memo[1]   # the dict of this block: after its exit the holder has a new, empty one
+        got = copies.get(key)
+        if got is not None:
+            return _copy(got)
+        done = _normalise(text, stages)
+        if memo[0] is not text:   # the block ended while this run was busy
+            return done
+        copies[key] = _copy(done)
+        if done.before_decode is not None and _NO_DECODE not in copies:
+            _src, cur, starts, ends = done.before_decode
+            copies[_NO_DECODE] = _copy(Normalised(cur, starts, ends))
+        return done
+    return _normalise(text, stages)
+
+
+def _normalise(text: str, stages) -> Normalised:
     # only while decode is the last stage: a stage after it would be missing from the state before it
     # and only for a str itself: a subclass may answer differently in a second run, which then decides
     # and only for a run with decode: the run without it (the second run of without_decode) keeps no state
