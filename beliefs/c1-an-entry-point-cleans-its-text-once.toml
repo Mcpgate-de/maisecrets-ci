@@ -1,0 +1,46 @@
+# c1-an-entry-point-cleans-its-text-once: an invariant belief. Each mutation must turn at least one owning test red, and each owning test must be red under at least one mutation.
+belief = "c1-an-entry-point-cleans-its-text-once"
+kind = "invariant"
+control = "C1"
+serves = ["M1.3"]
+statement = "An entry point that owns the reuse block in the tool channel (findings, scan, findings_with, each when it is the outer call) runs the normaliser stages once on its text, when the text is a str itself (not a subclass) of at most MAX_TEXT characters, outside a gzip pool for decode, and outside a record scan of that text: its late scans (the DER rule, auth-scheme-any-case without decode, the Gitea rules) read copies of the first result (normalise.reuse, #67), with the same findings. Inside a record scan of the text each copy is made for its fields; after the block, a context copied inside it holds no text and no copy, also when a run in that context was still busy. A late scan without decode makes no second copy without decode, and finds what the second copy found."
+runner = ["tests/test_normalise_once.py::ReuseTests::test_an_entry_point_cleans_its_text_once",
+          "tests/test_normalise_once.py::ReuseTests::test_a_late_scan_without_decode_cleans_once_outside_reuse",
+          "tests/test_normalise_once.py::ReuseTests::test_a_record_scan_inside_reuse_reads_its_own_fields",
+          "tests/test_normalise_once.py::ReuseTests::test_entering_leaving_and_changing_the_record_gives_each_its_own_copy",
+          "tests/test_normalise_once.py::ReuseTests::test_a_context_copied_inside_reuse_keeps_nothing_after_it",
+          "tests/test_normalise_once.py::ReuseTests::test_a_run_busy_in_a_copied_context_when_the_block_ends_leaves_no_copy",
+          "tests/test_normalise_once.py::ReuseTests::test_the_late_scan_without_decode_finds_what_the_second_copy_found"]
+
+[[proof]]
+path = "each late scan cleans the text again"
+file = "maisecrets/detection/normalise.py"
+find = '''        got = copies.get(key)'''
+replace = '''        got = None'''
+
+[[proof]]
+path = "the late auth scan makes its copy without decode twice"
+file = "maisecrets/detection/copy_scan.py"
+find = '''    plain = without_decode(text, norm) if norm.text is not text and not _no_decode(text, stages) else None'''
+replace = '''    plain = without_decode(text, norm) if norm.text is not text else None'''
+
+[[proof]]
+path = "a record scan reads the copy made outside its fields"
+file = "maisecrets/detection/normalise.py"
+find = '''    if memo is not None and memo[0] is text and ("decode" not in stages or _POOL.get() is None) \
+            and not in_record(text):'''
+replace = '''    if memo is not None and memo[0] is text and ("decode" not in stages or _POOL.get() is None):'''
+
+[[proof]]
+path = "a context copied inside the block keeps the text and its copies"
+file = "maisecrets/detection/normalise.py"
+find = '''        copies, holder[0], holder[1] = holder[1], None, {}   # a run still busy in a copied context fills only `copies`
+        copies.clear()
+'''
+replace = ''
+
+[[proof]]
+path = "the full copy skips its second copy too"
+file = "maisecrets/detection/copy_scan.py"
+find = '''    return stages is not None and type(text) is str and'''
+replace = '''    return stages is None or type(text) is str and'''

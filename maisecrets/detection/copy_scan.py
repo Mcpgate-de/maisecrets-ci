@@ -7,10 +7,30 @@ core.py imports this module, and each function here reads core.py at call time, 
 from __future__ import annotations
 
 import bisect
+import contextlib
 
 
 _WINDOW_BEFORE = 2048  # context a rule may read before a value: a label 200, a context word 80, an AWS key id up to
 _WINDOW_AFTER = 512    # four lines of 400 before its secret (aws-secret-after-access-key); after it: a context word 40
+
+
+def reuse(text: str, channel: str):
+    """normalise.reuse(text) around an entry point in the tool channel: its late scans read the copies of its first
+    scan (#67). Else, and in a copy of detect.py without its sibling modules, nothing."""
+    if channel != "tool":
+        return contextlib.nullcontext()
+    try:
+        from .normalise import reuse as _reuse
+    except ImportError:
+        return contextlib.nullcontext()
+    return _reuse(text)
+
+
+def _no_decode(text: str, stages) -> bool:
+    """Whether the copy has every stage but decode: it is its own copy without decode, so without_decode would run the
+    same stages again and give None (the late auth scan, late_rules, #67)."""
+    from .normalise import _NO_DECODE, STAGES
+    return stages is not None and type(text) is str and tuple(x for x in STAGES if x in stages) == _NO_DECODE
 
 
 def _changed_windows_scan(text: str, norm, enabled, channel: str = "prompt", path: str = "", keep=None,
@@ -78,7 +98,7 @@ def _scan_cleaned_copy(text: str, enabled, found: list, taken_starts: list, take
         copy_hits += core.copy_export_hits(norm.text, enabled, path, fields, spans)
     if lined:
         copy_hits += core.lined_table_hits(norm.text, enabled, channel, path, fields, spans)
-    plain = without_decode(text, norm) if norm.text is not text else None
+    plain = without_decode(text, norm) if norm.text is not text and not _no_decode(text, stages) else None
 
     def hits():   # lazy: a deadline in the second scan keeps the hits of the first
         yield from ((norm, m) for m in copy_hits)
