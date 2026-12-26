@@ -1371,7 +1371,8 @@ class Round9Tests(unittest.TestCase):
     def test_the_lines_of_a_cut_key_after_a_regex_match_are_judged_alone(self):
         """Round 9, seed 65 of the placeholder fuzz: a key cut short, a word, a cut key with escaped line breaks, a
         cut OpenSSH key, `your_key` and a full key. The regex match ends on the BEGIN line of the second key; the
-        piece of its lines is cut at that match end, so core judges the new lines alone and adds them."""
+        piece of its lines is cut at that match end, so core judges the new lines alone and adds them. The BEGIN line
+        of the cut OpenSSH key and `your_key` stay clear, as on next: a piece is cut at each regex match in it."""
         r = random.Random(65)
 
         def b64(pre, n):
@@ -1385,7 +1386,11 @@ class Round9Tests(unittest.TestCase):
             at = text.index(b) + b.index("\\n")
             for channel in CHANNELS:
                 with self.subTest(word=word, channel=channel):
-                    self.assertEqual(clear(text, D.findings(text, channel=channel), at, at + 4 * 72), [])
+                    found = D.findings(text, channel=channel)
+                    self.assertEqual(clear(text, found, at, at + 4 * 72), [])
+                    head, held = text.index(c), text.index("your_key")
+                    self.assertEqual(len(clear(text, found, head, head + c.index("\n"))), 32)   # the BEGIN line
+                    self.assertEqual(len(clear(text, found, held, held + 8)), 8)
 
     def test_ids_between_begin_and_end_lines_that_another_rule_took_get_no_more_than_next(self):
         """Gate B fp6 round 9: two headers, lines of ids with an AWS key id, an END line. The AWS rule takes its id
@@ -1951,6 +1956,25 @@ class CostTests(unittest.TestCase):
         tail = f"{DASHES}BEGIN RSA PRIVATE KEY{DASHES}\n" + "QUJD" * 20 + "\n" + "word " * 100_000
         assert_linear(self, lambda t: detect.scan(t, enabled=rule, channel="tool"),
                       lambda n: tail[:n], 400_000)
+
+    def test_the_long_run_after_many_headers_that_share_one_lead_is_read_once(self):
+        # codex H1 round 9: each armor value holds the next BEGIN line, so all headers share the lead before the long
+        # run; _material_at reads it once per lead, end and cipher block, not once per header. A count, no clock
+        for n in (50, 500):
+            text = f"Cx: {DASHES}BEGIN RSA PRIVATE KEY{DASHES}\nDx: " + "y" * 70 + "\n"
+            text = text * n + "Ma2b" * (30 * n)
+            run = text.index("Ma2b")
+            for name, scan in (("text", lambda t: detect.scan(t, enabled={"private-key"}, channel="tool")),
+                               ("record", lambda t: L.findings_by_leaf(D, {"a": t}, "tool", "lines"))):
+                leads = []
+                real = PM._material
+
+                def counted(t, lead, *rest, _real=real, _leads=leads):
+                    _leads.append(lead)
+                    return _real(t, lead, *rest)
+                with self.subTest(headers=n, shape=name), mock.patch.object(PM, "_material", side_effect=counted):
+                    scan(text)
+                    self.assertLessEqual(leads.count(run), 3)
 
     def test_many_fields_with_a_key_cut_short_cost_linear_time(self):
         def make(n):
