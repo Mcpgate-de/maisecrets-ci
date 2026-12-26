@@ -40,10 +40,12 @@ replace = '''    data = _read()
     key = next(iter(data or {}), "")'''
 
 [[proof]]
-path = "an ask about a write with its host leaves a record"
+path = "every ask, a write with its host too, leaves the form lesson"
 file = "maisecrets/consent_lessons.py"
-find = '''    if not c or not (c.get("kind") == "unknown" or not c.get("hosts")):'''
-replace = '''    if not c:'''
+find = '''    if not c or not (c.get("kind") == "unknown" or not c.get("hosts")):
+        return None'''
+replace = '''    if c:
+        return "form"'''
 
 [[proof]]
 path = "a category with no lesson gets the ssh form"
