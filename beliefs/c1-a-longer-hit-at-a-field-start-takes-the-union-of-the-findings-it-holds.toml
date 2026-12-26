@@ -125,6 +125,17 @@ find = '''                got = _alone(part, _on(part, on), channel, path, "", f
 replace = '''                got = _alone(part, _on(part, on), channel, path, "", fixtures=False, lone_cr=True)'''
 
 [[proof]]
+path = "every hit of the read as the text is is taken before any union"
+file = "maisecrets/detection/field_lines.py"
+find = '''                else:
+                    later.append((n, m, a, lone))'''
+replace = '''                elif not lone and (got := taken.widen(_cut(m, text), lambda m=m, a=a, n=n:
+                                                      (m.kind, m.start - a, m.end - a) in whole.get(n, {}).get(False, ()))):
+                    out.append(_union(m, *got, text))
+                else:
+                    later.append((n, m, a, lone))'''
+
+[[proof]]
 path = "a union stops before a closing tag"
 file = "maisecrets/detection/field_lines.py"
 find = '''    return m if k < 0 else core.Match(m.kind, m.type, m.value, m.start, k, m.score, m.label)'''
