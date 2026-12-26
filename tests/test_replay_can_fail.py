@@ -755,11 +755,13 @@ class CutRunTests(unittest.TestCase):
         import replay_can_fail as R
         R._LAST_RUN.clear()
         self.addCleanup(R._LAST_RUN.clear)
-        R._LAST_RUN["green:/a/tree"] = {"rc": 3, "timeout": False, "lines": 0, "tail": ["boom"],
-                                        "what": "claude plugin test"}
-        R._LAST_RUN["green:/b/tree"] = {"rc": 7, "timeout": False, "lines": 0, "tail": ["bang"],
-                                        "what": "claude plugin test"}
-        R._LAST_RUN["/a/tree"] = {"rc": 1, "timeout": False, "lines": None, "tail": [], "what": "the Python tests"}
+        # keyed by str(root), as the replay keys them: on Windows str(Path("/a/tree")) is "\\a\\tree"
+        a, b = str(Path("/a/tree")), str(Path("/b/tree"))
+        R._LAST_RUN["green:" + a] = {"rc": 3, "timeout": False, "lines": 0, "tail": ["boom"],
+                                     "what": "claude plugin test"}
+        R._LAST_RUN["green:" + b] = {"rc": 7, "timeout": False, "lines": 0, "tail": ["bang"],
+                                     "what": "claude plugin test"}
+        R._LAST_RUN[a] = {"rc": 1, "timeout": False, "lines": None, "tail": [], "what": "the Python tests"}
         note = R.run_note(Path("/a/tree"), ["tests/a.test.ts::the guard holds"], {}, green=True)
         self.assertIn("claude plugin test ended with exit code 3", note, "not the tree's own Python run")
         self.assertIn("boom", note)
@@ -1404,16 +1406,21 @@ class OneBeliefManyWorkersTests(unittest.TestCase):
         import json
         import time
         from unittest import mock
+        import threading
         orig = self.R._replay_one
         for how in ("raise", "unrestored"):
-            cut = {}
+            cut, after_cut = {}, threading.Event()
 
             def first_breaks(belief, proof, root=self.R.ROOT):
                 if proof["path"] == "m1":
                     cut.update(tree=str(Path(root).resolve()), at=time.time())
+                    after_cut.set()
                     if how == "raise":
                         raise OSError("the restore failed")
                     return False, "the file was not restored", set()
+                # every other mutation waits for the cut, so mutations are still to run when it comes: on a slow
+                # runner (Windows) the other worker ran m2..m6 before the green run of m1 ended
+                after_cut.wait(120)
                 return orig(belief, proof, root)
             belief = self.belief("a-off b-off", "a-off", "b-off", "a-off b-off ", "a-off  ", "b-off  ")
             with self.subTest(how=how), mock.patch.object(self.R, "_replay_one", first_breaks):
