@@ -24,7 +24,7 @@ except ImportError:   # pragma: no cover - Python 3.9 and 3.10
 _ANCHORED: dict = {}
 _BREAK = ("\n", "\r")
 _BREAK_RE = re.compile(r"[\r\n]")
-_LONE_CR = re.compile(r"\r(?!\n)")
+_LONE_CR = re.compile(r"\r+(?![\r\n])")   # a run of CR with no LF after it; a CR before CRLF stays (#253)
 _BLANK_FIRST = re.compile(r"[ \t]*[\r\n]")
 # the readers of the personal step that read a line start: key/value lines and a name above a bank block
 _PERSONAL = ("kv-personal-field", "name-after-label")
@@ -165,7 +165,7 @@ def _alone(part: str, on: frozenset, channel: str, path: str, tail: str, fixture
     from . import core
     from . import fields as _fields
     ch, w = "tool" if channel == "tool" else "prompt", "\n" + part + tail
-    lf = _LONE_CR.sub("\n", w) if "\r" in w else w   # a lone CR ends a line as an LF does (#284); same offsets
+    lf = _LONE_CR.sub(_as_lf, w) if "\r" in w else w   # a lone CR ends a line as an LF does (#284); same offsets
     held = core._IN_SCAN.set(True)   # a scan inside a scan: no late step of its own
     try:
         hits = core._scan(lf, on, channel=ch, path=path or "")
@@ -177,6 +177,10 @@ def _alone(part: str, on: frozenset, channel: str, path: str, tail: str, fixture
     return [core.Match(m.kind, m.type, w[m.start:m.end] if m.value == lf[m.start:m.end] else m.value,
                        m.start - 1, m.end - 1, m.score, m.label)
             for m in hits if 1 <= m.start and m.end <= len(part) + 1]
+
+
+def _as_lf(m) -> str:
+    return "\n" * (m.end() - m.start())
 
 
 class _Taken:

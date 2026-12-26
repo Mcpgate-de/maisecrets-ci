@@ -7,6 +7,7 @@ statement = "In findings() with fields= and in a record scan (findings_by_leaf, 
 runner = ["tests/test_field_line_start_union.py::TheUnionOfAnOverlap::test_a_password_that_holds_a_card_iban_or_phone_is_masked_whole_at_a_field_start",
           "tests/test_field_line_start_union.py::TheUnionOfAnOverlap::test_the_value_of_the_union_is_its_text",
           "tests/test_field_line_start_union.py::ALoneCarriageReturn::test_a_lone_cr_in_a_text_with_lf_lines_ends_the_line_of_the_field",
+          "tests/test_field_line_start_union.py::ALoneCarriageReturn::test_a_cr_before_a_crlf_is_no_line_end_of_its_own",
           "tests/test_field_line_start_union.py::WhatStaysAsItWas::test_a_hit_inside_a_finding_adds_nothing",
           "tests/test_field_line_start_union.py::WhatStaysAsItWas::test_a_hit_that_a_finding_covers_in_part_adds_nothing",
           "tests/test_field_line_start_union.py::WhatStaysAsItWas::test_the_union_is_a_secret_when_any_part_is_one",
@@ -74,7 +75,13 @@ find = '''        if group is None or ok is not None and not ok():'''
 replace = '''        if group is None:'''
 
 [[proof]]
+path = "a CR before a CRLF is no line end of its own"
+file = "maisecrets/detection/field_lines.py"
+find = '''_LONE_CR = re.compile(r"\r+(?![\r\n])")'''
+replace = '''_LONE_CR = re.compile(r"\r(?!\n)")'''
+
+[[proof]]
 path = "a lone CR ends a line in the string alone"
 file = "maisecrets/detection/field_lines.py"
-find = '''    lf = _LONE_CR.sub("\n", w) if "\r" in w else w'''
+find = '''    lf = _LONE_CR.sub(_as_lf, w) if "\r" in w else w'''
 replace = '''    lf = w'''

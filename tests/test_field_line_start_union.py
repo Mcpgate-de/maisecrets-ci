@@ -176,6 +176,15 @@ class ALoneCarriageReturn(unittest.TestCase):
                        for m in self.d.findings(text, "tool", fields=[(a, len(text), ("description",))])]
                 self.assertEqual(got, [(start, start + len(sample), "SECRET")])
 
+    def test_a_cr_before_a_crlf_is_no_line_end_of_its_own(self):
+        # "\r\r\n" is one line end for #253: a first version that read its first CR as an LF lost this finding
+        import crlf_cases
+        cid, text, key = next(c for c in crlf_cases.texts() if c[0] == "fuzz1" + repr("\r\r\n"))
+        self.assertEqual(key, "password", "premise: the case of the differential")
+        obj = {"issue": {"title": "synthetic", key: text}}
+        self.assertEqual([(s, e) for s, e, _t in record(self.d, obj, text)], [(6, 18)])   # origin/next b2021045
+        self.assertEqual([(s, e) for s, e, _t in with_fields(self.d, text, ("issue", key))], [(6, 18)])
+
     def test_a_crlf_line_end_stays_one_line_end(self):
         # only a CR with no LF after it becomes a line end: a CRLF string reads as before
         sample = "Synth-Pass-424242-Kp7x"
