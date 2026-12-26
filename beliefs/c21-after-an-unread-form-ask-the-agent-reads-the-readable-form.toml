@@ -3,13 +3,13 @@ belief = "c21-after-an-unread-form-ask-the-agent-reads-the-readable-form"
 kind = "invariant"
 control = "C21"
 serves = ["M3.4"]
-statement = "With ssh_consent on, after Claude Code asked the person about an ssh form the hook cannot read and the Bash call ran or failed, the agent reads one fixed text in the result: why it was asked and the form ssh HOST 'remote command' that runs without a question; no part of the command and no value. A read, a write with its host, a mention, a call with consent off, PowerShell and Codex get no such text (#281)."
-runner = ["tests/test_ssh_consent.py::AgentLearnsTheReadableFormOfIssue281Tests::test_after_an_ask_for_an_unread_form_the_result_names_why_and_the_form_once", "tests/test_ssh_consent.py::AgentLearnsTheReadableFormOfIssue281Tests::test_a_failed_call_after_the_ask_gets_the_lesson_once", "tests/test_ssh_consent.py::AgentLearnsTheReadableFormOfIssue281Tests::test_no_lesson_where_nothing_asked_about_the_form"]
+statement = "With ssh_consent on, when Claude Code's PreToolUse returns the ask for an ssh form the hook cannot read, it leaves a value-free record keyed by a hash of session, agent and call id; the PostToolUse or PostToolUseFailure of that call takes it once and the agent reads one fixed text: why it was asked and the form ssh HOST 'remote command' (a command over the length limit: shorten it; a script that names ~/.ssh: the file edit tool; a transport setting: nothing). No other call, agent or delivery gets it, a rewritten value route on an autonomous or approved host gets none, and a result with no record parses nothing (#281)."
+runner = ["tests/test_ssh_consent.py::AgentLearnsTheReadableFormOfIssue281Tests::test_after_an_ask_for_an_unread_form_the_result_names_why_and_the_form_once", "tests/test_ssh_consent.py::AgentLearnsTheReadableFormOfIssue281Tests::test_a_failed_call_after_the_ask_gets_the_lesson_once", "tests/test_ssh_consent.py::AgentLearnsTheReadableFormOfIssue281Tests::test_no_lesson_where_nothing_asked_about_the_form", "tests/test_ssh_consent.py::AgentLearnsTheReadableFormOfIssue281Tests::test_a_subagent_ask_teaches_only_that_subagent", "tests/test_ssh_consent.py::AgentLearnsTheReadableFormOfIssue281Tests::test_another_call_of_the_session_gets_no_lesson", "tests/test_ssh_consent.py::AgentLearnsTheReadableFormOfIssue281Tests::test_a_long_command_learns_to_shorten_and_a_transport_setting_learns_nothing", "tests/test_ssh_consent.py::AgentLearnsTheReadableFormOfIssue281Tests::test_a_script_that_names_a_path_under_dot_ssh_learns_the_file_tool_not_the_ssh_form", "tests/test_ssh_consent.py::AgentLearnsTheReadableFormOfIssue281Tests::test_the_record_decides_not_the_config_or_the_command_at_post_time"]
 
 [[proof]]
-path = "the agent never reads the form"
+path = "the agent never reads the lesson"
 file = "maisecrets/hooks.py"
-find = '''    return consent_store.FORM_LESSON if consent_store.unread_form({"kind": v.kind, "hosts": v.hosts}) else None'''
+find = '''    return consent_store.take_lesson(payload.get("session_id"), payload.get("agent_id"), payload.get("tool_use_id"))'''
 replace = '''    return None'''
 
 [[proof]]
@@ -19,9 +19,48 @@ find = '''    result = _with_lesson(payload, post_tool_failure(payload), "PostTo
 replace = '''    result = post_tool_failure(payload)'''
 
 [[proof]]
-path = "a call that asked nothing gets the text"
+path = "the plain ask leaves no record"
 file = "maisecrets/hooks.py"
-find = '''    if v.kind in ("none", "read", "deny"):
+find = '''        _pend_lesson(payload, consent)
+        return _ask(dict(tool_input), _consent_ask_text(payload, consent))'''
+replace = '''        return _ask(dict(tool_input), _consent_ask_text(payload, consent))'''
+
+[[proof]]
+path = "a second delivery of the call gets the text again"
+file = "maisecrets/consent_store.py"
+find = '''        rec = data["lessons"].pop(key, None)'''
+replace = '''        rec = data["lessons"].get(key)'''
+
+[[proof]]
+path = "any record serves any call and agent"
+file = "maisecrets/consent_store.py"
+find = '''    key = _lesson_key(session, agent, call)
+    if key not in _load()["lessons"]:'''
+replace = '''    key = next(iter(_load()["lessons"]), "")
+    if key not in _load()["lessons"]:'''
+
+[[proof]]
+path = "an ask about a write with its host leaves a record"
+file = "maisecrets/consent_store.py"
+find = '''    if not unread_form(c):
         return None
-    return consent_store.FORM_LESSON'''
-replace = '''    return consent_store.FORM_LESSON'''
+    why = str(c.get("why") or "")'''
+replace = '''    why = str(c.get("why") or "")'''
+
+[[proof]]
+path = "a long command gets the form lesson"
+file = "maisecrets/consent_store.py"
+find = '''    if why.startswith("a command over "):'''
+replace = '''    if False:'''
+
+[[proof]]
+path = "a script that names ~/.ssh gets the ssh form lesson"
+file = "maisecrets/consent_store.py"
+find = '''    if why.startswith(_SSH_DIR_WHY):'''
+replace = '''    if False:'''
+
+[[proof]]
+path = "a transport setting gets the ssh form lesson"
+file = "maisecrets/consent_store.py"
+find = '''    return None if _NO_LESSON_RE.search(why) else "form"'''
+replace = '''    return "form"'''

@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import secrets
 import time
 
@@ -29,6 +30,7 @@ from .vault import HOME, _lock_for, atomic_write, read_text_retry
 
 APPROVAL_SECONDS = 8 * 3600
 CODE_SECONDS = 10 * 60
+LESSON_SECONDS = 3600              # an asked call that never reports back (the person said no)
 ASK_SECONDS = 24 * 3600              # how long the ask count of a session and host lives after its last ask
 STORE = "ssh-consent.json"
 
@@ -52,11 +54,13 @@ def _load() -> dict:
         data = {}
     if not isinstance(data, dict):
         data = {}
-    for k in ("codes", "approved", "asks"):
+    for k in ("codes", "approved", "asks", "lessons"):
         if not isinstance(data.get(k), dict):
             data[k] = {}
     now = time.time()
     data["codes"] = {k: v for k, v in data["codes"].items() if isinstance(v, dict) and v.get("until", 0) > now}
+    data["lessons"] = {k: v for k, v in data["lessons"].items() if isinstance(v, dict) and v.get("kind") in LESSONS
+                       and isinstance(v.get("until"), (int, float)) and v["until"] > now}
     data["asks"] = {k: v for k, v in data["asks"].items() if isinstance(v, dict) and isinstance(v.get("n"), int)
                     and isinstance(v.get("until"), (int, float)) and v["until"] > now}
     for who, hosts in list(data["approved"].items()):
@@ -156,16 +160,74 @@ _AS_WRITTEN = ("An approval and an autonomous host hold for the host as maisecre
 
 
 # #281: Claude Code shows the ask to the person only; the agent reads the form in the session text and, after an ask
-# for a form the hook cannot read, in the result of that call (hooks._ssh_form_lesson). Fixed texts: no host, no value
+# for a form the hook cannot read, in the result of that call (pend_lesson, take_lesson). Fixed texts: no host, no value
 FORM_RULE = ("Start ssh as its own command, as ssh HOST 'remote command'. With . or source, an alias, eval or a "
              "variable as the program in the same command, maisecrets cannot read the call and asks the user.")
-FORM_LESSON = ("maisecrets asked the user before this command ran: it starts ssh in a form the hook cannot read. "
-               + FORM_RULE + " A read-only command in that form runs without a question.")
+_ASKED = "maisecrets asked the user before this command ran: "
+LESSONS = {
+    "form": (_ASKED + "it starts ssh in a form the hook cannot read. " + FORM_RULE + " In that form maisecrets reads "
+             "the call, and a read-only command gets no question about an unreadable ssh form; other approval rules "
+             "still apply."),
+    "length": (_ASKED + "the command is too long for maisecrets to read its ssh call. Run the ssh call as a short "
+               "command of its own, as ssh HOST 'remote command'."),
+    "ssh-dir": (_ASKED + "its text names a path under ~/.ssh, so it could change where ssh connects. To change a "
+                "file, use the client's file edit tool, not a shell script whose text names a path under ~/.ssh; a "
+                "real change to ~/.ssh still asks."),
+}
+# the reasons of ssh_consent for a command that names ~/.ssh and starts no ssh: the ssh form is no help there
+_SSH_DIR_WHY = ("a command that can change ~/.ssh, where ssh looks up hosts",
+                "a write into ~/.ssh, which decides where ssh connects")
+# a transport setting (GIT_SSH_COMMAND, core.sshCommand, RSYNC_RSH, DOCKER_HOST, git running a program) asks with no
+# readable form to name: ssh HOST would not help there, so the agent gets no lesson
+_NO_LESSON_RE = re.compile(r"GIT_SSH|sshCommand|RSYNC_RSH|DOCKER_HOST|in a git command", re.I)
 
 
 def unread_form(c: dict) -> bool:
     """Whether an ask is for a form the hook cannot read (the first branch of ask_text)."""
     return c["kind"] == "unknown" or not c["hosts"]
+
+
+def lesson_kind(c: dict) -> str | None:
+    """The lesson of an ask (a key of LESSONS), or None: only for a form the hook cannot read, by its reason."""
+    if not unread_form(c):
+        return None
+    why = str(c.get("why") or "")
+    if why.startswith("a command over "):
+        return "length"
+    if why.startswith(_SSH_DIR_WHY):
+        return "ssh-dir"
+    return None if _NO_LESSON_RE.search(why) else "form"
+
+
+def _lesson_key(session: str, agent: str | None, call: str) -> str:
+    return _h(f"{_who(session, agent)}|{call}")
+
+
+def pend_lesson(session: str | None, agent: str | None, call: str | None, kind: str) -> None:
+    """#281: PreToolUse returned the unread-form ask for this call; its PostToolUse or PostToolUseFailure takes the
+    lesson once. The key is a hash of session, agent and call id; the record holds the lesson's kind only."""
+    if not (session and isinstance(call, str) and call and kind in LESSONS):
+        return
+    with _lock_for(HOME / ".ssh-consent.lock"):
+        data = _load()
+        data["lessons"][_lesson_key(session, agent, call)] = {"kind": kind, "until": time.time() + LESSON_SECONDS}
+        _save(data)
+
+
+def take_lesson(session: str | None, agent: str | None, call: str | None) -> str | None:
+    """The lesson text of a pending ask of this call, once; None without one (no lock and no write then)."""
+    if not (session and isinstance(call, str) and call) or not _path().exists():
+        return None
+    key = _lesson_key(session, agent, call)
+    if key not in _load()["lessons"]:
+        return None
+    with _lock_for(HOME / ".ssh-consent.lock"):
+        data = _load()
+        rec = data["lessons"].pop(key, None)
+        if rec is None:
+            return None
+        _save(data)
+    return LESSONS[rec["kind"]]
 
 
 def ask_text(c: dict, n: int = 1) -> str:

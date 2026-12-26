@@ -1514,6 +1514,7 @@ def _pre_bash(payload: dict, cfg: dict, tool_input: dict) -> dict:
         if not needs_yes:
             return {}
         # the native yes allows this one command; it records nothing (only a typed sentence opens a window)
+        _pend_lesson(payload, consent)
         return _ask(dict(tool_input), _consent_ask_text(payload, consent))
     keys = ", ".join(f"⟦{k}⟧" for k in dict.fromkeys(k for k, _a, _b in refs))
     windows = platform.system() == "Windows"
@@ -1685,6 +1686,7 @@ def _pre_bash(payload: dict, cfg: dict, tool_input: dict) -> dict:
     new_input["command"] = "; ".join(prelude) + "; " + rewritten
     if needs_yes:
         # one question for both: the consent and the value; a consent window never skips C16 (plan review M4)
+        _pend_lesson(payload, consent)
         return _ask(new_input, _protect_text(fresh) + _consent_ask_text(payload, consent)
                     + f" The command also gets the value of {keys}; the command "
                                "shown here carries no value.")
@@ -2680,23 +2682,27 @@ def _ssh_hint(payload: dict) -> str | None:
     return settings.HINTS["ssh_consent"]["codex" if codex else "claude"]
 
 
+def _pend_lesson(payload: dict, consent: dict) -> None:
+    """#281: this Claude Code ask names a form the hook cannot read (alone, or after a change of the ssh files): its
+    PostToolUse or PostToolUseFailure gives the agent the lesson once. A store that fails costs the lesson only."""
+    c = consent.get("inner") if consent.get("files") else consent
+    try:
+        from . import consent_store
+        kind = consent_store.lesson_kind(c) if c else None
+        if kind:
+            consent_store.pend_lesson(payload.get("session_id"), payload.get("agent_id"), payload.get("tool_use_id"),
+                                      kind)
+    except Exception as exc:  # noqa: BLE001 - the ask stands; only the lesson is lost
+        _debug(f"ssh form lesson pend: {type(exc).__name__}")
+
+
 def _ssh_form_lesson(payload: dict) -> str | None:
-    """#281: Claude Code asked the person about an ssh form the hook cannot read, and the call ran: the agent reads why
-    and the form that runs without a question. No state records the ask, so the command is classified again, as
-    _ssh_consent does. A fixed text: no part of the command, no value."""
+    """#281: the lesson that PreToolUse left for this call when it asked about an ssh form the hook cannot read (the
+    question goes to the person only). No parse here: the record of the ask decides, not the command as it is now."""
     if payload.get("tool_name") != "Bash" or client_of(payload) == "codex":
         return None
-    command = (payload.get("tool_input") or {}).get("command") if isinstance(payload.get("tool_input"), dict) else None
-    from . import consent_store, ssh_consent, ssh_files
-    if not isinstance(command, str) or not ssh_consent._TOKEN_RE.search(command):
-        return None          # most commands: no parse, no file read
-    if not load_config().get("ssh_consent"):
-        return None
-    v = ssh_consent.classify(command, _parse_for_consent, quiet_path=ssh_files.quiet_path,
-                             cwd=str(payload.get("cwd") or "") or None)
-    if v.kind in ("none", "read", "deny"):
-        return None
-    return consent_store.FORM_LESSON if consent_store.unread_form({"kind": v.kind, "hosts": v.hosts}) else None
+    from . import consent_store
+    return consent_store.take_lesson(payload.get("session_id"), payload.get("agent_id"), payload.get("tool_use_id"))
 
 
 def _with_context(result: dict, event: str, text: str) -> dict:

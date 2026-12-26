@@ -2185,10 +2185,13 @@ _UNREAD_281 = ". ./ms281-env.sh && ssh web1 'curl -s http://localhost:8080/healt
 _FORM_281 = "ssh HOST 'remote command'"
 
 
+_OFF_281 = {"ssh_consent": False}
+
+
 def _post_281(command: str, client: dict = CLAUDE, cfg: dict | None = ON, failed: bool = False,
-              stdout: str = "ok") -> dict:
-    payload = {"tool_name": "Bash", "tool_input": {"command": command}, "session_id": "S1", "tool_use_id": "tu281",
-               **client}
+              stdout: str = "ok", call: str = "tu281", agent: str | None = None) -> dict:
+    payload = {"tool_name": "Bash", "tool_input": {"command": command}, "session_id": "S1", "tool_use_id": call,
+               **client, **({"agent_id": agent} if agent else {})}
     if failed:
         payload.update(hook_event_name="PostToolUseFailure", error=f"Exit code 7\n{stdout}")
     else:
@@ -2200,6 +2203,25 @@ def _post_281(command: str, client: dict = CLAUDE, cfg: dict | None = ON, failed
 
 def _context_281(out: dict) -> str:
     return (out.get("hookSpecificOutput") or {}).get("additionalContext") or ""
+
+
+def _pair_281(command: str, cfg: dict | None = ON, client: dict = CLAUDE, agent: str | None = None,
+              post_agent: str | None = "same", call: str = "tu281", failed: bool = False, posts: int = 1,
+              post_cfg: dict | None = None, stdout: str = "ok") -> tuple[dict, list[dict]]:
+    """PreToolUse, then the client's PostToolUse (or PostToolUseFailure) of the same call: the input the client ran
+    (updatedInput when PreToolUse gave one), the same session, agent and tool_use_id."""
+    extra = {"tool_use_id": call, **({"agent_id": agent} if agent else {})}
+    pre = _pre(command, client=client, cfg=cfg, **extra)
+    ran = pre.get("hookSpecificOutput", {}).get("updatedInput", {}).get("command", command)
+    who = agent if post_agent == "same" else post_agent
+    outs = [_post_281(ran, client, cfg if post_cfg is None else post_cfg, failed=failed, stdout=stdout, call=call,
+                      agent=who) for _ in range(posts)]
+    return pre, outs
+
+
+def _asked_form(pre: dict) -> bool:
+    return _decision(pre) == "ask" and "a form the hook cannot read" in pre["hookSpecificOutput"].get(
+        "permissionDecisionReason", "")
 
 
 class AgentLearnsTheReadableFormOfIssue281Tests(unittest.TestCase):
@@ -2224,49 +2246,137 @@ class AgentLearnsTheReadableFormOfIssue281Tests(unittest.TestCase):
         self.assertNotIn("Start ssh", hooks.session_context(ON, "codex"), "Codex reads the form in its refusal")
 
     def test_after_an_ask_for_an_unread_form_the_result_names_why_and_the_form_once(self):
-        out = _pre(_UNREAD_281)
-        self.assertEqual(_decision(out), "ask")
-        self.assertIn("a form the hook cannot read", out["hookSpecificOutput"]["permissionDecisionReason"])
-        context = _context_281(_post_281(_UNREAD_281))
+        pre, (out, again) = _pair_281(_UNREAD_281, posts=2)
+        self.assertTrue(_asked_form(pre), pre)
+        context = _context_281(out)
         self.assertEqual(context.count(_FORM_281), 1, context)
         self.assertEqual(context.count("asked the user before this command ran"), 1, context)
         self.assertIn("a form the hook cannot read", context)
-        self.assertIn("A read-only command in that form runs without a question.", context)
+        # it promises only the question it explains (Codex review of fad1ccef, MEDIUM-4)
+        self.assertIn("a read-only command gets no question about an unreadable ssh form; other approval rules still "
+                      "apply.", context)
+        self.assertNotIn("runs without a question", context)
         # a fixed text: no host, file, URL or reason taken from the command
         for part in ("web1", "ms281-env", "localhost", "8080", "curl"):
             self.assertNotIn(part, context)
+        self.assertNotIn(_FORM_281, json.dumps(again), "a second delivery of the same call gets nothing")
+
+    def test_the_record_of_an_ask_holds_no_session_host_call_or_command(self):
+        self.assertTrue(_asked_form(_pre(_UNREAD_281, tool_use_id="tu281")))
+        stored = Path(HOME, consent_store.STORE).read_text()
+        self.assertIn('"lessons"', stored)
+        for word in ("S1", "web1", "tu281", "curl", "ms281-env"):
+            self.assertNotIn(word, stored)
+
+    def test_the_record_decides_not_the_config_or_the_command_at_post_time(self):
+        # Codex review MEDIUM-3: consent switched off between the events still gets the lesson of the real ask
+        pre, (out,) = _pair_281(_UNREAD_281, post_cfg=_OFF_281)
+        self.assertTrue(_asked_form(pre))
+        self.assertEqual(_context_281(out).count(_FORM_281), 1)
 
     def test_the_lesson_sits_beside_a_masked_result_and_holds_no_value(self):
         token = "ghp_" + "Zq8mT3vK1pW7nR4xL0sY6uB9cD2eF5gH1jA3"
-        out = _post_281(_UNREAD_281, stdout=f"token={token}")
+        _pre_out, (out,) = _pair_281(_UNREAD_281, stdout=f"token={token}")
         context = _context_281(out)
         self.assertNotIn(token, json.dumps(out))
         self.assertIn("maisecrets masked", context)
         self.assertEqual(context.count(_FORM_281), 1, context)
 
     def test_a_failed_call_after_the_ask_gets_the_lesson_once(self):
-        out = _post_281(_UNREAD_281, failed=True, stdout="curl: (7) Failed to connect")
+        pre, (out, again) = _pair_281(_UNREAD_281, failed=True, posts=2, stdout="curl: (7) Failed to connect")
+        self.assertTrue(_asked_form(pre))
         self.assertEqual(out["hookSpecificOutput"]["hookEventName"], "PostToolUseFailure")
         self.assertEqual(_context_281(out).count(_FORM_281), 1)
+        self.assertNotIn(_FORM_281, json.dumps(again))
+
+    def test_a_subagent_ask_teaches_only_that_subagent(self):
+        pre, (main,) = _pair_281(_UNREAD_281, agent="sub281", post_agent=None)
+        self.assertTrue(_asked_form(pre))
+        self.assertNotIn(_FORM_281, json.dumps(main), "the main thread did not run that call")
+        _pre_out, (sub,) = _pair_281(_UNREAD_281, agent="sub281", call="tu281b")
+        self.assertEqual(_context_281(sub).count(_FORM_281), 1)
+
+    def test_another_call_of_the_session_gets_no_lesson(self):
+        self.assertTrue(_asked_form(_pre(_UNREAD_281, tool_use_id="tu281")))
+        self.assertNotIn(_FORM_281, json.dumps(_post_281(_UNREAD_281, call="tu281-other")))
+        self.assertEqual(_context_281(_post_281(_UNREAD_281)).count(_FORM_281), 1)
 
     def test_no_lesson_where_nothing_asked_about_the_form(self):
         cases = {"a read runs": ("ssh web1 'curl -s http://localhost:8080/health'", CLAUDE, ON),
                  "a write asks with its host": ("ssh web1 'systemctl restart nginx'", CLAUDE, ON),
                  "no ssh": ("ls -la", CLAUDE, ON),
                  "a mention is no call": ("grep -n 'ssh web1' README.md", CLAUDE, ON),
-                 "consent off": (_UNREAD_281, CLAUDE, {}),
+                 "consent off": (_UNREAD_281, CLAUDE, _OFF_281),
                  "Codex is refused with the form": (_UNREAD_281, CODEX, ON)}
         for name, (command, client, cfg) in cases.items():
-            with self.subTest(name):
-                if client is CLAUDE and cfg:
-                    self.assertNotIn("a form the hook cannot read", json.dumps(_pre(command)), "the premise")
-                self.assertNotIn(_FORM_281, json.dumps(_post_281(command, client, cfg)))
-                self.assertNotIn(_FORM_281, json.dumps(_post_281(command, client, cfg, failed=True)))
+            for failed in (False, True):
+                with self.subTest(name, failed=failed):
+                    pre, (out,) = _pair_281(command, cfg=cfg, client=client, failed=failed)
+                    self.assertFalse(_asked_form(pre) and client is CLAUDE, "the premise")
+                    self.assertNotIn(_FORM_281, json.dumps(out))
         payload = {"tool_name": "PowerShell", "tool_input": {"command": _UNREAD_281}, "session_id": "S1",
-                   "tool_response": {"stdout": "ok"}, **CLAUDE}
+                   "tool_use_id": "tu281", "tool_response": {"stdout": "ok"}, **CLAUDE}
         with mock.patch.object(hooks, "load_config", return_value={**hooks.load_config(), **ON}):
+            hooks.pre_tool(payload)
             self.assertNotIn(_FORM_281, json.dumps(hooks.HANDLERS["post-tool"](payload)),
                              "PowerShell asks with its own text (_consent_gate)")
+
+    @unittest.skipIf(os.name == "nt", "the ssh value route (C18) is POSIX only; Windows refuses a value for ssh")
+    def test_a_rewritten_value_route_gets_no_lesson_on_an_autonomous_or_approved_host(self):
+        # Opus and Codex review of fad1ccef (HIGH-1): the C18 rewrite adds ControlMaster, ControlPath and ProxyCommand,
+        # which a second read of the ran command took for an unreadable form, with no ask before
+        from maisecrets.vault import Vault
+        cfg = {**hooks.load_config(), **ON}
+        key = Vault(cfg).put("ms281-route-value-qrs", "SECRET", "test", session="S1").key
+        command = f"printf '%s' ⟦{key}⟧ | ssh web1 'cat > /etc/app/token'"
+        pre, outs = _pair_281(command, cfg={**ON, "ssh_autonomous_hosts": ["web1"]}, failed=False)
+        self.assertFalse(_asked_form(pre))
+        self.assertNotIn(_FORM_281, json.dumps(outs))
+        with mock.patch.object(hooks, "load_config", return_value={**hooks.load_config(), **ON}):
+            hooks.user_prompt({"prompt": "maisecrets: allow ssh web1", "session_id": "S1", **CLAUDE})
+        self.assertTrue(consent_store.covered("S1", None, ["web1"]))
+        for failed in (False, True):
+            with self.subTest("session approval", failed=failed):
+                pre, outs = _pair_281(command, call=f"tu281-{failed}", failed=failed)
+                self.assertFalse(_asked_form(pre))
+                self.assertNotIn(_FORM_281, json.dumps(outs))
+
+    def test_a_long_command_learns_to_shorten_and_a_transport_setting_learns_nothing(self):
+        long_cmd = "echo " + "a" * (ssh_consent.MAX_READ + 10) + "; ssh web1 uptime"
+        pre, (out,) = _pair_281(long_cmd)
+        self.assertTrue(_asked_form(pre), "the premise: a line over the limit asks")
+        context = _context_281(out)
+        self.assertIn("too long for maisecrets to read its ssh call", context)
+        self.assertNotIn("a form the hook cannot read", context)
+        self.assertEqual(context.count(_FORM_281), 1)
+        pre, (out,) = _pair_281("export GIT_SSH_COMMAND='ssh -i ./ms281-key'; git push origin main", call="tu281g")
+        self.assertTrue(_asked_form(pre), "the premise: a transport setting asks")
+        self.assertNotIn("asked the user", json.dumps(out), "ssh HOST would not help with a transport setting")
+
+    def test_a_script_that_names_a_path_under_dot_ssh_learns_the_file_tool_not_the_ssh_form(self):
+        # field case of the same day: an edit script whose text named a path under ~/.ssh asked, with no ssh call
+        cases = {"a command that can change ~/.ssh": ("sed -i 's/a/b/' ms281-notes.txt ~/.ssh/ms281_known", "tu281s"),
+                 "a write into ~/.ssh": ("cat ms281-notes.txt > ~/.ssh/ms281_note", "tu281w")}
+        for why, (command, call) in cases.items():
+            with self.subTest(why):
+                pre, (out,) = _pair_281(command, call=call)
+                self.assertIn(f"cannot read ({why}", pre["hookSpecificOutput"]["permissionDecisionReason"],
+                              "the premise: the reason as ssh_consent gives it")
+                context = _context_281(out)
+                self.assertIn("its text names a path under ~/.ssh", context)
+                self.assertIn("use the client's file edit tool", context)
+                self.assertIn("a real change to ~/.ssh still asks.", context)
+                self.assertNotIn(_FORM_281, context, "no ssh call: the ssh form is no help")
+                self.assertNotIn("ms281", context)
+
+    def test_a_result_with_no_record_parses_nothing(self):
+        # Opus review MEDIUM-2: the second parse cost up to 0.6 s per result; with no record nothing is classified
+        boom = mock.Mock(side_effect=AssertionError("classified at post time"))
+        with mock.patch.object(ssh_consent, "classify", boom), mock.patch.object(hooks, "_parse_for_consent", boom):
+            for failed in (False, True):
+                out = _post_281(_UNREAD_281, failed=failed)
+                self.assertNotIn(_FORM_281, json.dumps(out))
+        boom.assert_not_called()
 
     def test_codex_keeps_its_refusal_with_the_form(self):
         out = _pre(_UNREAD_281, client=CODEX)
