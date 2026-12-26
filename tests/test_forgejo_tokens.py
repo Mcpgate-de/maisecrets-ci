@@ -937,7 +937,8 @@ class KeywordStartTests(unittest.TestCase):
         tok = access_token(671)
         unit = {"gitea-access-token-label": "x gitea GITEA_TOKEN=%s y forgejo " % tok,
                 "gitea-access-token-created": "Access token was successfully created: %s gitea " % tok}
-        dense = {"gitea-access-token-label": "gitea", "gitea-access-token-created": "Access token was successfully created: x "}
+        dense = {"gitea-access-token-label": "gitea",
+                 "gitea-access-token-created": "Access token was successfully created: x "}
         for rid, rule in self.rules().items():
             for n in (cap // 3 - 1, cap // 3, cap // 3 + 1, cap, 3 * cap):
                 text = unit[rid] * n + dense[rid] * cap + unit[rid] * 3
