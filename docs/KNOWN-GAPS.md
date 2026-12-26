@@ -134,9 +134,17 @@ a to-do.
   length and filter. With no label they are words (`Token expired <value>` stays in the clear unless another rule
   finds the value). An OAuth 1.0 list (`OAuth oauth_consumer_key="…", oauth_signature="…"`) gives no value to the
   word; its pairs are read by the other rules, and `oauth_signature` stays in the clear. After `Digest` only the
-  `response=` digest (32 to 128 hex digits) is masked, within 400 characters of the word; a lone value after
-  `Digest` is no Digest credential and stays in the clear unless its shape is a known token. In a field, a Digest
-  list is read only at the start of the value.
+  `response` parameter is masked (32, 40, 64 or 128 hex digits); nonce, cnonce, opaque and uri stay text. A lone
+  value after `Digest` is no Digest credential and stays in the clear unless its shape is a known token. In a field,
+  a Digest list is read only at the start of the value. The label must stand at most 96 characters before `Digest`
+  (blanks included). These shapes stay in the clear:
+  - the value of a HAR or Postman entry in a parsed object (findings_by_leaf): `{"name": "Authorization", "value":
+    "Token <value>"}` gives the value a field of its own, named `value`, and the name is in the sibling field. In
+    the raw text the quoted name before the comma counts as the label. In layout json a header pair of Sentry
+    (`[["Authorization", "Token <value>"]]`) is a list of its own too.
+  - a scheme word and its value on two lines (`Authorization: Token` and the value on a continued line).
+  - the name service drops a name `OAuth` (or `Token`, since #243) right before the stand-in of a credential, also
+    outside a header; after a title, in a span of two words or before another stand-in it stays a name.
 - **A private key after a key cut short (#252).** A key cut short is a BEGIN line with no END line. A full key after
   it is masked when its body reads as key material (docs/DETECTION.md). These keys after a cut key stay in the clear,
   as in the release before #252:

@@ -1,8 +1,10 @@
 """#282: after an Authorization or Proxy-Authorization label, the scheme words Token (Django REST framework, several
 SaaS APIs) and OAuth (Transifex and other providers whose token_type is "OAuth") read in any case as Bearer and Basic
 do: auth-scheme-any-case masks the value after them with the same value class, minimum length and filter. Digest
-carries a list of key=value pairs (RFC 7616); the rule masks its response= digest and reads no lone value after
-the word. With no label, all of these words are prose."""
+carries a list of key=value pairs (RFC 7616); auth-digest-response (digest_auth.py) masks the response parameter of
+the list and reads no lone value after the word. With no label, all of these words are prose. The label also counts
+with an HTTP_ prefix and as a quoted name before a comma (a header pair, a HAR or Postman entry). No character that
+next masks after Bearer or Basic is lost (NoLossTests, tests/data/auth_282_next.json)."""
 from __future__ import annotations
 
 import io
@@ -23,10 +25,12 @@ Path(_isolate.HOME, "config.json").write_text('{"backend": "jsonfile", "allow_pl
 
 from maisecrets import detect, hooks  # noqa: E402
 from maisecrets.detection import late_rules, leaves, remote  # noqa: E402
+import _auth_282_corpus  # noqa: E402
 import _auth_scheme_corpus  # noqa: E402
 from _hygiene import CLAUDE  # noqa: E402
 
 RULE = "auth-scheme-any-case"
+DIGEST_RULE = "auth-digest-response"
 # synthetic, self-naming values, built from parts (scan_tree)
 VALUE = "tok" + "entest" + "9f3a7c1e5b" * 3
 OAUTH_VALUE = "1/" + "oauthtest" + "7c1e5b9f3a" * 3
@@ -47,6 +51,11 @@ DIGEST = ('{s} username="Mufasa", realm="http-auth@example.org", uri="/dir/index
 
 def spans(text: str, channel: str, **kw) -> list:
     return [(m.start, m.end, m.kind) for m in detect.findings(text, channel=channel, **kw)]
+
+
+def covers(found, a: int, b: int) -> bool:
+    """Whether the spans (start, end, ...) cover each character of [a, b), joined where they touch."""
+    return any(x <= a and b <= y for x, y in _auth_282_corpus.runs(g[:2] for g in found))
 
 
 def run_hook(event: str, payload: dict) -> dict:
@@ -174,15 +183,106 @@ class TokenAndOAuthSchemeTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(spans(text, "tool"), [])
 
-    def test_an_oauth_one_header_is_no_value_after_the_word(self):
-        # OAuth 1.0 (RFC 5849 3.5.1) puts a list after the word: the rule takes no part of it (an underscore is no
-        # character of the value class), and the rules of next read its pairs as before
+    def test_an_oauth_one_list_is_no_value_after_the_word(self):
+        # OAuth 1.0 (RFC 5849 3.5.1) puts oauth_name="value" pairs after the word. The value class holds the
+        # underscore, so the rule refuses a parameter name with an equals sign after it; the rules of next read the
+        # pairs as before. After a label in the text, and as the value of an Authorization field (codex round 1, L1)
         for s in ("OAuth", "oauth", "Token"):
-            for text in ('Authorization: ' + s + ' oauth_consumer_key="ck", oauth_signature_method="HMAC-SHA1"',
-                         '{"Authorization": "' + s + ' OAUTH_consumer_key=\\"ck\\", oauth_nonce=\\"n\\""}'):
+            for cred in (s + ' oauth_consumer_key="ck", oauth_signature_method="HMAC-SHA1"',
+                         s + " oauth_consumer_key=ck,oauth_nonce=n", s + ' OAUTH_consumer_key = "ck"'):
+                for text in ("Authorization: " + cred, json.dumps({"Authorization": cred})):
+                    with self.subTest(text=text):
+                        self.assertNotIn(RULE, [g[2] for g in spans(text, "tool")])
+                f = [(0, len(cred), ("headers", "Authorization"))]
+                with self.subTest(field=cred):
+                    self.assertNotIn(RULE, [g[2] for g in spans(cred, "tool", fields=f)])
+                    for layout in ("lines", "json"):
+                        got = leaves.findings_by_leaf(detect.Detector(), {"Authorization": cred}, "tool",
+                                                      layout=layout)
+                        self.assertNotIn(RULE, [m.kind for _leaf, m in got], layout)
+
+    def test_an_opaque_value_that_starts_with_oauth_is_masked(self):
+        # codex round 1, H3: only an OAuth 1.0 parameter (a name and an equals sign) is no value; an opaque token
+        # with the prefix oauth_ is masked as after Bearer, also with base64 padding
+        for v in ("oauth_" + VALUE, "oauth_" + VALUE + "==", "OAUTH_" + VALUE + "=", "oauth_" + "Ab12Cd34Ef56Gh78="):
+            for s in ("Token", "OAuth", "oauth"):
+                for text in ("Authorization: " + s + " " + v, json.dumps({"authorization": s + " " + v})):
+                    at = text.index(v)
+                    with self.subTest(text=text):
+                        self.assertTrue(covers(spans(text, "tool"), at, at + len(v)))
+                cred = s + " " + v
+                f = [(0, len(cred), ("authorization",))]
+                with self.subTest(field=cred):
+                    self.assertTrue(covers(spans(cred, "tool", fields=f), len(s) + 1, len(cred)))
+
+    def test_a_bearer_value_inside_a_token_or_oauth_field_is_still_masked(self):
+        # codex round 1, H2: the Token and OAuth parts of a field are found apart from the Bearer and Basic parts,
+        # so a Token or OAuth match never hides a Bearer match inside it
+        for head in ("OAuth oauth_testprefix/", "Token oauth_x/", "token abc/", "OAuth x "):
+            for b in ("bearer", "Bearer", "BASIC"):
+                text = head + b + " " + VALUE
+                at = text.index(VALUE)
+                f = [(0, len(text), ("authorization",))]
                 with self.subTest(text=text):
-                    self.assertNotIn(RULE, [g[2] for g in spans(text, "tool")])
-                    self.assertNotIn(RULE, [g[2] for g in spans(text, "tool", fields=[(0, len(text), ("a",))])])
+                    self.assertTrue(covers(spans(text, "tool", fields=f), at, len(text)))
+                    self.assertTrue(covers(spans(text, "prompt", fields=f), at, len(text)))
+                    for layout in ("lines", "json"):
+                        got = leaves.findings_by_leaf(detect.Detector(), {"authorization": text}, "tool",
+                                                      layout=layout)
+                        self.assertTrue(covers([(m.start, m.end) for _leaf, m in got], at, len(text)), layout)
+
+    def test_a_json_escaped_slash_inside_the_value_is_masked_with_it(self):
+        # codex round 1, M1: JSON may write a slash as \/; the value goes on after it, in the raw JSON text, in JSON
+        # inside JSON and in the decoded field
+        for s in ("Token", "OAuth", "oauth", "Bearer", "bearer"):
+            raw = '{"authorization": "' + s + " " + VALUE + '\\/testtail1234"}'
+            inner = json.dumps(raw)
+            for text, v in ((raw, VALUE + "\\/testtail1234"), (inner, VALUE + "\\\\/testtail1234")):
+                at = text.index(v)
+                for channel in ("tool", "prompt"):
+                    with self.subTest(text=text, channel=channel):
+                        self.assertTrue(covers(spans(text, channel), at, at + len(v)))
+            value = json.loads(raw)["authorization"]
+            at = value.index(VALUE)
+            for layout in ("lines", "json"):
+                got = leaves.findings_by_leaf(detect.Detector(), json.loads(raw), "tool", layout=layout)
+                with self.subTest(s=s, layout=layout):
+                    self.assertTrue(covers([(m.start, m.end) for _leaf, m in got], at, len(value)))
+            f = [(raw.index(s), len(raw) - 2, ("authorization",))]
+            with self.subTest(s=s, fields=True):
+                self.assertTrue(covers(spans(raw, "tool", fields=f), raw.index(VALUE), len(raw) - 2))
+
+    def test_a_header_pair_a_har_entry_and_a_cgi_name_read_as_a_label(self):
+        # Opus round 1, H1: a quoted name with its value after a comma (setRequestHeader, a header list of Sentry, a
+        # HAR or Postman entry) and the CGI name HTTP_AUTHORIZATION (Django request.META)
+        frames = ("xhr.setRequestHeader('Authorization', '{s} {t}');",
+                  'conn.setRequestProperty("Authorization", "{s} {t}");',
+                  '[["Authorization", "{s} {t}"], ["Host", "x"]]',
+                  "[('authorization', '{s} {t}')]", '{{"name": "Authorization", "value": "{s} {t}"}}',
+                  '{{"name":"authorization","value":"{s} {t}"}}', "{{'name': 'Authorization', 'value': '{s} {t}'}}",
+                  '{{"key": "Authorization", "value": "{s} {t}", "type": "text"}}',
+                  '{{\\"name\\": \\"Authorization\\", \\"value\\": \\"{s} {t}\\"}}',
+                  '{{"HTTP_AUTHORIZATION": "{s} {t}"}}', "{{'HTTP_AUTHORIZATION': '{s} {t}', 'HTTP_HOST': 'x'}}",
+                  '{{"HTTP_PROXY_AUTHORIZATION": "{s} {t}"}}')
+        for s in ("Token", "OAuth", "bearer"):
+            for f in frames:
+                text = f.format(s=s, t=VALUE)
+                at = text.index(VALUE)
+                for channel in ("tool", "prompt"):
+                    with self.subTest(text=text, channel=channel):
+                        self.assertTrue(covers(spans(text, channel), at, at + len(VALUE)))
+        for name in ("HTTP_AUTHORIZATION", "http_proxy_authorization"):
+            obj = {"META": {name: "Token " + VALUE}}
+            for layout in ("lines", "json"):
+                got = leaves.findings_by_leaf(detect.Detector(), obj, "tool", layout=layout)
+                with self.subTest(name=name, layout=layout):
+                    self.assertTrue(covers([(m.start, m.end) for _leaf, m in got], 6, 6 + len(VALUE)))
+        for text in ('["Authorization", "Token based authentication-is-on"]', "setRequestHeader('Authorization', tok)",
+                     '{"name": "Authorization", "value": "Token ${API_TOKEN}"}', '"Authorization", "Token", "' + VALUE
+                     + '"', '{"name": "Authorization", "note": "Token ' + VALUE + '"}', "XHTTP_AUTHORIZATION=Token x",
+                     '"Authorization", "Basic usage of the key is documented"'):
+            with self.subTest(text=text):
+                self.assertNotIn(RULE, [g[2] for g in spans(text, "tool")])
 
     def test_a_rails_token_list_keeps_its_value_masked_by_the_rules_of_next(self):
         # ActionController::HttpAuthentication::Token: `Token token="<value>", nonce="..."`; `token=` is shorter
@@ -194,9 +294,16 @@ class TokenAndOAuthSchemeTests(unittest.TestCase):
         self.assertIn((at, at + len(VALUE)), [g[:2] for g in got])
 
     def test_an_auth_scheme_word_oauth_before_a_stand_in_is_no_person(self):
-        text = "OAuth \u27e6SECRET_c1\u27e7"
-        self.assertTrue(remote.is_auth_scheme_before_stand_in(text, 0, 5))
+        stand_in = "\u27e6SECRET_c1\u27e7"
+        self.assertTrue(remote.is_auth_scheme_before_stand_in("OAuth " + stand_in, 0, 5))
+        # codex round 1, L2: the check reads no header, as for Token since #243: a bare name OAuth right before the
+        # stand-in of a credential is no person (docs/KNOWN-GAPS.md). A name after a title, a span of two words and
+        # a word before any other stand-in stay a name
         self.assertFalse(remote.is_auth_scheme_before_stand_in("OAuth was here", 0, 5))
+        self.assertFalse(remote.is_auth_scheme_before_stand_in("Mr OAuth " + stand_in, 3, 8))
+        self.assertFalse(remote.is_auth_scheme_before_stand_in("Anna OAuth " + stand_in, 0, 10))
+        self.assertFalse(remote.is_auth_scheme_before_stand_in("OAuth \u27e6EMAIL_c1\u27e7", 0, 5))
+        self.assertFalse(remote.is_auth_scheme_before_stand_in("OAuth \u27e6NAME_c2\u27e7", 0, 5))
 
     def test_the_late_hint_of_a_field_reads_the_new_words(self):
         for s in ("token", "OAUTH", "Digest"):
@@ -207,19 +314,83 @@ class DigestTests(unittest.TestCase):
     """Digest (RFC 7616): the response is the digest of the password, the nonce and the request. With the nonce,
     the realm and the user in the same header it allows an offline guess of the password, so it is masked. A lone
     value after the word is no Digest credential: the rule does not read it (a known token shape is still masked by
-    its own rule)."""
+    its own rule). The rule is auth-digest-response; auth-scheme-any-case reads no Digest list."""
 
     def test_the_response_of_a_digest_header_is_masked_in_any_case(self):
         for r in (DIGEST_MD5, DIGEST_SHA256, DIGEST_MD5.upper()):
             for s in ("Digest", "digest", "DIGEST"):
                 cred = DIGEST.format(s=s, r=r)
                 for text in ("Authorization: " + cred, "Proxy-Authorization: " + cred + "\nnext",
-                             json.dumps({"authorization": cred}), json.dumps(json.dumps({"Authorization": cred}))):
+                             json.dumps({"authorization": cred}), json.dumps(json.dumps({"Authorization": cred})),
+                             "HTTP_AUTHORIZATION=" + cred, "GET / HTTP/1.1\\r\\nAuthorization: " + cred + "\\r\\n"):
                     at = text.index(r)
                     for channel in ("tool", "prompt"):
                         with self.subTest(text=text[:40], r=r, channel=channel):   # the user name: rules of next
-                            self.assertEqual([g for g in spans(text, channel) if g[2] == RULE or g[1] > at],
-                                             [(at, at + len(r), RULE)])
+                            got = spans(text, channel)
+                            self.assertEqual([g for g in got if g[2] == DIGEST_RULE or g[1] > at],
+                                             [(at, at + len(r), DIGEST_RULE)])
+                            self.assertNotIn(RULE, [g[2] for g in got])
+
+    def test_only_a_parameter_of_the_list_is_the_response(self):
+        # codex round 1, H4: a response= inside a quoted value (uri, nonce, an escaped quote) is no parameter; the
+        # parameter after it is the response. nonce, cnonce and opaque stay text
+        other = "a1b2c3d4" * 4
+        for head in ('uri="/x?response=' + other + '"', 'nonce="response=' + other + '"',
+                     'uri="/a\\"response=' + other + '\\"b"', 'opaque="x, response=' + other + ', y"',
+                     'cnonce="' + other + '"', 'nonce="' + other + '"'):
+            cred = 'Digest username="u", ' + head + ', qop=auth, response="' + DIGEST_MD5 + '"'
+            for text in ("Authorization: " + cred, json.dumps({"authorization": cred})):
+                at = text.index(DIGEST_MD5)
+                with self.subTest(text=text):
+                    got = [g for g in spans(text, "tool") if g[2] == DIGEST_RULE]
+                    self.assertEqual(got, [(at, at + len(DIGEST_MD5), DIGEST_RULE)])
+
+    def test_the_list_ends_at_its_header_or_field(self):
+        # codex round 1, H1: the list never reads into the next field or header. The Bearer value of the next field
+        # keeps its span, and a response= in another field is no response
+        resp = "response=" + DIGEST_MD5
+        bearer = "bearer " + VALUE
+        for text in ('{"Authorization": "Digest username=test", "Proxy-Authorization": "' + bearer + '", "message": "'
+                     + resp + '"}', "Authorization: Digest username=test\nProxy-Authorization: " + bearer + "\nx: "
+                     + resp, 'Authorization: Digest username="u" Authorization: ' + bearer + ", " + resp,
+                     "{'Authorization': 'Digest username=u', 'x': '" + resp + "'}",
+                     'Authorization: Digest a="Authorization: Digest ' + resp + '"', "Authorization: Digest x\n" + resp,
+                     'Authorization: Digest username="u",\nresponse="' + DIGEST_MD5 + '"'):
+            for channel in ("tool", "prompt"):
+                with self.subTest(text=text, channel=channel):
+                    got = spans(text, channel)
+                    self.assertNotIn(DIGEST_RULE, [g[2] for g in got])
+                    if VALUE in text:
+                        at = text.index(VALUE)
+                        self.assertTrue(covers(got, at, at + len(VALUE)))
+
+    def test_a_long_or_continued_list_gives_its_response(self):
+        # codex round 1, M2: no window; a header line continued with a line break and a blank (also escaped in JSON)
+        for head in ('uri="/' + "a" * 420 + '", ', 'nonce="' + "n" * 5000 + '", ', "a=b, " * 300,
+                     'username="u",\r\n  nonce="n",\r\n  ', 'username="u",\n\tnonce="n",\n ', 'username="u"\r\n ,',
+                     'username="u"\r\n '):
+            cred = "Digest " + head + 'response="' + DIGEST_MD5 + '"'
+            for text in ("Authorization: " + cred, json.dumps({"authorization": cred})):
+                at = text.index(DIGEST_MD5)
+                with self.subTest(text=text[:60]):
+                    got = [g for g in spans(text, "tool") if g[2] == DIGEST_RULE]
+                    self.assertEqual(got, [(at, at + len(DIGEST_MD5), DIGEST_RULE)])
+
+    def test_a_hex_response_of_a_digest_length_is_masked_and_no_other(self):
+        # codex round 1, M3: 32, 40, 64 or 128 hex digits, letters only too; no prose filter. 40 (SHA-1) is no
+        # algorithm of RFC 7616, but some servers send it, and the list leaves no other reading of it
+        for n in range(30, 131):
+            for r in (("abcdefab" * 17)[:n], (DIGEST_MD5 * 5)[:n], ("0123456789" * 13)[:n]):
+                text = 'Authorization: Digest username="u", response="' + r + '"'
+                at = text.index(r)
+                want = [(at, at + n, DIGEST_RULE)] if n in (32, 40, 64, 128) else []
+                with self.subTest(n=n, r=r[:8]):
+                    rule = [x for x in detect.rules() if x.id == DIGEST_RULE]
+                    self.assertEqual([(m.start, m.end, m.kind) for m in detect.scan(text, channel="tool",
+                                                                                   rule_list=rule)], want)
+                    self.assertEqual([g for g in spans(text, "tool") if g[2] == DIGEST_RULE], want)
+        text = 'Authorization: Digest username="u", response="' + DIGEST_MD5[:-1] + 'g"'
+        self.assertNotIn(DIGEST_RULE, [g[2] for g in spans(text, "tool")])
 
     def test_the_response_of_a_digest_field_is_masked_at_every_entry_point(self):
         cred = DIGEST.format(s="Digest", r=DIGEST_MD5)
@@ -228,7 +399,7 @@ class DigestTests(unittest.TestCase):
         f = [(0, len(cred), ("headers", "Authorization"))]
 
         def mine(ms):
-            return [(m.start, m.end) for m in ms if m.kind == RULE]
+            return [(m.start, m.end) for m in ms if m.kind == DIGEST_RULE]
         self.assertEqual(mine(detect.findings(cred, channel="tool", fields=f)), want)
         self.assertEqual(mine(detect.findings(cred, channel="prompt", fields=f)), want)
         self.assertEqual(mine(detect.Detector().findings_with(cred, "tool", fields=f).findings), want)
@@ -242,25 +413,53 @@ class DigestTests(unittest.TestCase):
                      "WWW-Authenticate: " + cred, "Authorization: Digest authentication",
                      'Authorization: Digest username="u", response="short"',
                      'Authorization: Digest username="u", response="' + "zq9f3a7c1e5b" * 3 + '"',
-                     'Authorization: Digest username="u", xresponse="' + DIGEST_MD5 + '"'):
+                     'Authorization: Digest username="u", xresponse="' + DIGEST_MD5 + '"',
+                     "Authorization: none\nWWW-Authenticate: " + cred, "authorization required, " + cred):
             for channel in ("tool", "prompt"):
                 with self.subTest(text=text[:60], channel=channel):
-                    self.assertNotIn(RULE, [g[2] for g in spans(text, channel)])
+                    kinds = [g[2] for g in spans(text, channel)]
+                    self.assertNotIn(RULE, kinds)
+                    self.assertNotIn(DIGEST_RULE, kinds)
 
     def test_the_digest_list_scans_in_linear_time(self):
-        # the run after Digest is bounded at 400 characters: long lists, many labels on one line, many lines
+        # each list is read once, and a list read is not read again from inside it: long lists, many labels on one
+        # line, labels inside quoted values, many lines, a run of blanks after the word
         from _timing import assert_linear
         scan = lambda t: detect.findings(t, channel="tool")   # noqa: E731
+        resp = ', response="' + DIGEST_MD5 + '"'
         assert_linear(self, scan, lambda n: "Authorization: Digest " + "a=b, " * (n // 5) + "response=x", 64000)
-        assert_linear(self, scan, lambda n: ("Authorization: Digest x " * (n // 24 + 1))[:n], 64000)
+        assert_linear(self, scan, lambda n: ("Authorization: Digest response=x " * (n // 33 + 1))[:n], 64000)
+        assert_linear(self, scan, lambda n: ('Authorization: Digest a="' * (n // 25 + 1))[:n] + resp, 64000)
+        assert_linear(self, scan, lambda n: 'Authorization: Digest a="' + "\\\\\\" * (n // 3) + '"' + resp, 64000)
         line = "Authorization: Digest " + DIGEST.format(s="", r=DIGEST_MD5)[:300] + "\n"
         assert_linear(self, scan, lambda n: (line * (n // len(line) + 1))[:n], 64000)
+        assert_linear(self, scan, lambda n: "Authorization: Digest" + " " * n + "response=" + DIGEST_MD5, 64000)
 
     def test_a_lone_value_after_digest_with_a_token_shape_is_masked_by_its_shape(self):
         tok = "gh" + "p_" + "Dg282" + "a1B2c3D4e5" * 3 + "z"
         text = "Authorization: Digest " + tok
         at = text.index(tok)
         self.assertEqual([g[:2] for g in spans(text, "tool")], [(at, len(text))])
+
+
+class NoLossTests(unittest.TestCase):
+    """Each character that next (b2021045) masks after Bearer or Basic stays masked: the corpus of tests/
+    _auth_282_corpus.py (the frames of #243 and #282 and the probes of both reviews of round 1), in both channels and
+    as the value of an Authorization field at three entry points. The tree may mask more, never less."""
+
+    def test_the_tree_covers_every_character_that_next_covers(self):
+        with open(_auth_282_corpus.SNAPSHOT) as f:
+            snap = json.load(f)
+        self.assertEqual(snap["corpus_sha256"], _auth_282_corpus.corpus_digest(), "the corpus changed: write the "
+                         "snapshot again (tests/_auth_282_corpus.py)")
+        self.assertTrue(snap["commit"].startswith(_auth_282_corpus.BASE))
+        tree = _auth_282_corpus.covered(detect, leaves)
+        self.assertEqual(sorted(tree), sorted(snap["cases"]))
+        self.assertGreater(sum(bool(v) for v in snap["cases"].values()), 200)   # the base masks most inputs
+        for key, runs in snap["cases"].items():
+            for a, b in runs:
+                with self.subTest(key=key, run=(a, b)):
+                    self.assertTrue(any(x <= a and b <= y for x, y in tree[key]), tree[key])
 
 
 if __name__ == "__main__":

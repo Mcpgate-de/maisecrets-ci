@@ -24,6 +24,15 @@ _NOT_CJK_WORD = "(?![" + _CJK + "])\\w"
 
 _CJK_CHAR_RE = _LazyRx("[" + _CJK + "]")
 
+# an Authorization or Proxy-Authorization label up to its value, with no quote of the value (auth-scheme-any-case,
+# digest_auth.py): after an escaped line break or tab of JSON text, or no token character or quote. An HTTP_ prefix
+# (a CGI or Django request), and a quoted name with its value after a comma (a header pair, a HAR or Postman entry)
+AUTH_LABEL = (r"(?:(?:(?<=(?<!\\)\\[nrt])|(?<=(?<!\\)\\\\\\[nrt])|(?<=(?<!\\)\\\\\\\\\\[nrt])"
+              r"|(?<![\w!#$%&*+.^|~-])(?<![\w!#$%&'*+.^|~`-]['`]))"
+              r"(?ai:(?:http_)?(?:proxy[-_])?authorization)(?:(?:\\?[\"'])?\]?[ \t]*[:=]"
+              r"|\\?[\"'][ \t]*,[ \t]*(?:\\?[\"'](?ai:value)\\?[\"'][ \t]*:)?)"
+              r"[ \t\u200b-\u200d\u2060\ufeff]*)")
+
 
 def _has_cjk(text: str) -> bool:
     return not text.isascii() and _CJK_CHAR_RE.search(text) is not None
@@ -390,17 +399,17 @@ OWN_RULES: list[dict] = [
     # it in the prompt channel, as it does not stop auth-scheme there. ASCII case only (?ai): no dotless i, no long s.
     # After an escaped line break or tab of JSON text (a raw HTTP request in a tool result) the label counts too: an
     # odd run of one, three or five backslashes before n, r or t (an even run is an escaped backslash).
-    # Token and OAuth (a token_type of some providers) read as Bearer (#282), but not an OAuth 1.0 list (oauth_ pairs,
-    # RFC 5849). Digest (RFC 7616) carries key=value
-    # pairs: only its response= digest, 32 to 128 hex digits, is the value; a lone value after Digest is none
+    # Token and OAuth (a token_type of some providers) read as Bearer (#282), but not an OAuth 1.0 parameter
+    # (oauth_name=value, RFC 5849). A JSON-escaped slash (\/) is part of the value
     {"id": "auth-scheme-any-case", "type": "SECRET", "secret_group": 1, "late": True,
-     "regex": r"(?:(?:(?<=(?<!\\)\\[nrt])|(?<=(?<!\\)\\\\\\[nrt])|(?<=(?<!\\)\\\\\\\\\\[nrt])"
-              r"|(?<![\w!#$%&*+.^|~-])(?<![\w!#$%&'*+.^|~`-]['`]))"
-              r"(?ai:(?:proxy-)?authorization)(?:\\?[\"'])?\]?[ \t]*[:=]"
-              r"[ \t\u200b-\u200d\u2060\ufeff]*(?:\\?[\"'`])?)"
-              r"(?<![\w-])(?:(?ai:Bearer|Basic)[ \t]+|(?ai:Token|OAuth)[ \t]+(?!(?ai:oauth_))"
-              r"|(?ai:Digest)[ \t]+[^\n]{0,400}?(?<![\w-])(?ai:response)[ \t]*=[ \t]*\\{0,5}[\"']?"
-              r"(?=[0-9A-Fa-f]{32,128}(?![\w.~+/=-])))([A-Za-z0-9._~+/=-]{16,})"},
+     "regex": AUTH_LABEL + r"(?:\\?[\"'`])?"
+              r"(?<![\w-])(?:(?ai:Bearer|Basic)[ \t]+|(?ai:Token|OAuth)[ \t]+"
+              r"(?!(?ai:oauth)_[a-z_]+[ \t]*=[ \t]*(?:\\{0,5}[\"'])?[\w%.~+/-]))"
+              r"((?:[A-Za-z0-9._~+/=-]|\\{1,3}/){16,})"},
+    # the response of an HTTP Digest credential (RFC 7616 3.4) after the same label: a parameter of the list, never a
+    # text inside a quoted value. digest_auth.py reads the list; the regex gives the literal for the prefilter
+    {"id": "auth-digest-response", "type": "SECRET", "secret_group": 1, "late": True,
+     "regex": r"(?ai:response)[ \t]*=[ \t]*(?:\\{0,7}[\"'])?([0-9A-Fa-f]{32,128})"},
     # token formats whose literal prefix is shorter than four characters, so not in rules/prefixes.txt (0.6.20). The
     # character after the prefix is checked by a lookbehind written after the prefix, so the regex still starts with
     # its literal and the engine skips a text without it. Sources: crates.io and NuGet from Nosey Parker (Apache-2.0),
