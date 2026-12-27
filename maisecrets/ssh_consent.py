@@ -1998,7 +1998,8 @@ def _outer_at(command: str, segs: list[dict], k: int, first: list) -> "int | Non
             p, joined = p - 1, True          # a backslash continues the line: both are blank
         p -= 1
     if p and command[p - 1] == "=":
-        return None                          # x=$(date) ssh web1: an assignment, then the command
+        # x=$(date) ssh web1: an assignment, then the command. a= \⏎ $(t): bash joins a= $(t), so the views differ, ask
+        return first[opener] if joined else None
     if not p or command[p - 1] in ";&|(":
         return _DYN
     b = p - next((len(w) for w in _KW if command.endswith(w, 0, p)), 0)
@@ -2032,6 +2033,9 @@ def _command_position(command: str, b: int, join: bool = True) -> bool:
         if not w:
             return False                     # echo then: no command word
         b = q - len(w)                       # a } of a group, or fi, done, esac before it: a command word itself?
+        q = _back(command, b) if join else b
+        if q and command[q - 1] not in " \t\n;&|()":
+            return False                     # }}, fifi, done}, }\⏎}: one word to bash, no closer
 
 
 def _back(command: str, q: int) -> int:
