@@ -585,8 +585,9 @@ _RUNS_ARG = re.compile(r"(?:^|[;&|(\n]|\b(?:exec|then|do|else|time|nohup|sudo|en
 
 
 def _deny_lines(text: str) -> str | None:
-    """_deny_hit for the airbag _deep, linear for the patterns of _DENY_NEEDS (#289 round 4). On the joined line, a
-    long line of mkfs words and a device after a `;` took 20 ms at 8 KB: each word scanned the rest of its command."""
+    """_deny_hit for the airbag _deep (#289 round 4): the patterns of _DENY_NEEDS run on parts of the text that are
+    linear in total. On the joined line, a long line of mkfs words and a device after a `;` took 20 ms at 8 KB: each
+    word scanned the rest of its command. The dd pattern itself still scans its line from each dd word (#292)."""
     from .ssh_consent import _DENY, _DENY_NEEDS
     for name, rx in _DENY:
         need = _DENY_NEEDS.get(name)

@@ -163,7 +163,10 @@ class SubstitutionChainTests(unittest.TestCase):
                      "echo a | $(t) echo $(u) ssh h rm -r x", "($(t) echo $(u) ssh h rm -r x)",
                      "if true; then $(t) echo $(u) ssh h rm -r x; fi",
                      "while true; do $(t) echo $(u) ssh h rm -r x; done",
-                     "if true; then true; else $(t) echo $(u) ssh h rm -r x; fi"):
+                     "if true; then true; else $(t) echo $(u) ssh h rm -r x; fi",
+                     # bash takes then after ) and } (Gate B of eeb4fd55: none there), and after a line break
+                     "if (true) then $(t) echo $(u) ssh h uptime; fi",
+                     "if { true; } then $(t) echo $(u) ssh h uptime; fi", "if a\nthen $(t) echo $(u) ssh h uptime"):
             with self.subTest(line):
                 segs = parse(line)[0]
                 k = next(i for i, sg in enumerate(segs) if "ssh" in line[sg["start"]:sg["end"]])
@@ -175,7 +178,9 @@ class SubstitutionChainTests(unittest.TestCase):
             with self.subTest(word):
                 self.assertEqual(kind(f"echo {word} $(a) echo $(b) ssh h uptime"), "none")
         for line in ("echo do $(a) printf %s $(a) ssh -i ~/.ssh/key h uptime",
-                     "true; else$(a) echo $(a) ssh -i ~/.ssh/key h uptime"):
+                     "true; else$(a) echo $(a) ssh -i ~/.ssh/key h uptime",
+                     "true; }else $(a) echo $(a) ssh -i ~/.ssh/key h uptime",    # }else is one word, no }
+                     "echo } then $(a) echo $(a) ssh -i ~/.ssh/key h uptime"):   # } is an argument of echo
             with self.subTest(line):
                 self.assertEqual(kind(line), "unknown")
 

@@ -2098,11 +2098,16 @@ def _outer_at(command: str, segs: list[dict], k: int, first: list) -> "int | Non
     if not p or command[p - 1] in ";&|(":
         return _DYN
     if command.endswith(_KW, 0, p):          # then, do, else: a command position only where the word is a command word
-        q = p - len(next(w for w in _KW if command.endswith(w, 0, p)))
+        q = b = p - len(next(w for w in _KW if command.endswith(w, 0, p)))
         while q and command[q - 1] in " \t":
             q -= 1
-        # echo todo, echo then, then$(a): the walk stops there, as before
-        return _DYN if p < opener and (not q or command[q - 1] in "\n;&|(") else None
+        if q < b and command[q - 1] == "}":  # if { x; } then: a } that ends a group (after ; & or a line break)
+            q -= 1
+            while q and command[q - 1] in " \t":
+                q -= 1
+            return _DYN if p < opener and (not q or command[q - 1] in "\n;&") else None
+        # echo todo, echo then, then$(a), }else, echo } then: the walk stops there, as before
+        return _DYN if p < opener and (not q or command[q - 1] in "\n;&|()") else None
     return first[opener]
 
 
