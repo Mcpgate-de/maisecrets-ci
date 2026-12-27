@@ -28,6 +28,7 @@ import time
 
 from . import deadline as _deadline
 from . import enclosing as _enclosing
+from . import field_lines as _field_lines
 from . import normalise as _norm
 from . import timing as _timing
 from . import late_rules as _late
@@ -790,6 +791,7 @@ def _placed(found: list, placed: list) -> list:
     return out
 
 
+@_field_lines.for_leaves   # after every step: the hits of #284
 @_enclosing.for_leaves   # last: the rest of a password around a token (#262)
 def findings_by_leaf(detector, obj, channel: str = "tool", layout: str = "lines", *, numbers: bool = False,
                      label=None, **kwargs) -> list:
@@ -866,6 +868,7 @@ def _by_leaf(detector, obj, channel: str, layout: str, numbers: bool, label, kwa
         prep = _timing.Preparation(rec, kwargs.get("deadline"))
         counted_from = rec.chars_scanned if rec is not None else 0
         prep.check()
+        given = obj   # the object of the caller: its hits of #284 wait under it (put_later)
         if numbers:
             obj = _numbers_as_text(obj)
         lab = _label if label is None else _caller_label(label)
@@ -897,19 +900,17 @@ def _by_leaf(detector, obj, channel: str, layout: str, numbers: bool, label, kwa
         if jtext is not None or run is None:   # a detector of your own that wraps one: no last step (#245)
             return found
         held = _hold_count(rec, outer, counted_from)   # a string is scanned to its end after the last step only
-        later: list = []   # the hits of #284: admitted after every step of before (_union_last)
+        later: list = []   # the hits of #284: findings_by_leaf admits them after its last step (field_lines.for_leaves)
         try:
             out = _added_last(run, found, every, lab, channel, kwargs, later)
         except ScanIncomplete as e:   # the step of #240 did not run: no string that it reads is read to its end
             from .field_lines import lone_waits
             waiting = lone_waits(lab)
             e.read = [x for x in e.read or () if not waiting(x)]
-            raise _unread(e, later) from None
-        try:
-            res = _lone_last(run, out, every, lab, channel, kwargs.get("deadline"), kwargs.get("path", ""))
-            res = _union_last(run, res, every, later, channel, kwargs)
-        except ScanIncomplete as e:
-            raise _unread(e, later) from None
+            raise
+        res = _lone_last(run, out, every, lab, channel, kwargs.get("deadline"), kwargs.get("path", ""))
+        from .field_lines import put_later
+        put_later(given, later)
         if held:
             rec.add(chars_scanned=held)
         return res
@@ -947,36 +948,41 @@ def _added_last(run, found: list, every: list, lab, channel: str, kwargs: dict, 
     return out
 
 
-def _unread(e: ScanIncomplete, later: list) -> ScanIncomplete:
-    """A cut after record_added: a string with a hit of #284 is not read to its end (_union_last did not finish)."""
-    if later and e.read:
-        wait = {id(leaf) for leaf, _m, _lone in later}
-        e.read = [x for x in e.read if id(x) not in wait]
-    return e
-
-
-def _union_last(run, res: list, every: list, later: list, channel: str, kwargs: dict) -> list:
-    """#284, after #245, #240 and their spreads: the hits of `later` that add to `res` (record_union), without the
-    findings a union replaced; the new values spread as found (exact), into free characters only (_spread_exact: one
-    lookup per run of a string, also for many unions that share their runs; codex round 4: the rarest-run index of
-    _spread tried each union in each string that held its runs)."""
+def admitted(detector, obj, channel: str, numbers: bool, found: list, later: list, kwargs: dict) -> list:
+    """#284, on the finished result `found` of findings_by_leaf (every step ran: the LF copy of #253 and the rest of a
+    password around a token of #262 too): the hits of `later` that add to it (record_union), without the findings a
+    union replaced; the new values spread as found (exact), into free characters only (_spread_exact: one lookup per
+    place of a first run and shape of a value). A string is known by its path. Past the deadline it raises
+    ScanIncomplete with `found`, the unions so far and their spread; its `read` leaves out each string that a hit
+    waits for or a spread may reach: one whose runs meet those of a hit (codex round 4)."""
     from .field_lines import record_union, replaced
-    if not later:
-        return res
-    try:
-        new = run(record_union, res, every, later, channel, kwargs)
-    except ScanIncomplete as e:
-        raise _timing.attach(e) from None
-    if not new:
-        return res
-    out = replaced(res, new) + new
-    source = [(leaf, m) for leaf, m in new if _RUN.search(leaf.value, m.start, m.end)]   # _spread_exact needs a run
-    if not source:
-        return out
-    try:
-        return _spread(out, every, source, kwargs.get("deadline"), True)
-    except ScanIncomplete as e:
-        raise _timing.attach(e) from None
+    deadline = kwargs.get("deadline")
+    ours = {leaf.path: leaf for leaf, _m, _lone in later}   # one leaf per path: the spread knows a string by it
+    ours.update((leaf.path, leaf) for leaf, _m in found if leaf is not None)
+    every = [ours.get(x.path, x) for x in json_text(_numbers_as_text(obj) if numbers else obj)[1]]
+    run = getattr(detector, "_run", None) or (lambda f, *a: f(*a))
+    with _enclosing.recorded(deadline):
+        try:
+            new = run(record_union, found, later, ours, channel, kwargs)
+        except ScanIncomplete as e:
+            waits = {leaf.path for leaf, _m, _lone in later}
+            runs = {r.group() for leaf, m, _lone in later for r in _RUN.finditer(leaf.value, m.start, m.end)}
+            read = [x for x in every if x.path not in waits and runs.isdisjoint(_RUN.findall(x.value))]
+            raise _timing.attach(ScanIncomplete(replaced(found, e.findings) + e.findings, "deadline", read)) \
+                from None
+        if not new:
+            return found
+        out = replaced(found, new) + new
+        source = [(leaf, m) for leaf, m in new if _RUN.search(leaf.value, m.start, m.end)]   # _spread_exact needs a run
+        if not source:
+            return out
+        token = _deadline.set_for(deadline)
+        try:
+            return _spread(out, every, source, deadline, True)
+        except ScanIncomplete as e:
+            raise _timing.attach(e) from None
+        finally:
+            _deadline.reset(token)
 
 
 def _lone_last(run, out: list, every: list, lab, channel: str, deadline, path: str = "") -> list:

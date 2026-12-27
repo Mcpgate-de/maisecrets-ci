@@ -233,8 +233,9 @@ class TheCostOfAUnion(unittest.TestCase):
     def test_replaced_is_linear_in_the_findings_and_unions_of_a_string(self):
         # 40,000 unions over 40,000 findings of one string: the pairwise test of e7f2d8ae took 22 s here, this 0.1 s
         import time
+        from types import SimpleNamespace
         from maisecrets.detection import core, field_lines
-        leaf, n = object(), 40000
+        leaf, n = SimpleNamespace(path=("notes",)), 40000
         found = [(leaf, core.Match("iban", "IBAN", "x", 10 * i + 2, 10 * i + 5)) for i in range(n)]
         new = [(leaf, core.Match("redis", "SECRET", "x", 10 * i, 10 * i + 8)) for i in range(n)]
         t0 = time.process_time()
@@ -271,18 +272,20 @@ class TheCostOfAUnion(unittest.TestCase):
     def test_many_unions_that_share_their_runs_spread_in_linear_time(self):
         # codex round 4 HIGH: unions that differ only in their signs share every run, and the rarest-run index of
         # _spread tried each of them in each string that holds those runs: 4,000 lines took 4.9 s in the spread, the
-        # exact spread of #240 takes 0.05 s (one lookup per run of a string)
+        # exact spread of #240 takes 0.05 s (one lookup per place of a first run and shape of a value: codex round 5,
+        # so the values here differ in their length and in the offset of their first run too)
         import time
         from unittest import mock
         signs = "!#$%&+-./:=?@^~"   # no `*`: three of them are Markdown emphasis
 
-        def mark(i: int) -> str:
+        def mark(i: int, size: int) -> str:
             out = ""
-            for _ in range(12):
+            for _ in range(size):
                 out, i = out + signs[i % len(signs)], i // len(signs)
             return out
         n = 4000
-        values = [f"{IBAN}{mark(i)}commonsuffix" for i in range(n)]
+        values = [f"{signs[:i % 4]}{IBAN}{mark(i, 12 + i % 5)}commonsuffix" for i in range(n)]
+        self.assertEqual(len({(len(v), v.index(IBAN)) for v in values}), 20, "premise: 20 shapes of a first run")
         obj = {"notes": "note\n" + "".join(f"requirepass {v}\r" for v in values),
                "copies": [f"{IBAN} and commonsuffix {i}" for i in range(n)]}
         real, spent = leaves._spread, [0.0]
@@ -518,6 +521,155 @@ class WhatStaysAsItWas(unittest.TestCase):
         # without the key part the same hit takes the union
         taken = field_lines._Taken([], len(text), before)
         self.assertIsNotNone(taken.widen(core.Match("synthetic-step", "SECRET", text[2:14], 2, 14, 1.0, None)))
+
+
+def typed(specs) -> Detector:
+    """A detector with rules of your own of the types given, (type, pattern) each, the secret in group 1."""
+    from maisecrets.detection import Sources, user_rule
+    rules = [user_rule(f"synth-ticket-{i}", t, p, keywords=("synth-ticket",), secret_group=1)
+             for i, (t, p) in enumerate(specs)]
+
+    class Given(Sources):
+        def user_rules(self):
+            return rules
+    return Detector(regions=Active(regions=("generic",), languages=("en",), source="test"), sources=Given(),
+                    references=NO_REFERENCES, host=Host(user="", year=2026))
+
+
+def covered(d, body: str = "", obj=None) -> dict:
+    """The characters of each API's finished result: findings and findings_with with fields= (offsets of `body`), and
+    each string of findings_by_leaf (of `obj`, else of {"title", "notes": body})."""
+    out = {}
+    if obj is None:
+        pre = "notes: "
+        text = pre + body
+        fields = [(len(pre), len(text), ("notes",))]
+        for api, got in (("fields", d.findings(text, "tool", fields=fields)),
+                         ("with", d.findings_with(text, "tool", fields=fields).findings)):
+            out[api] = {i - len(pre) for m in got for i in range(max(m.start, len(pre)), m.end)}
+        obj = {"title": "synthetic", "notes": body}
+    for leaf, m in leaves.findings_by_leaf(d, obj, "tool"):
+        if leaf is not None:
+            out.setdefault(leaf.path[-1], set()).update(range(m.start, m.end))
+    return out
+
+
+class TheFinishedResultKeepsEveryCharacter(unittest.TestCase):
+    """Gate A and B of round 5 of #284: the hits of #284 were admitted before the LF copy of #253 was merged and before
+    the rest of a password around a token (#262) was found, and each of those steps then masked less than on
+    origin/next (b2021045). Now each entry point admits them on its finished result. The spans in brackets are those
+    of next, frozen; each must stay covered in every API."""
+
+    def setUp(self):
+        from unittest import mock
+        from maisecrets.detection import core
+        self.budget = mock.patch.object(core, "USER_RULE_BUDGET", 60.0)   # the rules here are not about their time
+        self.budget.start()
+        self.addCleanup(self.budget.stop)
+
+    def assertKeeps(self, got: dict, want: dict) -> None:
+        for api, span in want.items():
+            with self.subTest(api=api):
+                self.assertLessEqual(set(range(*span)), got.get(api, set()))
+
+    def test_a_union_of_the_lf_copy_over_two_types_stays_whole(self):
+        # Opus round 5: the LF read gave a union over a finding of another type, and union() of #253 dropped it with
+        # the findings it held ([16,19) was left of [5,19))
+        v = "QZ" + "1234" + "5678" + "9"
+        d = typed([("MYNUM", r"(?m)(QZ\d{9})(?=-ab-cd$)"), ("OTHER", r"QZ\d{9}(-ab)")])
+        got = covered(d, f"AUTH {v}-ab-cd\r\nPING synth-ticket\r\n")
+        self.assertKeeps(got, {"fields": (5, 19), "with": (5, 19), "notes": (5, 19)})
+
+    def test_a_short_hit_of_a_lone_cr_line_keeps_the_longer_finding_of_the_lf_copy(self):
+        # codex round 5: a NAME of the read where a lone CR ends a line took six characters first, and the LF merge
+        # then refused the SECRET of twelve ([18,24) was left of [18,30))
+        w = "Ab3d" + "Ef5g" + "Hi7j"
+        d = typed([("NAME", r"(?m)^synth-ticket (\w{6})"), ("SECRET", r"(?m)synth-ticket (\w{12})$")])
+        got = covered(d, f"note\rsynth-ticket {w}\r\nmore")
+        self.assertKeeps(got, {"fields": (18, 30), "with": (18, 30), "notes": (18, 30)})
+
+    def test_a_hit_of_a_lone_cr_line_keeps_the_rest_of_the_password_around_a_token(self):
+        # codex round 5: an admitted hit took the password label, and #262 then found no password around the token
+        # ([35,63) was left of [31,67))
+        from test_token_inside_a_password import runner_token
+        d = given([r"(?m)^synth-ticket (\w+)"])
+        got = covered(d, f"note\rsynth-ticket db_password9=abc.{runner_token()}!xyz\nend")
+        self.assertKeeps(got, {"fields": (31, 67), "with": (31, 67), "notes": (31, 67)})
+
+    def test_a_spread_hit_of_a_lone_cr_line_keeps_the_password_of_another_string(self):
+        # codex round 5: the value spread into the label of another string's password ([17,45) was left of [13,49))
+        from test_token_inside_a_password import runner_token
+        d = given([r"(?m)^synth-ticket (\S+)"])
+        obj = {"notes": "note\rsynth-ticket db_password9\nmore", "body": f"db_password9=abc.{runner_token()}!xyz"}
+        got = covered(d, obj=obj)
+        self.assertKeeps(got, {"body": (13, 49)})
+        self.assertEqual(got["notes"], set(range(18, 30)), "premise: the hit of #284 is admitted")
+
+    def test_unions_over_many_sets_of_rules_read_the_string_once(self):
+        # Opus round 5: the confirmation read ran once per set of the rules of the findings a union held: 105 sets
+        # in one string read it 105 times (68K characters: 4.96 s, next 0.87 s). Now once per string
+        import random
+        import string
+        from unittest import mock
+        from maisecrets.detection import field_lines
+        rnd = random.Random(7)
+
+        def run(n: int) -> str:
+            return "".join(rnd.choice(string.ascii_letters + string.digits) for _ in range(n))
+        shapes = [lambda: "gh" + "p_" + run(36), lambda: "gh" + "o_" + run(36), lambda: "gh" + "u_" + run(36),
+                  lambda: "gh" + "r_" + run(36), lambda: "glp" + "at-" + run(20), lambda: "glr" + "t-" + run(20),
+                  lambda: "gld" + "t-" + run(20), lambda: "lin" + "_api_" + run(40)]
+        pairs = [(a, b) for a in range(len(shapes)) for b in range(a + 1, len(shapes))]
+        values = [f"{shapes[a]()}-{shapes[b]()}-zz-extra{i}" for i, (a, b) in enumerate(pairs)]
+        # a lone CR between the lines and an LF at the end: only the read of #284 sees a line start there
+        body = "x\r" + "".join(f"requirepass {v}\r" for v in values) + "\n"
+        real, reads = field_lines._whole, []
+
+        def whole(part, *a, **k):
+            reads.append(len(part))
+            return real(part, *a, **k)
+        with mock.patch.object(field_lines, "_whole", whole):
+            got = covered(detector(), body)
+        kinds = {m.kind for m in detector().findings("notes: " + body, "tool")}
+        self.assertGreaterEqual(len(kinds), 6, "premise: the parts are findings of several rules")
+        for v in values:
+            at = body.index(v)
+            self.assertLessEqual(set(range(at, at + len(v))), got["fields"], "premise: a union per line")
+        self.assertLessEqual(len(reads), 3, "once per string and API, not once per set of rules")
+
+    def test_a_cut_in_the_admission_reads_no_string_the_spread_may_reach_to_its_end(self):
+        # codex round 5 MEDIUM: a cut in the admission kept a string that the spread of a union would reach in `read`
+        from unittest import mock
+        from maisecrets.detection import ScanIncomplete, field_lines
+        d = given([r"(?m)^synth-ticket (\S+)"])
+        obj = {"title": "see db_password9 here", "notes": "note\rsynth-ticket db_password9\nmore",
+               "other": f"nothing here but {IBAN}"}
+        whole = leaves.findings_by_leaf(d, obj, "tool")
+        self.assertIn(("title", "db_password9"), {(leaf.path[-1], leaf.value[m.start:m.end]) for leaf, m in whole},
+                      "premise: the hit spreads into the title")
+        with mock.patch.object(field_lines, "_admit", side_effect=ScanIncomplete([])):
+            with self.assertRaises(ScanIncomplete) as cut:
+                leaves.findings_by_leaf(d, obj, "tool")
+        self.assertEqual([leaf.path for leaf in cut.exception.read], [("other",)])
+        self.assertTrue(any(m.type == "IBAN" for _leaf, m in cut.exception.findings), "the findings of before stay")
+
+    def test_a_finding_around_many_short_ones_refuses_each_hit_at_once(self):
+        # codex round 5 HIGH: one finding around many short ones kept the furthest end above each hit, and each test
+        # listed every finding before it (4,000 hits: 0.33 s, doubling the hits took four times as long)
+        import time
+        from maisecrets.detection import core, field_lines
+
+        def run(n: int) -> float:
+            size = 10 * n + 10
+            soft = [core.Match("wide", "SECRET", "", 0, size, 1.0, None)]
+            soft += [core.Match("short", "IBAN", "", 10 * i + 2, 10 * i + 5, 1.0, None) for i in range(n)]
+            taken = field_lines._Taken([], size, soft)
+            t0 = time.process_time()
+            refused = sum(taken.holds(10 * i + 1, 10 * i + 8) is None for i in range(n))
+            spent = time.process_time() - t0
+            self.assertEqual(refused, n)
+            return spent
+        self.assertLess(run(40000), 1.0)   # the listing of before: about 30 s
 
 
 if __name__ == "__main__":
