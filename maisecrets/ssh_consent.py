@@ -1991,12 +1991,21 @@ def _launched(words: list[str], word: str) -> str:
 
 
 def _find_runs(text: str, word: str, parse: Parser) -> bool:
+    key = ("find", text, word, _SHELL_VIEW, id(getattr(parse, "raw", parse)))   # once per part, not per word
+    if key not in _NESTED:
+        _NESTED[key] = _find_clauses(text, word, parse)
+    return _NESTED[key]
+
+
+def _find_clauses(text: str, word: str, parse: Parser) -> bool:
     """A find -exec clause starts the word: its program is the word, or a shell or launcher whose clause starts it.
     The clause is read from the text: the parser's words mask a quoted string (find . -exec sh -c '…' _ {} \\;).
     A clause with no end overlaps the next ones: past 4 times the text read, the line asks (#295)."""
-    budget = 4 * len(text)
+    budget, ctxs = 4 * len(text), getattr(parse, "raw", parse)(text)[1]
     for m in re.finditer(r"(?:^|\s)-(?:exec|execdir|ok|okdir)\s+", text):
-        end = re.search(r"\s(?:\\;|';'|\";\"|;|\+)(?=\s|$)", text[m.end():])
+        # a ; or + in the quoted code of the clause does not end it: bash -lc 'ssh h x ; true' \; (Codex, #299)
+        end = next((e for e in re.finditer(r"\s(?:\\;|';'|\";\"|;|\+)(?=\s|$)", text[m.end():])
+                    if ctxs[m.end() + e.start()] == ""), None)
         clause = text[m.end():m.end() + end.start()] if end else text[m.end():]
         clause = clause.rstrip().rstrip("\\").rstrip()     # the parser ends the part before ;, after its \\
         first = clause.split(None, 1)[0] if clause.split() else ""
@@ -3034,6 +3043,10 @@ def classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | N
     _ENV_CACHE, _CWD, _DEPTH[0] = {}, cwd, 0
     try:
         verdict = _with_joined(command, parse, quiet_path)
+        split = getattr(getattr(parse, "raw", parse), "split", None)
+        if split and len(command) <= MAX_READ and re.search(r"\\[;&|()<>]", command):
+            # #299: the parser reads \; as a word character; the parts of next stay a view, so nothing weakens
+            verdict = _stricter(verdict, _with_joined(command, split, quiet_path))
         if "\n" not in command or len(command) > MAX_READ:
             return verdict                       # over MAX_READ: the length verdict of the first view stands
         # #288: the second view keeps the line breaks of a sh -c code word; the stricter of both views counts, so
