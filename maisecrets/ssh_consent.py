@@ -650,102 +650,6 @@ def _read_only(remote: str, parse: Parser, tty: bool = False, local_dollar: bool
     return True
 
 
-_PLAIN_WORD = re.compile(r"[A-Za-z0-9._-]{1,32}")
-
-
-def _why_not_read(remote: str, parse: Parser, tty: bool = False, local_dollar: bool = False,
-                  root: bool = False, depth: int = 0) -> str:
-    """The first reason _read_only gives no: for the person who approves, so the question names what to look at. The
-    same checks in the same order; a command word that is no plain name is not shown."""
-    if _AWK_WORD in remote:
-        return f"the word {_AWK_WORD} (the hook's own stand-in for awk print)"
-    if "\r" in remote:
-        return "a carriage return (a CRLF line end; the remote shell keeps it in the word)"
-    if _LINE_JOINED.search(remote):
-        return "a backslash at the end of a line (the remote shell joins the two lines into one command)"
-    substituted, why = _substituted(remote, parse, tty, local_dollar, root, depth)
-    if substituted is None:
-        return why
-    remote = _awk_fields(_HARMLESS_REDIRECT.sub("", substituted), parse, local_dollar)
-    segs, ctxs = _quoted_newlines_kept(parse, calls_only=False)(remote)
-    unquoted = _marks(remote, segs, ctxs)
-    if "$" in unquoted or "`" in remote or _bare_dollar(remote, ctxs):
-        return "it uses $ or a backtick (a variable, or a command inside it)"
-    if "<<" in unquoted:
-        return "a heredoc or here-string (<<) in the remote command"
-    marks = [c for c in "><()&[]{}~" if c in unquoted]
-    if marks:
-        return f"{' '.join(marks)} outside quotes (a redirect, a subshell, a pattern or a home path)"
-    remote = _globs_marked(remote, unquoted)
-    texts = [_part_text(remote, sg, ctxs) for sg in segs]
-    if None in texts:
-        return "a comment that does not follow a blank or holds a mark (csh and bash may read it in different ways)"
-    try:
-        words_of = [shlex.split(t or "") for t in texts]
-    except ValueError:
-        return "its quotes cannot be read"
-    if not any(words_of):
-        return "it has no command the hook can read"
-    for sg, text, words, cwd in zip(segs, texts, words_of, _cd_dirs(remote, segs, words_of)):
-        if not words:
-            continue
-        if not _subst_placed(words):
-            return ("it uses $ or a backtick outside the arguments of echo (the output of a substitution would be a "
-                    "command, a path or an option)")
-        if any(_has_glob(w) for w in words) and (root or words[0] in ("sudo", "su", "doas")
-                                                 or not all(_glob_ok(w) for w in words if _has_glob(w))):
-            return ("* or ? outside quotes as root, or in another form than *.log, *.gz, *.log.gz at the end of a "
-                    "literal absolute path or STEM* below /var/log, or where it can reach a sensitive name")
-        code = None if root else _su_code(words, tty)
-        if code is not None and "\\" in (text or ""):
-            return "a backslash in the call of su -c"
-        if code is None and any("\n" in w for w in words):
-            return "a newline inside a quoted word (a csh or tcsh login shell runs the next line as a command)"
-        if code is not None:
-            if not _read_only(code, parse, False, local_dollar, root=True):
-                return "in the code of su -c: " + _why_not_read(code, parse, False, local_dollar, root=True)
-            continue
-        plain_sudo = words[:1] == ["sudo"] and words[1:2] != ["-n"]
-        if plain_sudo and tty and _words_read(words, bool(sg.get("piped"))):
-            # only when the terminal is the one reason: a write or a sensitive path names its own (Gate B)
-            return "sudo over ssh -t or -tt (with a terminal it can wait for a password until the call times out)"
-        cmd = words[2] if words[:2] == ["sudo", "-n"] and len(words) > 2 else \
-            words[1] if plain_sudo and len(words) > 1 else (words[0] if words else "")
-        name = "awk" if cmd == _AWK_WORD else cmd if _PLAIN_WORD.fullmatch(cmd) else "a command"
-        if cmd == "sudo" or cmd.startswith("-"):
-            return "sudo with an option other than -n, or sudo twice"
-        if _words_read(words, bool(sg.get("piped")), root=root, tty=tty, cwd=cwd):
-            continue                         # #231: also a program with only its version option, off _READ_WORDS
-        if not words or cmd not in _READ_WORDS:
-            return name
-        sensitive = next((w for w in words[1:] if w.startswith("/") and _SENSITIVE.search(w)), None)
-        if cmd in ("awk", "gawk", "mawk", "sqlite3") and sensitive:
-            return f"{name} of a sensitive path ({sensitive})"         # #231: the path, not the program, asks
-        return _MODE_WHY.get("awk" if cmd in ("gawk", "mawk") else cmd, f"{name} with this option or path")
-    return "the read list does not cover it"
-
-
-# #141: the reason of a new read form that is not a read, named by its cause
-_MODE_WHY = {"date": "date with an option or operand outside the display forms (one can set the clock or read a file)",
-             "sleep": f"sleep longer than {_SLEEP_MAX} s or not one number",
-             "true": "true with an operand or an option", "which": "which with an option, a path or no name",
-             "command": "command without -v NAME (it runs the program)",
-             "test": "test with more than one file test, or a path that is not literal or is sensitive",
-             "dmesg": "dmesg with an operand, or an option that clears, sets the console, follows or reads a file, or "
-                      "-H without -P",
-             "printf": "printf with an option or a conversion other than %s (a number is evaluated, -v sets a name)",
-             ":": ": with an operand (the shell expands it)",
-             "set": "set with another option or an operand (fish lists or erases variables with it)",
-             "[": "[ with more than one file test, a path that is not literal or is sensitive, or ] not last",
-             "last": "last with -f, another option, or an operand that is no name",
-             # #231
-             "awk": "awk with an option other than -F, or a program that reads another file or the environment, "
-                    "runs a command, or holds |, >>, or > in a statement with print or printf or next to a regex",
-             "sqlite3": "sqlite3 with an option other than -readonly, without a read-only open or one SQL text, or "
-                        "with a statement other than SELECT, a comment, or a function or table outside the plain "
-                        "scalar and aggregate functions"}
-
-
 def _args_ok(cmd: str, args: list[str], opts: set[str], mode: str, cwd: "str | None" = None) -> bool:
     if mode == "lookup":                     # command -v NAME only: `command NAME` runs NAME
         return args[:1] == ["-v"] and len(args) > 1 and all(_PROGRAM_NAME_RE.fullmatch(a) for a in args[1:])
@@ -2325,6 +2229,7 @@ _inert_text = _moved("_inert_text")
 _read_env_file = _moved("_read_env_file")
 _source_note = _moved("_source_note")
 _with_joined = _moved("_with_joined")
+_why_not_read = _moved("_why_not_read")
 
 
 def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match", parse: Parser, fed: bool,
