@@ -574,6 +574,35 @@ def _joined(command: str) -> str:
     return _CONTINUED.sub(lambda m: m.group(1), command) if "\\\n" in command else command
 
 
+def _deny_lines(text: str) -> str | None:
+    """_deny_hit for the airbag _deep, linear for the patterns of _DENY_NEEDS (#289 round 4). On the joined line, a
+    long line of mkfs words and a device after a `;` took 20 ms at 8 KB: each word scanned the rest of its command."""
+    from .ssh_consent import _DENY, _DENY_NEEDS
+    for name, rx in _DENY:
+        need = _DENY_NEEDS.get(name)
+        if need is None and rx.search(text) or need and any(map(rx.search, _deny_parts(text, need))):
+            return name
+    return None
+
+
+def _deny_parts(text: str, need: str):
+    """The texts where a pattern of _DENY_NEEDS can match. Its match has no ; | & and a line break only after its
+    command word: so each line up to its last `need` (7 characters more keep the look-ahead of dd), and the last
+    word of a line with the next line. Each word then finds its device or stops at the end of its line."""
+    keep = len(need) + 7
+    for part in re.split(r"[;|&]", text) if need in text else ():
+        lines = part.split("\n")
+        for i, line in enumerate(lines):
+            if (cut := line.rfind(need)) >= 0:
+                yield line[:cut + keep]
+            if i + 1 < len(lines) and (cut := lines[i + 1].rfind(need)) >= 0:
+                word = _LAST_WORD.search(line)
+                yield line[word.start() if word else 0:] + "\n" + lines[i + 1][:cut + keep]
+
+
+_LAST_WORD = re.compile(r"[\s(`=][^\s(`=]*$")
+
+
 # #286: a program word the parser does not show as its command word: "$C" beside a quoted "$(…)" (the parser keeps
 # its masked words when the real words do not split, so the word reads "QQQ), and the program of xargs, parallel,
 # find -exec and of a launcher there (env, sudo, timeout …). Each part is read once; every ssh word of a line asks

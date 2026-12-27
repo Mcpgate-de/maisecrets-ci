@@ -2042,7 +2042,7 @@ def _continues_args(command: str, segs: list[dict], k: int) -> dict | None:
     while k not in memo:
         o = _outer_at(command, segs, k, first)
         if o is None or o < 0 or o >= k:     # o > k: parts out of order, no walk (a recursion without end before)
-            memo[k] = k if o == k else o
+            memo[k] = o if o in (k, _DYN) else None
             break
         path.append((k, o))                  # echo $(date) and $(whoami) ssh: back to the first part
         k = o
@@ -2052,7 +2052,7 @@ def _continues_args(command: str, segs: list[dict], k: int) -> dict | None:
     return None if memo[k0] is None or memo[k0] == _DYN else segs[memo[k0]]
 
 
-_DYN = -1
+_DYN, _KW = -1, ("then", "do", "else")
 
 
 def _outer_at(command: str, segs: list[dict], k: int, first: list) -> "int | None":
@@ -2079,8 +2079,14 @@ def _outer_at(command: str, segs: list[dict], k: int, first: list) -> "int | Non
         p -= 1
     if p and command[p - 1] == "=":
         return None                          # x=$(date) ssh web1: an assignment, then the command
-    if not p or command[p - 1] in ";&|(" or command.endswith(("then", "do", "else"), 0, p):
+    if not p or command[p - 1] in ";&|(":
         return _DYN
+    if command.endswith(_KW, 0, p):          # then, do, else: a command position only where the word is a command word
+        q = p - len(next(w for w in _KW if command.endswith(w, 0, p)))
+        while q and command[q - 1] in " \t":
+            q -= 1
+        # echo todo, echo then, then$(a): the walk stops there, as before
+        return _DYN if p < opener and (not q or command[q - 1] in "\n;&|(") else None
     return first[opener]
 
 
@@ -3095,8 +3101,8 @@ def classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | N
 def _deep(command: str = "") -> Verdict:
     """unknown for a text too deep to read; a deny pattern anywhere in the line, or in the line with each
     backslash-newline removed (_with_joined reads it), still denies (the airbag)."""
-    from .ssh_line import _joined
-    hit = next(filter(None, (_deny_hit(t.replace('"', "").replace("'", "").replace("\\", ""))
+    from .ssh_line import _deny_lines, _joined
+    hit = next(filter(None, (_deny_lines(t.replace('"', "").replace("'", "").replace("\\", ""))
                              for t in dict.fromkeys((command, _joined(command))))), None)
     if hit:
         return Verdict("deny", [Call("ssh", "", "deny", f"the command matches {hit}")], f"the command matches {hit}")

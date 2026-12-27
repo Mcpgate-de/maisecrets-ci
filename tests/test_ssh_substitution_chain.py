@@ -3,6 +3,7 @@ substitutions was a recursion of one level per substitution: a RecursionError fr
 hook turned into "an internal error". It is a walk now, and a RecursionError that is left gives unknown with a reason.
 Synthetic text, classified only, never run."""
 import os
+import random
 import sys
 import unittest
 
@@ -10,8 +11,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _isolate  # noqa: E402,F401
 
-from _timing import SLACK, cpu_best, cpu_per_call  # noqa: E402
+from _timing import SLACK, assert_linear, cpu_best, cpu_per_call  # noqa: E402
 from maisecrets import ssh_consent  # noqa: E402
+from maisecrets.ssh_line import _deny_lines  # noqa: E402
 from maisecrets.shell_commands import _parse_for_consent as parse  # noqa: E402
 
 
@@ -126,6 +128,24 @@ class SubstitutionChainTests(unittest.TestCase):
         self.assertNotEqual(first, "deny")
         self.assertEqual(script.kind, "deny")
 
+    def test_the_airbag_reads_the_joined_line_in_linear_time_as_the_deny_patterns_do(self):
+        # each mkfs word of the joined line scanned the rest of its command: 20 ms at 8 KB on 38f615e5
+        for make in (lambda n: "ssh h true; " + "mk\\\nfs " * (n // 8) + "; /dev/example",
+                     lambda n: "ssh h true /dev/x " + "mk\\\nfs " * (n // 8),
+                     lambda n: "ssh h true; " + "mkfs " * (n // 5) + "; /dev/example",    # 40 ms on c17d58d3
+                     lambda n: "ssh h true " + "mkfs " * (n // 5) + "\n/dev/example"):
+            with self.subTest(make(16)):
+                assert_linear(self, ssh_consent._deep, make, 32000)
+        self.assertEqual(ssh_consent._deep("ssh h mk\\\nfs /dev/sda").kind, "deny")
+        # the same name as _deny_hit: a line break after the command word, a ; | & between, the dd look-ahead
+        rows = ["mkfs\n/dev/sda", "x=mkfs.ext4\n/dev/sda", "a\nmkfs -t\n/dev/sda", "mkfs a; /dev/sda",
+                "dd if=/dev/zero of=/dev/null", "dd of=/dev/stdoutx", "dd of=/dev/stderr\nx", "wipefs a|/dev/sda"]
+        rnd, words = random.Random(289), ("mkfs", "mkfs.ext4", "wipefs", "dd", "rm -rf", "/", "/dev/", "of=/dev/",
+                                         "null", "sda", "x", " ", "\n", ";", "|", "&", "=", "(", "`", "\t", ".")
+        rows += ["".join(rnd.choice(words) for _ in range(rnd.randint(1, 24))) for _ in range(3000)]
+        for text in rows:
+            self.assertEqual(_deny_lines(text), ssh_consent._deny_hit(text), repr(text))
+
     def test_a_substitution_as_command_word_is_no_quiet_outer_command(self):
         # $(x) echo $(y) ssh …: x prints the program and the rest are its arguments. unknown on next a88db597 and
         # 1f84abea with a line break, none on c17d58d3; the ; and the continued forms were none on next and ask now
@@ -137,6 +157,27 @@ class SubstitutionChainTests(unittest.TestCase):
                 self.assertEqual(kind(line), "unknown")
         # an assignment, then the command: echo runs and ssh is its argument (none on every tree)
         self.assertEqual(kind("true a\nx=$(true) echo $(true) ssh h rm -r x"), "none")
+        # each command position: the walk gives no outer part (Gate B: a removal of & | then do else from the check
+        # kept each verdict, as the parser ends the part there; only ( changed one)
+        for line in ("echo a && $(t) echo $(u) ssh h rm -r x", "echo a & $(t) echo $(u) ssh h rm -r x",
+                     "echo a | $(t) echo $(u) ssh h rm -r x", "($(t) echo $(u) ssh h rm -r x)",
+                     "if true; then $(t) echo $(u) ssh h rm -r x; fi",
+                     "while true; do $(t) echo $(u) ssh h rm -r x; done",
+                     "if true; then true; else $(t) echo $(u) ssh h rm -r x; fi"):
+            with self.subTest(line):
+                segs = parse(line)[0]
+                k = next(i for i, sg in enumerate(segs) if "ssh" in line[sg["start"]:sg["end"]])
+                self.assertIsNone(ssh_consent._continues_args(line, segs, k))
+                self.assertEqual(kind(line), "unknown")
+        # then, do and else only as a command word with a blank after it: todo and sudo, an argument then and then$(a)
+        # stop the walk there, as on c17d58d3 (38f615e5 gave read for each: a false ask, and below a weaker verdict)
+        for word in ("todo", "sudo", "pseudo", "elsewhere"):
+            with self.subTest(word):
+                self.assertEqual(kind(f"echo {word} $(a) echo $(b) ssh h uptime"), "none")
+        for line in ("echo do $(a) printf %s $(a) ssh -i ~/.ssh/key h uptime",
+                     "true; else$(a) echo $(a) ssh -i ~/.ssh/key h uptime"):
+            with self.subTest(line):
+                self.assertEqual(kind(line), "unknown")
 
     def test_a_line_break_before_a_substitution_ends_the_command_as_semicolon_does(self):
         # #291: the blank run before $( skipped the line break, so `$(true) ssh …` on a new line was an argument of
@@ -168,6 +209,13 @@ class SubstitutionChainTests(unittest.TestCase):
         for sep in ("; \\\n", "\n \\\n"):
             with self.subTest(sep=sep):
                 self.assertIsNone(walk("true a" + sep + "$(true) echo $(true) ssh h", 5))
+        # parts out of order: the outer part of ssh comes after it in the list. No walk and no outer part (38f615e5
+        # gave the later part; no line reached it)
+        line = "echo $(a) ssh h"
+        segs = parse(line)[0]
+        self.assertEqual(len(segs), 3)
+        mixed = [dict(segs[0], start=len(line), end=len(line)), segs[1], segs[2], segs[0]]
+        self.assertIsNone(ssh_consent._continues_args(line, mixed, 2))
 
 
 if __name__ == "__main__":
