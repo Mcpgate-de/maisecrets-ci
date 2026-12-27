@@ -926,7 +926,7 @@ def _hold_count(rec, outer: bool, counted_from: int) -> int:
 
 def _added_last(run, found: list, every: list, lab, channel: str, kwargs: dict, later=None) -> list:
     """A string with a line break after its label read alone, as at a line start; its new values spread (#245).
-    `later` gets the hits of #284 for _union_last."""
+    `later` gets the hits of #284 for the admission of findings_by_leaf (admitted)."""
     from .field_lines import record_added
     read = None
     try:
@@ -954,7 +954,7 @@ def admitted(detector, obj, channel: str, numbers: bool, found: list, later: lis
     union replaced; the new values spread as found (exact), into free characters only (_spread_exact: one lookup per
     place of a first run and shape of a value). A string is known by its path. Past the deadline it raises
     ScanIncomplete with `found`, the unions so far and their spread; its `read` leaves out each string that a hit
-    waits for or a spread may reach: one whose runs meet those of a hit (codex round 4)."""
+    waits for or a spread may reach: one whose runs meet those of a hit (codex round 5)."""
     from .field_lines import record_union, replaced
     deadline = kwargs.get("deadline")
     ours = {leaf.path: leaf for leaf, _m, _lone in later}   # one leaf per path: the spread knows a string by it

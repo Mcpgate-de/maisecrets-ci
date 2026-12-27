@@ -399,8 +399,8 @@ def _kept(text: str, path: str, taken: _Taken, todo: list, items=None) -> list:
     and its cost is one index of the text and one test per hit read. The fixture check of a hit in test code scans the
     hit: with no deadline (as core.findings), else past it that scan raises and drops every hit (Gate B round 7).
     `items` (#284): a todo entry of five (start, hits, hits of the read where a lone CR ends a line, string, reads)
-    puts each hit that overlaps a finding, and each hit of that second read, there for _admit, which runs after every
-    step of before."""
+    puts each hit that overlaps a finding, and each hit of that second read, there for _admit, which the entry point
+    runs on its finished result."""
     from . import core
     from .deadline import _DEADLINE
     out, held = [], _DEADLINE.set(None)
@@ -850,7 +850,7 @@ class _Side:
     """The hits of #284 of one call of an entry point (findings, findings_with, findings_by_leaf), put aside while
     every step of the release before runs: they enter none of them, also not the read of the LF copy (#253) or the
     rest of a password around a token (#262). The entry point admits them last, on its finished result (admitted,
-    leaves_admitted). `items`: per text, the hits of _lines_added (each once); `firm`: per text, the spans of
+    leaves.admitted). `items`: per text, the hits of _lines_added (each once); `firm`: per text, the spans of
     findings_with that stay whole (None: it admits nothing); `later`: per object of findings_by_leaf, the hits of
     record_added."""
 
@@ -1003,7 +1003,8 @@ def _lines_added(text: str, hits: list, fields, channel: str = "tool", path: str
     match runs past the span or reads an end that the text does not have. A span apart from the ones before is always
     read; spans that nest are read up to twice the text's length and 4,096 characters more (their own characters).
     Past the deadline it raises ScanIncomplete with the hits so far. `items` (#284): it gets each hit that overlaps a
-    finding and each hit of the read where a lone CR ends a line, for _admit after the last step of before."""
+    finding and each hit of the read where a lone CR ends a line, for the entry point's admission (_Side). Without
+    `items` it reads no lone CR, as the release before."""
     from . import core
     spans = _starts_lines(text, _spans(text, fields))
     if not spans:
@@ -1072,8 +1073,8 @@ def record_added(found: list, every: list, lab, channel: str, kwargs: dict, late
     """findings_by_leaf (layout lines): the new (leaf, match) of each string with a line break after its label read
     alone, where no finding of that string lies. Past the deadline it raises ScanIncomplete with `found` and the new
     hits so far; its `read` holds the strings read to their end. `later` (#284): it gets (leaf, hit, lone) for each
-    hit that overlaps a finding and each hit of the read where a lone CR ends a line, for record_union after the last
-    step of before."""
+    hit that overlaps a finding and each hit of the read where a lone CR ends a line, for record_union on the finished
+    result of findings_by_leaf."""
     from . import core
     mine: dict = {}
     for leaf, m in found:
