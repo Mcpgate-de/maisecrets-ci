@@ -2168,7 +2168,7 @@ def _quiet_continuation(command: str, segs: list[dict], k: int, data_only) -> bo
 def _dynamic_word(command: str, sg: dict, ctxs: "list[str] | None" = None) -> bool:
     """The part's command word is built at run time: $x, ${…}, $_, `…`, $(…) (the parser's command word). With ctxs
     also a program the parser word does not show (#286, ssh_line._hidden_program)."""
-    if sg.get("cmd", "").lstrip('"').startswith(("$", "`")):
+    if re.match(r"(?:\"|[^\S \t\n])*[$`]", sg.get("cmd", "")):    # \v$(x): \v is no blank to bash, it is in the word
         return True
     return ctxs is not None and _hidden_program(command, sg, ctxs)
 

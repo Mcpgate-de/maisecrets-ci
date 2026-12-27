@@ -180,7 +180,10 @@ class SubstitutionChainTests(unittest.TestCase):
         for line in ("echo do $(a) printf %s $(a) ssh -i ~/.ssh/key h uptime",
                      "true; else$(a) echo $(a) ssh -i ~/.ssh/key h uptime",
                      "true; }else $(a) echo $(a) ssh -i ~/.ssh/key h uptime",    # }else is one word, no }
-                     "echo } then $(a) echo $(a) ssh -i ~/.ssh/key h uptime"):   # } is an argument of echo
+                     "echo } then $(a) echo $(a) ssh -i ~/.ssh/key h uptime",    # } is an argument of echo
+                     # \v and \f are no blank to bash: \v$(true) is a word built at run time (eeb4fd55: write, read)
+                     "true\n\v$(true) echo $(true) ssh h uptime _ ssh -i ~/.ssh/key h uptime",
+                     "true;\f$(true) echo $(true) ssh -i ~/.ssh/key h uptime"):
             with self.subTest(line):
                 self.assertEqual(kind(line), "unknown")
 
