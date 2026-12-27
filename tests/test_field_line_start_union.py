@@ -595,6 +595,8 @@ class TheFinishedResultKeepsEveryCharacter(unittest.TestCase):
         d = given([r"(?m)^synth-ticket (\w+)"])
         got = covered(d, f"note\rsynth-ticket db_password9=abc.{runner_token()}!xyz\nend")
         self.assertKeeps(got, {"fields": (31, 67), "with": (31, 67), "notes": (31, 67)})
+        # and each API takes the hit of #284 on its finished result (findings_with too: not inside its findings())
+        self.assertKeeps(got, {"fields": (18, 30), "with": (18, 30), "notes": (18, 30)})
 
     def test_a_spread_hit_of_a_lone_cr_line_keeps_the_password_of_another_string(self):
         # codex round 5: the value spread into the label of another string's password ([17,45) was left of [13,49))
