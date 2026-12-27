@@ -397,6 +397,16 @@ _SHELL_VIEW = False          # #288: classify reads the code word of sh -c over 
 _CODE_WORDS = 64             # at most this many option words between a shell and its code word
 
 
+def _seg_at(segs: list[dict], pos: int, seen: dict, name: str) -> "dict | None":
+    """The part that holds pos. The callers ask for positions that never go back, so a cursor per name (seen) walks
+    the parts once: the parser returns them in order and apart."""
+    k = seen.get(name, 0)
+    while k < len(segs) and segs[k]["end"] <= pos:
+        k += 1
+    seen[name] = k
+    return segs[k] if k < len(segs) and segs[k]["start"] <= pos else None
+
+
 def _code_word_at(text: str, ctxs: list[str], segs: list[dict], q: int, seen: dict) -> bool:
     """#288: the quote at q stands in the code word of a shell (sh -c '…', also behind xargs or find -exec), in any of
     its quoted pieces ('a⏎b''⏎c', "cd $D"'⏎…'). The word starts are read once (seen); the parser ends a part at each
@@ -409,7 +419,7 @@ def _code_word_at(text: str, ctxs: list[str], segs: list[dict], q: int, seen: di
             ws.append(cur)
         seen["ws"] = ws
     start = seen["ws"][q]
-    sg = next((x for x in segs if x["start"] <= start < x["end"]), None)
+    sg = _seg_at(segs, start, seen, "word")
     if not sg:
         return False
     plain = "".join(ch if cx == "" else "Q" for ch, cx in zip(text[sg["start"]:start], ctxs[sg["start"]:start]))
@@ -455,8 +465,7 @@ def _quoted_newlines_kept(parse: Parser, calls_only: bool) -> Parser:
                 j += 1
             lines = [k for k in range(i, j) if text[k] == "\n"]
             q = i if ctxs[i] == "ansi" else i - 1    # the opening quote: `$'` is ansi, `'` and `"` are plain
-            if lines and (not calls_only or _opens_in_a_call(
-                    text, ctxs, next((sg for sg in segs if sg["start"] <= q < sg["end"]), None), q)):
+            if lines and (not calls_only or _opens_in_a_call(text, ctxs, _seg_at(segs, q, seen, "quote"), q)):
                 spots += lines
             elif lines and _SHELL_VIEW and _code_word_at(text, ctxs, segs, q, seen):
                 spots += lines
@@ -3002,30 +3011,53 @@ def classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | N
     if _ENV_CACHE is not None:                   # a loop of the same command classifies its parts with the same cache
         key = (command, _SHELL_VIEW, id(quiet_path), id(getattr(parse, "raw", parse)))
         if key not in _NESTED:                   # #288: a nested script is read once per call, not once per mention
-            _NESTED[key] = _with_joined(command, parse, quiet_path)
+            if _DEPTH[0] >= _NEST_MAX:           # eval eval … ssh: one level per eval (RecursionError before)
+                return Verdict("unknown", [Call("ssh", "", "unknown", _DEEP_WHY, "form")], _DEEP_WHY)
+            _DEPTH[0] += 1
+            try:
+                _NESTED[key] = _with_joined(command, parse, quiet_path)
+            finally:
+                _DEPTH[0] -= 1
         v = _NESTED[key]
         return Verdict(v.kind, [dataclasses.replace(c) for c in v.calls], v.why)
-    _ENV_CACHE, _CWD = {}, cwd
+    _ENV_CACHE, _CWD, _DEPTH[0] = {}, cwd, 0
     try:
         verdict = _with_joined(command, parse, quiet_path)
-        if "\n" not in command:
-            return verdict
+        if "\n" not in command or len(command) > MAX_READ:
+            return verdict                       # over MAX_READ: the length verdict of the first view stands
         # #288: the second view keeps the line breaks of a sh -c code word; the stricter of both views counts, so
-        # the reading of the line as before never gets weaker (write and unknown both ask; the first view wins a tie)
+        # the reading of the line as before never gets weaker
         _SHELL_VIEW, _SHELL_SPOTS[0] = True, 0
-        _quoted_newlines_kept(parse, calls_only=True)(command)
-        if not _SHELL_SPOTS[0]:
-            return verdict
-        second = _with_joined(command, parse, quiet_path)
-        return second if _ASKS[second.kind] > _ASKS[verdict.kind] else verdict
+        try:
+            _quoted_newlines_kept(parse, calls_only=True)(command)
+            if not _SHELL_SPOTS[0]:
+                return verdict
+            second = _with_joined(command, parse, quiet_path)
+        except RecursionError:                   # fail closed
+            second = Verdict("unknown", [Call("ssh", "", "unknown", _DEEP_WHY, "form")], _DEEP_WHY)
+        return _stricter(verdict, second)
     finally:
         _ENV_CACHE, _CWD, _SHELL_VIEW = None, None, False
         _NESTED.clear()
 
 
+def _stricter(verdict: Verdict, second: Verdict) -> Verdict:
+    """#288: the stricter of the two views. A host approval covers write, never unknown, so unknown ranks above write
+    here; two writes ask for the hosts of both. The first view wins a tie."""
+    if _RANK[second.kind] > _RANK[verdict.kind]:
+        return second
+    if verdict.kind == second.kind == "write" and not set(second.hosts) <= set(verdict.hosts):
+        seen = {(c.tool, c.host, c.kind) for c in verdict.calls}
+        return Verdict("write", verdict.calls + [c for c in second.calls if (c.tool, c.host, c.kind) not in seen],
+                       verdict.why)
+    return verdict
+
+
 _NESTED: dict = {}                               # the verdict of a nested text, for one classify() call
 _SHELL_SPOTS = [0]                               # the line breaks the second view keeps that the first does not
-_ASKS = {"none": 0, "read": 1, "write": 2, "unknown": 2, "deny": 3}
+_DEPTH = [0]                                     # the nested classify() calls open now
+_NEST_MAX = 32
+_DEEP_WHY = f"a command nested more than {_NEST_MAX} levels deep, or too deep to read"
 
 
 def _classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | None" = None) -> Verdict:

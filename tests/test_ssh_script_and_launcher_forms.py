@@ -83,7 +83,14 @@ NOT_WEAKER = (
     ("ssh web9.example uptime\nfind . -exec sh -c 'cd /srv\n$C web9.example rm x' \\;", "unknown"),
     ("ssh web9.example uptime; sh -c 'a\nssh web9.example rm x''\n''true'", "write"),
     ("ssh web9.example uptime; sh -c 'a\nssh web9.example''\n''rm x'", "write"),
+    ("ssh web9.example rm x\nsh -c 'cd /srv\nssh web8.example rm y'", "write"),
 )
+# the first view says write, the second unknown: a host approval covers write, never unknown, so the line asks
+ABOVE_WRITE = (
+    "ssh web9.example rm x\nsh -c 'cd /srv\nssh web8.example rm y'",
+    "ssh web9.example rm x; bash -c 'cd /srv\nssh web8.example rm y'",
+)
+_RANK = {"none": 0, "read": 1, "write": 2, "unknown": 3, "deny": 4}
 
 
 class ScriptOverLinesTests(unittest.TestCase):
@@ -98,9 +105,46 @@ class ScriptOverLinesTests(unittest.TestCase):
                 self.assertEqual(kind(command), "unknown")
 
     def test_the_script_view_never_weakens_the_line_as_read_before(self):
-        for command, want in NOT_WEAKER:
+        for command, before in NOT_WEAKER:
             with self.subTest(command):
-                self.assertEqual(kind(command), want)
+                self.assertGreaterEqual(_RANK[kind(command)], _RANK[before])
+        for command in ABOVE_WRITE:
+            with self.subTest(command):
+                self.assertEqual(kind(command), "unknown")
+
+    def test_two_writes_ask_for_the_hosts_of_both_views(self):
+        V, C = ssh_consent.Verdict, ssh_consent.Call
+        first = V("write", [C("ssh", "web9.example", "write", "rm")], "rm")
+        second = V("write", [C("ssh", "web8.example", "write", "rm")], "rm")
+        self.assertEqual(ssh_consent._stricter(first, second).hosts, ["web8.example", "web9.example"])
+        self.assertEqual(ssh_consent._stricter(first, first).hosts, ["web9.example"])
+        self.assertEqual(ssh_consent._stricter(second, V("read", [C("ssh", "web9.example", "read", "")])).hosts,
+                         ["web8.example"])
+
+    def test_a_deep_eval_chain_in_a_script_asks_and_does_not_crash(self):
+        # one nested classification per eval: RecursionError from 300 evals (1.5 KB) before; a88db597 read none
+        for n in (300, 1500):
+            with self.subTest(n=n):
+                self.assertEqual(kind("bash -c 'true\n" + "eval " * n + "ssh h rm x'"), "unknown")
+        for command in ("bash -c 'true\n" + "timeout 5 eval " * 300 + "ssh h rm x'",
+                        "bash -c 'true\n" + "sudo eval " * 600 + "ssh h rm x'",
+                        "eval " * 1500 + "ssh h rm x"):
+            with self.subTest(command[:30]):
+                self.assertEqual(kind(command), "unknown")
+
+    def test_a_recursion_error_in_the_script_view_asks(self):
+        # a stack too small for the second view: the first view needs about 30 more frames, the second about 180 for
+        # 32 levels of eval. The RecursionError of the second view gives unknown
+        line, old = "bash -c 'true\n" + "eval " * 40 + "ssh h rm x'", sys.getrecursionlimit()
+        f, depth = sys._getframe(), 0
+        while f:
+            f, depth = f.f_back, depth + 1
+        sys.setrecursionlimit(depth + 80)
+        try:
+            got = kind(line)
+        finally:
+            sys.setrecursionlimit(old)
+        self.assertEqual(got, "unknown")
 
     def test_up_to_64_option_words_before_the_code_word_are_read(self):
         line = "ssh web9.example uptime; bash {}-c 'cd /srv\nssh web9.example rm x'"
@@ -148,6 +192,37 @@ class CostTests(unittest.TestCase):
         script = "echo ok; " + "echo ssh; " * n
         alone, nested = cpu_best(kind, script), cpu_best(kind, "bash -c 'echo ok\n" + "echo ssh; " * n + "'")
         self.assertLess(nested, 4 * alone + SLACK, f"{alone * 1000:.1f} ms, then {nested * 1000:.1f} ms")
+
+    def test_quoted_line_breaks_past_the_length_limit_grow_linearly(self):
+        # 12 KB, then 96 KB: the second view looked for each quote's part from the first part, 2.9 s at 96 KB before
+        self._linear(lambda n: "echo 'a\nb'; " * n + "ssh web9.example uptime", 7560)
+
+    def test_the_second_view_does_not_run_past_the_length_limit(self):
+        # 192 KB: the length verdict of the first view stands, so the line costs what it costs without line breaks
+        n = 15120
+        plain = cpu_best(kind, "echo 'a b'; " * n + "ssh web9.example uptime")
+        lines = cpu_best(kind, "echo 'a\nb'; " * n + "ssh web9.example uptime")
+        self.assertLess(lines, 2 * plain + SLACK, f"{plain * 1000:.1f} ms, then {lines * 1000:.1f} ms")
+
+    def test_each_quoted_line_break_finds_its_part_with_a_cursor(self):
+        # a walk from the first part for each quote reads the parts with the square of their number
+        count = [0]
+
+        class Counted(dict):
+            def __getitem__(self, key):
+                count[0] += 1
+                return dict.__getitem__(self, key)
+
+        def counted(text):
+            segs, ctxs = parse(text)
+            return [Counted(sg) for sg in segs], ctxs
+
+        reads = {}
+        for n in (100, 200):
+            count[0] = 0
+            ssh_consent.classify("echo 'a\nb'; " * n + "ssh web9.example uptime", counted)
+            reads[n] = count[0]
+        self.assertLess(reads[200], 2.5 * reads[100], f"{reads[100]} reads, then {reads[200]}")
 
     def test_many_quoted_pieces_with_line_breaks_grow_linearly(self):
         # the words of a part and the word starts are read once for all its quotes
