@@ -1955,6 +1955,9 @@ _WRITE_REDIRECT = re.compile(r"(?<![<>\d&])(?:\d+|&)?(?:<>|>>?\|?)")
 
 def _writes_of(command: str, ctxs: list[str], sg: dict) -> list[str]:
     """The files the part writes, with the quotes taken off: a redirect target, tee's arguments, -o FILE."""
+    hit = _NESTED.get(("writes", id(sg)))        # once per part in a classify() call, not once per ssh word (#299)
+    if hit and hit[0] is sg and hit[1] is command:
+        return list(hit[2])
     text = command[sg["start"]:sg["end"]]
     plain = _HARMLESS_REDIRECT.sub(lambda h: " " * len(h.group(0)), _plain(command, ctxs, sg))
     out = []
@@ -1973,6 +1976,8 @@ def _writes_of(command: str, ctxs: list[str], sg: dict) -> list[str]:
             out.append(re.split(r"[\s;&|)]", rest, 1)[0])
     if _base(sg.get("cmd", "")) == "tee":
         out += [w for w in (sg.get("words") or [])[1:] if not w.startswith("-")]
+    if _ENV_CACHE is not None:
+        _NESTED[("writes", id(sg))] = (sg, command, [w for w in out if w])
     return [w for w in out if w]
 
 
@@ -1990,18 +1995,19 @@ def _launched(words: list[str], word: str) -> str:
     return ""
 
 
-def _find_runs(text: str, word: str, parse: Parser) -> bool:
-    key = ("find", text, word, _SHELL_VIEW, id(getattr(parse, "raw", parse)))   # once per part, not per word
+def _find_runs(command: str, seg: dict, ctxs: list[str], word: str, parse: Parser) -> bool:
+    a, b = seg["start"], seg["end"]
+    key = ("find", command, a, b, word, _SHELL_VIEW, id(getattr(parse, "raw", parse)))   # once per part and word
     if key not in _NESTED:
-        _NESTED[key] = _find_clauses(text, word, parse)
+        _NESTED[key] = _find_clauses(command[a:b], ctxs[a:b], word, parse)
     return _NESTED[key]
 
 
-def _find_clauses(text: str, word: str, parse: Parser) -> bool:
+def _find_clauses(text: str, ctxs: list[str], word: str, parse: Parser) -> bool:
     """A find -exec clause starts the word: its program is the word, or a shell or launcher whose clause starts it.
     The clause is read from the text: the parser's words mask a quoted string (find . -exec sh -c '…' _ {} \\;).
     A clause with no end overlaps the next ones: past 4 times the text read, the line asks (#295)."""
-    budget, ctxs = 4 * len(text), getattr(parse, "raw", parse)(text)[1]
+    budget = 4 * len(text)
     for m in re.finditer(r"(?:^|\s)-(?:exec|execdir|ok|okdir)\s+", text):
         # a ; or + in the quoted code of the clause does not end it: bash -lc 'ssh h x ; true' \; (Codex, #299)
         end = next((e for e in re.finditer(r"\s(?:\\;|';'|\";\"|;|\+)(?=\s|$)", text[m.end():])
@@ -2268,6 +2274,7 @@ _inert_text = _moved("_inert_text")
 _read_env_file = _moved("_read_env_file")
 _source_note = _moved("_source_note")
 _with_joined = _moved("_with_joined")
+_last_words = _moved("_last_words")
 
 
 def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match", parse: Parser, fed: bool,
@@ -2319,11 +2326,11 @@ def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match",
         before = re.sub(r"\\[`$]", "", before)        # "use \`ssh\` config": an escaped backtick is text
     before = before.replace("\\", "")
     own_part = command[seg["start"]:seg["end"]] if seg else command
-    evaluated = "${(e)" in command or re.search(r"(?:^|[\s;&|(])(?:printf|test|\[\[?)\s+(?:-\w+\s+)*-v\b",
-                                                re.sub(r"['\"]", "", own_part)) \
+    evaluated = lambda: "${(e)" in command or re.search(  # noqa: E731 - only where it decides, not once per word
+        r"(?:^|[\s;&|(])(?:printf|test|\[\[?)\s+(?:-\w+\s+)*-v\b", re.sub(r"['\"]", "", own_part)) \
         or re.match(r"\s*(?:let|(?:declare|typeset|local|readonly)\s+(?:-\w+\s+)*-\w*i\w*)\b",
                     own_part)   # let 'a[$(…)]', declare -i 'n=a[$(…)]': bash evaluates the subscript (#16)
-    if word in _PROGRAM_WORDS and before.endswith(("$(", "`")) and (ctx != "sq" or evaluated):
+    if word in _PROGRAM_WORDS and before.endswith(("$(", "`")) and (ctx != "sq" or evaluated()):
         return _Why(f"'{raw}' in a command substitution")   # 'Use `ssh` …' in single quotes is text (codex, round 7)
     opener = max(command.rfind("$(", 0, pos), command.rfind("`", 0, pos))
     while opener > 0 and (len(command[:opener]) - len(command[:opener].rstrip("\\"))) % 2:
@@ -2401,13 +2408,14 @@ def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match",
     head = _HEAD_ASSIGN.match(command, seg["start"])
     if head and pos < head.end() and not (len(segs) == 1 and _data_path(command, head, pos, cmd)):
         return _Why(f"'{raw}' in a variable the command reads as a program")
-    if _PROGRAM_OPTION.search(command[seg["start"]:pos]):
+    if _PROGRAM_OPTION.search(command[_last_words(command, seg["start"], pos):pos]):
         return _Why(f"'{raw}' as the program of an option", "none")
     session_name = cmd in ("tmux", "screen") and (set(words[1:2]) & _SESSION_ONLY or bool(re.search(
         r"(?:^|\s)-[sStn]\s+['\"]?$", command[seg["start"]:pos])))   # this word names the session, not another one
     if cmd in _LAUNCHERS and not searched and not session_name:
         return _Why(f"'{raw}' started by {cmd}")
-    if cmd == "find" and _find_runs(command[seg["start"]:seg["end"]], word, parse):
+    if (cmd == "find" or cmd in _LAUNCHERS and "find" in map(_base, words[1:])) \
+            and _find_runs(command, seg, ctxs, word, parse):       # xargs -I{} find {} -exec … (Opus, #299)
         return _Why(f"'{raw}' started by find")     # not find . -exec grep ssh {} + (codex, round 9)
     program = _container_program(words) if cmd in _CONTAINER_EXEC else None
     if program == "":
@@ -2448,10 +2456,10 @@ def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match",
     elif cmd not in _DATA_CMDS | _LOOKS_UP | _INTERPRETERS:
         # quoted code that another program runs: sg docker -c '…', nix-shell --run "…", op run -- '…'. A word with no
         # space is a name, not code (tox -e ssh); an interpreter's code is outside C21 (python3 -c 'ssh = 1')
-        for j, w in enumerate(words[1:-1], 1):
-            if w in _CODE_OPTIONS and raw in words[j + 1] and " " in words[j + 1] and words[j + 1] != command \
-                    and classify(words[j + 1], parse).kind != "none":
-                return _Why(f"'{raw}' in the code that {cmd} runs")
+        codes = dict.fromkeys(c for w, c in zip(words[1:-1], words[2:]) if w in _CODE_OPTIONS and raw in c and " " in c
+                              and c != command)            # each code once: xargs find with 300 -c clauses (#299)
+        if any(classify(c, parse).kind != "none" for c in codes):
+            return _Why(f"'{raw}' in the code that {cmd} runs")
     # 3. a shell runs the text: a pipe into it, a file this line wrote, a process substitution it reads
     j = k
     while j + 1 < len(segs) and segs[j + 1].get("piped"):
@@ -3026,24 +3034,20 @@ def classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | N
     of its path in one call (Gate A round 4, M2)."""
     global _ENV_CACHE, _CWD, _SHELL_VIEW
     if _ENV_CACHE is not None:                   # a loop of the same command classifies its parts with the same cache
-        key = (command, _SHELL_VIEW, id(quiet_path), id(getattr(parse, "raw", parse)))
+        key = (command, _SHELL_VIEW, id(quiet_path), _parser_key(command, parse))
         if key not in _NESTED:                   # #288: a nested script is read once per call, not once per mention
             if _DEPTH[0] >= _NEST_MAX:           # eval eval … ssh: one level per eval (RecursionError before)
                 return Verdict("unknown", [Call("ssh", "", "unknown", _DEEP_WHY, "form")], _DEEP_WHY)
             _DEPTH[0] += 1
             try:
-                _NESTED[key] = _with_joined(command, parse, quiet_path)
+                _NESTED[key] = _read(command, parse, quiet_path)
             finally:
                 _DEPTH[0] -= 1
         v = _NESTED[key]
         return Verdict(v.kind, [dataclasses.replace(c) for c in v.calls], v.why)
-    _ENV_CACHE, _CWD, _DEPTH[0] = {}, cwd, 0
+    _ENV_CACHE, _CWD, _DEPTH[0], _DEPTH[1] = {}, cwd, 0, 0
     try:
-        verdict = _with_joined(command, parse, quiet_path)
-        split = getattr(getattr(parse, "raw", parse), "split", None)
-        if split and len(command) <= MAX_READ and re.search(r"\\[;&|()<>]", command):
-            # #299: the parser reads \; as a word character; the parts of next stay a view, so nothing weakens
-            verdict = _stricter(verdict, _with_joined(command, split, quiet_path))
+        verdict = _read(command, parse, quiet_path)
         if "\n" not in command or len(command) > MAX_READ:
             return verdict                       # over MAX_READ: the length verdict of the first view stands
         # #288: the second view keeps the line breaks of a sh -c code word; the stricter of both views counts, so
@@ -3053,13 +3057,40 @@ def classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | N
             _quoted_newlines_kept(parse, calls_only=True)(command)
             if not _SHELL_SPOTS[0]:
                 return verdict
-            second = _with_joined(command, parse, quiet_path)
+            second = _read(command, parse, quiet_path)
         except RecursionError:                   # fail closed
             second = Verdict("unknown", [Call("ssh", "", "unknown", _DEEP_WHY, "form")], _DEEP_WHY)
         return _stricter(verdict, second)
     finally:
         _ENV_CACHE, _CWD, _SHELL_VIEW = None, None, False
         _NESTED.clear()
+
+
+_ESCAPED_OP = re.compile(r"\\[;&|()<>]")
+_SPLIT_BUDGET = 4 * MAX_READ                     # the text that the second view of #299 reads in one classify() call
+
+
+def _read(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | None") -> Verdict:
+    """Each view of each text, nested or not, comes here (#299): the parser reads \\; as a word character, and a text
+    with such an escape outside quotes is read once more with the parts of next. The stricter verdict counts."""
+    verdict = _with_joined(command, parse, quiet_path)
+    raw = getattr(parse, "raw", parse)
+    if getattr(raw, "split", None) and len(command) <= MAX_READ and _ESCAPED_OP.search(command):
+        ctxs = raw.contexts(command)             # in quotes both parsers mask it: the same parts
+        if any(ctxs[m.start(1)] == "" for m in re.finditer(r"(?<!\\)(?:\\\\)*\\([;&|()<>])", command)):
+            _DEPTH[1] += len(command)
+            if _DEPTH[1] > _SPLIT_BUDGET and (_TOKEN_RE.search(command) or ".ss" in command.lower()):
+                why = "a line whose escaped operators hold more text than this hook reads"   # the budget of a view
+                return _stricter(verdict, Verdict("unknown", [Call("ssh", "", "unknown", why, "length")], why))
+            verdict = _stricter(verdict, _with_joined(command, raw.split, quiet_path))
+    return verdict
+
+
+def _parser_key(command: str, parse: Parser) -> int:
+    """The parser in a cache key: with no escape in the text, both parsers give the same parts (and the reading with
+    _parse_for_consent is the stricter one), so the second view reuses it."""
+    raw = getattr(parse, "raw", parse)
+    return id(getattr(raw, "same_as", raw) if not _ESCAPED_OP.search(command) else raw)
 
 
 def _stricter(verdict: Verdict, second: Verdict) -> Verdict:
@@ -3076,7 +3107,7 @@ def _stricter(verdict: Verdict, second: Verdict) -> Verdict:
 
 _NESTED: dict = {}                               # the verdict of a nested text, for one classify() call
 _SHELL_SPOTS = [0]                               # the line breaks the second view keeps that the first does not
-_DEPTH = [0]                                     # the nested classify() calls open now
+_DEPTH = [0, 0]                                  # the nested classify() calls open now; the text of #299 reads
 _NEST_MAX = 32
 _DEEP_WHY = f"a command nested more than {_NEST_MAX} levels deep, or too deep to read"
 

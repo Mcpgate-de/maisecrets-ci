@@ -1298,6 +1298,8 @@ def _parse_split_for_consent(text: str):
 
 
 _parse_for_consent.split = _parse_split_for_consent
+_parse_for_consent.contexts = _shell_contexts
+_parse_split_for_consent.same_as = _parse_for_consent     # a text with no escape: the same parts
 
 
 # #98: a shell command that imports a module of maisecrets runs code that only the client and the person's commands

@@ -18,6 +18,7 @@ from .ssh_consent import (  # noqa: F401
     Verdict,
     _GH_RUNS,
     _HEAD_ASSIGN,
+    _NESTED,
     _RANK,
     _RUN_TEXT,
     _SETS_NAMES,
@@ -199,7 +200,7 @@ def _line_vars(command: str, before: int, ctxs: "list[str] | None" = None) -> di
 
 
 def _expand_targets(command: str, before: int, wrote: list[str], ctxs: "list[str] | None" = None) -> list[str]:
-    names = _line_vars(command, before, ctxs)
+    names = _line_vars(command, before, ctxs) if wrote else {}      # no target: no names to read (#299)
     return [re.sub(r"\$\{?([A-Za-z_]\w*)\}?", lambda m: names.get(m.group(1), m.group(0)), w) for w in wrote]
 
 
@@ -233,9 +234,10 @@ def _inert_text(command: str, segs: list[dict], ctxs: list[str], pos: int) -> bo
     body of git commit -F -, text into a text file (cat, tee, echo, printf), a request body of curl or gh, a -k test
     filter, or a Python program on stdin that only edits files. A write target is never data. Not in a line that runs
     text it gets (gh issue view 1 | sh, $_, eval, a function or alias it defines): the text can come back as code."""
-    if "$_" in command or re.search(r"\w\s*\(\s*\)\s*\{|(?:^|[\s;&|(])(?:function|alias)\s", command) or any(
-            _dynamic_word(command, sg) or (_base(sg.get("cmd", "")) in _SHELLS | _RUN_TEXT | {"xargs", "parallel"}
-                                           or _runs_its_input(sg)) and _sourced(sg) != 0 for sg in segs):
+    if _per_line(segs, "runs", lambda: "$_" in command or bool(re.search(
+            r"\w\s*\(\s*\)\s*\{|(?:^|[\s;&|(])(?:function|alias)\s", command)) or any(
+                _dynamic_word(command, sg) or (_base(sg.get("cmd", "")) in _SHELLS | _RUN_TEXT | {"xargs", "parallel"}
+                                               or _runs_its_input(sg)) and _sourced(sg) != 0 for sg in segs)):
         return False
     ctx = ctxs[pos] if pos < len(ctxs) else ""
     if ctx in ("hd", "hdq"):
@@ -298,9 +300,10 @@ def _inert_text(command: str, segs: list[dict], ctxs: list[str], pos: int) -> bo
     while t > seg["start"] and ctxs[t - 1] == "" and not command[t - 1].isspace():
         t -= 1
     prefix = command[t:a - 1] if ctx else ""
-    if re.search(r"[`]|\$\(", value) and ctx != "sq" or ctx == "" and re.search(r"[$'\"\\]", value):
-        return False
-    if _inert().critical_text(value):
+    if ("value", ctx, value) not in _NESTED:     # a quoted text once, not once per ssh word in it (#299)
+        _NESTED[("value", ctx, value)] = bool(re.search(r"[`]|\$\(", value) and ctx != "sq" or ctx == "" and re.search(
+            r"[$'\"\\]", value)) or _inert().critical_text(value)
+    if _NESTED[("value", ctx, value)]:
         return False                             # a commit message, a request body: a setting in any spelling asks
     words, cmd, k = seg.get("words") or [], _base(seg.get("cmd", "")), segs.index(seg)
     if not _line_holds(command, segs, ctxs, k):
@@ -530,10 +533,40 @@ def _line_holds(command: str, segs: list[dict], ctxs: list[str], k: int) -> bool
     while max(own) + 1 < len(segs) and segs[max(own) + 1].get("piped"):
         own.add(max(own) + 1)
     route = segs[k]["start"]
-    return not _wrapped(command, segs, k) and all(j in own or _in_heredoc(command, ctxs, sg)
-                                                  or _line_part_ok(command, segs, ctxs, j, route)
-                                                  or _target_assignment(command, segs, ctxs, j, k)
-                                                  for j, sg in enumerate(segs))
+    return not _wrapped(command, segs, k) and all(
+        j in own or before and segs[j]["start"] < route or _target_assignment(command, segs, ctxs, j, k)
+        for j, before in _per_line(segs, "off", lambda: _off_list(command, segs, ctxs)))
+
+
+def _last_words(command: str, start: int, pos: int) -> int:
+    """Where the option and the value before pos start (path, quote, = or blanks, the option word): _PROGRAM_OPTION
+    can match there only, so it reads those words and not the whole part again for each ssh word (#299)."""
+    i = pos
+    while i > start and (command[i - 1].isalnum() or command[i - 1] in "_.~/-"):
+        i -= 1
+    i -= i > start and command[i - 1] in "'\""
+    if i > start and command[i - 1] == "=":
+        i -= 1
+    while i > start and command[i - 1].isspace():
+        i -= 1
+    while i > start and not command[i - 1].isspace():
+        i -= 1
+    return max(start, i - 1)
+
+
+def _per_line(segs: list[dict], name: str, compute: Callable[[], object]):
+    """A fact of the whole line, worked out once per classify() call, not once per ssh word (#299: a word in each of
+    400 parts read all 400 parts)."""
+    hit = _NESTED.get((name, id(segs)))
+    if hit is None or hit[0] is not segs:
+        hit = _NESTED[(name, id(segs))] = (segs, compute())
+    return hit[1]
+
+
+def _off_list(command: str, segs: list[dict], ctxs: list[str]) -> list[tuple[int, bool]]:
+    """The parts that are not on the list of `_line_part_ok` for any route; True: on it before the route only."""
+    return [(j, _line_part_ok(command, segs, ctxs, j, len(command) + 1)) for j, sg in enumerate(segs)
+            if not _in_heredoc(command, ctxs, sg) and not _line_part_ok(command, segs, ctxs, j, -1)]
 
 
 def _with_joined(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | None") -> Verdict:
