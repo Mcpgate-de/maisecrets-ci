@@ -643,8 +643,8 @@ def _word_spans(command: str, sg: dict, ctxs: list[str]) -> "list[tuple[int, int
 def _expands_at(command: str, ctxs: list[str], s: int) -> bool:
     """The word at s, read on past a $(…) whose parenthesis ended the part (at most 512 characters): its program name,
     after the last / outside $(…), double quotes skipped, starts with $ or a backtick. So "$C" and "$(which x)" do;
-    "$(pwd)/x.sh", "$HOME/bin/tool" and '$tool' do not."""
-    depth, ticks, last, i, end = 0, False, s - 1, s, min(len(command), s + 512)
+    "$(pwd)/x.sh", "$HOME/bin/tool" and '$tool' do not. Also after the last / outside ${…}: "${C/x/y}" does (#288)."""
+    depth, ticks, last, i, end, brace, outer = 0, False, s - 1, s, min(len(command), s + 512), 0, s - 1
     while i < end:
         ch, cx = command[i], ctxs[i]
         if cx == "" and not ticks and not depth and (ch.isspace() or ch in ";&|<>)"):
@@ -656,19 +656,36 @@ def _expands_at(command: str, ctxs: list[str], s: int) -> bool:
                 depth += 1
             elif ch == ")" and depth:
                 depth -= 1
+            elif ch == "{" and command[i - 1:i] == "$":
+                brace += 1
+            elif ch == "}" and brace:
+                brace -= 1
         if ch == "/" and not depth and not ticks:
             last = i
+            outer = outer if brace else i
         i += 1
-    k = last + 1
-    while k < i and command[k] == '"':
-        k += 1
-    return k < i and command[k] in "$`"
+    for k in {last + 1, outer + 1}:
+        while k < i and command[k] == '"':
+            k += 1
+        if k < i and command[k] in "$`":
+            return True
+    return False
 
 
-def _launched_at(words: list[str], k: int, plain: Callable, memo: dict) -> int:
+def _cluster(w: str, valued: set) -> "tuple[str, bool]":
+    """An option word as getopt reads it: the option that takes a value (or the word), and whether the value is glued
+    on. -iu takes the next word for -u; -uroot holds it (#288)."""
+    if w.startswith("--"):
+        return w.split("=", 1)[0], "=" in w
+    at = next((i for i in range(1, len(w)) if "-" + w[i] in valued), 0)
+    return ("-" + w[at], at + 1 < len(w)) if at else (w, False)
+
+
+def _launched_at(words: list[str], k: int, plain: Callable, memo: dict, getopt: bool = False) -> int:
     """The program after the launchers that start at k: env -u X sudo -u u timeout 5 "$C" gives the index of "$C".
     memo keeps the answer per launcher of the part: walks from each -exec overlap (env -u takes the next -exec as its
-    value), and each launcher is walked once (Codex, final gate B1: quadratic)."""
+    value), and each launcher is walked once (Codex, final gate B1: quadratic). getopt (#288): an option cluster takes a
+    value as getopt reads it (sudo -iu root), and env -S gives the word that holds its command line."""
     path = []
     while True:                                # each launcher moves k on by one word at least
         if k in memo or not 0 <= k < len(words) or _base(plain(k)) not in _WRAP:
@@ -685,7 +702,13 @@ def _launched_at(words: list[str], k: int, plain: Callable, memo: dict) -> int:
             if w == "--":
                 k += 1
                 break
-            if w.startswith("-") and len(w) > 1:
+            if w.startswith("-") and len(w) > 1 and getopt:
+                opt, glued = _cluster(w, valued)
+                if name in ("env", "genv") and opt in ("-S", "--split-string"):
+                    k += 0 if glued else 1
+                    break
+                k += 2 if opt in valued and not glued else 1
+            elif w.startswith("-") and len(w) > 1:
                 k += 2 if w in valued else 1
             elif name in ("env", "genv", "sudo", "doas") and re.match(r"[A-Za-z_]\w*=", w):
                 k += 1
@@ -700,26 +723,76 @@ def _hidden_program(command: str, sg: dict, ctxs: list[str]) -> bool:
     if info[1] is not None:
         return info[1]
     words, spans = sg.get("words") or [], info[0]
-    if spans and spans[0] and ctxs[spans[0][0]] in _BODY:
-        info[1] = False                       # heredoc text: the rules of heredocs read it
+    if spans and spans[0] and ctxs[spans[0][0]] in _BODY and not _shift_body(command, ctxs, spans[0][0]):
+        info[1] = False                       # heredoc text: the rules of heredocs read it; ((1<<X)) is no heredoc
         return False
+    # #288: the words before the parser's command word (wrappers it stripped, all of an env -S part), as written
+    pre = _plain_tokens(command, ctxs, sg["start"], spans[0][0] if spans and spans[0] else sg["end"]) \
+        if not words or spans[0] else []
+    spans = pre + spans
+    words = [_dequote(command[a:b]) for a, b in pre] + words
 
     def plain(j: int) -> str:                 # a masked word as written, its quotes removed
         return _dequote(command[spans[j][0]:spans[j][1]]) if "Q" in words[j] and spans[j] else words[j]
 
-    memo: dict = {}
-    at = [_launched_at(words, 0, plain, memo)] if words else []
-    name = _base(plain(0)) if words else ""
+    n = len(pre)
+    starts = [n] if len(words) > n else []
+    name = _base(plain(n)) if len(words) > n else ""
     if name in ("xargs", "parallel"):
-        k = 1
+        k = n + 1
         while k < len(words) and (plain(k).startswith("-") or plain(k).isdigit() or plain(k) in ("{}", ":::")):
             k += 2 if plain(k) in _XARGS_VALUED else 1
-        at.append(_launched_at(words, k, plain, memo))
-    if words and (name == "find" or plain(0).startswith("-")):      # the parser starts a new part after \;
-        at += [_launched_at(words, j + 1, plain, memo) for j in range(len(words) - 1) if plain(j) in _FIND_RUNS]
-    info[1] = any(_expands_at(command, ctxs, spans[j][0]) if spans[j] else
+        starts.append(k)
+    if len(words) > n and (name == "find" or plain(n).startswith("-")):      # the parser starts a new part after \;
+        starts += [j + 1 for j in range(n, len(words) - 1) if plain(j) in _FIND_RUNS]
+    memo: dict = {}
+    at = [_launched_at(words, k, plain, memo) for k in starts]
+    first = next((j for j in range(n) if _base(words[j]) in _WRAP), -1)
+    walks: dict = {}                          # #288: each launcher read with option clusters and env -S
+    at += [_launched_at(words, k, plain, walks, True) for k in starts + [first] if k >= 0]
+    info[1] = any(_expands_at(command, ctxs, spans[j][0] + _split_glue(command, spans[j])) if spans[j] else
                   words[j].lstrip('"').startswith(("$", "`")) for j in at if 0 <= j < len(words))
     return info[1]
+
+
+_GLUED_SPLIT = re.compile(r"""["']?(?:-[A-Za-z]*S|--split-string=)""")
+
+
+def _split_glue(command: str, span: "tuple[int, int]") -> int:
+    """Where the command line of env -S"$C x" starts in its word (0 for any other word)."""
+    m = _GLUED_SPLIT.match(command, span[0], span[1])
+    return m.end() - span[0] if m and m.end() < span[1] else 0
+
+
+def _plain_tokens(command: str, ctxs: list[str], a: int, b: int) -> "list[tuple[int, int]]":
+    """The words of command[a:b], cut at whitespace outside quotes."""
+    out, start = [], None
+    for i in range(a, b):
+        if command[i].isspace() and ctxs[i] == "":
+            if start is not None:
+                out.append((start, i))
+            start = None
+        elif start is None:
+            start = i
+    return out + [(start, b)] if start is not None else out
+
+
+_SHIFT = re.compile(r"\(\((?:(?!\)\)).)*<<|\$\[[^\]]*<<")
+_SHIFT_LAST: dict = {}           # "last": (ctxs, command, plain text, {line end: answer})
+
+
+def _shift_body(command: str, ctxs: list[str], pos: int) -> bool:
+    """The heredoc body at pos follows a line whose << stands in (( )) or $[ ]: bash reads a shift there, no heredoc,
+    and runs the lines as commands (#288). The plain text is made once per command, each line read once."""
+    last = _SHIFT_LAST.get("last")
+    if not (last and last[0] is ctxs and last[1] is command):
+        last = (ctxs, command, "".join(ch if cx == "" else " " for ch, cx in zip(command, ctxs)), {})
+        _SHIFT_LAST["last"] = last
+    plain, seen = last[2], last[3]
+    end = plain.rfind("\n", 0, pos)
+    if end not in seen:
+        seen[end] = bool(_SHIFT.search(plain, plain.rfind("\n", 0, end) + 1, end)) if end > 0 else False
+    return seen[end]
 
 
 def _written_word(command: str, sg: dict, ctxs: list[str], k: int) -> str:

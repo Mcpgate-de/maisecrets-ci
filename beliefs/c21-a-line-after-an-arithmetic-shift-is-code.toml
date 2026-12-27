@@ -1,0 +1,11 @@
+# c21-a-line-after-an-arithmetic-shift-is-code: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c21-a-line-after-an-arithmetic-shift-is-code"
+control = "C21"
+serves = ["M3.4"]
+statement = "With ssh_consent on, the lines after a line whose << stands in (( )) or $[ ] (((x=1<<EOF))) are code: bash reads a shift there, while the parser reads a heredoc. A program built at run time on such a line asks (unknown), also beside an ssh read (#288). A heredoc after [ -f x ] && cat keeps its verdict."
+runner = ["tests/test_ssh_script_and_launcher_forms.py::LauncherFormTests::test_a_variable_program_after_an_arithmetic_shift_asks"]
+
+[proof]
+file = "maisecrets/ssh_line.py"
+find = "in _BODY and not _shift_body(command, ctxs, spans[0][0]):"
+replace = "in _BODY and not False:"

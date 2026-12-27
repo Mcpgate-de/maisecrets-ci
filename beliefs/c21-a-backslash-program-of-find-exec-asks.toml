@@ -1,0 +1,11 @@
+# c21-a-backslash-program-of-find-exec-asks: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c21-a-backslash-program-of-find-exec-asks"
+control = "C21"
+serves = ["M3.4"]
+statement = "With ssh_consent on, find -exec or -execdir whose program is written \\ssh or \"ssh\" asks (unknown): the program of the clause is read with its quotes and backslashes removed, as the shell removes them (#288)."
+runner = ["tests/test_ssh_script_and_launcher_forms.py::LauncherFormTests::test_find_exec_with_a_backslash_program_asks"]
+
+[proof]
+file = "maisecrets/ssh_consent.py"
+find = "        program = _base(_dequote(first))     # \\ssh, \"ssh\" (#288)"
+replace = "        program = _base(first.strip(\"'\\\"\"))"

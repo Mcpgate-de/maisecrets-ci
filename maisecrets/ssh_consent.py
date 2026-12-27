@@ -392,11 +392,27 @@ def _shlex_reads(text: str) -> bool:
     return True
 
 
-def _opens_in_a_call(text: str, ctxs: list[str], sg: "dict | None", q: int) -> bool:
+def _opens_in_a_call(text: str, ctxs: list[str], sg: "dict | None", q: int, seen: "dict | None" = None) -> bool:
     """Whether the quote at q opens in an ssh-family call (also behind `perl -e 'alarm N; exec @ARGV'`, as classify
-    reads it), after the call's word, which must stand outside quotes as the parser reads them."""
+    reads it), after the call's word, which must stand outside quotes as the parser reads them. #288: or it opens the
+    code word of a shell (sh -c '…', also behind xargs or find -exec), which classify reads as a nested shell; the
+    words of a part are read once (seen)."""
     if not sg:
         return False
+    toks = (seen or {}).get(id(sg))
+    if toks is None:
+        plain = "".join(ch if cx == "" else "Q" for ch, cx in zip(text[sg["start"]:sg["end"]],
+                                                                ctxs[sg["start"]:sg["end"]]))
+        toks = {m.start() + sg["start"]: k for k, m in enumerate(re.finditer(r"\S+", plain))}, \
+            re.findall(r"\S+", plain), []
+        for k, w in enumerate(toks[1]):      # the last shell word up to each word
+            toks[2].append(k if _base(w).lstrip("=") in _SHELLS else toks[2][-1] if k else -1)
+        if seen is not None:
+            seen[id(sg)] = toks
+    p = toks[0].get(q, -1)
+    at = toks[2][p - 1] if p > 0 else -1
+    if at >= 0 and p - at <= 64 and _shell_code(toks[1][at:p] + ["\x00"], _base(toks[1][at])) == "\x00":
+        return True
     if sg.get("cmd", "").lower().lstrip("=") not in SSH_CMDS | {"perl"}:
         return False                         # perl: classify reads the call only behind its alarm form
     plain = "".join(ch if cx == "" else "Q" for ch, cx in zip(text[sg["start"]:q], ctxs[sg["start"]:q]))
@@ -417,6 +433,7 @@ def _quoted_newlines_kept(parse: Parser, calls_only: bool) -> Parser:
         if _KEEP_NL in text or "\n" not in text:
             return segs, ctxs
         spots: list[int] = []
+        seen: dict = {}
         i, n = 0, len(text)
         while i < n:
             if ctxs[i] not in _QUOTED:
@@ -428,7 +445,7 @@ def _quoted_newlines_kept(parse: Parser, calls_only: bool) -> Parser:
             lines = [k for k in range(i, j) if text[k] == "\n"]
             q = i if ctxs[i] == "ansi" else i - 1    # the opening quote: `$'` is ansi, `'` and `"` are plain
             if lines and (not calls_only or _opens_in_a_call(
-                    text, ctxs, next((sg for sg in segs if sg["start"] <= q < sg["end"]), None), q)):
+                    text, ctxs, next((sg for sg in segs if sg["start"] <= q < sg["end"]), None), q, seen)):
                 spots += lines
             i = j
         if not spots:
@@ -1863,7 +1880,7 @@ def _shell_code(words: list[str], shell: str = "") -> str:
             return words[k + 1] + ("\n" + later if later else "")   # fish -C 'set …' -c 'ssh …' runs both
         if not w.startswith("--") and any(ch in w[1:] for ch in code_short):
             has_c = True
-        k += 2 if w in ("-o", "+o", "-O", "+O", "--rcfile", "--init-file") else 1
+        k += 2 if w in ("--rcfile", "--init-file") or re.match(r"[-+]\w*[oO]$", w) else 1    # -euo pipefail (#288)
     return words[k] if has_c and k < len(words) else ""
 
 
@@ -1946,7 +1963,7 @@ def _find_runs(text: str, word: str, parse: Parser) -> bool:
         clause = text[m.end():m.end() + end.start()] if end else text[m.end():]
         clause = clause.rstrip().rstrip("\\").rstrip()     # the parser ends the part before ;, after its \\
         first = clause.split(None, 1)[0] if clause.split() else ""
-        program = _base(first.strip("'\""))
+        program = _base(_dequote(first))     # \ssh, "ssh" (#288)
         if program == word:
             return True
         if program in _SHELLS | _LAUNCHERS | {"eval"} and word in clause and classify(clause, parse).kind != "none":
@@ -2855,7 +2872,8 @@ def _part_change(command: str, sg: dict, ctxs: list[str], judge: "Callable[[str]
         return f"{cmd} in the same command, which can change the program ssh is"
     trap_args = words[2:] if words[1:2] == ["--"] else words[1:]       # trap -- 'code' DEBUG (Gate A)
     # the line can send a signal itself (kill -INT $$), then only EXIT is late (Gate B); trap "" PIPE runs nothing
-    sends = re.search(r"(?:^|[\s;&|(])(?:\S*/)?(?:kill|pkill|killall)\s", _dequote(command))     # \kill, /bin/kill
+    sends = cmd == "trap" and re.search(r"(?:^|[\s;&|(])(?:\S*/)?(?:kill|pkill|killall)\s",
+                                        _dequote(command))     # \kill, /bin/kill; read for a trap only (#288)
     late = {"EXIT", "0"} if sends else _LATE_SIGNALS
     if cmd == "trap" and len(trap_args) > 1 and trap_args[0] not in ("", "-") and not trap_args[0].startswith("-") \
             and any(re.sub(r"^SIG", "", s.upper()) not in late for s in trap_args[1:]):
@@ -3185,6 +3203,8 @@ def _classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | 
     # trap 'ssh web1 uptime' EXIT runs the call when the shell exits: the trap's code gets the verdict of that call, so
     # a read-only command runs without a question (#16). The code is the first word that is no option
     for sg in segs:
+        if _base(sg.get("cmd", "")) != "trap":
+            continue                         # #288: the other parts are read only for a trap (quadratic before)
         # eval "$(trap -p EXIT | sed …)" runs a changed copy of the trap's code (Opus)
         runs_text = any(x is not sg and (_dynamic_word(command, x)
                                          or _base(x.get("cmd", "")) in _SHELLS | {"eval", "fc"}

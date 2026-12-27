@@ -253,7 +253,10 @@ a to-do.
   (`"$(pwd)/x.sh"`) is not such a program. It also asks when the line writes a zsh function or alias table
   (`functions[ls]='…'`, `functions+=( … )`, a nested subscript, `typeset`, `set -A` or `read -A` with the table
   name, for `aliases`, `galiases`, `saliases` and the `dis_` forms too); this rule is conservative and also asks
-  where zsh does not run the value on that line. It does not read a launcher it does not know (`busybox "$C"`), a
+  where zsh does not run the value on that line. Since #288 it also reads a `sh -c` script over several lines,
+  `find -exec \ssh`, an option cluster or `env -S` before a variable program (`sudo -iu root "$C"`,
+  `env -S"$C …"`), the line after `((x=1<<EOF))` (a shift, no heredoc) and a `/` inside `"${C/x/y}"`. A `sh -c`
+  script after more than 64 option words is not read as code. It does not read a launcher it does not know (`busybox "$C"`), a
   program that a nested shell gets as an argument (`sh -c '"$0" …' "$C"`), or a program name that the line builds
   with no ssh word in it (`$'\x73sh'`, `printf`): such a line can run an ssh write without a question.
 - **The status knows the mod only from its rows in `hooks.log`.** The mod
