@@ -131,8 +131,22 @@ replace = '''                whole[key] = _whole(part, _on(part, on), channel, p
 [[proof]]
 path = "the confirmation read runs once per string, not once per set of rules"
 file = "maisecrets/detection/field_lines.py"
-find = '''            key = part, tails, lone, kinds'''
-replace = '''            key = part, tails, lone, kinds, frozenset(o.kind for o in group)'''
+find = '''        mode = a, b, tails, lone
+        if mode not in sets:   # once per string and read: `whole` compares the string, a hit only its offsets here
+            if inside is None:   # the findings in order of their start: one bisect finds those in a string
+                inside = sorted(found, key=lambda o: (o.start, o.end))
+                firsts = [o.start for o in inside]
+            kinds = frozenset(o.kind for o in inside[bisect.bisect_left(firsts, a):bisect.bisect_left(firsts, b)]
+                              if o.end <= b)
+            key = part, tails, lone, kinds'''
+replace = '''        mode = a, b, tails, lone, frozenset(o.kind for o in group)
+        if mode not in sets:   # once per string and read: `whole` compares the string, a hit only its offsets here
+            if inside is None:   # the findings in order of their start: one bisect finds those in a string
+                inside = sorted(found, key=lambda o: (o.start, o.end))
+                firsts = [o.start for o in inside]
+            kinds = frozenset(o.kind for o in inside[bisect.bisect_left(firsts, a):bisect.bisect_left(firsts, b)]
+                              if o.end <= b)
+            key = part, tails, lone, frozenset(o.kind for o in group)'''
 
 [[proof]]
 path = "a CR at the end of a record string is lone before the record's line break"
