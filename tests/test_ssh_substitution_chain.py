@@ -267,6 +267,43 @@ class SubstitutionChainTests(unittest.TestCase):
         self.assertEqual(ssh_consent._back("a}\\\nthen", 4), 2)
         self.assertEqual(ssh_consent._back("a\\\\\nthen", 4), 4)         # two backslashes: the line break stays
 
+    def test_a_glued_closer_and_a_continued_assignment_ask_as_on_next(self):
+        # Gate B of 2ef7243b. B1: }}, fifi, done}, }\⏎} are one word to bash, no closer of a group: then after them is
+        # no command word. B2: a= \⏎ $(t) is a= $(t) to bash, so $(t) is the command word; the views differ and ask
+        for line in ("x; }} then\\\n $(t)echo $(u) ssh h rm -rf /srv",
+                     "x; fifi then \\\n $(t) echo $(u) ssh h rm -rf /srv",
+                     "x; done} then \\\n $(t) echo $(u) ssh h rm -rf /srv",
+                     "a= \\\n $(printf 'env -u') echo $(true) ssh h rm -rf /srv",
+                     "}a=\\\n\\\n\\\n $(t) echo $(u) ssh h uptime"):
+            with self.subTest(line):
+                self.assertEqual(kind(line), "unknown")
+        for line in ("x; fifi then $(t) echo $(u) ssh h rm -rf /srv", "x; done} then $(t) echo $(u) ssh h rm -rf /srv"):
+            with self.subTest(line):
+                segs = parse(line)[0]
+                k = next(i for i, sg in enumerate(segs) if sg.get("cmd") == "ssh")
+                self.assertIsNotNone(ssh_consent._continues_args(line, segs, k))
+        self.assertEqual(kind("x=$(date) ssh web1 uptime"), "read")
+        self.assertFalse(ssh_consent._command_position("x; }\\\n} then", 8))      # }\⏎} is }} to bash
+        self.assertTrue(ssh_consent._command_position("x; }\\\n} then", 8, False))
+
+    def test_each_closer_and_separator_of_a_command_position_counts(self):
+        # each line is valid bash (bash -n); a closer esac or done, a tab before then, a ) glued to then, and a
+        # launcher after ( make the substitution the command word
+        for line in ("if { case a in b) c;; esac } then $(t) echo $(u) ssh h rm -rf /srv; fi",
+                     "if { while a; do b; done } then $(t) echo $(u) ssh h rm -rf /srv; fi",
+                     "if { a; }\tthen $(t) echo $(u) ssh h rm -rf /srv; fi",
+                     "if (a)then $(t) echo $(u) ssh h rm -rf /srv; fi",
+                     "if (a)then \\\n $(t) echo $(u) ssh h rm -rf /srv; fi",
+                     "(sudo $(t) echo $(u) ssh h rm -rf /srv)"):
+            with self.subTest(line):
+                if shutil.which("bash"):
+                    self.assertEqual(subprocess.run(["bash", "-n"], input=line, text=True).returncode, 0)
+                segs = parse(line)[0]
+                k = next(i for i, sg in enumerate(segs) if sg.get("cmd") == "ssh")
+                self.assertIsNone(ssh_consent._continues_args(line, segs, k))
+                self.assertEqual(kind(line), "unknown")
+        self.assertTrue(ssh_consent._dynamic_word("", {"cmd": "x\r"}))      # \r is no blank to bash
+
     def test_a_line_break_before_a_substitution_ends_the_command_as_semicolon_does(self):
         # #291: the blank run before $( skipped the line break, so `$(true) ssh …` on a new line was an argument of
         # echo (none on 1f84abea); with ; it asked
