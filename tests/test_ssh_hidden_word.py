@@ -183,9 +183,40 @@ class EachPartIsReadOnceTests(unittest.TestCase):
                 command = 'find . ' + ' -exec "a"' * n + ' -exec "grep"' + " ssh" * n + ' "$(date)" \\;'
                 kind(command[:1] + command[1:])
                 with self.subTest(n=n):
+                    self.assertIn(0, calls, "the find part was not read")
                     self.assertEqual(len(calls), len(set(calls)), "a part was split twice")
         finally:
             ssh_line._word_spans = real
+
+    @staticmethod
+    def _launchers(n):
+        # env -u takes the next -exec as its value, so the walks from the -exec programs overlap (Codex, final gate B1)
+        return "ssh web9.example uptime; find ." + " -exec env -u" * n + " X true \\;"
+
+    def test_each_launcher_of_a_part_is_walked_once(self):
+        seen = []
+        real = ssh_line._base
+
+        def counted(word):
+            seen.append(word)
+            return real(word)
+
+        counts = {}
+        ssh_line._base = counted
+        try:
+            for n in (100, 200):
+                seen.clear()
+                command = self._launchers(n)
+                self.assertEqual(kind(command[:1] + command[1:]), "read")
+                counts[n] = len(seen)
+        finally:
+            ssh_line._base = real
+        self.assertLess(counts[200], 2.5 * counts[100], f"{counts[100]} words read, then {counts[200]}")
+
+    def test_an_ssh_read_beside_many_find_launchers_grows_linearly(self):
+        n = 600
+        small, whole = cpu_per_call(kind, self._launchers(n // 8)), cpu_best(kind, self._launchers(n))
+        self.assertLess(whole, 16 * small + SLACK, f"{small * 1000:.1f} ms, then {whole * 1000:.1f} ms")
 
     def test_an_ssh_read_beside_many_find_programs_grows_linearly(self):
         def shape(n):

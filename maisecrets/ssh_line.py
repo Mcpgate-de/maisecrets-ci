@@ -665,11 +665,18 @@ def _expands_at(command: str, ctxs: list[str], s: int) -> bool:
     return k < i and command[k] in "$`"
 
 
-def _launched_at(words: list[str], k: int, plain: Callable) -> int:
-    """The program after the launchers that start at k: env -u X sudo -u u timeout 5 "$C" gives the index of "$C"."""
+def _launched_at(words: list[str], k: int, plain: Callable, memo: dict) -> int:
+    """The program after the launchers that start at k: env -u X sudo -u u timeout 5 "$C" gives the index of "$C".
+    memo keeps the answer per launcher of the part: walks from each -exec overlap (env -u takes the next -exec as its
+    value), and each launcher is walked once (Codex, final gate B1: quadratic)."""
+    path = []
     while True:                                # each launcher moves k on by one word at least
-        if not 0 <= k < len(words) or _base(plain(k)) not in _WRAP:
-            return k
+        if k in memo or not 0 <= k < len(words) or _base(plain(k)) not in _WRAP:
+            end = memo.get(k, k)
+            for p in path:
+                memo[p] = end
+            return end
+        path.append(k)
         name = _base(plain(k))
         valued, before = _WRAP[name]
         k += 1
@@ -700,15 +707,16 @@ def _hidden_program(command: str, sg: dict, ctxs: list[str]) -> bool:
     def plain(j: int) -> str:                 # a masked word as written, its quotes removed
         return _dequote(command[spans[j][0]:spans[j][1]]) if "Q" in words[j] and spans[j] else words[j]
 
-    at = [_launched_at(words, 0, plain)] if words else []
+    memo: dict = {}
+    at = [_launched_at(words, 0, plain, memo)] if words else []
     name = _base(plain(0)) if words else ""
     if name in ("xargs", "parallel"):
         k = 1
         while k < len(words) and (plain(k).startswith("-") or plain(k).isdigit() or plain(k) in ("{}", ":::")):
             k += 2 if plain(k) in _XARGS_VALUED else 1
-        at.append(_launched_at(words, k, plain))
+        at.append(_launched_at(words, k, plain, memo))
     if words and (name == "find" or plain(0).startswith("-")):      # the parser starts a new part after \;
-        at += [_launched_at(words, j + 1, plain) for j in range(len(words) - 1) if plain(j) in _FIND_RUNS]
+        at += [_launched_at(words, j + 1, plain, memo) for j in range(len(words) - 1) if plain(j) in _FIND_RUNS]
     info[1] = any(_expands_at(command, ctxs, spans[j][0]) if spans[j] else
                   words[j].lstrip('"').startswith(("$", "`")) for j in at if 0 <= j < len(words))
     return info[1]
