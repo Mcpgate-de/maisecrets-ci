@@ -51,6 +51,13 @@ class BlankRunTests(unittest.TestCase):
         self.assertTrue(_runs_args("true \n\n \"$2\" h"))
         self.assertFalse(_runs_args("true\n \v\n printf %s \"$1\""))
 
+    def test_a_run_of_line_continuations_before_a_keyword_grows_linearly(self):
+        # the walk steps over each backslash-newline before then and over each } of the chain once (_back)
+        for unit in (" \\\n", "} \\\n", "}\\\n", "\\\n\\\n "):
+            with self.subTest(unit=unit):
+                assert_linear(self, kind, lambda n, u=unit: "true; " + u * (n // len(u)) + "then $(t) echo $(u) ssh h",
+                              8000)
+
     def test_the_verdicts_stay(self):
         # as on a88db597 at 1 KB: the quoted run is data; the loop runs a word the line builds; ssh is an argument of
         # the script, which can start it

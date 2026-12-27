@@ -1987,7 +1987,7 @@ def _outer_at(command: str, segs: list[dict], k: int, first: list) -> "int | Non
     opener = segs[k - 1]["start"] - 2
     if opener < 0 or command[opener:opener + 2] != "$(":
         return None
-    p = opener
+    p, joined = opener, False
     while p and command[p - 1].isspace():    # \f \v … are no blank to bash: _dynamic_word asks for such a word
         if command[p - 1] == "\n":
             b = p - 1
@@ -1995,36 +1995,56 @@ def _outer_at(command: str, segs: list[dict], k: int, first: list) -> "int | Non
                 b -= 1
             if (p - 1 - b) % 2 == 0:
                 return _DYN                  # a line break ends the command as ; does (#291: echo a⏎$(true) ssh …)
-            p -= 1                           # a backslash continues the line: both are blank
+            p, joined = p - 1, True          # a backslash continues the line: both are blank
         p -= 1
     if p and command[p - 1] == "=":
         return None                          # x=$(date) ssh web1: an assignment, then the command
     if not p or command[p - 1] in ";&|(":
         return _DYN
     b = p - next((len(w) for w in _KW if command.endswith(w, 0, p)), 0)
-    if b < p < opener and (not b or command[b - 1] in " \t\n;&|()") and _command_position(command, b):
+    q = _back(command, b)
+    if b < p < opener and (not q or command[q - 1] in " \t\n;&|()") and _command_position(command, b):
         return _DYN                          # then, do, else as a command word (not sudo, }else, echo then)
+    if b < p < opener and not joined and (not b or command[b - 1] in " \t\n;&|()") and _command_position(
+            command, b, False):
+        return _DYN                          # }\⏎else $(a): bash reads }else; eeb4fd55 read a line break, and asked
     if b == p:
         return first[opener]
     w = p                                    # echo then, todo, }else, then$(a): the walk stops there, as before; sudo
     while w and command[w - 1] not in " \t\n;&|()":      # runs its arguments: no part continues it (Gate B H1)
         w -= 1
-    return _DYN if p < opener and command[w:p] in _LAUNCHERS and _command_position(command, w) else None
+    if p < opener and command[w:p] in _LAUNCHERS and _command_position(command, w):
+        return _DYN
+    # fido\⏎$(a): the part of the word, as before #289; the joined text (fido$(a)) stops, so the two views differ, ask
+    return first[opener] if joined else None
 
 
-def _command_position(command: str, b: int) -> bool:
+def _command_position(command: str, b: int, join: bool = True) -> bool:
     """A text test, not a parse: the word at b follows the start, a line break, ; & | ( ), or a chain of }, fi, done,
     esac that itself follows one of them (if { x; } then, if { (x) } then; not echo } then)."""
     while True:
-        q = b
+        q = _back(command, b) if join else b
         while q and command[q - 1] in " \t":
-            q -= 1
+            q = _back(command, q - 1) if join else q - 1
         if not q or command[q - 1] in "\n;&|()":
             return True
         w = next((w for w in ("}", "fi", "done", "esac") if command.endswith(w, 0, q)), "")
         if not w:
             return False                     # echo then: no command word
         b = q - len(w)                       # a } of a group, or fi, done, esac before it: a command word itself?
+
+
+def _back(command: str, q: int) -> int:
+    """q moved back over each backslash-newline before it: bash removes the pair (}\\⏎then is }then). An even run of
+    backslashes keeps the line break."""
+    while q > 1 and command[q - 1] == "\n" and command[q - 2] == "\\":
+        b = q - 2
+        while b and command[b - 1] == "\\":
+            b -= 1
+        if (q - 1 - b) % 2 == 0:
+            break
+        q -= 2
+    return q
 
 
 def _container_program(words: list[str]) -> str | None:

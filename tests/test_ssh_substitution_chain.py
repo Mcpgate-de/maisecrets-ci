@@ -239,6 +239,34 @@ class SubstitutionChainTests(unittest.TestCase):
             with self.subTest(line):
                 self.assertEqual(kind(line), "none")
 
+    def test_a_backslash_newline_before_a_substitution_asks_as_on_next(self):
+        # bash removes \⏎. a88db597 found the part of the word before \⏎$( (fido\⏎ hid the do of fido), the joined
+        # text stops at fido, the two views differ and the line asks; since c17d58d3 both views stopped (none). And
+        # }\⏎else: bash reads }else, eeb4fd55 read a line break there and asked; the walk keeps that ask
+        for line in ("fido\t\\\n$(printf 'env -u') echo $(true) ssh h rm -rf /srv",
+                     "fido\\\n$(printf 'env -u') echo $(true) ssh h rm -rf /srv",
+                     "\\then\\\n$(printf 'env -u') echo $(true) ssh h rm -rf /srv",
+                     "a}then \\\n $(printf 'env -u') echo $(true) ssh h rm -rf /srv",
+                     "if a; then b; \\then\\\n$(t) echo $(u) ssh h uptime; fi",
+                     "echo }\\\nthen\\\n$(t) ssh h uptime", "echo } \\\n then \\\n $(t) ssh h uptime",
+                     "true; }\\\nelse $(a) echo $(b) ssh h uptime", "while { a; }\\\ndo $(t) echo $(u) ssh h; done",
+                     "(a)\xa0 \\\n then $(t) echo $(u) ssh h", "echo a}\f \\\n then $(t) echo $(u) ssh h uptime"):
+            with self.subTest(line):
+                self.assertEqual(kind(line), "unknown")
+        # with \⏎ before $(: then as a command word is a substitution command word (no outer part); a then glued to a
+        # } or after echo is no command word, and the walk takes the part of the word. echo then: bash prints it (as
+        # a88db597 and c17d58d3; eeb4fd55 read a line break in \⏎ and asked)
+        for line, outer, want in (("if a; then \\\n $(t) echo $(u) ssh h uptime; fi", False, "unknown"),
+                                  ("if { a; }\\\nthen \\\n $(t) echo $(u) ssh h uptime; fi", True, "unknown"),
+                                  ("echo \\\nthen \\\n $(t) echo $(u) ssh h uptime", True, "none")):
+            with self.subTest(line):
+                segs = parse(line)[0]
+                k = next(i for i, sg in enumerate(segs) if sg.get("cmd") == "ssh")
+                self.assertEqual(ssh_consent._continues_args(line, segs, k) is not None, outer)
+                self.assertEqual(kind(line), want)
+        self.assertEqual(ssh_consent._back("a}\\\nthen", 4), 2)
+        self.assertEqual(ssh_consent._back("a\\\\\nthen", 4), 4)         # two backslashes: the line break stays
+
     def test_a_line_break_before_a_substitution_ends_the_command_as_semicolon_does(self):
         # #291: the blank run before $( skipped the line break, so `$(true) ssh …` on a new line was an argument of
         # echo (none on 1f84abea); with ; it asked
