@@ -7,5 +7,7 @@ runner = ["tests/test_ssh_find_exec_clauses.py::FindExecClausesTests::test_a_fin
 
 [proof]
 file = "maisecrets/ssh_consent.py"
-find = '''            if budget < 0 or classify(clause, parse).kind != "none":'''
-replace = '''            if classify(clause, parse).kind != "none":'''
+find = '''            if budget < 0:
+                return True'''
+replace = '''            if False:
+                return True'''
