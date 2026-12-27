@@ -2063,8 +2063,15 @@ def _outer_at(command: str, segs: list[dict], k: int, first: list) -> "int | Non
         return None
     p = opener
     while p and command[p - 1].isspace():
+        if command[p - 1] == "\n":
+            b = p - 1
+            while b and command[b - 1] == "\\":
+                b -= 1
+            if (p - 1 - b) % 2 == 0:
+                return None                  # a line break ends the command as ; does (#291: echo a⏎$(true) ssh …)
+            p -= 1                           # a backslash continues the line: both are blank
         p -= 1
-    if not p or command[p - 1] in ";&|(\n=" or command.endswith(("then", "do", "else"), 0, p):
+    if not p or command[p - 1] in ";&|(=" or command.endswith(("then", "do", "else"), 0, p):
         return None
     return first[opener]
 
@@ -3057,7 +3064,7 @@ def classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | N
         try:
             verdict = _with_joined(command, parse, quiet_path)
         except RecursionError:                   # fail closed (#289): asks, not the hook's internal error
-            return _deep()
+            return _deep(command)
         if "\n" not in command or len(command) > MAX_READ:
             return verdict                       # over MAX_READ: the length verdict of the first view stands
         # #288: the second view keeps the line breaks of a sh -c code word; the stricter of both views counts, so
@@ -3069,7 +3076,7 @@ def classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | N
                 return verdict
             second = _with_joined(command, parse, quiet_path)
         except RecursionError:                   # fail closed
-            second = _deep()
+            second = _deep(command)
         return _stricter(verdict, second)
     finally:
         _ENV_CACHE, _CWD, _SHELL_VIEW = None, None, False
@@ -3077,7 +3084,11 @@ def classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | N
         _WALKS.clear()
 
 
-def _deep() -> Verdict:
+def _deep(command: str = "") -> Verdict:
+    """unknown for a text too deep to read; a deny pattern anywhere in the line still denies (the airbag)."""
+    hit = _deny_hit(command.replace('"', "").replace("'", "").replace("\\", ""))
+    if hit:
+        return Verdict("deny", [Call("ssh", "", "deny", f"the command matches {hit}")], f"the command matches {hit}")
     return Verdict("unknown", [Call("ssh", "", "unknown", _DEEP_WHY, "form")], _DEEP_WHY)
 
 

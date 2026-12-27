@@ -68,10 +68,11 @@ class SubstitutionChainTests(unittest.TestCase):
 
         ssh_consent._outer_at = counted
         try:
-            kind("echo " + "$(a) ssh " * 200 + "ssh h uptime")
+            got = kind("echo " + "$(a) ssh " * 200 + "ssh h uptime")
         finally:
             ssh_consent._outer_at = real
-        self.assertLess(steps[0], 3 * 200, f"{steps[0]} steps")
+        self.assertEqual(got, "none")
+        self.assertTrue(200 <= steps[0] < 3 * 200, f"{steps[0]} steps")
         self.assertEqual(ssh_consent._WALKS, {})     # the walks of one call hold its parts; the call ends them
 
     def test_a_substitution_chain_grows_linearly(self):
@@ -79,20 +80,49 @@ class SubstitutionChainTests(unittest.TestCase):
                         cpu_best(kind, "echo " + "$(a) " * 1600 + "ssh h uptime"))
         self.assertLess(whole, 16 * small + SLACK, f"{small * 1000:.1f} ms, then {whole * 1000:.1f} ms")
 
-    def test_a_recursion_error_in_the_first_view_asks(self):
-        # a stack too small for the first view (a line with no line break has no second view): unknown with a reason,
-        # not the hook's internal error
-        line, old = "eval " * 40 + "ssh h rm x", sys.getrecursionlimit()
-        f, depth = sys._getframe(), 0
-        while f:
-            f, depth = f.f_back, depth + 1
-        sys.setrecursionlimit(depth + 80)
+    def test_a_recursion_error_in_the_first_view_asks_or_denies(self):
+        # a RecursionError inside the first view (a line with no line break has no second view, and no nesting, so
+        # not the _NEST_MAX path): unknown with a reason, not the hook's internal error; a deny pattern still denies
+        real = ssh_consent._fixed_host_loop
+
+        def deep(*args):
+            raise RecursionError("maximum recursion depth exceeded")
+
+        ssh_consent._fixed_host_loop = deep
         try:
-            got = ssh_consent.classify(line, parse)
+            plain = ssh_consent.classify("ssh h rm x", parse)
+            denied = ssh_consent.classify("ssh h mkfs /dev/sda", parse)
         finally:
-            sys.setrecursionlimit(old)
-        self.assertEqual(got.kind, "unknown")
-        self.assertIn("too deep to read", got.why)
+            ssh_consent._fixed_host_loop = real
+        self.assertEqual((plain.kind, plain.why), ("unknown", ssh_consent._DEEP_WHY))
+        self.assertEqual(denied.kind, "deny")
+        self.assertEqual(kind("ssh h mkfs /dev/sda"), "deny")      # the same as without the error
+
+    def test_a_line_break_before_a_substitution_ends_the_command_as_semicolon_does(self):
+        # #291: the blank run before $( skipped the line break, so `$(true) ssh …` on a new line was an argument of
+        # echo (none on 1f84abea); with ; it asked
+        for tail in ("$(true) ssh h rm -r x", "$(true) scp x h:/etc/y", "$(true) ssh -R 80:x:80 h"):
+            for head in ("echo a", "printf a"):
+                with self.subTest(head + " " + tail):
+                    semi = kind(head + "; " + tail)
+                    self.assertNotEqual(semi, "none")
+                    self.assertEqual(kind(head + "\n" + tail), semi)
+                    self.assertEqual(kind(head + "\n  " + tail), semi)
+                    self.assertEqual(kind(head + "\n \\\n" + tail), semi)            # a continued blank line
+                    # a backslash continues the line: the same words as with a blank
+                    self.assertEqual(kind(head + " \\\n" + tail), kind(head + " " + tail))
+
+    def test_the_walk_table_edges(self):
+        # the walk itself, not a verdict. `echo $(a)$(b) ssh`: the opener of $(b) follows the part `a` (end + 1)
+        def walk(line, k):
+            segs = parse(line)[0]
+            got = ssh_consent._continues_args(line, segs, k)
+            return None if got is None else segs.index(got)
+        self.assertEqual(walk("echo $(a)$(b) ssh h", 4), 1)
+        # `echo a))$(b) ssh`: no part ends right before the opener; the part that starts at the opener is no outer part
+        self.assertIsNone(walk("echo a))$(b) ssh h", 3))
+        # `echo $(a) $(b) ssh`: back to the first part, echo, not the nearer ` $`
+        self.assertEqual(walk("echo $(a) $(b) ssh h", 4), 0)
 
 
 if __name__ == "__main__":
