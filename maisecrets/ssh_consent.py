@@ -2516,9 +2516,6 @@ def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match",
         if a.start(2) <= pos < a.end(2) and starts and any(
                 _base(sg.get("cmd", "")) == a.group(1).lower() for sg in segs if sg["start"] >= a.end(2)):
             return _Why(f"'{raw}' in an alias that the line starts")
-    # find … \; -exec …: the parser ends the part at the ; of \;, so a later clause is a part of its own (#299)
-    if cmd in _FIND_EXEC and _find_runs(command[seg["start"]:seg["end"]], word, parse):
-        return _Why(f"'{raw}' started by find")
     return ""
 
 
