@@ -653,6 +653,20 @@ class TheFinishedResultKeepsEveryCharacter(unittest.TestCase):
         self.assertEqual([leaf.path for leaf in cut.exception.read], [("other",)])
         self.assertTrue(any(m.type == "IBAN" for _leaf, m in cut.exception.findings), "the findings of before stay")
 
+    def test_a_hit_over_a_finding_that_starts_before_it_or_ends_after_it_takes_no_union(self):
+        # the three bisects of holds(): a finding that the hit holds only in part keeps the hit out, before it or after
+        from maisecrets.detection import core, field_lines
+        text = "abcdefghijklmnopqrst"
+
+        def holds(spans, x, y):
+            soft = [core.Match("synthetic", "IBAN", text[a:b], a, b, 1.0, None) for a, b in spans]
+            got = field_lines._Taken([], len(text), soft).holds(x, y)
+            return None if got is None else [(m.start, m.end) for m in got]
+        self.assertIsNone(holds([(0, 5), (6, 8)], 2, 14))     # starts before the hit
+        self.assertIsNone(holds([(6, 8), (12, 16)], 2, 14))   # ends after the hit
+        self.assertIsNone(holds([(0, 20), (6, 8)], 2, 14))    # around the hit
+        self.assertEqual(holds([(0, 2), (6, 8), (10, 12), (14, 16)], 2, 14), [(6, 8), (10, 12)])
+
     def test_a_finding_around_many_short_ones_refuses_each_hit_at_once(self):
         # codex round 5 HIGH: one finding around many short ones kept the furthest end above each hit, and each test
         # listed every finding before it (4,000 hits: 0.33 s, doubling the hits took four times as long)

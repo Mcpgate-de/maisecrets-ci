@@ -30,6 +30,7 @@ runner = ["tests/test_field_line_start_union.py::TheUnionOfAnOverlap::test_a_pas
           "tests/test_field_line_start_union.py::TheFinishedResultKeepsEveryCharacter::test_a_spread_hit_of_a_lone_cr_line_keeps_the_password_of_another_string",
           "tests/test_field_line_start_union.py::TheFinishedResultKeepsEveryCharacter::test_unions_over_many_sets_of_rules_read_the_string_once",
           "tests/test_field_line_start_union.py::TheFinishedResultKeepsEveryCharacter::test_a_cut_in_the_admission_reads_no_string_the_spread_may_reach_to_its_end",
+          "tests/test_field_line_start_union.py::TheFinishedResultKeepsEveryCharacter::test_a_hit_over_a_finding_that_starts_before_it_or_ends_after_it_takes_no_union",
           "tests/test_field_start_is_a_line_start.py::EveryAnchoredRule::test_the_review_cases_keep_the_text_and_stay_inside_both_scans"]
 
 [[proof]]
