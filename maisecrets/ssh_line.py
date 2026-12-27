@@ -574,6 +574,16 @@ def _joined(command: str) -> str:
     return _CONTINUED.sub(lambda m: m.group(1), command) if "\\\n" in command else command
 
 
+def _runs_args(code: str) -> bool:
+    """The code of bash -c runs its arguments: "$@", or $1 as a command word (bash -c 'exec "$1"' _ ssh …). The text
+    has one blank per run of blanks first: from each line break of a long run the search scanned the rest (#297)."""
+    flat = re.sub(r"\s+", lambda m: "\n" if "\n" in m.group() else " ", code)
+    return bool(re.search(r"\$\{?[@*]", flat) or _RUNS_ARG.search(flat))
+
+
+_RUNS_ARG = re.compile(r"(?:^|[;&|(\n]|\b(?:exec|then|do|else|time|nohup|sudo|env|command))\s*\"?\$\{?[0-9]")
+
+
 def _deny_lines(text: str) -> str | None:
     """_deny_hit for the airbag _deep, linear for the patterns of _DENY_NEEDS (#289 round 4). On the joined line, a
     long line of mkfs words and a device after a `;` took 20 ms at 8 KB: each word scanned the rest of its command."""

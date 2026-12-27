@@ -2028,13 +2028,20 @@ def _continues_args(command: str, segs: list[dict], k: int) -> dict | None:
     one level per substitution was a RecursionError from 1000 of them, and each level read all parts again."""
     hit = _WALKS.get(id(segs))
     if not hit or hit[0] is not segs or hit[1] != command:
-        first: list = [None] * (len(command) + 2)  # the first part that an opener at this offset continues
+        n = len(command)
+        first: list = [None] * (n + 2)       # the first part that an opener at this offset continues
+        # #297: each blank run and each offset once (a part skipped all later blanks: quadratic for a run of lines)
+        free, run = list(range(n + 3)), (0, -1)              # the next offset with no part; the last blank run
         for i, sg in enumerate(segs):
-            j = sg["end"]
-            while j < len(command) and command[j].isspace():
-                j += 1
-            for p in range(sg["start"] + 1, min(max(sg["end"] + 1, j), len(command) + 1) + 1):
-                first[p] = i if first[p] is None else first[p]
+            if not run[0] <= sg["end"] <= run[1]:
+                run = (sg["end"], _BLANKS.match(command, sg["end"]).end())
+            p, hi = sg["start"] + 1, min(max(sg["end"] + 1, run[1]), n + 1)
+            while p <= hi:
+                if free[p] != p:
+                    p = _free(free, p)
+                    continue
+                first[p], free[p] = i, p + 1
+                p += 1
         hit = (segs, command, first, {})
         if _ENV_CACHE is not None:           # kept only inside classify(), which clears it
             _WALKS[id(segs)] = hit
@@ -2052,7 +2059,16 @@ def _continues_args(command: str, segs: list[dict], k: int) -> dict | None:
     return None if memo[k0] is None or memo[k0] == _DYN else segs[memo[k0]]
 
 
-_DYN, _KW = -1, ("then", "do", "else")
+_DYN, _KW, _BLANKS = -1, ("then", "do", "else"), re.compile(r"\s*")
+
+
+def _free(free: list, p: int) -> int:
+    root = p
+    while free[root] != root:
+        root = free[root]
+    while free[p] != root:
+        free[p], p = root, free[p]
+    return root
 
 
 def _outer_at(command: str, segs: list[dict], k: int, first: list) -> "int | None":
@@ -2190,7 +2206,7 @@ def _sed_prints(args: list[str]) -> bool:
     return bool(scripts) and all(_SED_PRINT.fullmatch(s) for s in scripts)
 
 
-_LOOP_HEAD = re.compile(r"(?:^|[;&|\n(){]|\b(?:do|then|else))\s*for[ \t]+([A-Za-z_]\w*)[ \t]+in"
+_LOOP_HEAD = re.compile(r"(?:(?:^|[;&|(){]|\b(?:do|then|else))\s*|\n[^\S\n]*)for[ \t]+([A-Za-z_]\w*)[ \t]+in"
                         r"((?:[ \t]+[A-Za-z0-9][A-Za-z0-9._+-]*){1,8})[ \t]*[;\n]\s*do(?=\s)")
 
 
@@ -2475,8 +2491,8 @@ def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match",
         code = " ".join(words[1:]) if cmd == "eval" else _shell_code(words, cmd)
         if code and raw in code and classify(code, parse).kind != "none":
             return _Why(f"'{raw}' in the code of a nested shell")
-        runs_args = re.search(r"\$\{?[@*]", code) or re.search(
-            r"(?:^|[;&|(\n]|\b(?:exec|then|do|else|time|nohup|sudo|env|command))\s*\"?\$\{?[0-9]", code)
+        from .ssh_line import _runs_args
+        runs_args = _runs_args(code)
         if code and cmd != "eval" and raw not in code and not runs_args:
             return ""                        # bash -c 'printf %s "$1"' _ ssh: $1 is printed (codex, round 4)
         if code and cmd != "eval" and raw not in code:
