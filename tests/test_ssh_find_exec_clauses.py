@@ -154,11 +154,71 @@ class EscapedOperatorTests(unittest.TestCase):
                         self.assertEqual(kind(command), "unknown")
 
     def test_the_parts_of_next_stay_a_view(self):
-        # read with \; as a word character only, these would ask nothing; the stricter view keeps the ask of next
-        for command in ("xargs find . -exec true \\; -exec ssh h reboot \\;", "echo x \\; sh -c 'ssh h reboot'",
-                        "ls \\; ssh h reboot"):
+        # read with the escape as a word character only, these ask nothing; the stricter view keeps the ask of next
+        for op in ";&|()":
+            for command in (f"echo x \\{op} sh -c 'ssh h reboot'", f"ls \\{op} ssh h reboot"):
+                with self.subTest(command=command):
+                    self.assertNotEqual(kind(command), "none")
+
+    def test_a_nested_view_reads_the_parts_of_next_too(self):
+        # Gate B on d5863fc2: the #288 view and a nested code word were read with the new parts only
+        for shell in ("bash -c", "sh -c", "sudo bash -c", "eval"):
+            for code in ("echo a\necho x \\; ssh h reboot", "true\nls \\& ssh h reboot",
+                         "echo a\nxargs -I{} find {} -exec true \\; -exec ssh h reboot \\;",
+                         "echo a\nxargs -I{} find {} -exec true \\; -exec scp a h:b \\;"):
+                command = f"{shell} '{code}'"
+                with self.subTest(command=command):
+                    self.assertNotEqual(kind(command), "none")
+        for op in ";&|":     # the #288 view of the line itself, with the parts of next: bash -c is a part there
+            command = f"echo x \\{op} bash -c 'cd /srv\nssh h rm x'"
             with self.subTest(command=command):
                 self.assertNotEqual(kind(command), "none")
+
+    def test_the_escape_after_an_even_run_of_backslashes_ends_the_part(self):
+        # bash: \\; is a backslash and an end; \; is a semicolon in a word
+        self.assertEqual(len(parse("echo a\\\\; ssh h reboot")[0]), 2)
+        self.assertEqual(len(parse("echo a\\; ssh h reboot")[0]), 1)
+        self.assertEqual(len(parse.split("echo a\\; ssh h reboot")[0]), 2)
+
+    def test_the_second_view_asks_when_its_budget_is_spent(self):
+        line = "echo a \\; echo ssh"
+        self.assertEqual(kind(line), "none")
+        budget = ssh_consent._SPLIT_BUDGET
+        ssh_consent._SPLIT_BUDGET = 1
+        try:
+            self.assertEqual(kind(line), "unknown")
+            self.assertEqual(kind("echo a \\; echo x"), "none")       # no ssh word: no question
+            self.assertEqual(kind("echo 'a \\;' echo ssh"), "none")   # the escape in quotes: no second view
+        finally:
+            ssh_consent._SPLIT_BUDGET = budget
+
+
+    def test_each_code_of_a_program_is_read(self):
+        # the codes of a part are read once each (#299: xargs find with 300 -c clauses); a later one still counts
+        self.assertEqual(kind("foo -c 'echo ssh' -c 'ssh h reboot'"), "unknown")
+        self.assertEqual(kind("foo -c 'ssh h reboot' -c 'echo ssh'"), "unknown")
+
+
+class FindUnderALauncherTests(unittest.TestCase):
+    # Gate B on d5863fc2 (also on next): the clauses of a find that xargs or another launcher starts were not read
+    LAUNCHERS = ("xargs ", "xargs -I{} ", "xargs -0 ", "parallel ", "nice ", "timeout 5 ", "nohup ", "env X=1 ",
+                 "sudo ", "sudo -u r ", "command ", "exec ")
+
+    def test_a_clause_of_a_launched_find_asks(self):
+        for pre in self.LAUNCHERS:
+            for clauses in ("-exec ssh h reboot \\;", "-exec bash -lc 'ssh h reboot' \\;",
+                            "-exec true \\; -exec bash -lc 'ssh h rm -r x ; true' \\;",
+                            "-name y -exec sh -c 'ssh h' +"):
+                command = f"{pre}find {{}} {clauses}"
+                with self.subTest(command=command):
+                    self.assertEqual(kind(command), "unknown")
+
+    def test_a_launched_find_that_starts_no_ssh_asks_nothing(self):
+        for pre in self.LAUNCHERS:
+            for clauses in ("-exec grep ssh {} +", "-name ssh", "-name x -exec grep -e ssh {} \\;"):
+                command = f"{pre}find . {clauses}"
+                with self.subTest(command=command):
+                    self.assertEqual(kind(command), "none")
 
 
 if __name__ == "__main__":

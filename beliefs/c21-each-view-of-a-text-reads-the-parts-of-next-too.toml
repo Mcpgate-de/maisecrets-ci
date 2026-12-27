@@ -1,0 +1,13 @@
+# c21-each-view-of-a-text-reads-the-parts-of-next-too: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c21-each-view-of-a-text-reads-the-parts-of-next-too"
+control = "C21"
+serves = ["M3.4"]
+statement = "With ssh_consent on, every reading of a text goes through one function (_read): the top line, a nested code word, a find clause and the #288 view of a sh -c code word over its line breaks. A text with an escaped ; & | ( ) outside quotes is also read there with the parts of next, and the stricter verdict counts, so bash -c 'echo a⏎echo x \\; ssh h reboot' asks as on next (#299, Gate B on d5863fc2)."
+runner = [
+  "tests/test_ssh_find_exec_clauses.py::EscapedOperatorTests::test_a_nested_view_reads_the_parts_of_next_too",
+]
+
+[proof]
+file = "maisecrets/ssh_consent.py"
+find = '''                _NESTED[key] = _read(command, parse, quiet_path)'''
+replace = '''                _NESTED[key] = _with_joined(command, parse, quiet_path)'''
