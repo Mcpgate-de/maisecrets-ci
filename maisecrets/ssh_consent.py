@@ -2398,7 +2398,8 @@ def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match",
         r"(?:^|\s)-[sStn]\s+['\"]?$", command[seg["start"]:pos])))   # this word names the session, not another one
     if cmd in _LAUNCHERS and not searched and not session_name:
         return _Why(f"'{raw}' started by {cmd}")
-    if cmd == "find" and _find_runs(command[seg["start"]:seg["end"]], word, parse):
+    # find … \; -exec …: the parser ends the part at the ; of \;, so a later clause is a part of its own (#299)
+    if (cmd == "find" or cmd in _FIND_EXEC) and _find_runs(command[seg["start"]:seg["end"]], word, parse):
         return _Why(f"'{raw}' started by find")     # not find . -exec grep ssh {} + (codex, round 9)
     program = _container_program(words) if cmd in _CONTAINER_EXEC else None
     if program == "":

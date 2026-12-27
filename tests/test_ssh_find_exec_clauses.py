@@ -84,5 +84,34 @@ class FindExecClausesTests(unittest.TestCase):
         self.assertEqual(kind("find . " + many + "ssh h 'rm -rf /'"), "deny")
 
 
+# #299: the parser ends a part at the ; of \;, so the clause after it was a part with the command word -exec, and a
+# nested shell there started ssh with no question (find . -exec true \; -exec sh -c 'ssh h reboot' \;)
+ENDS = ("\\;", "';'", '";"', "+")
+LATER = ("ssh h reboot", "scp a h:/etc/b", "rsync a h:/etc/b", "sh -c 'ssh h reboot'", "bash -c 'scp a h:/etc/b'",
+         "sh -c 'rsync a h:/b'", "env ssh h reboot")
+DENY = ("ssh h 'rm -rf /'", "sh -c \"ssh h 'rm -rf /'\"")
+
+
+class FindLaterClauseTests(unittest.TestCase):
+    def test_a_later_clause_asks_after_each_end(self):
+        for end in ENDS:
+            for flag in ("-exec", "-execdir", "-ok"):
+                for program in LATER:
+                    for before in (f"-exec true {end} ", f"-exec true {end} -execdir echo x {end} "):
+                        command = f"find . {before}{flag} {program} {end}"
+                        with self.subTest(command=command):
+                            self.assertEqual(kind(command), "unknown")
+                for program in DENY:
+                    command = f"find . -exec true {end} -exec echo x {end} -exec {program} {end}"
+                    with self.subTest(command=command):
+                        self.assertEqual(kind(command), "deny")
+
+    def test_a_later_clause_that_starts_no_ssh_asks_nothing(self):
+        for command in ("find . -exec true \\; -exec sh -c 'echo ssh' \\;",
+                        "find . -exec true \\; -exec sh -c 'echo ssh' {} +"):
+            with self.subTest(command=command):
+                self.assertEqual(kind(command), "none")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,11 @@
+# c21-a-find-clause-after-an-escaped-end-is-read-like-the-first: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c21-a-find-clause-after-an-escaped-end-is-read-like-the-first"
+control = "C21"
+serves = ["M3.4"]
+statement = "With ssh_consent on, a find -exec, -execdir, -ok or -okdir clause after an earlier clause that ends with \\; is read like the first clause: a nested shell there that starts ssh, scp or rsync asks (unknown), and a deny pattern denies. The parser ends a part at the ; of \\;, so the later clause is a part with the command word -exec; before, find . -exec true \\; -exec sh -c 'ssh h reboot' \\; started ssh with no question (#299)."
+runner = ["tests/test_ssh_find_exec_clauses.py::FindLaterClauseTests::test_a_later_clause_asks_after_each_end"]
+
+[proof]
+file = "maisecrets/ssh_consent.py"
+find = '''    if (cmd == "find" or cmd in _FIND_EXEC) and _find_runs('''
+replace = '''    if cmd == "find" and _find_runs('''
