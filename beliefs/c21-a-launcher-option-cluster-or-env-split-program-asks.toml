@@ -7,5 +7,5 @@ runner = ["tests/test_ssh_script_and_launcher_forms.py::LauncherFormTests::test_
 
 [proof]
 file = "maisecrets/ssh_line.py"
-find = "    at += [_launched_at(words, k, plain, walks, True) for k in starts + [first] if k >= 0]"
-replace = "    at += []"
+find = "    more = [_launched_at(words, k, plain, walks, True, splits) for k in starts + [first] if k >= 0]"
+replace = "    more = []"

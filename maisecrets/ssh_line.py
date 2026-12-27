@@ -674,7 +674,8 @@ def _cluster(w: str, valued: set) -> "tuple[str, bool]":
     return ("-" + w[at], at + 1 < len(w)) if at else (w, False)
 
 
-def _launched_at(words: list[str], k: int, plain: Callable, memo: dict, getopt: bool = False) -> int:
+def _launched_at(words: list[str], k: int, plain: Callable, memo: dict, getopt: bool = False,
+                 splits: "set | None" = None) -> int:
     """The program after the launchers that start at k: env -u X sudo -u u timeout 5 "$C" gives the index of "$C".
     memo keeps the answer per launcher of the part: walks from each -exec overlap (env -u takes the next -exec as its
     value), and each launcher is walked once (Codex, final gate B1: quadratic). getopt (#288): an option cluster takes a
@@ -699,6 +700,8 @@ def _launched_at(words: list[str], k: int, plain: Callable, memo: dict, getopt: 
                 opt, glued = _cluster(w, valued)
                 if name in ("env", "genv") and opt in ("-S", "--split-string"):
                     k += 0 if glued else 1
+                    if splits is not None:
+                        splits.add(k)         # the word that holds the command line of env -S
                     break
                 k += 2 if opt in valued and not glued else 1
             elif w.startswith("-") and len(w) > 1:
@@ -742,9 +745,16 @@ def _hidden_program(command: str, sg: dict, ctxs: list[str]) -> bool:
     at = [_launched_at(words, k, plain, memo) for k in starts]
     first = next((j for j in range(n) if _base(words[j]) in _WRAP), -1)
     walks: dict = {}                          # #288: each launcher read with option clusters and env -S
-    at += [_launched_at(words, k, plain, walks, True) for k in starts + [first] if k >= 0]
-    info[1] = any(_expands_at(command, ctxs, spans[j][0] + _split_glue(command, spans[j])) if spans[j] else
-                  words[j].lstrip('"').startswith(("$", "`")) for j in at if 0 <= j < len(words))
+    splits: set = set()
+    more = [_launched_at(words, k, plain, walks, True, splits) for k in starts + [first] if k >= 0]
+
+    def expands(j: int, glue: bool) -> bool:
+        if not spans[j]:
+            return words[j].lstrip('"').startswith(("$", "`"))
+        return _expands_at(command, ctxs, spans[j][0] + (_split_glue(command, spans[j]) if glue else 0))
+
+    info[1] = any(expands(j, False) for j in at if 0 <= j < len(words)) or any(
+        expands(j, j in splits) for j in more if 0 <= j < len(words))
     return info[1]
 
 
