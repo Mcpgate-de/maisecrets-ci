@@ -2023,22 +2023,50 @@ def _write_runs(command: str, ctxs: list[str], segs: list[dict], writers: list[d
 def _continues_args(command: str, segs: list[dict], k: int) -> dict | None:
     """The part k is the rest of an outer command's arguments after a command substitution, which the parser takes for
     a new command (echo $(date) ssh). It returns the outer part, or None. Not after an assignment (x=$(date) ssh web1
-    starts ssh) and not after a substitution in the command word ($(which ssh) web1)."""
-    gap = command[:segs[k]["start"]] if k > 0 else ""
-    if k <= 0 or not gap.rstrip(" \t").endswith(")"):
+    starts ssh) and not after a substitution in the command word ($(which ssh) web1). #289: a walk back over the
+    substitutions (echo $(a) $(b) … ssh), one table and one answer per part for one classify() call; a recursion of
+    one level per substitution was a RecursionError from 1000 of them, and each level read all parts again."""
+    hit = _WALKS.get(id(segs))
+    if not hit or hit[0] is not segs or hit[1] != command:
+        first: list = [None] * (len(command) + 2)  # the first part that an opener at this offset continues
+        for i, sg in enumerate(segs):
+            j = sg["end"]
+            while j < len(command) and command[j].isspace():
+                j += 1
+            for p in range(sg["start"] + 1, min(max(sg["end"] + 1, j), len(command) + 1) + 1):
+                first[p] = i if first[p] is None else first[p]
+        hit = (segs, command, first, {})
+        if _ENV_CACHE is not None:           # kept only inside classify(), which clears it
+            _WALKS[id(segs)] = hit
+    first, memo, path, k0 = hit[2], hit[3], [], k
+    while k not in memo:
+        o = _outer_at(command, segs, k, first)
+        if o is None or o >= k:              # o > k: parts out of order, no walk (a recursion without end before)
+            memo[k] = k if o == k else None
+            break
+        path.append((k, o))                  # echo $(date) and $(whoami) ssh: back to the first part
+        k = o
+    for j, o in reversed(path):
+        memo[j] = o if memo[o] is None else memo[o]
+    return None if memo[k0] is None else segs[memo[k0]]
+
+
+def _outer_at(command: str, segs: list[dict], k: int, first: list) -> "int | None":
+    """One step of _continues_args: the index of the part whose arguments the part k continues, or None."""
+    j = segs[k]["start"] if k > 0 else 0
+    while j and command[j - 1] in " \t":
+        j -= 1
+    if k <= 0 or not j or command[j - 1] != ")":
         return None                          # echo $(date)⏎ssh web1: the newline ends echo (codex, review round 4)
     opener = segs[k - 1]["start"] - 2
     if opener < 0 or command[opener:opener + 2] != "$(":
         return None
-    pre = command[:opener].rstrip()
-    if not pre or pre[-1] in ";&|(\n=" or pre.endswith(("then", "do", "else")):
+    p = opener
+    while p and command[p - 1].isspace():
+        p -= 1
+    if not p or command[p - 1] in ";&|(\n=" or command.endswith(("then", "do", "else"), 0, p):
         return None
-    outer = next((sg for sg in segs if sg["start"] <= opener - 1 < sg["end"] or sg["end"] == opener - 1
-                  or sg["start"] < opener and command[sg["end"]:opener].strip() == ""), None)
-    if outer is not None and outer is not segs[k]:   # echo $(date) and $(whoami) ssh: back to the first part
-        before = _continues_args(command, segs, segs.index(outer))
-        return before or outer
-    return outer
+    return first[opener]
 
 
 def _container_program(words: list[str]) -> str | None:
@@ -3016,7 +3044,7 @@ def classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | N
         key = (command, _SHELL_VIEW, id(quiet_path), id(getattr(parse, "raw", parse)))
         if key not in _NESTED:                   # #288: a nested script is read once per call, not once per mention
             if _DEPTH[0] >= _NEST_MAX:           # eval eval … ssh: one level per eval (RecursionError before)
-                return Verdict("unknown", [Call("ssh", "", "unknown", _DEEP_WHY, "form")], _DEEP_WHY)
+                return _deep()
             _DEPTH[0] += 1
             try:
                 _NESTED[key] = _with_joined(command, parse, quiet_path)
@@ -3026,7 +3054,10 @@ def classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | N
         return Verdict(v.kind, [dataclasses.replace(c) for c in v.calls], v.why)
     _ENV_CACHE, _CWD, _DEPTH[0] = {}, cwd, 0
     try:
-        verdict = _with_joined(command, parse, quiet_path)
+        try:
+            verdict = _with_joined(command, parse, quiet_path)
+        except RecursionError:                   # fail closed (#289): asks, not the hook's internal error
+            return _deep()
         if "\n" not in command or len(command) > MAX_READ:
             return verdict                       # over MAX_READ: the length verdict of the first view stands
         # #288: the second view keeps the line breaks of a sh -c code word; the stricter of both views counts, so
@@ -3038,11 +3069,16 @@ def classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | N
                 return verdict
             second = _with_joined(command, parse, quiet_path)
         except RecursionError:                   # fail closed
-            second = Verdict("unknown", [Call("ssh", "", "unknown", _DEEP_WHY, "form")], _DEEP_WHY)
+            second = _deep()
         return _stricter(verdict, second)
     finally:
         _ENV_CACHE, _CWD, _SHELL_VIEW = None, None, False
         _NESTED.clear()
+        _WALKS.clear()
+
+
+def _deep() -> Verdict:
+    return Verdict("unknown", [Call("ssh", "", "unknown", _DEEP_WHY, "form")], _DEEP_WHY)
 
 
 def _stricter(verdict: Verdict, second: Verdict) -> Verdict:
@@ -3058,6 +3094,7 @@ def _stricter(verdict: Verdict, second: Verdict) -> Verdict:
 
 
 _NESTED: dict = {}                               # the verdict of a nested text, for one classify() call
+_WALKS: dict = {}                                # the walks of _continues_args per parts list, for one classify() call
 _SHELL_SPOTS = [0]                               # the line breaks the second view keeps that the first does not
 _DEPTH = [0]                                     # the nested classify() calls open now
 _NEST_MAX = 32
