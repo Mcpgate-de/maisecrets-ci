@@ -253,12 +253,16 @@ a to-do.
   (`"$(pwd)/x.sh"`) is not such a program. It also asks when the line writes a zsh function or alias table
   (`functions[ls]='…'`, `functions+=( … )`, a nested subscript, `typeset`, `set -A` or `read -A` with the table
   name, for `aliases`, `galiases`, `saliases` and the `dis_` forms too); this rule is conservative and also asks
-  where zsh does not run the value on that line. Since #288 it also reads a `sh -c` script over several lines,
-  `find -exec \ssh`, an option cluster or `env -S` before a variable program (`sudo -iu root "$C"`,
-  `env -S"$C …"`), the line after `((x=1<<EOF))` (a shift, no heredoc) and a `/` inside `"${C/x/y}"`. A `sh -c`
+  where zsh does not run the value on that line. Since #288 it also reads a `sh -c` script over several lines and
+  an option cluster or `env -S` before a variable program (`sudo -iu root "$C"`, `env -S"$C …"`). A `sh -c`
   script after more than 64 option words is not read as code. It does not read a launcher it does not know (`busybox "$C"`), a
   program that a nested shell gets as an argument (`sh -c '"$0" …' "$C"`), or a program name that the line builds
-  with no ssh word in it (`$'\x73sh'`, `printf`): such a line can run an ssh write without a question.
+  with no ssh word in it (`$'\x73sh'`, `printf`): such a line can run an ssh write without a question. Review probes
+  of #286 found three more forms; C21 is frozen for forms with no field example, so they stay open (#288): a
+  backslash before the program of `find -exec` (`find . -exec \ssh web9.example rm x \;` gives no question), an
+  arithmetic shift that the parser reads as a heredoc, so it does not read the next line (`((x=1<<EOF))` and then
+  `"$C" web9.example "$(echo rm x)"` on the next line), and a `/` inside a parameter expansion, which it reads as a
+  path separator (`C=ssh; xargs "${C/xyz/abc}" web9.example 'rm x'`).
 - **The status knows the mod only from its rows in `hooks.log`.** The mod
   writes one at the session start, for each prompt it checks, and once per new
   session id one second after its first prompt (after `/clear` or a resume).

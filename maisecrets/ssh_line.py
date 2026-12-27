@@ -643,8 +643,8 @@ def _word_spans(command: str, sg: dict, ctxs: list[str]) -> "list[tuple[int, int
 def _expands_at(command: str, ctxs: list[str], s: int) -> bool:
     """The word at s, read on past a $(…) whose parenthesis ended the part (at most 512 characters): its program name,
     after the last / outside $(…), double quotes skipped, starts with $ or a backtick. So "$C" and "$(which x)" do;
-    "$(pwd)/x.sh", "$HOME/bin/tool" and '$tool' do not. Also after the last / outside ${…}: "${C/x/y}" does (#288)."""
-    depth, ticks, last, i, end, brace, outer = 0, False, s - 1, s, min(len(command), s + 512), 0, s - 1
+    "$(pwd)/x.sh", "$HOME/bin/tool" and '$tool' do not."""
+    depth, ticks, last, i, end = 0, False, s - 1, s, min(len(command), s + 512)
     while i < end:
         ch, cx = command[i], ctxs[i]
         if cx == "" and not ticks and not depth and (ch.isspace() or ch in ";&|<>)"):
@@ -656,20 +656,13 @@ def _expands_at(command: str, ctxs: list[str], s: int) -> bool:
                 depth += 1
             elif ch == ")" and depth:
                 depth -= 1
-            elif ch == "{" and command[i - 1:i] == "$":
-                brace += 1
-            elif ch == "}" and brace:
-                brace -= 1
         if ch == "/" and not depth and not ticks:
             last = i
-            outer = outer if brace else i
         i += 1
-    for k in {last + 1, outer + 1}:
-        while k < i and command[k] == '"':
-            k += 1
-        if k < i and command[k] in "$`":
-            return True
-    return False
+    k = last + 1
+    while k < i and command[k] == '"':
+        k += 1
+    return k < i and command[k] in "$`"
 
 
 def _cluster(w: str, valued: set) -> "tuple[str, bool]":
@@ -723,8 +716,8 @@ def _hidden_program(command: str, sg: dict, ctxs: list[str]) -> bool:
     if info[1] is not None:
         return info[1]
     words, spans = sg.get("words") or [], info[0]
-    if spans and spans[0] and ctxs[spans[0][0]] in _BODY and not _shift_body(command, ctxs, spans[0][0]):
-        info[1] = False                       # heredoc text: the rules of heredocs read it; ((1<<X)) is no heredoc
+    if spans and spans[0] and ctxs[spans[0][0]] in _BODY:
+        info[1] = False                       # heredoc text: the rules of heredocs read it
         return False
     # #288: the words before the parser's command word (wrappers it stripped, all of an env -S part), as written
     pre = _plain_tokens(command, ctxs, sg["start"], spans[0][0] if spans and spans[0] else sg["end"]) \
@@ -775,24 +768,6 @@ def _plain_tokens(command: str, ctxs: list[str], a: int, b: int) -> "list[tuple[
         elif start is None:
             start = i
     return out + [(start, b)] if start is not None else out
-
-
-_SHIFT = re.compile(r"\(\((?:(?!\)\)).)*<<|\$\[[^\]]*<<")
-_SHIFT_LAST: dict = {}           # "last": (ctxs, command, plain text, {line end: answer})
-
-
-def _shift_body(command: str, ctxs: list[str], pos: int) -> bool:
-    """The heredoc body at pos follows a line whose << stands in (( )) or $[ ]: bash reads a shift there, no heredoc,
-    and runs the lines as commands (#288). The plain text is made once per command, each line read once."""
-    last = _SHIFT_LAST.get("last")
-    if not (last and last[0] is ctxs and last[1] is command):
-        last = (ctxs, command, "".join(ch if cx == "" else " " for ch, cx in zip(command, ctxs)), {})
-        _SHIFT_LAST["last"] = last
-    plain, seen = last[2], last[3]
-    end = plain.rfind("\n", 0, pos)
-    if end not in seen:
-        seen[end] = bool(_SHIFT.search(plain, plain.rfind("\n", 0, end) + 1, end)) if end > 0 else False
-    return seen[end]
 
 
 def _written_word(command: str, sg: dict, ctxs: list[str], k: int) -> str:

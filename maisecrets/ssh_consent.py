@@ -1963,7 +1963,7 @@ def _find_runs(text: str, word: str, parse: Parser) -> bool:
         clause = text[m.end():m.end() + end.start()] if end else text[m.end():]
         clause = clause.rstrip().rstrip("\\").rstrip()     # the parser ends the part before ;, after its \\
         first = clause.split(None, 1)[0] if clause.split() else ""
-        program = _base(_dequote(first))     # \ssh, "ssh" (#288)
+        program = _base(first.strip("'\""))
         if program == word:
             return True
         if program in _SHELLS | _LAUNCHERS | {"eval"} and word in clause and classify(clause, parse).kind != "none":
