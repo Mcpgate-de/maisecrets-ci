@@ -81,7 +81,7 @@ _USER_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 _CMD_POS = r"(?:^|[\s;|&(`=])"
 
 
-def _first_word(word: str, rest: str) -> "re.Pattern[str]":
+def _deny_word(word: str, rest: str) -> "re.Pattern[str]":
     """#292: the search of _CMD_POS + word + \\s + rest in linear time. It reads from the first word of each simple
     command only, since a later word's rest is a part of the first one's, and from a word before a line break."""
     at = r"(?:^|(?<=[\s;|&(`=]))" + word
@@ -90,10 +90,10 @@ def _first_word(word: str, rest: str) -> "re.Pattern[str]":
 
 _DENY = [
     # the command word, then a device anywhere in the same simple command (options may take arguments: -t ext4)
-    ("mkfs", _first_word(r"mkfs(?:\.\w+)?", r"[^\n;|&]*?/dev/")),
-    ("wipefs", _first_word("wipefs", r"[^\n;|&]*?/dev/")),
+    ("mkfs", _deny_word(r"mkfs(?:\.\w+)?", r"[^\n;|&]*?/dev/")),
+    ("wipefs", _deny_word("wipefs", r"[^\n;|&]*?/dev/")),
     # /dev/null and the like are no device: `dd if=/dev/vda of=/dev/null` is a read benchmark (corpus, 2026-10-07)
-    ("dd to a device", _first_word("dd", r"[^\n;|&]*\bof=/dev/(?!(?:null|zero|stdout|stderr)\b)")),
+    ("dd to a device", _deny_word("dd", r"[^\n;|&]*\bof=/dev/(?!(?:null|zero|stdout|stderr)\b)")),
     ("rm -rf /", re.compile(_CMD_POS + r"rm\s+(?:-[\w-]+\s+)*(?:/|/\*|--no-preserve-root)(?:\s|$|;)")),
     ("a fork bomb", re.compile(r":\s*\(\s*\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:")),
 ]

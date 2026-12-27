@@ -59,7 +59,10 @@ class LinearPatterns(unittest.TestCase):
         for command in ("ssh web1 rm -rf /", "ssh web1 rm --no-preserve-root -rf /", "ssh web1 'rm -r -f --a /*'",
                         "ssh web1 dd if=/dev/zero of=/dev/sda", "ssh web1 'dd bs=1M dd of=/dev/sda'",
                         "ssh web1 'mkfs.ext4 -t ext4 /dev/sdb'", "ssh web1 'wipefs -a /dev/sdb'",
-                        "ssh web1 'echo dd x; dd\nof=/dev/sda'", "ssh web1 'rm -rf /;ls'"):
+                        "ssh web1 'echo dd x; dd\nof=/dev/sda'", "ssh web1 'rm -rf /;ls'",
+                        # a later word before a line break: the second branch of _deny_word
+                        "ssh web1 'dd x dd\nof=/dev/sda'", "ssh web1 'mkfs x mkfs.ext4\n/dev/sdb'",
+                        "ssh web1 'wipefs x wipefs\n/dev/sdb'"):
             with self.subTest(command):
                 self.assertEqual(kind(command), "deny")
         for command in ("ssh web1 dd if=/dev/vda of=/dev/null", "ssh web1 'rm -r /x'", "ssh web1 'rm ---- x'",
