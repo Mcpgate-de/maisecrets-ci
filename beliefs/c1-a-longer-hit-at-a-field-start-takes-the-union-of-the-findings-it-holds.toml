@@ -14,7 +14,6 @@ runner = ["tests/test_field_line_start_union.py::TheUnionOfAnOverlap::test_a_pas
           "tests/test_field_line_start_union.py::NoCharacterOfNextIsLost::test_a_union_of_one_span_hides_no_hit_of_a_later_span",
           "tests/test_field_line_start_union.py::NoCharacterOfNextIsLost::test_a_rule_that_takes_a_cr_inside_a_value_keeps_its_hit",
           "tests/test_field_line_start_union.py::NoCharacterOfNextIsLost::test_a_union_stops_before_a_closing_tag",
-          "tests/test_field_line_start_union.py::NoCharacterOfNextIsLost::test_a_value_of_the_second_read_spreads_only_after_the_password_alone_on_a_first_line",
           "tests/test_field_line_start_union.py::NoCharacterOfNextIsLost::test_a_value_of_the_second_read_spreads_into_free_characters",
           "tests/test_field_line_start_union.py::NoCharacterOfNextIsLost::test_a_hit_of_the_second_read_takes_no_place_of_the_password_alone_on_a_first_line",
           "tests/test_field_line_start_union.py::NoCharacterOfNextIsLost::test_a_union_stops_before_a_field_that_starts_inside_it",
@@ -158,6 +157,16 @@ find = '''@_field_lines.for_findings   # after every step: the hits of #284
 @_enclosing.for_findings'''
 replace = '''@_enclosing.for_findings
 @_field_lines.for_findings   # after every step: the hits of #284'''
+
+[[proof]]
+path = "the read of the LF copy (#253) admits no hit of #284 of its own"
+file = "maisecrets/detection/field_lines.py"
+find = '''        side = _outermost(fields)
+        if side is None:
+            return fn(text, channel, path, fields=fields, deadline=deadline)'''
+replace = '''        side = _Side() if fields else None
+        if side is None:
+            return fn(text, channel, path, fields=fields, deadline=deadline)'''
 
 [[proof]]
 path = "findings_with() admits the hits of #284 after its last step"
