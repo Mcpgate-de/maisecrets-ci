@@ -951,22 +951,22 @@ def admitted(detector, obj, channel: str, numbers: bool, found: list, later: lis
     """#284, on the finished result `found` of findings_by_leaf (every step ran: the LF copy of #253 and the rest of a
     password around a token of #262 too): the hits of `later` that add to it (record_union), without the findings a
     union replaced; the new values spread as found (exact), into free characters only (_spread_exact: one lookup per
-    place of a first run and shape of a value). A string is known by its path. Past the deadline it raises
+    place of a first run and shape of a value). A string is known by leaf_key. Past the deadline it raises
     ScanIncomplete with `found`, the unions so far and their spread; its `read` leaves out each string that a hit
     waits for or a spread may reach: one whose runs meet those of a hit (codex round 5)."""
-    from .field_lines import record_union, replaced
+    from .field_lines import leaf_key, record_union, replaced
     deadline = kwargs.get("deadline")
-    ours = {leaf.path: leaf for leaf, _m, _lone in later}   # one leaf per path: the spread knows a string by it
-    ours.update((leaf.path, leaf) for leaf, _m in found if leaf is not None)
-    every = [ours.get(x.path, x) for x in json_text(_numbers_as_text(obj) if numbers else obj)[1]]
+    ours = {leaf_key(leaf): leaf for leaf, _m, _lone in later}   # one leaf per string: the spread knows it by it
+    ours.update((leaf_key(leaf), leaf) for leaf, _m in found if leaf is not None)
+    every = [ours.get(leaf_key(x), x) for x in json_text(_numbers_as_text(obj) if numbers else obj)[1]]
     run = getattr(detector, "_run", None) or (lambda f, *a: f(*a))
     with _enclosing.recorded(deadline):
         try:
             new = run(record_union, found, later, ours, channel, kwargs)
         except ScanIncomplete as e:
-            waits = {leaf.path for leaf, _m, _lone in later}
+            waits = {leaf_key(leaf) for leaf, _m, _lone in later}
             runs = {r.group() for leaf, m, _lone in later for r in _RUN.finditer(leaf.value, m.start, m.end)}
-            read = [x for x in every if x.path not in waits and runs.isdisjoint(_RUN.findall(x.value))]
+            read = [x for x in every if leaf_key(x) not in waits and runs.isdisjoint(_RUN.findall(x.value))]
             raise _timing.attach(ScanIncomplete(replaced(found, e.findings) + e.findings, "deadline", read)) \
                 from None
         if not new:

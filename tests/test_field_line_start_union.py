@@ -235,7 +235,7 @@ class TheCostOfAUnion(unittest.TestCase):
         import time
         from types import SimpleNamespace
         from maisecrets.detection import core, field_lines
-        leaf, n = SimpleNamespace(path=("notes",)), 40000
+        leaf, n = SimpleNamespace(path=("notes",), start=1), 40000
         found = [(leaf, core.Match("iban", "IBAN", "x", 10 * i + 2, 10 * i + 5)) for i in range(n)]
         new = [(leaf, core.Match("redis", "SECRET", "x", 10 * i, 10 * i + 8)) for i in range(n)]
         t0 = time.process_time()
@@ -686,6 +686,54 @@ class TheFinishedResultKeepsEveryCharacter(unittest.TestCase):
             self.assertEqual(refused, n)
             return spent
         self.assertLess(run(40000), 1.0)   # the listing of before: about 30 s
+
+
+class AStringIsNotItsPath(unittest.TestCase):
+    def test_two_strings_with_the_same_path_keep_their_own_findings(self):
+        # Opus round 6: the keys 1 and "1" (True and "true", None and "null") give one path; a string known by its
+        # path took the findings of the other one, and the IBAN of one string was lost (next masked both)
+        d = detector()
+        redis = "requirepass " + VALUES["iban"] + "\nbind 127.0.0.1\n"
+        plain = "hello world " + IBAN + " end"
+        for a, b in ((1, "1"), ("1", 1), (True, "true"), ("true", True), (None, "null"), ("null", None)):
+            for first in ("plain", "redis"):
+                obj = {a: plain, b: redis} if first == "plain" else {a: redis, b: plain}
+                got = {(leaf.value == redis, m.start, m.end) for leaf, m in
+                       leaves.findings_by_leaf(d, obj, "tool", label=lambda p: "description") if leaf is not None}
+                with self.subTest(keys=(a, b), first=first):
+                    self.assertIn((False, 12, 34), got)   # the IBAN of the plain string
+                    self.assertTrue({(True, 12, 34), (True, 12, 50)} & got)   # the redis string keeps its IBAN
+
+    def test_equal_strings_of_two_objects_compare_once_per_string(self):
+        # codex round 6: the cache of the confirmation read is shared by the strings of a record and keyed by the
+        # string; for an equal string of another object each hit compared the whole string (16,000 hits: 0.8 s)
+        from types import SimpleNamespace
+        from unittest import mock
+        from maisecrets.detection import core, field_lines
+        compared = []
+
+        class Counted(str):
+            __hash__ = str.__hash__
+
+            def __eq__(self, other):
+                compared.append(1)
+                return str.__eq__(self, other)
+
+        n = 400
+        text = "".join(f"x{i:05d}yyyy " for i in range(n))
+        first = SimpleNamespace(path=("a",), start=1, value=Counted(text))
+        second = SimpleNamespace(path=("b",), start=2 + len(text), value="".join(list(text)))   # equal, its own object
+        self.assertIsNot(first.value, second.value)
+        out, later, ours = [], [], {}
+        for leaf in (first, second):
+            for i in range(n):
+                out.append((leaf, core.Match("short", "IBAN", "", 10 * i + 1, 10 * i + 5, 1.0, None)))
+                later.append((leaf, core.Match("wide", "SECRET", "", 10 * i, 10 * i + 9, 1.0, None), False))
+        confirmed = {("wide", 10 * i, 10 * i + 9) for i in range(n)}
+        with mock.patch.object(field_lines, "_whole", lambda *a, **k: confirmed):
+            new = field_lines.record_union(out, later, ours, "tool", {})
+        self.assertEqual(len(new), 2 * n)   # the premise: each hit takes its union in both strings
+        self.assertLessEqual(len(compared), 4)   # before: two whole compares per hit of the second string
 
 
 if __name__ == "__main__":

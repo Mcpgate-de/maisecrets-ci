@@ -30,6 +30,8 @@ runner = ["tests/test_field_line_start_union.py::TheUnionOfAnOverlap::test_a_pas
           "tests/test_field_line_start_union.py::TheFinishedResultKeepsEveryCharacter::test_unions_over_many_sets_of_rules_read_the_string_once",
           "tests/test_field_line_start_union.py::TheFinishedResultKeepsEveryCharacter::test_a_cut_in_the_admission_reads_no_string_the_spread_may_reach_to_its_end",
           "tests/test_field_line_start_union.py::TheFinishedResultKeepsEveryCharacter::test_a_hit_over_a_finding_that_starts_before_it_or_ends_after_it_takes_no_union",
+          "tests/test_field_line_start_union.py::AStringIsNotItsPath::test_two_strings_with_the_same_path_keep_their_own_findings",
+          "tests/test_field_line_start_union.py::AStringIsNotItsPath::test_equal_strings_of_two_objects_compare_once_per_string",
           "tests/test_field_start_is_a_line_start.py::EveryAnchoredRule::test_the_review_cases_keep_the_text_and_stay_inside_both_scans"]
 
 [[proof]]
@@ -59,6 +61,18 @@ path = "a union replaces the findings of a span"
 file = "maisecrets/detection/field_lines.py"
 find = '''    return sorted((m for m in out if id(m) not in gone), key=lambda m: (m.start, m.end))'''
 replace = '''    return sorted(out, key=lambda m: (m.start, m.end))'''
+
+[[proof]]
+path = "a record string is known by its path and its place in the JSON text, not by its path alone"
+file = "maisecrets/detection/field_lines.py"
+find = '''    return leaf.path, leaf.start'''
+replace = '''    return leaf.path'''
+
+[[proof]]
+path = "a hit of an equal string of another object compares its offsets, not the string"
+file = "maisecrets/detection/field_lines.py"
+find = '''        if mode not in sets:   # once per string and read: `whole` compares the string, a hit only its offsets here'''
+replace = '''        if True:'''
 
 [[proof]]
 path = "a union replaces the findings of a record string"
@@ -105,20 +119,20 @@ replace = '''        if False:'''
 [[proof]]
 path = "the read of the string alone must give the hit"
 file = "maisecrets/detection/field_lines.py"
-find = '''        if (m.kind, m.start - a, m.end - a) in whole[key]:'''
+find = '''        if (m.kind, m.start - a, m.end - a) in sets[mode]:'''
 replace = '''        if True:'''
 
 [[proof]]
 path = "the rules of the findings in the string read the string alone too"
 file = "maisecrets/detection/field_lines.py"
-find = '''            whole[key] = _whole(part, ons[part] | key[3], channel, path, tails, False, lone)'''
-replace = '''            whole[key] = _whole(part, ons[part], channel, path, tails, False, lone)'''
+find = '''                whole[key] = _whole(part, _on(part, on) | key[3], channel, path, tails, False, lone)'''
+replace = '''                whole[key] = _whole(part, _on(part, on), channel, path, tails, False, lone)'''
 
 [[proof]]
 path = "the confirmation read runs once per string, not once per set of rules"
 file = "maisecrets/detection/field_lines.py"
-find = '''        key = part, tails, lone, kinds_at[a, b]'''
-replace = '''        key = part, tails, lone, kinds_at[a, b], frozenset(o.kind for o in group)'''
+find = '''            key = part, tails, lone, kinds'''
+replace = '''            key = part, tails, lone, kinds, frozenset(o.kind for o in group)'''
 
 [[proof]]
 path = "a CR at the end of a record string is lone before the record's line break"
@@ -189,7 +203,7 @@ replace = '''@_enclosing.for_leaves   # last: the rest of a password around a to
 [[proof]]
 path = "a record string has one leaf in the admission and its spread"
 file = "maisecrets/detection/leaves.py"
-find = '''    ours = {leaf.path: leaf for leaf, _m, _lone in later}'''
+find = '''    ours = {leaf_key(leaf): leaf for leaf, _m, _lone in later}'''
 replace = '''    ours = {}'''
 
 [[proof]]
@@ -211,8 +225,8 @@ replace = '''            return _spread(out, every, source, deadline)'''
 [[proof]]
 path = "a cut in the admission reads no string that a spread may reach"
 file = "maisecrets/detection/leaves.py"
-find = '''            read = [x for x in every if x.path not in waits and runs.isdisjoint(_RUN.findall(x.value))]'''
-replace = '''            read = [x for x in every if x.path not in waits]'''
+find = '''            read = [x for x in every if leaf_key(x) not in waits and runs.isdisjoint(_RUN.findall(x.value))]'''
+replace = '''            read = [x for x in every if leaf_key(x) not in waits]'''
 
 [[proof]]
 path = "a union stops before a closing tag"

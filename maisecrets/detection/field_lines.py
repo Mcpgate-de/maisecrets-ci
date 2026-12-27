@@ -277,15 +277,21 @@ def _union(m, lo: int, hi: int, olds: list, text: str):
     return core.Match(lead.kind, lead.type, text[lo:hi], lo, hi, lead.score, lead.label)
 
 
+def leaf_key(leaf) -> tuple:
+    """findings_by_leaf (#284): a string by its path and its place in the JSON text; a path alone is not one string
+    (the keys 1 and "1", True and "true", None and "null" give the same path)."""
+    return leaf.path, leaf.start
+
+
 def replaced(found: list, new: list) -> list:
     """findings_by_leaf: `found` without the (leaf, match) that a union of record_union replaced (#284), a string known
-    by its path. A new match overlaps a finding of its string only as a union, which holds each finding it replaces
+    by leaf_key. A new match overlaps a finding of its string only as a union, which holds each finding it replaces
     whole. The new matches of a string never overlap each other (each is taken), so the one that starts last at or
     before a finding is the only one that can hold it: one bisect per finding."""
     mine: dict = {}
     for leaf, m in new:
         if leaf is not None:
-            mine.setdefault(leaf.path, []).append((m.start, m.end))
+            mine.setdefault(leaf_key(leaf), []).append((m.start, m.end))
     if not mine:
         return found
     for spans in mine.values():
@@ -293,10 +299,10 @@ def replaced(found: list, new: list) -> list:
     starts = {k: [x for x, _y in v] for k, v in mine.items()}
 
     def held(leaf, m) -> bool:
-        spans = mine.get(leaf.path)
+        spans = mine.get(leaf_key(leaf))
         if not spans:
             return False
-        j = bisect.bisect_right(starts[leaf.path], m.start) - 1
+        j = bisect.bisect_right(starts[leaf_key(leaf)], m.start) - 1
         return j >= 0 and m.end <= spans[j][1]
     return [(leaf, m) for leaf, m in found if leaf is None or not held(leaf, m)]
 
@@ -363,7 +369,7 @@ def _admit(text: str, size: int, found: list, firm, items, whole: dict, on, chan
     findings' rules, not one per rule set of a union; Gate B round 5: 68K characters took 4.96 s, base 0.87 s). Each
     character of `found` stays masked: a union holds it whole. `firm`: spans that stay whole (the key parts of
     findings_with). Returns (the hits added and unions, the id() of the findings they replaced)."""
-    taken, out, ons, inside = _Taken(firm, size, found), [], {}, None
+    taken, out, sets, inside = _Taken(firm, size, found), [], {}, None
     for a, part, tails, m, lone in items:
         if lone and taken.take(m.start, m.end):
             out.append(m)
@@ -375,19 +381,19 @@ def _admit(text: str, size: int, found: list, firm, items, whole: dict, on, chan
             group = hit and taken.holds(hit.start, hit.end)
         if not group:
             continue
-        if part not in ons:   # once per string: _on reads it
-            ons[part] = _on(part, on)
-        if inside is None:   # the findings in order of their start: one bisect finds those in a string
-            inside, kinds_at = sorted(found, key=lambda o: (o.start, o.end)), {}
-            firsts = [o.start for o in inside]
         b = a + len(part)
-        if (a, b) not in kinds_at:   # once per string
-            kinds_at[a, b] = frozenset(o.kind for o in inside[bisect.bisect_left(firsts, a):
-                                                              bisect.bisect_left(firsts, b)] if o.end <= b)
-        key = part, tails, lone, kinds_at[a, b]
-        if key not in whole:
-            whole[key] = _whole(part, ons[part] | key[3], channel, path, tails, False, lone)
-        if (m.kind, m.start - a, m.end - a) in whole[key]:
+        mode = a, b, tails, lone
+        if mode not in sets:   # once per string and read: `whole` compares the string, a hit only its offsets here
+            if inside is None:   # the findings in order of their start: one bisect finds those in a string
+                inside = sorted(found, key=lambda o: (o.start, o.end))
+                firsts = [o.start for o in inside]
+            kinds = frozenset(o.kind for o in inside[bisect.bisect_left(firsts, a):bisect.bisect_left(firsts, b)]
+                              if o.end <= b)
+            key = part, tails, lone, kinds
+            if key not in whole:
+                whole[key] = _whole(part, _on(part, on) | key[3], channel, path, tails, False, lone)
+            sets[mode] = whole[key]
+        if (m.kind, m.start - a, m.end - a) in sets[mode]:
             out.append(_union(m, *taken.widen(hit), text))
     return out, taken.gone
 
@@ -1043,16 +1049,17 @@ def record_added(found: list, every: list, lab, channel: str, kwargs: dict, late
 
 def record_union(out: list, later: list, ours: dict, channel: str, kwargs: dict) -> list:
     """findings_by_leaf (#284), on its finished result `out`: the (leaf, match) that the hits of `later` add (_admit
-    per string, a string known by its path; `ours`: the leaf of `out` for each path). Past the deadline it raises
+    per string, a string known by leaf_key; `ours`: the leaf of `out` for each key). Past the deadline it raises
     ScanIncomplete with the new pairs so far."""
     from . import core
     mine: dict = {}
     for leaf, m in out:
         if leaf is not None:
-            mine.setdefault(leaf.path, []).append(m)
+            mine.setdefault(leaf_key(leaf), []).append(m)
     by_leaf: dict = {}
     for leaf, m, lone in later:
-        by_leaf.setdefault(leaf.path, (ours.get(leaf.path, leaf), []))[1].append((m, lone))
+        k = leaf_key(leaf)
+        by_leaf.setdefault(k, (ours.get(k, leaf), []))[1].append((m, lone))
     token = core._deadline.set_for(kwargs.get("deadline"))
     new, whole = [], {}
     try:
