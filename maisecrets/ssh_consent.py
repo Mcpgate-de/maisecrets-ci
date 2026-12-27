@@ -1977,7 +1977,7 @@ def _free(free: list, p: int) -> int:
 
 def _outer_at(command: str, segs: list[dict], k: int, first: list) -> "int | None":
     """One step of _continues_args: the index of the part whose arguments the part k continues, None, or _DYN when
-    the substitution before the part k is a command word (after a line break, ;, &, |, (, then, do, else)."""
+    the substitution before the part k is a command word (after a line break, ;, &, |, (, then, do, else, sudo)."""
 
     j = segs[k]["start"] if k > 0 else 0
     while j and command[j - 1] in " \t":
@@ -1988,7 +1988,7 @@ def _outer_at(command: str, segs: list[dict], k: int, first: list) -> "int | Non
     if opener < 0 or command[opener:opener + 2] != "$(":
         return None
     p = opener
-    while p and command[p - 1].isspace():
+    while p and command[p - 1].isspace():    # \f \v … are no blank to bash: _dynamic_word asks for such a word
         if command[p - 1] == "\n":
             b = p - 1
             while b and command[b - 1] == "\\":
@@ -2001,18 +2001,30 @@ def _outer_at(command: str, segs: list[dict], k: int, first: list) -> "int | Non
         return None                          # x=$(date) ssh web1: an assignment, then the command
     if not p or command[p - 1] in ";&|(":
         return _DYN
-    if command.endswith(_KW, 0, p):          # then, do, else: a command position only where the word is a command word
-        q = b = p - len(next(w for w in _KW if command.endswith(w, 0, p)))
+    b = p - next((len(w) for w in _KW if command.endswith(w, 0, p)), 0)
+    if b < p < opener and (not b or command[b - 1] in " \t\n;&|()") and _command_position(command, b):
+        return _DYN                          # then, do, else as a command word (not sudo, }else, echo then)
+    if b == p:
+        return first[opener]
+    w = p                                    # echo then, todo, }else, then$(a): the walk stops there, as before; sudo
+    while w and command[w - 1] not in " \t\n;&|()":      # runs its arguments: no part continues it (Gate B H1)
+        w -= 1
+    return _DYN if p < opener and command[w:p] in _LAUNCHERS and _command_position(command, w) else None
+
+
+def _command_position(command: str, b: int) -> bool:
+    """A text test, not a parse: the word at b follows the start, a line break, ; & | ( ), or a chain of }, fi, done,
+    esac that itself follows one of them (if { x; } then, if { (x) } then; not echo } then)."""
+    while True:
+        q = b
         while q and command[q - 1] in " \t":
             q -= 1
-        if q < b and command[q - 1] == "}":  # if { x; } then: a } that ends a group (after ; & or a line break)
-            q -= 1
-            while q and command[q - 1] in " \t":
-                q -= 1
-            return _DYN if p < opener and (not q or command[q - 1] in "\n;&") else None
-        # echo todo, echo then, then$(a), }else, echo } then: the walk stops there, as before
-        return _DYN if p < opener and (not q or command[q - 1] in "\n;&|()") else None
-    return first[opener]
+        if not q or command[q - 1] in "\n;&|()":
+            return True
+        w = next((w for w in ("}", "fi", "done", "esac") if command.endswith(w, 0, q)), "")
+        if not w:
+            return False                     # echo then: no command word
+        b = q - len(w)                       # a } of a group, or fi, done, esac before it: a command word itself?
 
 
 def _container_program(words: list[str]) -> str | None:
@@ -2072,7 +2084,7 @@ def _quiet_continuation(command: str, segs: list[dict], k: int, data_only) -> bo
 def _dynamic_word(command: str, sg: dict, ctxs: "list[str] | None" = None) -> bool:
     """The part's command word is built at run time: $x, ${…}, $_, `…`, $(…) (the parser's command word). With ctxs
     also a program the parser word does not show (#286, ssh_line._hidden_program)."""
-    if re.match(r"(?:\"|[^\S \t\n])*[$`]", sg.get("cmd", "")):    # \v$(x): \v is no blank to bash, it is in the word
+    if re.match(r"\"*[$`]|.*?[^\S \t\n]", sg.get("cmd", "")):    # \v$(x), else\u3000: \v is no blank to bash
         return True
     return ctxs is not None and _hidden_program(command, sg, ctxs)
 

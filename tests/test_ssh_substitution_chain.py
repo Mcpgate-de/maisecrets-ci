@@ -4,6 +4,8 @@ hook turned into "an internal error". It is a walk now, and a RecursionError tha
 Synthetic text, classified only, never run."""
 import os
 import random
+import shutil
+import subprocess
 import sys
 import unittest
 
@@ -186,6 +188,56 @@ class SubstitutionChainTests(unittest.TestCase):
                      "true;\f$(true) echo $(true) ssh -i ~/.ssh/key h uptime"):
             with self.subTest(line):
                 self.assertEqual(kind(line), "unknown")
+
+    def test_a_keyword_that_is_no_command_word_leaves_the_second_echo_as_the_outer_part(self):
+        # }else is one word and the } of `echo } then` is an argument: the walk stops, ssh continues the second echo
+        # (a _DYN there would give no outer part; Gate A of e8ace194)
+        for line in ("true; }else $(a) echo $(a) ssh -i ~/.ssh/key h uptime",
+                     "echo } then $(a) echo $(a) ssh -i ~/.ssh/key h uptime"):
+            with self.subTest(line):
+                segs = parse(line)[0]
+                k = next(i for i, sg in enumerate(segs) if sg.get("cmd") == "ssh")
+                outer = ssh_consent._continues_args(line, segs, k)
+                self.assertEqual((outer or {}).get("cmd"), "echo")
+                self.assertEqual(outer["start"], line.index(" echo $(a) ssh"))
+
+    def test_a_group_that_ends_after_a_subshell_or_a_continued_line_is_a_command_position(self):
+        # each line is valid bash (bash -n reads it and runs nothing); then follows the } of a group
+        for line in ("if { (true) } then $(t) echo $(u) ssh h rm -rf /srv; fi",
+                     "if { true; \\\n} then $(t) echo $(u) ssh h rm -rf /srv; fi",
+                     "if { if a; then b; fi } then $(t) echo $(u) ssh h rm -rf /srv; fi",
+                     "while { a && b; } do $(t) echo $(u) ssh h rm -rf /srv; done"):
+            with self.subTest(line):
+                if shutil.which("bash"):
+                    self.assertEqual(subprocess.run(["bash", "-n"], input=line, text=True).returncode, 0)
+                segs = parse(line)[0]
+                k = next(i for i, sg in enumerate(segs) if sg.get("cmd") == "ssh")
+                self.assertIsNone(ssh_consent._continues_args(line, segs, k))
+                self.assertEqual(kind(line), "unknown")
+
+    def test_a_word_bash_does_not_split_and_a_group_end_keep_the_ask(self):
+        # Gate B of e8ace194, each row lower on eeb4fd55 or e8ace194: \f \v \xa0 \u3000 \r are no blank to bash, so
+        # they belong to the command word (B1, B2); sudo ends in do and runs its arguments (H1); a } after ) or fi
+        # ends a group (H2)
+        for line in ("true;\x0c $(true) echo $(true) ssh -i ~/.ssh/key h uptime",
+                     "true; x\xa0 $(a) echo $(b) ssh h uptime", "true; \u3000x $(a) echo $(b) ssh h uptime",
+                     "true; }\t\\\nelse\u3000\\\n$(a) echo $(b) ssh h uptime",
+                     "while { a; } \\\n  \\\n do\x0b \\\n $(t) echo $(u) ssh h; done",
+                     "sudo $(printf 'env -u') echo $(true) ssh h rm -rf /srv",
+                     "if { (true) } then $(printf 'env -u') echo $(true) ssh h rm -rf /srv; fi",
+                     "if { if a; then b; fi } then $(t) echo $(u) ssh h rm -rf /srv; fi",
+                     "sudo$(a) echo $(b) ssh -i ~/.ssh/key h uptime"):
+            with self.subTest(line):
+                self.assertEqual(kind(line), "unknown")
+        # the command word as the parser gives it: a quote before $, and white space that bash keeps in the word
+        for cmd, built in (('"$x', True), ("\u3000x", True), ("x\x85", True), ("x", False), ('"x', False)):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(ssh_consent._dynamic_word("", {"cmd": cmd}), built)
+        # sudo as an argument, and a } that is a word of echo: the walk stops as before
+        for line in ("echo sudo $(a) echo $(b) ssh h uptime", "echo } } then $(a) echo $(b) ssh h uptime",
+                     "echo a; echo fi } then $(a) echo $(b) ssh h uptime"):
+            with self.subTest(line):
+                self.assertEqual(kind(line), "none")
 
     def test_a_line_break_before_a_substitution_ends_the_command_as_semicolon_does(self):
         # #291: the blank run before $( skipped the line break, so `$(true) ssh …` on a new line was an argument of

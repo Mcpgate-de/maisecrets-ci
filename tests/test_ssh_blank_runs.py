@@ -37,7 +37,9 @@ class BlankRunTests(unittest.TestCase):
         parts = {}
 
         def walk(s):                                         # the walk table of each part (no classify(): no cache)
-            segs = parts.setdefault(s, parse(s)[0])
+            segs = parts.get(s)
+            if segs is None:                                 # parse only on a miss: no parse in a timed sample
+                segs = parts[s] = parse(s)[0]
             return ssh_consent._continues_args(s, segs, len(segs) - 1)
         for s in (SHAPES[0]("\n ", 4000), SHAPES[0]("\n ", 32000)):
             walk(s)                                          # the parse is not measured
