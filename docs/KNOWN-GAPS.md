@@ -247,12 +247,15 @@ a to-do.
   such a read gave no protection of the output either: the person approves the command, not what it prints.
 - **With ssh consent on, some programs built at run time are not read (#286, #287).** The check reads the ssh starts
   that the command line shows to an agent that does not try to hide them (C21). It asks when a line that names ssh
-  also runs a command word built at run time: `$C`, `"$C"` beside a quoted `"$(…)"`, and the program of `xargs`,
-  `parallel` or `find -exec`. It also asks when the line defines a zsh function or alias through a table
-  (`functions[ls]='…'`, `functions+=( … )`, `aliases`, `galiases`, `saliases` and their `dis_` forms). It does not
-  read a variable program after `setsid`, `flock` or `watch`, and a table that `set -A functions` fills: such a line
-  can run an ssh write without a question. A program name that the line builds with no ssh word in it
-  (`$'\x73sh'`, `printf`) is outside the check.
+  also runs a program built at run time: `$C`, `"$C"` or `\ssh` beside a quoted `"$(…)"`, the program of `xargs`,
+  `parallel` or `find -exec`, and that program behind a launcher it knows (`env`, `sudo`, `nohup`, `timeout N`,
+  `setsid`, `flock`, `watch`, `chrt`, `taskset` and others). A path whose last part is a fixed name
+  (`"$(pwd)/x.sh"`) is not such a program. It also asks when the line writes a zsh function or alias table
+  (`functions[ls]='…'`, `functions+=( … )`, a nested subscript, `typeset`, `set -A` or `read -A` with the table
+  name, for `aliases`, `galiases`, `saliases` and the `dis_` forms too); this rule is conservative and also asks
+  where zsh does not run the value on that line. It does not read a launcher it does not know (`busybox "$C"`), a
+  program that a nested shell gets as an argument (`sh -c '"$0" …' "$C"`), or a program name that the line builds
+  with no ssh word in it (`$'\x73sh'`, `printf`): such a line can run an ssh write without a question.
 - **The status knows the mod only from its rows in `hooks.log`.** The mod
   writes one at the session start, for each prompt it checks, and once per new
   session id one second after its first prompt (after `/clear` or a resume).

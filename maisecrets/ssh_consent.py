@@ -1882,14 +1882,7 @@ def _runs_its_input(sg: dict) -> bool:
 def _program_of(sg: dict) -> str:
     """The program xargs or parallel starts: the first word that is no option, no option value and no number
     (xargs --max-args 1 -0 sh -c; codex, review of #15)."""
-    words = sg.get("words") or []
-    k = _program_at(words)
-    return _base(words[k]) if k >= 0 else ""
-
-
-def _program_at(words: list[str]) -> int:
-    """The index of the program in the words of xargs or parallel (_program_of), -1 when there is none."""
-    k = 1
+    words, k = sg.get("words") or [], 1
     while k < len(words):
         w = words[k]
         if w in ("-I", "-n", "-L", "-P", "-d", "-E", "-s", "-a", "-j", "-S", "-R", "--delimiter", "--max-args",
@@ -1899,8 +1892,8 @@ def _program_at(words: list[str]) -> int:
         elif w.startswith("-") or w.isdigit() or w == "{}" or w == ":::":
             k += 1
         else:
-            return k
-    return -1
+            return _base(w)
+    return ""
 
 
 # a redirect that opens a file for writing, with or without a descriptor number: >, >>, >|, 1>, 2>>, 3>, &>, &>>, <>
@@ -2050,79 +2043,12 @@ def _quiet_continuation(command: str, segs: list[dict], k: int, data_only) -> bo
     return True
 
 
-# #287: zsh defines a function or an alias through these tables: functions[ls]='…', functions+=( ls '…' ),
-# ${functions[ls]::=…}; read in the plain text, so a quoted name is text
-_ZSH_TABLE = re.compile(r"(?:^|[\s;&|(){}])(?:dis_)?(?:functions|aliases|galiases|saliases)(?:\[[^\]\n]*\])?"
-                        r"(?:\+|::?)?=")
-
-
-_ZSH_LAST: dict = {}             # "last": (ctxs, command, answer); each ssh word of a line asks again
-
-
-def _zsh_table(command: str, ctxs: list[str]) -> bool:
-    last = _ZSH_LAST.get("last")
-    if last and last[0] is ctxs and last[1] is command:
-        return last[2]
-    hit = bool(_ZSH_TABLE.search(command) and _ZSH_TABLE.search(
-        "".join(ch if cx == "" else " " for ch, cx in zip(command, ctxs))))
-    _ZSH_LAST["last"] = (ctxs, command, hit)
-    return hit
-
-
 def _dynamic_word(command: str, sg: dict, ctxs: "list[str] | None" = None) -> bool:
     """The part's command word is built at run time: $x, ${…}, $_, `…`, $(…) (the parser's command word). With ctxs
-    also a word the parser masked ("$C" beside a quoted "$(…)") and the program of xargs, parallel or find -exec
-    (#286)."""
+    also a program the parser word does not show (#286, ssh_line._hidden_program)."""
     if sg.get("cmd", "").lstrip('"').startswith(("$", "`")):
         return True
-    if ctxs is None:
-        return False
-    words = sg.get("words") or []
-    at = [0] if words else []
-    name = _base(words[0]) if words else ""
-    if name in ("xargs", "parallel"):
-        at.append(_program_at(words))
-    elif name == "find":
-        at += [j + 1 for j, w in enumerate(words[:-1]) if w in _FIND_EXEC]
-    return any(_expands(_word_as_written(command, sg, ctxs, j)) for j in at if 0 <= j < len(words))
-
-
-_RUNS_TEXT_LAST: dict = {}       # "last": (segs, ctxs, command, answer); each ssh word of a line asks again
-
-
-def _runs_text_parts(command: str, segs: list[dict], ctxs: list[str]) -> "tuple[bool, ...]":
-    """For each part: its command word is built at run time (_dynamic_word with ctxs), or it is eval or fc."""
-    last = _RUNS_TEXT_LAST.get("last")
-    if last and last[0] is segs and last[1] is ctxs and last[2] is command:
-        return last[3]
-    out = tuple(_dynamic_word(command, sg, ctxs) or _base(sg.get("cmd", "")) in {"eval", "fc"} for sg in segs)
-    _RUNS_TEXT_LAST["last"] = (segs, ctxs, command, out)
-    return out
-
-
-def _expands(word: str) -> bool:
-    """The program name of the word (after its last /, as the parser's command word), double quotes skipped, starts
-    with $ or a backtick: "$C", `…`, $C; not "$HOME/bin/tool", and not '$C' as written."""
-    k = word.rfind("/") + 1
-    while k < len(word) and word[k] == '"':
-        k += 1
-    return k < len(word) and word[k] in "$`"
-
-
-def _word_as_written(command: str, sg: dict, ctxs: list[str], k: int) -> str:
-    """The parser's word k of the part as written. When the real words do not split (an open quote at a $( that ends
-    the part, a trailing backslash), the parser keeps its masked words, and a quoted word reads "QQQ (#286): then the
-    word is the masked token at the same place. A joined line (backslash-newline) does not match and keeps the
-    masked word; the joined pass reads that text without the line break (_with_joined)."""
-    words = sg.get("words") or []
-    a, b = sg["start"], sg["end"]
-    if "Q" in words[k]:
-        masked = "".join(ch if cx == "" else ("\n" if ch == "\n" else "Q") for ch, cx in zip(command[a:b], ctxs[a:b]))
-        toks = list(re.finditer(r"\S+", masked))
-        off = len(toks) - len(words)
-        if off >= 0 and [t.group(0) for t in toks[off:]] == words:
-            return command[a + toks[off + k].start():a + toks[off + k].end()]
-    return words[k]                              # a real word, its quotes removed
+    return ctxs is not None and _hidden_program(command, sg, ctxs)
 
 
 # #141: `for s in bash zsh; do $s FILE; done` builds its command word from a list of literal words (field ask of
@@ -2267,6 +2193,10 @@ def _moved(name: str) -> Callable:
 
 
 _data_mention = _moved("_data_mention")
+_hidden_program = _moved("_hidden_program")
+_runs_text_parts = _moved("_runs_text_parts")
+_written_word = _moved("_written_word")
+_zsh_table = _moved("_zsh_table")
 _expand_targets = _moved("_expand_targets")
 _in_substitution = _moved("_in_substitution")
 _inert_text = _moved("_inert_text")
@@ -2373,15 +2303,15 @@ def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match",
         if looped:
             return _Why(f"'{raw}' in a line whose loop runs a command word ({looped})")
         # #141: every word of the loop put in, the line starts nothing
-    if _zsh_table(command, ctxs):
+    if _zsh_table(command, ctxs, segs):
         return _Why(f"'{raw}' in a line that defines a zsh function or alias through its table")     # #287
     if not seg:
         return _Why(f"'{raw}' where this hook cannot read the call")
-    if _dynamic_word(command, seg, ctxs):
+    if _dynamic_word(command, seg, ctxs):            # each part is read once (ssh_line._part_info)
         return _Why(f"'{raw}' in a command word built at run time")
-    first = _word_as_written(command, seg, ctxs, 0) if words else ""
-    if first != (words[0] if words else "") and _base(_dequote(first)) == word:
-        return _Why(f"'{raw}' started as a program this hook cannot read")     # "ssh" beside a quoted "$(…)" (#286)
+    first = _written_word(command, seg, ctxs, 0) if words else ""
+    if words and first != words[0] and _base(first) == word:
+        return _Why(f"'{raw}' started as a program this hook cannot read")     # "ssh", \ssh beside "$(…)" (#286)
     if seg.get("env_split"):
         return _Why(f"'{raw}' in the command env -S builds")             # env -S 'ssh host' (codex, round 8)
     if cmd in _SHELLS | _RUN_TEXT | {"at", "batch", "xargs", "parallel"} and "<<<" in command[seg["start"]:pos]:
