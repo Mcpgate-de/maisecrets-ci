@@ -26,9 +26,9 @@ import json
 import re
 import time
 
+from . import aside as _aside
 from . import deadline as _deadline
 from . import enclosing as _enclosing
-from . import field_lines as _field_lines
 from . import normalise as _norm
 from . import timing as _timing
 from . import late_rules as _late
@@ -791,7 +791,7 @@ def _placed(found: list, placed: list) -> list:
     return out
 
 
-@_field_lines.for_leaves   # after every step: the hits of #284
+@_aside.for_leaves   # after every step: the hits of #284
 @_enclosing.for_leaves   # last: the rest of a password around a token (#262)
 def findings_by_leaf(detector, obj, channel: str = "tool", layout: str = "lines", *, numbers: bool = False,
                      label=None, **kwargs) -> list:
@@ -900,7 +900,7 @@ def _by_leaf(detector, obj, channel: str, layout: str, numbers: bool, label, kwa
         if jtext is not None or run is None:   # a detector of your own that wraps one: no last step (#245)
             return found
         held = _hold_count(rec, outer, counted_from)   # a string is scanned to its end after the last step only
-        later: list = []   # the hits of #284: findings_by_leaf admits them after its last step (field_lines.for_leaves)
+        later: list = []   # the hits of #284: findings_by_leaf admits them after its last step (aside.for_leaves)
         try:
             out = _added_last(run, found, every, lab, channel, kwargs, later)
         except ScanIncomplete as e:   # the step of #240 did not run: no string that it reads is read to its end
@@ -909,8 +909,7 @@ def _by_leaf(detector, obj, channel: str, layout: str, numbers: bool, label, kwa
             e.read = [x for x in e.read or () if not waiting(x)]
             raise
         res = _lone_last(run, out, every, lab, channel, kwargs.get("deadline"), kwargs.get("path", ""))
-        from .field_lines import put_later
-        put_later(given, later)
+        _aside.put_later(given, later)
         if held:
             rec.add(chars_scanned=held)
         return res

@@ -34,7 +34,7 @@ runner = ["tests/test_field_line_start_union.py::TheUnionOfAnOverlap::test_a_pas
 
 [[proof]]
 path = "a span of fields= takes the union"
-file = "maisecrets/detection/field_lines.py"
+file = "maisecrets/detection/aside.py"
 find = '''        return admitted(text, found, side, fields, channel, path, deadline)'''
 replace = '''        return found'''
 
@@ -153,14 +153,14 @@ replace = '''                got = _alone(part, _on(part, on), channel, path, ""
 [[proof]]
 path = "findings() admits the hits of #284 after the rest of a password around a token and the LF copy"
 file = "maisecrets/detection/core.py"
-find = '''@_field_lines.for_findings   # after every step: the hits of #284
+find = '''@_aside.for_findings   # after every step: the hits of #284
 @_enclosing.for_findings'''
 replace = '''@_enclosing.for_findings
-@_field_lines.for_findings   # after every step: the hits of #284'''
+@_aside.for_findings   # after every step: the hits of #284'''
 
 [[proof]]
 path = "the read of the LF copy (#253) admits no hit of #284 of its own"
-file = "maisecrets/detection/field_lines.py"
+file = "maisecrets/detection/aside.py"
 find = '''        side = _outermost(fields)
         if side is None:
             return fn(text, channel, path, fields=fields, deadline=deadline)'''
@@ -170,7 +170,7 @@ replace = '''        side = _Side() if fields else None
 
 [[proof]]
 path = "findings_with() admits the hits of #284 after its last step"
-file = "maisecrets/detection/field_lines.py"
+file = "maisecrets/detection/aside.py"
 find = '''    side = _outermost(fields)
     if side is None:
         return None'''
@@ -181,10 +181,10 @@ replace = '''    side = _outermost(fields)
 [[proof]]
 path = "findings_by_leaf() admits the hits of #284 after the rest of a password around a token"
 file = "maisecrets/detection/leaves.py"
-find = '''@_field_lines.for_leaves   # after every step: the hits of #284
+find = '''@_aside.for_leaves   # after every step: the hits of #284
 @_enclosing.for_leaves   # last: the rest of a password around a token (#262)'''
 replace = '''@_enclosing.for_leaves   # last: the rest of a password around a token (#262)
-@_field_lines.for_leaves   # after every step: the hits of #284'''
+@_aside.for_leaves   # after every step: the hits of #284'''
 
 [[proof]]
 path = "a record string has one leaf in the admission and its spread"

@@ -12,8 +12,9 @@ from __future__ import annotations
 
 import bisect
 import contextvars
-import functools
 import re
+
+from . import aside
 
 # a rule that anchors at a line start: ^ in multi-line mode, or a lookbehind that reads a line break, read from the
 # parsed pattern (\n, \x0a, [^\n], \s all count: Gate A of #245)
@@ -846,80 +847,7 @@ def _lone_merge(text: str, hits: list, also, found: list) -> list:
     return sorted(hits + new, key=lambda m: (m.start, m.end)) if new else hits
 
 
-class _Side:
-    """The hits of #284 of one call of an entry point (findings, findings_with, findings_by_leaf), put aside while
-    every step of the release before runs: they enter none of them, also not the read of the LF copy (#253) or the
-    rest of a password around a token (#262). The entry point admits them last, on its finished result (admitted,
-    leaves.admitted). `items`: per text, the hits of _lines_added (each once); `firm`: per text, the spans of
-    findings_with that stay whole (None: it admits nothing); `later`: per object of findings_by_leaf, the hits of
-    record_added."""
-
-    def __init__(self) -> None:
-        self.items: dict = {}
-        self.firm: dict = {}
-        self.later: dict = {}
-
-    def put(self, text: str, items: list) -> None:
-        got = self.items.setdefault(text, {})
-        for item in items:
-            a, part, tails, m, lone = item
-            got.setdefault((a, len(part), tails, m.kind, m.start, m.end, lone), item)
-
-
-_SIDE = contextvars.ContextVar("maisecrets_284_side", default=None)
-
-
-def _outermost(fields=True):
-    """A new _Side for an entry point that no other one runs in (with `fields`), else None."""
-    return _Side() if fields and _SIDE.get() is None else None
-
-
-def for_findings(fn):
-    """findings(): with fields, the hits of #284 are admitted after every step (admitted)."""
-    @functools.wraps(fn)
-    def findings(text, channel="prompt", path="", *, fields=None, deadline=None):
-        side = _outermost(fields)
-        if side is None:
-            return fn(text, channel, path, fields=fields, deadline=deadline)
-        token = _SIDE.set(side)
-        try:
-            found = fn(text, channel, path, fields=fields, deadline=deadline)
-        finally:
-            _SIDE.reset(token)
-        return admitted(text, found, side, fields, channel, path, deadline)
-    return findings
-
-
-def findings_with_side(detector, text: str, fields, again, channel: str, path: str, deadline):
-    """findings_with(): the Result of again() with the hits of #284 admitted last, with the key parts and the rest of a
-    password around a token as firm (keep_firm); None when another entry point collects them."""
-    import dataclasses
-    side = _outermost(fields)
-    if side is None:
-        return None
-    token = _SIDE.set(side)
-    try:
-        res = again()
-    finally:
-        _SIDE.reset(token)
-    firm = side.firm.get(text)
-    if firm is None:
-        return res
-    return dataclasses.replace(res, findings=detector._run(admitted, text, res.findings, side, fields, channel, path,
-                                                           deadline, firm))
-
-
-def keep_firm(text: str, firm, status, deadline) -> None:
-    """findings_with(): the spans that stay whole in the text's admission; after a name service that timed out, or
-    past the deadline, none is admitted, as lone_after adds nothing then."""
-    from . import core
-    side = _SIDE.get()
-    if side is not None:
-        late = getattr(status, "reason", None) == "timeout" or core._deadline.passed(deadline)
-        side.firm[text] = None if late else list(firm)
-
-
-def admitted(text: str, found: list, side: _Side, fields, channel: str, path: str, deadline, firm=()) -> list:
+def admitted(text: str, found: list, side, fields, channel: str, path: str, deadline, firm=()) -> list:
     """`found`, the finished result of the entry point, with the hits of #284 of the text (_admit, `firm` stays whole).
     Past the deadline it raises ScanIncomplete with `found`: a union holds what it replaces, so none is lost."""
     from . import core, enclosing, timing
@@ -986,8 +914,8 @@ def record_lone(out: list, every: list, lab, channel: str, deadline=None, path: 
 
 def added(text: str, hits: list, fields, channel: str = "tool", path: str = "", deadline=None, also=()) -> list:
     """The step of #245 (_lines_added), then the password alone on a field's first line (lone_added, #240). The hits
-    of #284 go aside (_Side) for the entry point, which admits them after its last step."""
-    side = _SIDE.get()
+    of #284 go aside (aside._Side) for the entry point, which admits them after its last step."""
+    side = aside._SIDE.get()
     items: list | None = [] if side is not None else None
     hits = _lines_added(text, hits, fields, channel, path, deadline, also, items)
     if items:
@@ -1003,7 +931,7 @@ def _lines_added(text: str, hits: list, fields, channel: str = "tool", path: str
     match runs past the span or reads an end that the text does not have. A span apart from the ones before is always
     read; spans that nest are read up to twice the text's length and 4,096 characters more (their own characters).
     Past the deadline it raises ScanIncomplete with the hits so far. `items` (#284): it gets each hit that overlaps a
-    finding and each hit of the read where a lone CR ends a line, for the entry point's admission (_Side). Without
+    finding and each hit of the read where a lone CR ends a line, for the entry point's admission (aside). Without
     `items` it reads no lone CR, as the release before."""
     from . import core
     spans = _starts_lines(text, _spans(text, fields))
@@ -1143,28 +1071,3 @@ def record_union(out: list, later: list, ours: dict, channel: str, kwargs: dict)
     return new
 
 
-def for_leaves(fn):
-    """findings_by_leaf(): the hits of #284 of its strings are admitted after every step (leaves.admitted)."""
-    @functools.wraps(fn)
-    def findings_by_leaf(detector, obj, channel="tool", layout="lines", *, numbers=False, label=None, **kwargs):
-        side = _outermost()
-        if side is None:
-            return fn(detector, obj, channel, layout, numbers=numbers, label=label, **kwargs)
-        token = _SIDE.set(side)
-        try:
-            found = fn(detector, obj, channel, layout, numbers=numbers, label=label, **kwargs)
-        finally:
-            _SIDE.reset(token)
-        later = side.later.get(id(obj))
-        if not later:
-            return found
-        from . import leaves
-        return leaves.admitted(detector, obj, channel, numbers, found, later, kwargs)
-    return findings_by_leaf
-
-
-def put_later(obj, later: list) -> None:
-    """findings_by_leaf: the hits of #284 of the first read of `obj` (record_added), for for_leaves."""
-    side = _SIDE.get()
-    if side is not None and later:
-        side.later.setdefault(id(obj), later)
