@@ -538,6 +538,33 @@ def _line_holds(command: str, segs: list[dict], ctxs: list[str], k: int) -> bool
         for j, before in _per_line(segs, "off", lambda: _off_list(command, segs, ctxs)))
 
 
+def _top_words(text: str, ctxs: list[str]) -> list[tuple[int, int]]:
+    """The words of a part as bash splits it, one walk: a blank ends a word only outside quotes and $(…), and not
+    after a backslash (#299: the clauses of find are cut at these words, never inside code)."""
+    words, start, depth, i, n = [], None, 0, 0, len(text)
+    while i < n:
+        c, plain = text[i], ctxs[i] == ""
+        if plain and depth == 0 and c.isspace():
+            if start is not None:
+                words.append((start, i))
+                start = None
+            i += 1
+            continue
+        if start is None:
+            start = i
+        if plain and c == "\\":
+            i += 2
+            continue
+        if plain and (c == "(" and (depth or text[i - 1:i] == "$")):
+            depth += 1
+        elif plain and c == ")" and depth:
+            depth -= 1
+        i += 1
+    if start is not None:
+        words.append((start, min(i, n)))
+    return words
+
+
 def _last_words(command: str, start: int, pos: int) -> int:
     """Where the option and the value before pos start (path, quote, = or blanks, the option word): _PROGRAM_OPTION
     can match there only, so it reads those words and not the whole part again for each ssh word (#299)."""

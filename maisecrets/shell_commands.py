@@ -467,7 +467,7 @@ def _segments(command: str, ctxs: list[str], literal_escapes: bool = False) -> l
             # |& pipes stderr as well: still a pipe (final review, 2026-09-28)
             i += 2 if two or masked.startswith("|&", i) else 1
             continue
-        if ch == "&" and not ((i and masked[i - 1] in "<>") or masked.startswith("&>", i)):
+        if ch == "&" and not ((i and masked[i - 1] in "<>" and i - 1 not in lit) or masked.startswith("&>", i)):
             # a redirection is no separator: 2>&1, <&3, &>file (the ask showed "2>" for 2>&1)
             flush(False)
             i += 2 if masked.startswith("&&", i) else 1

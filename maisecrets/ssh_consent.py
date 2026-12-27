@@ -23,6 +23,7 @@ or a variable that holds "ssh" and is set elsewhere is not seen (docs/THREAT-MOD
 """
 from __future__ import annotations
 
+import bisect
 import dataclasses
 import fnmatch
 import functools
@@ -1997,7 +1998,7 @@ def _launched(words: list[str], word: str) -> str:
 
 def _find_runs(command: str, seg: dict, ctxs: list[str], word: str, parse: Parser) -> bool:
     a, b = seg["start"], seg["end"]
-    key = ("find", command, a, b, word, _SHELL_VIEW, id(getattr(parse, "raw", parse)))   # once per part and word
+    key = ("find", command, a, b, word, _SHELL_VIEW, id(getattr(parse, "raw", parse)), _DEPTH[0])   # once per part
     if key not in _NESTED:
         _NESTED[key] = _find_clauses(command[a:b], ctxs[a:b], word, parse)
     return _NESTED[key]
@@ -2006,23 +2007,46 @@ def _find_runs(command: str, seg: dict, ctxs: list[str], word: str, parse: Parse
 def _find_clauses(text: str, ctxs: list[str], word: str, parse: Parser) -> bool:
     """A find -exec clause starts the word: its program is the word, or a shell or launcher whose clause starts it.
     The clause is read from the text: the parser's words mask a quoted string (find . -exec sh -c '…' _ {} \\;).
-    A clause with no end overlaps the next ones: past 4 times the text read, the line asks (#295)."""
-    budget = 4 * len(text)
-    for m in re.finditer(r"(?:^|\s)-(?:exec|execdir|ok|okdir)\s+", text):
-        # a ; or + in the quoted code of the clause does not end it: bash -lc 'ssh h x ; true' \; (Codex, #299)
-        end = next((e for e in re.finditer(r"\s(?:\\;|';'|\";\"|;|\+)(?=\s|$)", text[m.end():])
-                    if ctxs[m.end() + e.start()] == ""), None)
-        clause = text[m.end():m.end() + end.start()] if end else text[m.end():]
-        clause = clause.rstrip().rstrip("\\").rstrip()     # the parser ends the part before ;, after its \\
-        first = clause.split(None, 1)[0] if clause.split() else ""
+    A clause with no end overlaps the next ones: past 4 times the text read, the line asks (#295). An end is a whole
+    word of the part outside quotes and $(…), and + only after {} (Codex, #299); one walk finds the next end of each
+    word. An opener is found as next finds it, also in quotes."""
+    budget, words = 4 * len(text), _top_words(text, ctxs)
+    _FIND_WORK[0] += len(text)
+    ends, nxt = {"\\;", "';'", '";"', ";"}, len(words)
+    after = [0] * len(words)                     # the index of the next end after each word, one walk from the back
+    for i in range(len(words) - 1, -1, -1):
+        after[i] = nxt
+        w = text[words[i][0]:words[i][1]]
+        if w in ends or w == "+" and i and text[words[i - 1][0]:words[i - 1][1]] == "{}" \
+                or w == "\\" and i == len(words) - 1:      # the parser of next ends the part at the ; of \;
+            nxt = i
+    starts = [a for a, _ in words]
+    for m in _FIND_OPENER.finditer(text):        # also in quotes, as next reads it: never weaker than next
+        p = m.end()
+        k = bisect.bisect_right(starts, p - 1)   # the first word that starts at p or later
+        stop = words[after[k - 1]][0] if k and after[k - 1] < len(words) else len(text)
+        if k < len(words) and words[k][0] == p:
+            stop = words[after[k]][0] if after[k] < len(words) else len(text)
+        first = _FIRST_WORD.match(text, p).group(0)
         program = _base(first.strip("'\""))
         if program == word:
             return True
-        if program in _SHELLS | _LAUNCHERS | {"eval"} and word in clause:
-            budget -= len(clause)
-            if budget < 0 or classify(clause, parse).kind != "none":
+        if program in _SHELLS | _LAUNCHERS | {"eval"} and stop > p:
+            budget -= stop - p                   # the scan for the word is work too
+            _FIND_WORK[0] += stop - p
+            if budget < 0:
+                return True
+            clause = text[p:stop].rstrip().rstrip("\\").rstrip()
+            if word in clause and classify(clause, parse).kind != "none":
                 return True
     return False
+
+
+_FIND_OPENER = re.compile(r"(?:^|\s)-(?:exec|execdir|ok|okdir)\s+")
+_FIRST_WORD = re.compile(r"\S*")
+
+
+_FIND_WORK = [0]                                 # the characters the find walk read, for the test of #299
 
 
 def _write_runs(command: str, ctxs: list[str], segs: list[dict], writers: list[dict], after: int, raw: str) -> str:
@@ -2275,6 +2299,7 @@ _read_env_file = _moved("_read_env_file")
 _source_note = _moved("_source_note")
 _with_joined = _moved("_with_joined")
 _last_words = _moved("_last_words")
+_top_words = _moved("_top_words")
 
 
 def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match", parse: Parser, fed: bool,
@@ -3034,7 +3059,8 @@ def classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | N
     of its path in one call (Gate A round 4, M2)."""
     global _ENV_CACHE, _CWD, _SHELL_VIEW
     if _ENV_CACHE is not None:                   # a loop of the same command classifies its parts with the same cache
-        key = (command, _SHELL_VIEW, id(quiet_path), _parser_key(command, parse))
+        # the depth is in the key: deeper, a text may reach the nesting limit (Codex on d5863fc2)
+        key = (command, _SHELL_VIEW, id(quiet_path), _parser_key(command, parse), _DEPTH[0])
         if key not in _NESTED:                   # #288: a nested script is read once per call, not once per mention
             if _DEPTH[0] >= _NEST_MAX:           # eval eval … ssh: one level per eval (RecursionError before)
                 return Verdict("unknown", [Call("ssh", "", "unknown", _DEEP_WHY, "form")], _DEEP_WHY)
