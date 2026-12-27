@@ -72,18 +72,19 @@ PIECES = (
     "ssh web9.example uptime; sh -c 'a\nssh web9.example rm x'\"\ntrue\"",
     "sh -c 'cd /srv\nssh web9.example rm x'\"\necho $D\"",
 )
-# the verdict of a88db597 for each line, which the second view must not weaken (review probes of round 2)
+# the verdict of a88db597 for each line, which the second view must not weaken (review probes of round 2), and the
+# verdict now: the same, or stricter (write -> unknown, see ABOVE_WRITE)
 NOT_WEAKER = (
-    ("bash -euo pipefail -c 'cmd=$1; \"$cmd\" h rm x' _ ssh", "unknown"),
-    ("ssh web9.example uptime; bash -c 'f=$1\n\"$f\" web9.example rm x' x ssh", "unknown"),
-    ("ssh web9.example uptime; bash -c 'cd /srv\n\"$SSH_BIN\" web9.example rm x'", "unknown"),
-    ("export C=ssh; sh -c 'cd /srv\n\"$C\" web9.example rm x'; ssh web9.example uptime", "unknown"),
-    ("ssh web9.example uptime; bash -c 'cmd=$(echo c3No | base64 -d)\n$cmd web9.example rm x'", "unknown"),
-    ("ssh web9.example uptime\nxargs sh -c 'cd /srv\n\"$C\" web9.example rm x'", "unknown"),
-    ("ssh web9.example uptime\nfind . -exec sh -c 'cd /srv\n$C web9.example rm x' \\;", "unknown"),
-    ("ssh web9.example uptime; sh -c 'a\nssh web9.example rm x''\n''true'", "write"),
-    ("ssh web9.example uptime; sh -c 'a\nssh web9.example''\n''rm x'", "write"),
-    ("ssh web9.example rm x\nsh -c 'cd /srv\nssh web8.example rm y'", "write"),
+    ("bash -euo pipefail -c 'cmd=$1; \"$cmd\" h rm x' _ ssh", "unknown", "unknown"),
+    ("ssh web9.example uptime; bash -c 'f=$1\n\"$f\" web9.example rm x' x ssh", "unknown", "unknown"),
+    ("ssh web9.example uptime; bash -c 'cd /srv\n\"$SSH_BIN\" web9.example rm x'", "unknown", "unknown"),
+    ("export C=ssh; sh -c 'cd /srv\n\"$C\" web9.example rm x'; ssh web9.example uptime", "unknown", "unknown"),
+    ("ssh web9.example uptime; bash -c 'cmd=$(echo c3No | base64 -d)\n$cmd web9.example rm x'", "unknown", "unknown"),
+    ("ssh web9.example uptime\nxargs sh -c 'cd /srv\n\"$C\" web9.example rm x'", "unknown", "unknown"),
+    ("ssh web9.example uptime\nfind . -exec sh -c 'cd /srv\n$C web9.example rm x' \\;", "unknown", "unknown"),
+    ("ssh web9.example uptime; sh -c 'a\nssh web9.example rm x''\n''true'", "write", "unknown"),
+    ("ssh web9.example uptime; sh -c 'a\nssh web9.example''\n''rm x'", "write", "unknown"),
+    ("ssh web9.example rm x\nsh -c 'cd /srv\nssh web8.example rm y'", "write", "unknown"),
 )
 # the first view says write, the second unknown: a host approval covers write, never unknown, so the line asks
 ABOVE_WRITE = (
@@ -105,9 +106,10 @@ class ScriptOverLinesTests(unittest.TestCase):
                 self.assertEqual(kind(command), "unknown")
 
     def test_the_script_view_never_weakens_the_line_as_read_before(self):
-        for command, before in NOT_WEAKER:
+        for command, before, now in NOT_WEAKER:
             with self.subTest(command):
-                self.assertGreaterEqual(_RANK[kind(command)], _RANK[before])
+                self.assertGreaterEqual(_RANK[now], _RANK[before])
+                self.assertEqual(kind(command), now)
         for command in ABOVE_WRITE:
             with self.subTest(command):
                 self.assertEqual(kind(command), "unknown")
@@ -223,6 +225,25 @@ class CostTests(unittest.TestCase):
             ssh_consent.classify("echo 'a\nb'; " * n + "ssh web9.example uptime", counted)
             reads[n] = count[0]
         self.assertLess(reads[200], 2.5 * reads[100], f"{reads[100]} reads, then {reads[200]}")
+
+    def test_the_quoted_pieces_of_one_word_are_read_once(self):
+        # the pieces of a word share its start; each one read the words before it again (28 ms, then 176 ms at 8 KB)
+        seen, real = [], ssh_consent._base
+
+        def counted(word):
+            seen.append(word)
+            return real(word)
+
+        counts = {}
+        ssh_consent._base = counted
+        try:
+            for n in (100, 200):
+                seen.clear()
+                ssh_consent.classify("sh; sh; echo " + "x " * n + "'a\nb'" * n, parse)
+                counts[n] = len(seen)
+        finally:
+            ssh_consent._base = real
+        self.assertLess(counts[200], 2.5 * counts[100], f"{counts[100]} words read, then {counts[200]}")
 
     def test_many_quoted_pieces_with_line_breaks_grow_linearly(self):
         # the words of a part and the word starts are read once for all its quotes

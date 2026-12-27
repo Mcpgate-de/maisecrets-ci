@@ -419,14 +419,18 @@ def _code_word_at(text: str, ctxs: list[str], segs: list[dict], q: int, seen: di
             ws.append(cur)
         seen["ws"] = ws
     start = seen["ws"][q]
+    if seen.get("last", (-1,))[0] == start:  # the quoted pieces of one word share its start: read the word once
+        return seen["last"][1]
     sg = _seg_at(segs, start, seen, "word")
     if not sg:
+        seen["last"] = (start, False)
         return False
     plain = "".join(ch if cx == "" else "Q" for ch, cx in zip(text[sg["start"]:start], ctxs[sg["start"]:start]))
     words = plain.split()
     at = max((k for k, w in enumerate(words) if _base(w).lstrip("=") in _SHELLS), default=-1)
-    return at >= 0 and len(words) - at <= _CODE_WORDS + 1 and \
-        _shell_code(words[at:] + ["\x00"], _base(words[at])) == "\x00"
+    seen["last"] = (start, at >= 0 and len(words) - at <= _CODE_WORDS + 1 and
+                    _shell_code(words[at:] + ["\x00"], _base(words[at])) == "\x00")
+    return seen["last"][1]
 
 
 def _opens_in_a_call(text: str, ctxs: list[str], sg: "dict | None", q: int) -> bool:
