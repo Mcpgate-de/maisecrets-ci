@@ -1992,7 +1992,9 @@ def _launched(words: list[str], word: str) -> str:
 
 def _find_runs(text: str, word: str, parse: Parser) -> bool:
     """A find -exec clause starts the word: its program is the word, or a shell or launcher whose clause starts it.
-    The clause is read from the text: the parser's words mask a quoted string (find . -exec sh -c '…' _ {} \\;)."""
+    The clause is read from the text: the parser's words mask a quoted string (find . -exec sh -c '…' _ {} \\;).
+    A clause with no end overlaps the next ones: past 4 times the text read, the line asks (#295)."""
+    budget = 4 * len(text)
     for m in re.finditer(r"(?:^|\s)-(?:exec|execdir|ok|okdir)\s+", text):
         end = re.search(r"\s(?:\\;|';'|\";\"|;|\+)(?=\s|$)", text[m.end():])
         clause = text[m.end():m.end() + end.start()] if end else text[m.end():]
@@ -2001,8 +2003,10 @@ def _find_runs(text: str, word: str, parse: Parser) -> bool:
         program = _base(first.strip("'\""))
         if program == word:
             return True
-        if program in _SHELLS | _LAUNCHERS | {"eval"} and word in clause and classify(clause, parse).kind != "none":
-            return True
+        if program in _SHELLS | _LAUNCHERS | {"eval"} and word in clause:
+            budget -= len(clause)
+            if budget < 0 or classify(clause, parse).kind != "none":
+                return True
     return False
 
 
