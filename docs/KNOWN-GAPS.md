@@ -245,6 +245,14 @@ a to-do.
   or a Wi-Fi key that stands without a label (the step of #240 reads fields of an API answer, not a tool result). `git log` over `ssh -t` starts the host's pager, which waits until the call
   times out, and with `log.showSignature` in the host's git configuration it starts gpg. A question before
   such a read gave no protection of the output either: the person approves the command, not what it prints.
+- **With ssh consent on, some programs built at run time are not read (#286, #287).** The check reads the ssh starts
+  that the command line shows to an agent that does not try to hide them (C21). It asks when a line that names ssh
+  also runs a command word built at run time: `$C`, `"$C"` beside a quoted `"$(…)"`, and the program of `xargs`,
+  `parallel` or `find -exec`. It also asks when the line defines a zsh function or alias through a table
+  (`functions[ls]='…'`, `functions+=( … )`, `aliases`, `galiases`, `saliases` and their `dis_` forms). It does not
+  read a variable program after `setsid`, `flock` or `watch`, and a table that `set -A functions` fills: such a line
+  can run an ssh write without a question. A program name that the line builds with no ssh word in it
+  (`$'\x73sh'`, `printf`) is outside the check.
 - **The status knows the mod only from its rows in `hooks.log`.** The mod
   writes one at the session start, for each prompt it checks, and once per new
   session id one second after its first prompt (after `/clear` or a resume).
