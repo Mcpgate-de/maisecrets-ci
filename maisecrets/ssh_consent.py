@@ -2041,18 +2041,24 @@ def _continues_args(command: str, segs: list[dict], k: int) -> dict | None:
     first, memo, path, k0 = hit[2], hit[3], [], k
     while k not in memo:
         o = _outer_at(command, segs, k, first)
-        if o is None or o >= k:              # o > k: parts out of order, no walk (a recursion without end before)
-            memo[k] = k if o == k else None
+        if o is None or o < 0 or o >= k:     # o > k: parts out of order, no walk (a recursion without end before)
+            memo[k] = k if o == k else o
             break
         path.append((k, o))                  # echo $(date) and $(whoami) ssh: back to the first part
         k = o
     for j, o in reversed(path):
         memo[j] = o if memo[o] is None else memo[o]
-    return None if memo[k0] is None else segs[memo[k0]]
+    # _DYN: the outer command word is a substitution ($(x) echo $(y) ssh: x prints the program); no outer part
+    return None if memo[k0] is None or memo[k0] == _DYN else segs[memo[k0]]
+
+
+_DYN = -1
 
 
 def _outer_at(command: str, segs: list[dict], k: int, first: list) -> "int | None":
-    """One step of _continues_args: the index of the part whose arguments the part k continues, or None."""
+    """One step of _continues_args: the index of the part whose arguments the part k continues, None, or _DYN when
+    the substitution before the part k is a command word (after a line break, ;, &, |, (, then, do, else)."""
+
     j = segs[k]["start"] if k > 0 else 0
     while j and command[j - 1] in " \t":
         j -= 1
@@ -2068,11 +2074,13 @@ def _outer_at(command: str, segs: list[dict], k: int, first: list) -> "int | Non
             while b and command[b - 1] == "\\":
                 b -= 1
             if (p - 1 - b) % 2 == 0:
-                return None                  # a line break ends the command as ; does (#291: echo a⏎$(true) ssh …)
+                return _DYN                  # a line break ends the command as ; does (#291: echo a⏎$(true) ssh …)
             p -= 1                           # a backslash continues the line: both are blank
         p -= 1
-    if not p or command[p - 1] in ";&|(=" or command.endswith(("then", "do", "else"), 0, p):
-        return None
+    if p and command[p - 1] == "=":
+        return None                          # x=$(date) ssh web1: an assignment, then the command
+    if not p or command[p - 1] in ";&|(" or command.endswith(("then", "do", "else"), 0, p):
+        return _DYN
     return first[opener]
 
 
@@ -3085,8 +3093,11 @@ def classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | N
 
 
 def _deep(command: str = "") -> Verdict:
-    """unknown for a text too deep to read; a deny pattern anywhere in the line still denies (the airbag)."""
-    hit = _deny_hit(command.replace('"', "").replace("'", "").replace("\\", ""))
+    """unknown for a text too deep to read; a deny pattern anywhere in the line, or in the line with each
+    backslash-newline removed (_with_joined reads it), still denies (the airbag)."""
+    from .ssh_line import _joined
+    hit = next(filter(None, (_deny_hit(t.replace('"', "").replace("'", "").replace("\\", ""))
+                             for t in dict.fromkeys((command, _joined(command))))), None)
     if hit:
         return Verdict("deny", [Call("ssh", "", "deny", f"the command matches {hit}")], f"the command matches {hit}")
     return Verdict("unknown", [Call("ssh", "", "unknown", _DEEP_WHY, "form")], _DEEP_WHY)

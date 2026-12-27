@@ -98,6 +98,46 @@ class SubstitutionChainTests(unittest.TestCase):
         self.assertEqual(denied.kind, "deny")
         self.assertEqual(kind("ssh h mkfs /dev/sda"), "deny")      # the same as without the error
 
+    def test_a_recursion_error_denies_a_deny_of_the_joined_line_and_of_the_script_view(self):
+        def raises(*args):
+            raise RecursionError("maximum recursion depth exceeded")
+
+        real_loop, real_joined = ssh_consent._fixed_host_loop, ssh_consent._with_joined
+        ssh_consent._fixed_host_loop = raises
+        try:
+            # the deny shows only with the backslash-newline removed, as _with_joined reads the line
+            joined = ssh_consent.classify("ssh h mk\\\nfs /dev/sda", parse)
+        finally:
+            ssh_consent._fixed_host_loop = real_loop
+
+        def second_view_raises(*args):
+            if ssh_consent._SHELL_VIEW:
+                raise RecursionError("maximum recursion depth exceeded")
+            return real_joined(*args)
+
+        line = "echo 'mkfs /dev/sda'; bash -c 'true\nssh h uptime'"
+        first = kind(line)                                    # the echo text is data: no deny without the error
+        ssh_consent._with_joined = second_view_raises
+        try:
+            script = ssh_consent.classify(line, parse)
+        finally:
+            ssh_consent._with_joined = real_joined
+        self.assertEqual(joined.kind, "deny")
+        self.assertNotEqual(first, "deny")
+        self.assertEqual(script.kind, "deny")
+
+    def test_a_substitution_as_command_word_is_no_quiet_outer_command(self):
+        # $(x) echo $(y) ssh …: x prints the program and the rest are its arguments. unknown on next a88db597 and
+        # 1f84abea with a line break, none on c17d58d3; the ; and the continued forms were none on next and ask now
+        for line in ("true a\n$(true) echo $(true) ssh h uptime", "true a\n$(true) echo $(true) ssh h rm -r x",
+                     "true a\n$(b) printf %s $(c) ssh h rm -r x", "ls\n$(x) echo $(y) scp a h:/etc/b",
+                     "true a; $(true) echo $(true) ssh h uptime", "true a\n \\\n$(true) echo $(true) ssh h rm -r x",
+                     "true a; \\\n$(true) echo $(true) ssh h rm -r x", "$(true) echo $(true) ssh h uptime"):
+            with self.subTest(line):
+                self.assertEqual(kind(line), "unknown")
+        # an assignment, then the command: echo runs and ssh is its argument (none on every tree)
+        self.assertEqual(kind("true a\nx=$(true) echo $(true) ssh h rm -r x"), "none")
+
     def test_a_line_break_before_a_substitution_ends_the_command_as_semicolon_does(self):
         # #291: the blank run before $( skipped the line break, so `$(true) ssh …` on a new line was an argument of
         # echo (none on 1f84abea); with ; it asked
@@ -123,6 +163,11 @@ class SubstitutionChainTests(unittest.TestCase):
         self.assertIsNone(walk("echo a))$(b) ssh h", 3))
         # `echo $(a) $(b) ssh`: back to the first part, echo, not the nearer ` $`
         self.assertEqual(walk("echo $(a) $(b) ssh h", 4), 0)
+        # a continued line before a command-word substitution is blank: the walk goes on to the ; and gives no outer
+        # part (without the skip it gave the `$` part; the verdict is the same, as that part is no text command)
+        for sep in ("; \\\n", "\n \\\n"):
+            with self.subTest(sep=sep):
+                self.assertIsNone(walk("true a" + sep + "$(true) echo $(true) ssh h", 5))
 
 
 if __name__ == "__main__":
