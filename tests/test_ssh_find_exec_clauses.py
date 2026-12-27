@@ -72,6 +72,17 @@ class FindExecClausesTests(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertEqual(kind(command), want)
 
+    def test_up_to_7_clauses_with_no_end_keep_the_verdict_of_next(self):
+        # the budget is 4 times the part, not less: 7 clauses read 4 times less than 8 of them (Gate B, MEDIUM)
+        for n in range(2, 8):
+            with self.subTest(n=n):
+                self.assertEqual(kind("find . " + "-exec sh -c 'echo ssh' " * n), "none")
+
+    def test_a_deny_stays_a_deny_when_the_budget_is_spent(self):
+        many = "-exec sh " * 900
+        self.assertEqual(kind("ssh web1 'rm -rf /'; find . " + many + "ssh h uptime"), "deny")
+        self.assertEqual(kind("find . " + many + "ssh h 'rm -rf /'"), "deny")
+
 
 if __name__ == "__main__":
     unittest.main()
