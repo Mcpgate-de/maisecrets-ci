@@ -129,9 +129,12 @@ class WaitTests(unittest.TestCase):
         self.assertEqual((getattr(got, "code", None), calls, sleeps), (429, 2, [100.0]), "120 s of waits at most")
 
     def test_a_retry_after_that_is_no_number_or_date_falls_back(self):
-        for given in ("soon", "-3", "1e3", "inf", ""):
+        for given in ("soon", "-3", "1e3", "inf", "", "Wed, 21 Oct 2026 07:28:00 -0000"):   # -0000: no zone
             with self.subTest(given=given):
                 self.assertEqual(self.run_call(http_error(429, given))[2], [5])
+
+    def test_a_retry_after_date_in_the_past_asks_for_no_wait(self):
+        self.assertEqual(self.run_call(http_error(503, "Wed, 21 Oct 2026 07:28:00 GMT")), ("done", 2, [0.0]))
 
     def test_the_waits_stay_within_their_total(self):
         got, calls, sleeps = self.run_call(*[http_error(503, "60")] * 10, tries=10)

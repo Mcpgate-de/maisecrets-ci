@@ -404,7 +404,6 @@ def report(rows: list) -> str:
 LABEL = "format-watch"   # the label of each issue the watch opens; the issues are found by title, not by it (#280)
 RETRY = (429, 500, 502, 503, 504)   # a rate limit or a busy server: wait and ask again (#280, #307)
 TRIES = 4
-WAIT_CAP = 60   # seconds of one wait
 WAIT_TOTAL = 120   # seconds of all waits of one request
 PAGES = 100   # pages of 100 issues: past them the list is no list (a server that repeats a page)
 MERGE_WINDOW = 180   # seconds to set the merge request to merge when its pipeline is green
@@ -414,12 +413,12 @@ PUBLISH_WINDOW = 900   # seconds from the start of publish() after which no requ
 _deadline: float | None = None   # time.monotonic() at which publish() stops waiting; None outside it
 
 
-def _wait(e: Exception, attempt: int) -> int:
-    """The seconds before the next try: Retry-After as whole seconds, else 5, 10, 20 s (also for a date or a value
-    that is no number, and after a broken connection); at most WAIT_CAP."""
-    given = ((getattr(e, "headers", None) or {}).get("Retry-After") or "").strip()
-    seconds = int(given) if re.fullmatch(r"[0-9]{1,9}", given) else 5 * 2 ** attempt
-    return min(seconds, WAIT_CAP)
+def _wait(e: Exception, attempt: int) -> float:
+    """The seconds before the next try: what Retry-After asks for (whole seconds or an HTTP date,
+    _fetch_retry.retry_after), else 5, 10, 20 s (also for a value that is no number, and after a broken connection).
+    A wait past WAIT_TOTAL or a deadline is not shortened: _request fails then."""
+    asked = _fetch_retry.retry_after(e)
+    return asked if asked is not None else 5 * 2 ** attempt
 
 
 def _request(method: str, path: str, data: dict | None = None, deadline: float | None = None) -> tuple:

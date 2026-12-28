@@ -19,10 +19,17 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
+import format_intake as fi  # noqa: E402
 import format_queue_issue as fq  # noqa: E402
 import sort_format_watch as sfw  # noqa: E402
 
 JOB = "https://gitlab.example.com/group/project/-/jobs/123"
+
+
+def RSS(title):
+    return ('<?xml version="1.0"?><rss version="2.0"><channel><item><title>' + title + "</title>"
+            "<link>https://example.com/a</link><pubDate>Mon, 21 Dec 2026 10:00:00 GMT</pubDate></item>"
+            "</channel></rss>").encode("utf-8")
 
 
 def intake(items=None, unread=None, job_url=JOB):
@@ -39,21 +46,28 @@ def drift(gaps=(("gitleaks", "gap-rule"),), candidates=(("noseyparker", "np.cand
 
 class FakeGitLab:
     """The issue list ({title, state, iid}) and the writes; `post_fails` makes the first POSTs raise these errors,
-    `made_anyway` puts the issue into the list although its POST failed (a 5xx after the server made it)."""
+    `made_anyway` makes the issue although its POST failed (a 5xx after the server made it); it shows in the list only
+    after `shows_after` list reads past the POST (a list that lags behind the write)."""
 
-    def __init__(self, issues=(), post_fails=(), made_anyway=False):
+    def __init__(self, issues=(), post_fails=(), made_anyway=False, shows_after=0):
         self.issues, self.writes = [dict(i) for i in issues], []
-        self.post_fails, self.made_anyway = list(post_fails), made_anyway
+        self.post_fails, self.made_anyway, self.shows_after = list(post_fails), made_anyway, shows_after
+        self.hidden = None
 
     def request(self, method, path, data=None, deadline=None):
         if method == "GET":
+            if self.hidden is not None:
+                if self.shows_after <= 0:
+                    self.issues.append(self.hidden)
+                    self.hidden = None
+                self.shows_after -= 1
             return list(self.issues), {"X-Next-Page": ""}
         self.writes.append((method, path, data))
         if method == "POST":
             if self.post_fails:
                 failure = self.post_fails.pop(0)
                 if self.made_anyway:
-                    self.issues.append({"title": data["title"], "state": "opened", "iid": 41})
+                    self.hidden = {"title": data["title"], "state": "opened", "iid": 41}
                 raise failure
             iid = 40 + len(self.issues)
             self.issues.append({"title": data["title"], "state": "opened", "iid": iid})
@@ -71,8 +85,70 @@ class TextTests(unittest.TestCase):
         self.assertEqual(fq.week_title(datetime.date(2027, 1, 4)), "Format intake: week 2027-W01")
         self.assertEqual(fq.week_title(datetime.date(2026, 12, 31)), fq.week_title(datetime.date(2027, 1, 3)))
 
+    def test_the_week_is_the_week_of_the_pipeline(self):
+        self.assertEqual(fq.pipeline_day("2026-12-28T23:59:00Z"), datetime.date(2026, 12, 28))
+        self.assertEqual(fq.pipeline_day("2026-12-28T23:30:00-02:00"), datetime.date(2026, 12, 29))
+        today = datetime.datetime.now(datetime.timezone.utc).date()
+        for given in (None, "", "not a time"):
+            self.assertEqual(fq.pipeline_day(given), today)
+        files = {"queue.jsonl": json.dumps(intake()["items"][0]) + "\n"}
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, text in files.items():
+                Path(tmp, name).write_text(text, encoding="utf-8")
+            gl = FakeGitLab()
+            with mock.patch.object(sfw, "_request", gl.request), redirect_stdout(io.StringIO()), \
+                    mock.patch.dict(fq.os.environ, {"CI_PIPELINE_CREATED_AT": "2020-03-02T05:00:00Z"}):
+                self.assertEqual(fq.main(["--intake", tmp, "--drift", str(Path(tmp, "none.json")),
+                                          "--drafts", tmp]), 0)
+        self.assertEqual(gl.writes[0][2]["title"], "Format intake: week 2020-W10", "a late publisher keeps the week")
+
+    def test_a_cut_keeps_every_code_span_and_fence_whole(self):
+        long = "`x` [a](https://evil.example) " * 40
+        items = [{"kind": "feed", "source": f"s{i}`", "item": long, "url": "", "date": ""} for i in range(250)]
+        drafts = [f"rule-{i}  ```{long}" for i in range(250)]
+        for budget in (3_000, 9_000, 30_000, 120_000):
+            with self.subTest(budget=budget), mock.patch.object(fq, "MAX_DESCRIPTION", budget), \
+                    mock.patch.object(fq, "RESERVE", 1_000):
+                text = fq.description(intake(items=items), drift(gaps=[("g", long)] * 250), drafts)
+                self.assertLessEqual(len(text), budget)
+                self.assertIn("more items cut", text)
+                fences = [line for line in text.splitlines() if line.strip().startswith("```")]
+                self.assertEqual(len(fences) % 2, 0, "a fence is whole or absent")
+                inside = False
+                for line in text.splitlines():
+                    if line.strip().startswith("```"):
+                        inside = not inside
+                        continue
+                    if not inside:
+                        self.assertEqual(line.count("`") % 2, 0, line)
+                        self.assertNotIn("](https://evil.example)", line.replace("`", "\x00").split("\x00")[0])
+
+    def test_a_url_is_a_link_only_on_the_host_of_its_source(self):
+        items = [{"kind": "feed", "source": "github-changelog", "item": "a", "url": "https://github.blog/changelog/x"},
+                 {"kind": "feed", "source": "github-changelog", "item": "b", "url": "https://evil.example/x"},
+                 {"kind": "report", "source": "github-issue", "item": "c",
+                  "url": "https://github.com/Mcpgate-de/maisecrets/issues/1"},
+                 {"kind": "report", "source": "github-issue", "item": "d", "url": "https://github.com.evil.example/1"},
+                 {"kind": "watch-new", "source": "gitleaks", "item": "e", "url": "https://github.com/x"}]
+        text = fq.description(intake(items=items), None, [])
+        self.assertIn(" https://github.blog/changelog/x", text)
+        self.assertIn(" https://github.com/Mcpgate-de/maisecrets/issues/1", text)
+        for url in ("https://evil.example/x", "https://github.com.evil.example/1", "https://github.com/x"):
+            self.assertIn(f"`{url}`", text)
+
+    def test_a_title_with_a_line_or_paragraph_separator_reaches_the_issue_whole(self):
+        title = "New\u2028API key\u2029format"
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(fi, "watch_items", return_value=[]), redirect_stdout(io.StringIO()), \
+                    mock.patch.object(fi, "_get", side_effect=lambda url: b"[]" if "issues" in url else RSS(title)):
+                self.assertEqual(fi.main(["--out", tmp, "--hand-over", "--days", "100000"]), 0)
+            got = fq.load_intake(Path(tmp))
+        self.assertEqual([i["item"] for i in got["items"]][:1], [title])
+        self.assertIn("`New API key format`", fq.description(got, None, []))
+
     def test_gaps_come_first_then_candidates_then_the_intake(self):
-        text = fq.description(intake(), drift(), ["acme-key  acme_(?:x)[a-z]{8}"])
+        with mock.patch.dict(fq.os.environ, {"CI_SERVER_HOST": "gitlab.example.com"}):
+            text = fq.description(intake(), drift(), ["acme-key  acme_(?:x)[a-z]{8}"])
         at = [text.index(s) for s in ("## Gaps", "gap-rule", "## Candidates", "np.cand.1", "## Intake (2)",
                                       "acme-key", "New API key format", "## Drafted prefix rules (1)",
                                       "## Artifacts")]
@@ -99,8 +175,12 @@ class TextTests(unittest.TestCase):
                 if token in line:   # only inside an inline code span
                     spans = line.split("`")
                     self.assertTrue(all(token not in s for s in spans[0::2]), line)
-        self.assertNotIn("https://example.com/@someone", text, "a link with a mention is left out")
-        self.assertNotIn("artifacts/browse", fq.description(intake(job_url="https://evil.example/x"), None, []))
+        self.assertIn("`https://example.com/@someone`", text, "a URL of an untrusted host is code, no link")
+        with mock.patch.dict(fq.os.environ, {"CI_SERVER_HOST": "gitlab.com"}):
+            for job_url in ("https://evil.example/x", "https://evil.example/g/p/-/jobs/1"):   # the CI server only
+                self.assertNotIn("artifacts/browse", fq.description(intake(job_url=job_url), None, []))
+            self.assertIn("https://gitlab.com/g/p/-/jobs/1/artifacts/browse",
+                          fq.description(intake(job_url="https://gitlab.com/g/p/-/jobs/1"), None, []))
 
     def test_a_long_section_is_cut_and_names_the_rest(self):
         many = [("gitleaks", f"r{i}") for i in range(fq.MAX_LINES + 7)]
@@ -138,14 +218,29 @@ class FileTests(unittest.TestCase):
         self.file(gl)
         self.assertEqual([m for m, _p, _d in gl.writes], ["POST"])
 
-    def test_a_post_that_fails_busy_reads_the_list_before_a_second_post(self):
-        gl = FakeGitLab(post_fails=[error(502)], made_anyway=True)
-        self.file(gl)
-        self.assertEqual([m for m, _p, _d in gl.writes], ["POST", "PUT"], "the server made it: no second issue")
-        gl = FakeGitLab(post_fails=[urllib.error.URLError("reset")])
-        self.file(gl)
-        self.assertEqual([m for m, _p, _d in gl.writes], ["POST", "POST"])
-        self.assertEqual(len([i for i in gl.issues if i["title"] == self.TITLE]), 1)
+    def test_a_post_with_no_answer_is_never_sent_again(self):
+        for failure in (error(504), error(500), urllib.error.URLError("reset"), TimeoutError("read")):
+            for shows_after in (0, 1, 2):
+                with self.subTest(failure=failure, shows_after=shows_after):
+                    gl = FakeGitLab(post_fails=[failure], made_anyway=True, shows_after=shows_after)
+                    sleeps = []
+                    with mock.patch.object(fq.time, "sleep", sleeps.append):
+                        self.file(gl)
+                    self.assertEqual([m for m, _p, _d in gl.writes], ["POST", "PUT"], "the server made it")
+                    self.assertEqual(len(sleeps), shows_after + 1)
+
+    def test_a_post_with_no_answer_whose_issue_never_shows_is_red_not_doubled(self):
+        gl = FakeGitLab(post_fails=[error(504)], made_anyway=True, shows_after=99)
+        sleeps = []
+        with mock.patch.object(fq.time, "sleep", sleeps.append), self.assertRaises(fq.Unknown):
+            self.file(gl)
+        self.assertEqual(([m for m, _p, _d in gl.writes], sleeps), (["POST"], list(fq.SHOW_WAITS)))
+        gl = FakeGitLab(post_fails=[error(504)], made_anyway=True, shows_after=99)
+        with mock.patch.object(sfw, "_request", gl.request), mock.patch.object(fq.time, "sleep", sleeps.append), \
+                redirect_stdout(io.StringIO()) as out, mock.patch.object(fq, "load_intake", lambda d: intake()), \
+                mock.patch.object(fq, "load_drift", lambda f: None), mock.patch.object(fq, "load_drafts", lambda d: []):
+            self.assertEqual(fq.main([]), 1)
+        self.assertIn("outcome unknown", out.getvalue())
 
     def test_a_refused_or_rate_limited_post_fails_at_once(self):
         for code in (400, 403, 429):
@@ -154,12 +249,6 @@ class FileTests(unittest.TestCase):
                 with self.assertRaises(urllib.error.HTTPError):
                     self.file(gl)
                 self.assertEqual(len(gl.writes), 1)
-
-    def test_a_post_that_fails_twice_fails(self):
-        gl = FakeGitLab(post_fails=[error(503), error(503)])
-        with self.assertRaises(urllib.error.HTTPError):
-            self.file(gl)
-        self.assertEqual(len(gl.writes), 2)
 
 
 class MainTests(unittest.TestCase):
