@@ -2088,9 +2088,15 @@ def _quiet_continuation(command: str, segs: list[dict], k: int, data_only, ctxs=
 def _dynamic_word(command: str, sg: dict, ctxs: "list[str] | None" = None) -> bool:
     """The part's command word is built at run time: $x, ${…}, $_, `…`, $(…) (the parser's command word). With ctxs
     also a program the parser word does not show (#286, ssh_line._hidden_program)."""
-    if re.match(r"\"*[$`]|.*?[^\S \t\n]", sg.get("cmd", "")):    # \v$(x), else\u3000: \v is no blank to bash
+    if _built_word(sg.get("cmd", "")):
         return True
     return ctxs is not None and _hidden_program(command, sg, ctxs)
+
+
+@functools.lru_cache(maxsize=256)
+def _built_word(cmd: str) -> bool:
+    """One scan per command word, not one per ssh word (bash -c$(:) 'echo ssh ssh …' was quadratic, round 6)."""
+    return bool(re.match(r"\"*[$`]|.*?[^\S \t\n]", cmd))     # \v$(x), else\u3000: \v is no blank to bash
 
 
 # #141: `for s in bash zsh; do $s FILE; done` builds its command word from a list of literal words (field ask of
@@ -2412,12 +2418,10 @@ def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match",
     sh = _moved("_shell_words")(command, segs, ctxs, k) if seg else None
     cmd, words = sh or (cmd, words)
     if cmd in _SHELLS | {"eval"}:
-        from .ssh_line import _built_code, _runs_args
-        if sh:                               # the shell words as bash runs them (#300), not the part's words
-            code = " ".join(words[1:]) if cmd == "eval" else _shell_code(words, cmd)
-            runs_args = _runs_args(code)
-        else:
-            code, runs_args = _part_code(command, ctxs, segs, seg, cmd)
+        from .ssh_line import _built_code, _view_code
+        # the shell words as bash runs them (#300), once per shell view; runs_args counts only without them
+        code, runs_args = (_view_code(command, ctxs, segs, sh), True) if sh else \
+            _part_code(command, ctxs, segs, seg, cmd)
         if code and raw in code and classify(code, parse).kind != "none":
             return _Why(f"'{raw}' in the code of a nested shell")
         if code and raw not in code and _built_code(command, seg, ctxs, code):

@@ -26,6 +26,12 @@ def kind(command: str) -> str:
 TAIL = " echo $(true) ssh h rm -rf /srv"
 
 
+def ssh_line_end(text: str) -> int:
+    """The end of the $( or ${ at the start of text (ssh_line._subst_end)."""
+    from maisecrets import ssh_line
+    return ssh_line._subst_end(text, 1)
+
+
 class LauncherBeforeSubstitutionTests(unittest.TestCase):
     def test_an_assignment_before_a_substitution_leaves_it_the_program(self):
         for line in ("a= $(printf 'env -u')" + TAIL,                       # #301, Opus Gate B on #289
@@ -330,6 +336,25 @@ class LauncherBeforeSubstitutionTests(unittest.TestCase):
             with self.subTest(line):
                 self.assertEqual(kind(line), want)
 
+    def test_round_6_an_escaped_opener_and_a_glued_code_option(self):
+        # Opus on 1f8be485: \$( and \${ in an earlier part opened a substitution that never closed, and the ssh word
+        # glued to -C had no word start, so the line gave none (base 033ea0ca: unknown)
+        esc = ("echo \"$(echo \"\\$(\")\"; ", "echo \"${x:-\\${}\"; ", "x=\"$(echo \"\\$(\" )\"; (true); ",
+               "echo \\$\\(; ", "echo \"\\`\"; ", "echo \\${; ")
+        tails = ("fish -C'ssh h reboot'", "fish -C\"ssh h reboot\"", "fish -Cssh\\ h\\ reboot", "fish -c'ssh h reboot'",
+                 "sudo fish -C'ssh h reboot'", "fish -C'scp x h:/y'", "fish -C'rsync x h:/y'",
+                 "sudo -u \"$u\" fish -C'ssh h reboot'")
+        for head in esc:
+            for tail in tails:
+                with self.subTest(head + tail):
+                    _assert_valid_bash(self, head + tail)
+                    self.assertEqual(kind(head + tail), "unknown")
+            self.assertEqual(kind(head + "fish -C'e''cho hi'"), "none")
+        # a here-document in $(…) (bash 4 and later; 3.2 rejects it): the line asks, as on base
+        self.assertEqual(kind("x=$(cat <<E\nit's\nE\n)\nfish -C'ssh h reboot'"), "unknown")
+        self.assertEqual(ssh_line_end("$(echo \"\\$(\") x"), len("$(echo \"\\$(\")"))
+        self.assertEqual(ssh_line_end("${x:-\\${} x"), len("${x:-\\${}"))
+
     def test_the_fish_codes_join_in_run_order(self):
         # fish runs each -C code, then the -c code; one join, no prepend in a loop (codex round 3)
         self.assertEqual(ssh_consent._shell_code(["fish", "-C", "a", "-C", "b", "-c", "c"], "fish"), "a\nb\nc")
@@ -399,6 +424,27 @@ class LauncherBeforeSubstitutionTests(unittest.TestCase):
                 with mock.patch.object(where, helper, wraps=getattr(where, helper)) as seen:
                     kind(big[:1] + big[1:])
                 self.assertTrue(seen.called, helper)
+                assert_linear(self, kind, make, 8000)
+
+    def test_inert_ssh_words_in_a_rewritten_shell_body_cost_linear_time(self):
+        # round 6 (both gates): bash $'-c' 'echo ssh ssh …' read the code once per ssh word (990 ms at 8 KB), and
+        # bash -c$(:) '…' scanned its command word once per ssh word; the work per line is now one read
+        from unittest import mock
+        for make in (lambda n: "bash $'-c' 'echo " + "ssh " * (n // 4) + "'",
+                     lambda n: "bash $(:) -c 'echo " + "ssh " * (n // 4) + "'",
+                     lambda n: "bash \"\"$'-c' 'echo " + "ssh " * (n // 4) + "'",
+                     lambda n: "bash -c$(:) 'echo " + "ssh " * (n // 4) + "'"):
+            with self.subTest(make(16)):
+                self.assertLessEqual(len(make(8000)), ssh_consent.MAX_READ)
+                counts = []
+                for n in (1000, 8000):
+                    ssh_consent._built_word.cache_clear()
+                    with mock.patch.object(ssh_consent, "_shell_code", wraps=ssh_consent._shell_code) as seen:
+                        kind(make(n))
+                    counts.append((seen.call_count, ssh_consent._built_word.cache_info().misses))
+                for calls, scans in counts:                   # 250 and 2000 ssh words: a few reads, not one each
+                    self.assertLessEqual(calls, 8)
+                    self.assertLessEqual(scans, 8)
                 assert_linear(self, kind, make, 8000)
 
     def test_the_nested_reading_visits_each_code(self):

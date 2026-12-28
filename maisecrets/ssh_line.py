@@ -465,6 +465,16 @@ def _part_code(command: str, ctxs: list[str], segs: list[dict], seg: dict, cmd: 
     return t[key]
 
 
+def _view_code(command: str, ctxs: list[str], segs: list[dict], sh: tuple) -> str:
+    """The -c code of the shell words that _shell_words gives (#300), once per view, not once per ssh word."""
+    from .ssh_consent import _shell_code
+    t = _tables(command, ctxs, segs)
+    got = t.get(("view_code", id(sh)))
+    if got is None or got[0] is not sh:
+        got = t["view_code", id(sh)] = (sh, _shell_code(sh[1], sh[0]))
+    return got[1]
+
+
 def _code_args(command: str, ctxs: list[str], segs: list[dict], seg: dict) -> list[str]:
     """The words after a code option (-c, --run, --) that hold a blank, in order, once per part (#298)."""
     from .ssh_consent import _CODE_OPTIONS
@@ -1644,28 +1654,31 @@ _CODE_NAMES = re.compile(r"(?<![\w-])(?:sh|bash|zsh|dash|ksh|fish|ash|mksh|eval|
 _MARK = {"$": "\ue000", "`": "\ue001"}    # a $ or ` that bash passes on as text: no part start for the parser
 _SKIP_HEAD = {"then", "do", "else", "elif", "if", "while", "until", "!", "{", "}", "(", ")", "coproc"}
 _DYN, _OPEN = "\ue002", "\ue003"         # an expansion in the flat line; a $( or ` that nothing closes
-_SSH_WORD = re.compile(r"(?<![\w.-])(?:" + "|".join(sorted(map(re.escape, SSH_CMDS), key=len, reverse=True))
-                       + r")(?![\w-])")
+_SSH_NAMES = "(?:" + "|".join(sorted(map(re.escape, SSH_CMDS), key=len, reverse=True)) + r")(?![\w-])"
+_SSH_WORD = re.compile(r"(?:(?<![\w.-])|(?<=-[cC])|(?<=-\w[cC]))" + _SSH_NAMES)   # fish -C'ssh …' (Opus round 6)
+_SSH_ANY = re.compile(_SSH_NAMES)            # no word start: a text this reading cannot split
 _READERS = _SHELLS | {"eval", "su", "runuser", "env", "xargs", "parallel"}
 
 
 def _subst_end(command: str, i: int) -> int:
     """The offset after the ) or } that closes the ( or { at i; a bracket in quotes, in $'…' or in a comment counts
     not: $(: '('), $(echo $'\\''), $(: # it's). -1 when nothing closes it: the caller asks."""
-    opener, closer, stack, q, n = command[i], ")" if command[i] == "(" else "}", [], "", len(command)
+    opener, closer, stack, q, n = command[i], ")" if command[i] == "(" else "}", [""], "", len(command)
+    i += 1
     while i < n:                             # stack: the quote state outside each open bracket
         c = command[i]
         if q == "'":
             q = "" if c == "'" else q
         elif c == "\\":
-            i += 1
+            i += 1                           # \$( and \${ open nothing (Opus round 6)
         elif q == "$":                       # $'…': \' is a quote in it
             q = "" if c == "'" else q
         elif q == '"' and c == '"':
             q = ""
-        elif c == opener and (not q or command[i - 1] == "$"):
+        elif c == "$" and command[i + 1:i + 2] == opener or c == "(" == opener and not q:
             stack.append(q)
             q = ""
+            i += c == "$"
         elif c == closer and not q:
             q = stack.pop()
             if not stack:
@@ -1778,7 +1791,7 @@ def _flat_codes(command: str, parse: Callable) -> "list[str | None]":
     a shell or launcher and a later word with an ssh-family name in its text (sudo -u "$u" sh -c 's''sh h x': "$u"
     may be no word, an option or a value, so the place of each later word is not known)."""
     flat = _flatten(command)
-    codes: list = [None] if _OPEN in flat and _SSH_WORD.search(re.sub(r"['\"\\]", "", command)) else []
+    codes: list = [None] if _OPEN in flat and _SSH_ANY.search(re.sub(r"['\"\\]", "", command)) else []
     if not _CODE_NAMES.search(re.sub(r"['\"\\\ue002]", "", flat)):     # s''h -c is sh -c
         return codes
     prev: list = []
