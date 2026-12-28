@@ -174,10 +174,14 @@ class FindLaterClauseTests(unittest.TestCase):
             for flag, end in (("-exec", "\\;"), ("-execdir", "\\;"), ("-ok", "\\;"), ("-okdir", "';'"),
                               ("-exec", "{} +"), ("-execdir", "{} +")):
                 for command in (f"find . {flag} {name} h reboot {end}",
-                                f"xargs find . -exec true \\; {flag} {name} h reboot {end}",
-                                f"find . -name y {flag} \\sh -c 'ssh h reboot' {end}"):
+                                f"xargs find . -exec true \\; {flag} {name} h reboot {end}"):
                     with self.subTest(command=command):
                         self.assertEqual(kind(command), "unknown")
+        for flag, end in (("-exec", "\\;"), ("-execdir", "\\;"), ("-ok", "\\;"), ("-okdir", "';'"),
+                          ("-exec", "{} +"), ("-execdir", "{} +")):     # the name does not enter (codex r8)
+            command = f"find . -name y {flag} \\sh -c 'ssh h reboot' {end}"
+            with self.subTest(command=command):
+                self.assertEqual(kind(command), "unknown")
         self.assertEqual(kind("bash -c 'find . -exec \\ssh h reboot \\;'"), "unknown")
         self.assertEqual(kind("find . -exec \\grep ssh {} +"), "none")
 
@@ -409,6 +413,8 @@ class FindWalkWorkTests(unittest.TestCase):
         for line in ("bash run.sh; echo ssh > run.sh", "./run.sh; echo 'ssh h' > run.sh"):
             with self.subTest(line=line):
                 self.assertEqual(kind(line), "none")
+        # Opus r8: the index keeps the last part that runs a name; with the first, this line gave none
+        self.assertEqual(kind("bash run.sh; echo ssh > run.sh; bash run.sh"), "unknown")
 
     def test_the_files_a_part_writes_are_read_once_for_the_part(self):
         calls = []
@@ -539,6 +545,75 @@ class FindQuotedWordTests(unittest.TestCase):
             n = (8000 - len(pre) - len(suf)) // len(unit)
             with self.subTest(pre=pre, unit=unit):
                 assert_linear(self, kind, make, n)
+
+
+# Gate B and codex r8 on 404a52ff: the code that a clause runs is read as a command at the next depth, not by its
+# first word: sh -c 'true; s''sh h reboot' asked nothing, while its plain twin asked.
+class FindClauseCodeTests(unittest.TestCase):
+    def test_the_code_of_a_clause_is_read_as_a_command(self):
+        lines = [f"find . -exec sh -c '{pre}s''sh h reboot' \\;" for pre in ("true; ", "x=1 ", "exec ", "cd / && ")]
+        lines += ["find . -exec sh -c '( s''sh h reboot )' \\;",
+                  "find . -exec sh -c 'for f; do s''sh h reboot; done' \\;",
+                  "find . -exec env -S 'A=1 s''sh h reboot' \\;", "find . -exec env -S 'true; s''sh h reboot' \\;",
+                  "find . -exec su -c 'true; s''sh h reboot' \\;", "find . -exec bash -ec 'true; s''sh h reboot' \\;",
+                  "find . -exec xargs sh -c 'true; s''sh h' \\;", "find . -exec busybox sh -c 'true; s''sh h' \\;",
+                  "find . -exec eval 'true; s''sh h' \\;",
+                  "find . -exec bash -c 'find . -exec s''sh h reboot \\;' \\;"]
+        for line in lines:
+            with self.subTest(line=line):
+                self.assertEqual(kind(line), "unknown")
+
+    def test_a_find_in_the_code_of_a_line_is_read(self):
+        for line in ("xargs sh -c 'find . -exec s''sh h reboot \\;'", "busybox sh -c 'find . -exec s''sh h reboot \\;'",
+                     "eval 'find . -exec s''sh h reboot \\;'", "bash -lc 'find . -exec s''sh h reboot \\;'",
+                     "env -S 'find . -exec s''sh h reboot \\;'", "su -c 'find . -exec s''sh h reboot \\;'"):
+            with self.subTest(line=line):
+                self.assertEqual(kind(line), "unknown")
+
+    def test_a_quoted_predicate_or_end_is_decoded(self):
+        for line in ("find . $'-exec' s''sh h reboot \\;", "find . $\"-exec\" s''sh h reboot \\;",
+                     "find . -exec s''sh h reboot ';' -name x", "find . -exec s''sh h reboot $';' -name x"):
+            with self.subTest(line=line):
+                self.assertEqual(kind(line), "unknown")
+
+    def test_code_that_starts_nothing_stays_none(self):
+        for line in ("find . -exec sh -c 'echo ssh' \\;", "find . -exec sh -c 'grep ssh \"$1\"' _ {} \\;",
+                     "find . -exec grep 'sh -c ssh' {} +", "find . -name x -exec sh -c 'true; echo s''sh' \\;",
+                     "bash -lc 'find . -name x'", "eval 'find . -name x'"):
+            with self.subTest(line=line):
+                self.assertEqual(kind(line), "none")
+
+    def test_many_clauses_with_code_read_in_linear_time(self):
+        for pre, unit in (("find . ", "-exec sh -c 'true; echo x' \\; "), ("find . ", "-exec sh -c 'echo x' {} + "),
+                          ("find . ", "-exec env -S 'A=1 ls' \\; "), ("find . ", "-exec eval true \\; "),
+                          ("find . -exec ", "sh -c x "), ("find . -exec ", "eval ")):
+            def make(count, pre=pre, unit=unit):
+                return pre + unit * count + "\\;"
+
+            n = (8000 - len(pre) - 2) // len(unit)
+            with self.subTest(pre=pre, unit=unit):
+                assert_linear(self, kind, make, n)
+
+
+class NestedCacheDepthTests(unittest.TestCase):
+    def test_a_substitution_is_read_again_at_another_depth(self):
+        # codex r7: the cache of a substitution kept a classify() verdict without the depth; at the nesting limit
+        # classify asks, so the same substitution must not reuse the answer of a lower depth
+        command = "echo $(echo ssh)"
+        segs, ctxs = parse(command)
+        pos = command.rindex("ssh")
+        saved = (ssh_consent._ENV_CACHE, ssh_consent._DEPTH[0])
+        ssh_consent._ENV_CACHE = {}
+        try:
+            ssh_consent._DEPTH[0] = 0
+            low = ssh_line._open_substitution_runs(command, ctxs, pos, "ssh", parse)
+            ssh_consent._DEPTH[0] = ssh_consent._NEST_MAX
+            deep = ssh_line._open_substitution_runs(command, ctxs, pos, "ssh", parse)
+        finally:
+            ssh_consent._ENV_CACHE, ssh_consent._DEPTH[0] = saved
+            ssh_consent._NESTED.clear()
+        self.assertFalse(low)
+        self.assertTrue(deep)
 
 
 if __name__ == "__main__":
