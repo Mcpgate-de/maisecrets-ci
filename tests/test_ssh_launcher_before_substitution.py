@@ -63,7 +63,10 @@ class LauncherBeforeSubstitutionTests(unittest.TestCase):
         # #300, Opus Gate B on #299: an ANSI-C body and a body built by a substitution run code nobody read
         for line in ("bash -c $'sh -c \\'ssh h reboot\\''", "bash -c \"$(printf %s 'ssh h reboot')\"",
                      "sh -c \"$(echo ssh h reboot)\"", "bash -lc $'ssh h \\'rm -rf /srv\\''",
-                     "bash -c \"$x\" _ ssh h reboot", "bash -c `printf ssh`"):
+                     "bash -c \"$x\" _ ssh h reboot", "bash -c `printf ssh`",
+                     # Gate B on #299: the flag and the body as bash reads them, after quote removal
+                     "sh -c 's''sh h reboot'", "bash $'-c' 'ssh h reboot'", "bash $(:) -c 'ssh h reboot'",
+                     "bash -c s\"sh\"' h reboot'", "bash $'-lc' $'ssh h reboot'", "true; sh -c 's''cp' a h:/b"):
             with self.subTest(line):
                 _assert_valid_bash(self, line)
                 self.assertEqual(kind(line), "unknown")
@@ -79,7 +82,9 @@ class LauncherBeforeSubstitutionTests(unittest.TestCase):
                            ("x=$(date) ssh h uptime", "read"),
                            ("bash -c 'printf %s \"$1\"' _ ssh", "none"),
                            ("bash -c 'echo hi' ssh", "none"),
-                           ("bash -c \"echo $HOME\" _ ssh", "none")):         # a body that only starts plain
+                           ("bash -c \"echo $HOME\" _ ssh", "none"),          # a body that only starts plain
+                           ("bash $(:) -c 'printf %s \"$1\"' _ ssh", "none"),
+                           ("sh -c 'e''cho hi'", "none")):
             with self.subTest(line):
                 self.assertEqual(kind(line), want)
 
@@ -92,7 +97,10 @@ class LauncherBeforeSubstitutionTests(unittest.TestCase):
                      lambda n: "echo " + "x) $(u) " * (n // 8) + "ssh h uptime",
                      lambda n: "echo " + "sudo $(u) " * (n // 10) + "ssh h uptime",
                      lambda n: "bash -c 'printf %s \"$1\"' _ " + "ssh " * (n // 4),
-                     lambda n: "bash -c \"$(printf %s '" + "ssh " * (n // 4) + "')\""):
+                     lambda n: "bash -c \"$(printf %s '" + "ssh " * (n // 4) + "')\"",
+                     lambda n: "bash $(:) -c 'printf %s \"$1\"' _ " + "ssh " * (n // 4),
+                     lambda n: "bash $'-e' " * (n // 11) + "-c 'printf %s \"$1\"' _ ssh",
+                     lambda n: "sh -c 's''sh h reboot'; " * (n // 24)):
             with self.subTest(make(16)):
                 assert_linear(self, kind, make, 16000)
 

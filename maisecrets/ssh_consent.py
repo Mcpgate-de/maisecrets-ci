@@ -2446,6 +2446,7 @@ def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match",
                 code = (code[0] or code[1]).replace('\\"', '"')
                 if raw in code and classify(code, parse).kind != "none":
                     return _Why(f"'{raw}' in the shell code of an AppleScript", "none")
+    cmd, words = (_moved("_shell_words")(command, segs, ctxs, k) if seg else None) or (cmd, words)
     if cmd in _SHELLS | {"eval"}:
         code = " ".join(words[1:]) if cmd == "eval" else _shell_code(words, cmd)
         if code and raw in code and classify(code, parse).kind != "none":
@@ -3363,11 +3364,12 @@ def _classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | 
                               getattr(why, "cat", "") if m.group(0).lower() in _FORM_WORDS else "transport"))
             break
     if not calls:
-        for sg in segs:                      # fish -C'ssh …': the code is glued to the option (codex, round 7)
-            words = sg.get("words") or []
-            if _base(sg.get("cmd", "")) in _SHELLS:
+        for i, sg in enumerate(segs):        # fish -C'ssh …': the code is glued to the option (codex, round 7)
+            name, words = _moved("_shell_words")(command, segs, ctxs, i) or (_base(sg.get("cmd", "")), sg.get(
+                "words") or [])
+            if name in _SHELLS:              # sh -c 's''sh …': no ssh word in the text, only in the code (#300)
                 glued = [w[2:] for w in words[1:] if re.match(r"-[cC].", w) and not w.startswith("--")]
-                if any(classify(code, parse).kind != "none" for code in glued):
+                if any(classify(code, parse).kind != "none" for code in glued + [_shell_code(words, name)]):
                     calls.append(Call("ssh", "", "unknown", "an ssh-family start in the code of a nested shell",
                                       "form"))
                     break

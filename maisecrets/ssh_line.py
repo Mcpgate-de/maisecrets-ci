@@ -859,6 +859,41 @@ def _built_code(command: str, sg: dict, ctxs: list[str], code: str) -> bool:
     return a < span[1] and command[a] in "$`" and ctxs[a] in ("", "dq")
 
 
+_SHELL_SEEN: dict = {}                  # id of a part: (part, command, answer of _shell_words)
+
+
+def _shell_words(command: str, segs: list[dict], ctxs: list[str], k: int) -> "tuple[str, list[str]] | None":
+    """#300: the shell and its words as bash runs them, when the parser shows them otherwise: $'-c' is -c, and the part
+    after an empty substitution continues the shell's words (bash $(:) -c '…'). None when nothing changes."""
+    sg = segs[k]
+    got = _SHELL_SEEN.get(id(sg))
+    if got and got[0] is sg and got[1] is command:
+        return got[2]
+    from .ssh_consent import _continues_args
+    parts = [sg]
+    if _base(sg.get("cmd", "")) not in _SHELLS:
+        # only an option in the place of the program: bash $(:) -c '…' (the parser starts a part at -c)
+        outer = _continues_args(command, segs, k) if sg.get("cmd", "")[:1] in ("-", "+") else None
+        if outer is None or _base(outer.get("cmd", "")) not in _SHELLS:
+            parts = []
+        else:
+            parts = [outer, sg]
+    words: list = []
+    for part in parts:
+        pw = part.get("words") or []
+        spans = _part_info(command, part, ctxs)[0] if any(w[:1] == "$" for w in pw) else [None] * len(pw)
+        for j, w in enumerate(pw):
+            if part is not sg and w == "$" and j == len(pw) - 1:
+                continue                     # the opener of the substitution
+            ansi = spans[j] and command.startswith("$'", spans[j][0]) and w.startswith("$")
+            words.append(w[1:] if ansi else w)
+    got = (_base(words[0]), words) if words and (len(parts) > 1 or words != sg.get("words")) else None
+    if len(_SHELL_SEEN) > 128:
+        _SHELL_SEEN.clear()
+    _SHELL_SEEN[id(sg)] = (sg, command, got)
+    return got
+
+
 def _hidden_program(command: str, sg: dict, ctxs: list[str]) -> bool:
     """The part starts a program built at run time that its parser command word does not show (#286)."""
     info = _part_info(command, sg, ctxs)
