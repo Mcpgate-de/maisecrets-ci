@@ -221,7 +221,8 @@ class LauncherBeforeSubstitutionTests(unittest.TestCase):
         for line in (mkfs, "ssh h uptime; " + mkfs, "bash $(:) -c 'ssh h reboot'; " + mkfs,
                      "ssh h reboot; eval 's''sh h \"mkfs.ext4 /dev/sda\"'",
                      "sh -c 's''sh h reboot'; " + mkfs, "sudo -u \"$u\" sh -c 's''sh h reboot'; " + mkfs,
-                     "timeout $t ssh h uptime; " + mkfs):    # the first part is unknown already: the scan runs
+                     # the first part is unknown already: the scan still runs, and only it sees this deny
+                     "timeout $t ssh h uptime; sh -c \"s''sh h mk$(:)fs.ext4 /dev/sda\""):
             # a nested start or a code read not exactly before the deny: the deny still wins (round 5, N20)
             with self.subTest(line):
                 _assert_valid_bash(self, line)
@@ -324,7 +325,8 @@ class LauncherBeforeSubstitutionTests(unittest.TestCase):
                            ("echo $(", "none"), ("ssh h uptime; echo `", "unknown"),
                            ("ssh h uptime; echo ${x:-$(echo })}", "read"),
                            # the expansion stands in the ssh word, or no shell or launcher comes before it
-                           ("sh -c \"echo $x ssh\"", "none"), ("echo \"$x\" 's''sh h reboot'", "none")):
+                           ("sh -c \"echo $x ssh\"", "none"),
+                           ("echo \"$x\" 's''sh h reboot'; sh -c 'e''cho hi'", "none")):
             with self.subTest(line):
                 self.assertEqual(kind(line), want)
 
