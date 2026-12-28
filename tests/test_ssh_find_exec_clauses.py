@@ -193,6 +193,7 @@ class FindLaterClauseTests(unittest.TestCase):
         for text in ("a $(b c", "a \"$(b c\" d"):    # a $( that does not close: the words are not certain
             with self.subTest(text=text):
                 self.assertIsNone(ssh_consent._top_words(text, parse.contexts(text)))
+        self.assertEqual(kind('find . -exec grep ssh {} + -name "$(true"'), "unknown")
 
     def test_each_word_of_the_family_is_read_on_its_own(self):
         # the clauses of a part are read once per word, not once for the part: grep scp does not hide sh -c 'ssh …'
@@ -258,7 +259,8 @@ class EscapedOperatorTests(unittest.TestCase):
         for line, want, read in (("echo a \\; echo ssh", "none", True), ("ssh h 'rm -rf /' ; echo a \\; echo ssh",
                                  "deny", False), ("ssh h reboot ; find . -exec ssh h \\;", "unknown", False),
                                  ("echo 'a \\;' ssh", "none", False), ("echo ssh ; ls", "none", False),
-                                 ("echo ssh ; find .", "none", True)):
+                                 ("echo ssh ; find .", "none", True), ("echo a \\; echo x", "none", False),
+                                 ("echo a \\; echo s''sh", "none", True)):
             with self.subTest(line=line):
                 self.assertEqual(kind(line), want)
                 self.assertEqual(ssh_consent._DEPTH[1], len(line) if read else 0)

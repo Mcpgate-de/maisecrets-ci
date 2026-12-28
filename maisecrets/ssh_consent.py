@@ -3053,9 +3053,7 @@ def classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | N
         # the reading of the line as before never gets weaker
         _SHELL_VIEW, _SHELL_SPOTS[0] = True, 0
         try:
-            for view in filter(None, (getattr(_root(parse), "split", None), parse)):   # each parser finds them
-                if not _SHELL_SPOTS[0]:
-                    _quoted_newlines_kept(view, calls_only=True)(command)
+            _quoted_newlines_kept(parse, calls_only=True)(command)      # each view with its own parser (_read)
             if not _SHELL_SPOTS[0]:
                 return verdict
             second = _read(command, parse, quiet_path)
