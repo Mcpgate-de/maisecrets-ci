@@ -23,7 +23,6 @@ or a variable that holds "ssh" and is set elsewhere is not seen (docs/THREAT-MOD
 """
 from __future__ import annotations
 
-import bisect
 import dataclasses
 import fnmatch
 import functools
@@ -395,6 +394,7 @@ def _shlex_reads(text: str) -> bool:
 
 
 _SHELL_VIEW = False          # #288: classify reads the code word of sh -c over its line breaks (the second view)
+_VIEW = ["new"]              # #299: "legacy" while _read reads a text with the parts of next, as next reads it
 _CODE_WORDS = 64             # at most this many option words between a shell and its code word
 
 
@@ -1998,55 +1998,14 @@ def _launched(words: list[str], word: str) -> str:
 
 def _find_runs(command: str, seg: dict, ctxs: list[str], word: str, parse: Parser) -> bool:
     a, b = seg["start"], seg["end"]
-    key = ("find", command, a, b, word, _SHELL_VIEW, id(getattr(parse, "raw", parse)), _DEPTH[0])   # once per part
-    if key not in _NESTED:
+    key = ("find", command, a, b, word, _SHELL_VIEW, _VIEW[0], id(getattr(parse, "raw", parse)), _DEPTH[0])
+    if key not in _NESTED:                       # once per part, word, view and depth
         _NESTED[key] = _find_clauses(command[a:b], ctxs[a:b], word, parse)
     return _NESTED[key]
 
 
-def _find_clauses(text: str, ctxs: list[str], word: str, parse: Parser) -> bool:
-    """A find -exec clause starts the word: its program is the word, or a shell or launcher whose clause starts it.
-    The clause is read from the text: the parser's words mask a quoted string (find . -exec sh -c '…' _ {} \\;).
-    A clause with no end overlaps the next ones: past 4 times the text read, the line asks (#295). An end is a whole
-    word of the part outside quotes and $(…), and + only after {} (Codex, #299); one walk finds the next end of each
-    word. An opener is found as next finds it, also in quotes."""
-    budget, words = 4 * len(text), _top_words(text, ctxs)
-    _FIND_WORK[0] += len(text)
-    ends, nxt = {"\\;", "';'", '";"', ";"}, len(words)
-    after = [0] * len(words)                     # the index of the next end after each word, one walk from the back
-    for i in range(len(words) - 1, -1, -1):
-        after[i] = nxt
-        w = text[words[i][0]:words[i][1]]
-        if w in ends or w == "+" and i and text[words[i - 1][0]:words[i - 1][1]] == "{}" \
-                or w == "\\" and i == len(words) - 1:      # the parser of next ends the part at the ; of \;
-            nxt = i
-    starts = [a for a, _ in words]
-    for m in _FIND_OPENER.finditer(text):        # also in quotes, as next reads it: never weaker than next
-        p = m.end()
-        k = bisect.bisect_right(starts, p - 1)   # the first word that starts at p or later
-        stop = words[after[k - 1]][0] if k and after[k - 1] < len(words) else len(text)
-        if k < len(words) and words[k][0] == p:
-            stop = words[after[k]][0] if after[k] < len(words) else len(text)
-        first = _FIRST_WORD.match(text, p).group(0)
-        program = _base(first.strip("'\""))
-        if program == word:
-            return True
-        if program in _SHELLS | _LAUNCHERS | {"eval"} and stop > p:
-            budget -= stop - p                   # the scan for the word is work too
-            _FIND_WORK[0] += stop - p
-            if budget < 0:
-                return True
-            clause = text[p:stop].rstrip().rstrip("\\").rstrip()
-            if word in clause and classify(clause, parse).kind != "none":
-                return True
-    return False
-
-
-_FIND_OPENER = re.compile(r"(?:^|\s)-(?:exec|execdir|ok|okdir)\s+")
-_FIRST_WORD = re.compile(r"\S*")
-
-
 _FIND_WORK = [0]                                 # the characters the find walk read, for the test of #299
+_FIND_LAUNCHERS = _LAUNCHERS | {"busybox", "toybox"}     # busybox find, busybox xargs find (#299)
 
 
 def _write_runs(command: str, ctxs: list[str], segs: list[dict], writers: list[dict], after: int, raw: str) -> str:
@@ -2300,6 +2259,8 @@ _source_note = _moved("_source_note")
 _with_joined = _moved("_with_joined")
 _last_words = _moved("_last_words")
 _top_words = _moved("_top_words")
+_find_clauses = _moved("_find_clauses")
+_find_quoted_start = _moved("_find_quoted_start")
 
 
 def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match", parse: Parser, fed: bool,
@@ -2439,7 +2400,7 @@ def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match",
         r"(?:^|\s)-[sStn]\s+['\"]?$", command[seg["start"]:pos])))   # this word names the session, not another one
     if cmd in _LAUNCHERS and not searched and not session_name:
         return _Why(f"'{raw}' started by {cmd}")
-    if (cmd == "find" or cmd in _LAUNCHERS and "find" in map(_base, words[1:])) \
+    if (cmd == "find" or _VIEW[0] == "new" and cmd in _FIND_LAUNCHERS and "find" in map(_base, words[1:])) \
             and _find_runs(command, seg, ctxs, word, parse):       # xargs -I{} find {} -exec … (Opus, #299)
         return _Why(f"'{raw}' started by find")     # not find . -exec grep ssh {} + (codex, round 9)
     program = _container_program(words) if cmd in _CONTAINER_EXEC else None
@@ -3060,7 +3021,7 @@ def classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | N
     global _ENV_CACHE, _CWD, _SHELL_VIEW
     if _ENV_CACHE is not None:                   # a loop of the same command classifies its parts with the same cache
         # the depth is in the key: deeper, a text may reach the nesting limit (Codex on d5863fc2)
-        key = (command, _SHELL_VIEW, id(quiet_path), _parser_key(command, parse), _DEPTH[0])
+        key = (command, _SHELL_VIEW, id(quiet_path), id(_root(parse)), _DEPTH[0])   # the verdict of both views
         if key not in _NESTED:                   # #288: a nested script is read once per call, not once per mention
             if _DEPTH[0] >= _NEST_MAX:           # eval eval … ssh: one level per eval (RecursionError before)
                 return Verdict("unknown", [Call("ssh", "", "unknown", _DEEP_WHY, "form")], _DEEP_WHY)
@@ -3080,7 +3041,9 @@ def classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | N
         # the reading of the line as before never gets weaker
         _SHELL_VIEW, _SHELL_SPOTS[0] = True, 0
         try:
-            _quoted_newlines_kept(parse, calls_only=True)(command)
+            for view in filter(None, (getattr(_root(parse), "split", None), parse)):   # each parser finds them
+                if not _SHELL_SPOTS[0]:
+                    _quoted_newlines_kept(view, calls_only=True)(command)
             if not _SHELL_SPOTS[0]:
                 return verdict
             second = _read(command, parse, quiet_path)
@@ -3097,26 +3060,47 @@ _SPLIT_BUDGET = 4 * MAX_READ                     # the text that the second view
 
 
 def _read(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | None") -> Verdict:
-    """Each view of each text, nested or not, comes here (#299): the parser reads \\; as a word character, and a text
-    with such an escape outside quotes is read once more with the parts of next. The stricter verdict counts."""
-    verdict = _with_joined(command, parse, quiet_path)
-    raw = getattr(parse, "raw", parse)
-    if getattr(raw, "split", None) and len(command) <= MAX_READ and _ESCAPED_OP.search(command):
-        ctxs = raw.contexts(command)             # in quotes both parsers mask it: the same parts
-        if any(ctxs[m.start(1)] == "" for m in re.finditer(r"(?<!\\)(?:\\\\)*\\([;&|()<>])", command)):
-            _DEPTH[1] += len(command)
-            if _DEPTH[1] > _SPLIT_BUDGET and (_TOKEN_RE.search(command) or ".ss" in command.lower()):
-                why = "a line whose escaped operators hold more text than this hook reads"   # the budget of a view
-                return _stricter(verdict, Verdict("unknown", [Call("ssh", "", "unknown", why, "length")], why))
-            verdict = _stricter(verdict, _with_joined(command, raw.split, quiet_path))
-    return verdict
+    """Each text, nested or not, comes here (#299). The view with the parts of next always runs in full, as next reads
+    the text. The new view (\\; as a word character, a find that a launcher starts, the ends of a find clause as whole
+    words) runs after it only where it can make the verdict stricter, within a budget of text per classify() call;
+    past the budget it asks. The stricter verdict counts, so a deny of the first view always stays."""
+    root = _root(parse)
+    split = getattr(root, "split", None)
+    if split is None:
+        return _with_joined(command, parse, quiet_path)       # another parser: one view, the new one
+    old = _VIEW[0]
+    try:
+        _VIEW[0] = "legacy"
+        verdict = _with_joined(command, split, quiet_path)
+        if _RANK[verdict.kind] >= _RANK["unknown"] or len(command) > MAX_READ or not _new_view_reads(command, root):
+            return verdict
+        _DEPTH[1] += len(command)
+        if _DEPTH[1] > _SPLIT_BUDGET and (_TOKEN_RE.search(command) or ".ss" in command.lower()):
+            why = "a line whose new view holds more text than this hook reads"     # the budget of the new view
+            return _stricter(verdict, Verdict("unknown", [Call("ssh", "", "unknown", why, "length")], why))
+        _VIEW[0] = "new"
+        return _stricter(verdict, _with_joined(command, root, quiet_path))
+    finally:
+        _VIEW[0] = old
 
 
-def _parser_key(command: str, parse: Parser) -> int:
-    """The parser in a cache key: with no escape in the text, both parsers give the same parts (and the reading with
-    _parse_for_consent is the stricter one), so the second view reuses it."""
+def _root(parse: Parser) -> Parser:
+    """The parser of this module that reads \\; as a word character (its split view gives the parts of next)."""
     raw = getattr(parse, "raw", parse)
-    return id(getattr(raw, "same_as", raw) if not _ESCAPED_OP.search(command) else raw)
+    return getattr(raw, "same_as", raw)
+
+
+def _new_view_reads(command: str, root: Parser) -> bool:
+    """The new view can differ from the view of next only for an escaped operator outside quotes or a find."""
+    if _FIND_WORD.search(command):
+        return True
+    if not _ESCAPED_OP.search(command):
+        return False
+    ctxs = root.contexts(command)                # in quotes both parsers mask it: the same parts
+    return any(ctxs[m.start(1)] == "" for m in re.finditer(r"(?<!\\)(?:\\\\)*\\([;&|()<>])", command))
+
+
+_FIND_WORD = re.compile(r"f[\\'\"]*i[\\'\"]*n[\\'\"]*d")
 
 
 def _stricter(verdict: Verdict, second: Verdict) -> Verdict:
@@ -3391,6 +3375,14 @@ def _classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | 
             calls.append(Call(m.group(0), "", "unknown", why + _source_note(segs),
                               getattr(why, "cat", "") if m.group(0).lower() in _FORM_WORDS else "transport"))
             break
+    for sg in segs if not calls else ():     # find . -exec s''sh h: no ssh word shows (Gate B on 26a62598)
+        words = sg.get("words") or []
+        if _base(sg.get("cmd", "")) == "find" or _VIEW[0] == "new" and _base(sg.get("cmd", "")) in _FIND_LAUNCHERS \
+                and "find" in map(_base, words[1:]):
+            name = _find_quoted_start(command, sg, ctxs)
+            if name:
+                calls.append(Call(name, "", "unknown", f"'{name}' started by find, its name in quotes", "form"))
+                break
     if not calls:
         for sg in segs:                      # fish -C'ssh …': the code is glued to the option (codex, round 7)
             words = sg.get("words") or []

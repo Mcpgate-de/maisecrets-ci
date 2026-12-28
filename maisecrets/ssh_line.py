@@ -7,18 +7,24 @@ command word and a zsh function table. ssh_consent calls these through thin wrap
 stays late."""
 from __future__ import annotations
 
+import bisect
 import os
 import re
 import stat
 from typing import Callable
 
 from .ssh_consent import (  # noqa: F401
+    SSH_CMDS,
     Call,
     Parser,
     Verdict,
+    _FIND_EXEC,
+    _FIND_WORK,
     _GH_RUNS,
     _HEAD_ASSIGN,
+    _LAUNCHERS,
     _NESTED,
+    _VIEW,
     _RANK,
     _RUN_TEXT,
     _SETS_NAMES,
@@ -27,6 +33,7 @@ from .ssh_consent import (  # noqa: F401
     _TOKEN_RE,
     _base,
     _classify,
+    classify,
     _dequote,
     _dynamic_word,
     _hooks,
@@ -538,13 +545,14 @@ def _line_holds(command: str, segs: list[dict], ctxs: list[str], k: int) -> bool
         for j, before in _per_line(segs, "off", lambda: _off_list(command, segs, ctxs)))
 
 
-def _top_words(text: str, ctxs: list[str]) -> list[tuple[int, int]]:
-    """The words of a part as bash splits it, one walk: a blank ends a word only outside quotes and $(…), and not
-    after a backslash (#299: the clauses of find are cut at these words, never inside code)."""
+def _top_words(text: str, ctxs: list[str]) -> "list[tuple[int, int]] | None":
+    """The words of a part as bash splits it, one walk: a space, tab or newline ends a word only outside quotes and
+    $(…) (also a $(…) in double quotes), and not after a backslash (#299: the clauses of find are cut at these words,
+    never inside code). None: a $(…) that does not close, so the words are not certain."""
     words, start, depth, i, n = [], None, 0, 0, len(text)
     while i < n:
         c, plain = text[i], ctxs[i] == ""
-        if plain and depth == 0 and c.isspace():
+        if plain and depth == 0 and c in " \t\n":
             if start is not None:
                 words.append((start, i))
                 start = None
@@ -555,14 +563,89 @@ def _top_words(text: str, ctxs: list[str]) -> list[tuple[int, int]]:
         if plain and c == "\\":
             i += 2
             continue
-        if plain and (c == "(" and (depth or text[i - 1:i] == "$")):
+        if ctxs[i] in ("", "dq") and c == "(" and (depth or text[i - 1:i] == "$"):
             depth += 1
-        elif plain and c == ")" and depth:
+        elif ctxs[i] in ("", "dq") and c == ")" and depth:
             depth -= 1
         i += 1
     if start is not None:
         words.append((start, min(i, n)))
-    return words
+    return None if depth else words
+
+
+def _find_clauses(text: str, ctxs: list[str], word: str, parse: Parser) -> bool:
+    """A find -exec clause starts the word: its program is the word, or a shell or launcher whose clause starts it.
+    The view of next (#299) finds the openers and the ends as next does, in the raw text; the new view reads whole
+    words with their quotes removed: an end is ;, or + after {} (for -exec and -execdir only), and a part whose words
+    are not certain asks. A clause with no end overlaps the next ones: past 4 times the part read, the line asks
+    (#295). Each walk is linear: no rest of the part is copied, and each scan for the word counts against the budget."""
+    budget = 4 * len(text)
+    _FIND_WORK[0] += len(text)
+    clauses = _find_clause_list(text, ctxs)
+    if clauses is None:
+        return True
+    for first, a, stop in clauses:
+        program = _base(_dequote(first))         # \ssh, s''sh and "ssh" are ssh (Gate B on 26a62598)
+        if program == word:
+            return True
+        if program in _SHELLS | _LAUNCHERS | {"eval"} and stop > a:
+            budget -= stop - a                   # the scan for the word is work too
+            _FIND_WORK[0] += stop - a
+            if budget < 0:
+                return True
+            clause = text[a:stop].rstrip().rstrip("\\").rstrip()   # next ends the part before ;, after its \
+            if word in clause and classify(clause, parse).kind != "none":
+                return True
+    return False
+
+
+def _find_quoted_start(command: str, sg: dict, ctxs: list[str]) -> str:
+    """The ssh-family program of a find clause whose name holds quotes or a backslash (find . -exec s''sh h \\;): the
+    text shows no ssh word there, so the walk over the words does not reach it (Gate B on 26a62598)."""
+    a, b = sg["start"], sg["end"]
+    if not re.search(r"[\\'\"]", command[a:b]):
+        return ""
+    for first, _, _ in _find_clause_list(command[a:b], ctxs[a:b]) or []:
+        name = _base(_dequote(first)).lower()
+        if name in SSH_CMDS and not _TOKEN_RE.search(first):
+            return name
+    return ""
+
+
+def _find_clause_list(text: str, ctxs: list[str]) -> "list[tuple[str, int, int]] | None":
+    """(the first word of a clause as written, its start, the end of the clause) for each clause of a find part, in
+    the view that reads now (see _find_clauses); None where the new view cannot be sure of the words."""
+    clauses: list[tuple[str, int, int]] = []
+    if _VIEW[0] == "legacy":
+        ends = [e.start() for e in _NEXT_END.finditer(text)]
+        for m in _NEXT_OPENER.finditer(text):
+            p, k = m.end(), bisect.bisect_left(ends, m.end())
+            clauses.append((_FIRST_WORD.match(text, p).group(0), p, ends[k] if k < len(ends) else len(text)))
+    else:
+        words = _top_words(text, ctxs)
+        if words is None:
+            return None
+        vals = [_dequote(text[a:b]) for a, b in words]
+        n = semi = any_end = len(words)
+        to_semi, to_any = [n] * n, [n] * n       # the next end after each word, one walk from the back
+        for i in range(n - 1, -1, -1):
+            to_semi[i], to_any[i] = semi, any_end
+            if vals[i] == ";":
+                semi = any_end = i
+            elif vals[i] == "+" and i and vals[i - 1] == "{}":
+                any_end = i
+        for i in range(n - 1):
+            if vals[i] in _FIND_EXEC:
+                e = to_semi[i] if vals[i] in ("-ok", "-okdir") else to_any[i]
+                if i + 1 < e:
+                    clauses.append((text[words[i + 1][0]:words[i + 1][1]], words[i + 1][0],
+                                    words[e][0] if e < n else len(text)))
+    return clauses
+
+
+_NEXT_OPENER = re.compile(r"(?:^|\s)-(?:exec|execdir|ok|okdir)\s+")
+_NEXT_END = re.compile(r"\s(?:\\;|';'|\";\"|;|\+)(?=\s|$)")
+_FIRST_WORD = re.compile(r"\S*")
 
 
 def _last_words(command: str, start: int, pos: int) -> int:
