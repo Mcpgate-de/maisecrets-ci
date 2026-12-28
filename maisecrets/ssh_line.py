@@ -7,6 +7,7 @@ command word and a zsh function table. _why_not_read names why a remote command 
 these through thin wrappers, so its import of this module stays late."""
 from __future__ import annotations
 
+import functools
 import os
 import re
 import shlex
@@ -652,7 +653,8 @@ _WRAP = {"env": ({"-u", "--unset", "-C", "--chdir", "-S", "--split-string", "-P"
          "exec": ({"-a"}, 0), "time": ({"-f", "-o", "--format", "--output"}, 0), "caffeinate": ({"-t", "-w"}, 0),
          "command": (set(), 0), "builtin": (set(), 0), "nohup": (set(), 0), "chronic": (set(), 0),
          "setsid": (set(), 0), "chrt": (set(), 1), "taskset": (set(), 1), "flock": ({"-w", "-E", "--timeout"}, 1),
-         "watch": ({"-n", "--interval", "-d"}, 0), "unbuffer": (set(), 0)}
+         "watch": ({"-n", "--interval", "-d"}, 0), "unbuffer": (set(), 0), "busybox": (set(), 0),
+         "toybox": (set(), 0)}
 _XARGS_VALUED = {"-I", "-n", "-L", "-P", "-d", "-E", "-s", "-a", "-j", "-S", "-R", "--delimiter", "--max-args",
                  "--max-lines", "--max-procs", "--arg-file", "--eof", "--max-chars", "--process-slot-var", "--jobs",
                  "--sshlogin", "--joblog", "--results", "--colsep", "--timeout", "--delay", "--tagstring", "--halt",
@@ -775,6 +777,86 @@ def _launched_at(words: list[str], k: int, plain: Callable, memo: dict, getopt: 
             else:
                 break
         k += before
+
+
+# #301, #294: a substitution in the place of the program (a= $(x), nice sudo $(x), $(x)=$(y)); a text test
+_NAME_EQ = re.compile(r"[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=")
+_RUN_WORD = re.compile(r"[\w.:@%+,/=\\'\"-]+")
+_OPENS = {"then", "do", "else", "elif", "if", "while", "until", "!", "{"}
+
+
+@functools.lru_cache(maxsize=8)
+def _closers(command: str) -> dict:
+    """Each ) and the offset of the ( it closes, counted without quotes."""
+    stack, got = [], {}
+    for i, c in enumerate(command):
+        if c == "(":
+            stack.append(i)
+        elif c == ")" and stack:
+            got[i] = stack.pop()
+    return got
+
+
+def _word_start(command: str, p: int) -> int:
+    """The start of the word that ends at p; a $(…) in it is part of it. -1 after a ) that closes no $(."""
+    closers, w = _closers(command), p
+    while w and command[w - 1] not in " \t\n;&|(":
+        if command[w - 1] == ")":
+            o = closers.get(w - 1, 0)
+            if command[o - 1:o] != "$":
+                return -1
+            w = o
+        w -= 1
+    return w
+
+
+def _program_place(command: str, w: int, end: int) -> bool:
+    """The word command[w:end] is the program, or a launcher's option that builds it: after the start, a line break,
+    ; & | ( or an opening keyword, behind NAME=value words and launchers (_WRAP) with their options. It reads each
+    word before w once and stops at the first that no such run can hold."""
+    from .ssh_consent import _back, _command_position
+    words, q = [command[w:end]], w
+    while True:
+        r = q
+        while r and (command[r - 1] in " \t" or _back(command, r) != r):     # blanks and backslash-newlines
+            r = r - 1 if command[r - 1] in " \t" else _back(command, r)
+        if not r or command[r - 1] in "\n;&|(":
+            break
+        s = _word_start(command, r) if r < q else -1
+        t = _back(command, s) if s > 0 else s
+        if t and command[t - 1] not in " \t\n;&|(":
+            return False                     # }\⏎then is one word to bash
+        word = command[s:r]
+        if s >= 0 and word in _OPENS and _command_position(command, s):
+            break
+        if s < 0 or not (_NAME_EQ.match(word) or _RUN_WORD.fullmatch(word)):
+            return False
+        words.append(word)
+        q = s
+    words.reverse()
+    i = next((j for j, x in enumerate(words) if not _NAME_EQ.match(x)), len(words) - 1)
+    return _launched_at(words, i, lambda j: _dequote(words[j]), {}, True) == len(words) - 1
+
+
+def _subst_program(command: str, p: int, opener: int) -> bool:
+    """The $( at opener after the = at p - 1 stands in the program's place: a= $(t) (the blank ends the assignment),
+    $(x)=$(t), env --split-string=$(t). Not x=$(t), an assignment."""
+    if p < opener:
+        return _program_place(command, opener, opener + 2)
+    w = _word_start(command, p)
+    return w >= 0 and not _NAME_EQ.fullmatch(command, w, p) and _program_place(command, w, p)
+
+
+def _built_code(command: str, sg: dict, ctxs: list[str], code: str) -> bool:
+    """#300: the code word of sh -c starts with an expansion, or is $'…': bash -c "$(…)", bash -c "$C", bash -c $'…'.
+    The parser shows such a body masked, or with its quotes removed, so its words do not say what runs."""
+    words = sg.get("words") or []
+    j = words.index(code) if code in words[:8] else -1
+    span = _part_info(command, sg, ctxs)[0][j] if j >= 0 else None
+    if not span or re.match(r"\"?(?:QQ|`)", code):
+        return bool(re.match(r"\"?(?:QQ|`)", code))       # the parser masked it: a $'…' or a $(…) word
+    a = span[0] + (command[span[0]] == '"')
+    return a < span[1] and command[a] in "$`" and ctxs[a] in ("", "dq")
 
 
 def _hidden_program(command: str, sg: dict, ctxs: list[str]) -> bool:

@@ -2006,11 +2006,14 @@ def _outer_at(command: str, segs: list[dict], k: int, first: list) -> "int | Non
                 return _DYN                  # a line break ends the command as ; does (#291: echo a⏎$(true) ssh …)
             p, joined = p - 1, True          # a backslash continues the line: both are blank
         p -= 1
+    from .ssh_line import _program_place, _subst_program
     if p and command[p - 1] == "=":
         # x=$(date) ssh web1: an assignment, then the command. a= \⏎ $(t): bash joins a= $(t), so the views differ, ask
+        if _subst_program(command, p, opener):
+            return _DYN                      # a= $(t), $(x)=$(t): $(t) is the program (#301, #294)
         return first[opener] if joined else None
-    if not p or command[p - 1] in ";&|(":
-        return _DYN
+    if not p or command[p - 1] in ";&|(" or p < opener and _program_place(command, opener, opener + 2):
+        return _DYN                          # nice sudo $(t), \sudo $(t), a=$(t)b $(u) (#301)
     b = p - next((len(w) for w in _KW if command.endswith(w, 0, p)), 0)
     q = _back(command, b)
     if b < p < opener and (not q or command[q - 1] in " \t\n;&|()") and _command_position(command, b):
@@ -2447,7 +2450,9 @@ def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match",
         code = " ".join(words[1:]) if cmd == "eval" else _shell_code(words, cmd)
         if code and raw in code and classify(code, parse).kind != "none":
             return _Why(f"'{raw}' in the code of a nested shell")
-        from .ssh_line import _runs_args
+        from .ssh_line import _built_code, _runs_args
+        if code and raw not in code and _built_code(command, seg, ctxs, code):
+            return _Why(f"'{raw}' in shell code this hook cannot read")     # bash -c $'…', bash -c "$(…)" (#300)
         runs_args = _runs_args(code)
         if code and cmd != "eval" and raw not in code and not runs_args:
             return ""                        # bash -c 'printf %s "$1"' _ ssh: $1 is printed (codex, round 4)
