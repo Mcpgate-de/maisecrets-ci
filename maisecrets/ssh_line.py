@@ -1655,8 +1655,8 @@ _MARK = {"$": "\ue000", "`": "\ue001"}    # a $ or ` that bash passes on as text
 _SKIP_HEAD = {"then", "do", "else", "elif", "if", "while", "until", "!", "{", "}", "(", ")", "coproc"}
 _DYN, _OPEN = "\ue002", "\ue003"         # an expansion in the flat line; a $( or ` that nothing closes
 _SSH_NAMES = "(?:" + "|".join(sorted(map(re.escape, SSH_CMDS), key=len, reverse=True)) + r")(?![\w-])"
-_SSH_WORD = re.compile(r"(?:(?<![\w.-])|(?<=-[cC])|(?<=-\w[cC]))" + _SSH_NAMES)   # fish -C'ssh …' (Opus round 6)
-_SSH_ANY = re.compile(_SSH_NAMES)            # no word start: a text this reading cannot split
+_SSH_WORD = re.compile(r"(?<![\w.-])" + _SSH_NAMES)
+_SSH_ANY = re.compile(_SSH_NAMES)            # no word start: fish -C'ssh …' after an open $( (Opus round 6)
 _READERS = _SHELLS | {"eval", "su", "runuser", "env", "xargs", "parallel"}
 _PARAM = re.compile(r"[#!]?(?:[A-Za-z_]\w*|\d+|[@*#?$!-])(?:\[[^\]]*\])?(?:[:/#%^,@+=?}-]|$)")   # ${…} bash reads
 
