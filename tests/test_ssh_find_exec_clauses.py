@@ -402,6 +402,14 @@ class FindWalkWorkTests(unittest.TestCase):
             ssh_line._VIEW[0] = view
         self.assertEqual([(w, text[p:e].strip()) for w, p, e in clauses], [("a", "a {}"), ("b", "b {}"), ("c", "c")])
 
+    def test_a_written_file_asks_only_when_a_later_part_runs_it(self):
+        for line in ("echo ssh > run.sh; bash run.sh", "echo 'ssh h' > run.sh; ./run.sh"):
+            with self.subTest(line=line):
+                self.assertEqual(kind(line), "unknown")
+        for line in ("bash run.sh; echo ssh > run.sh", "./run.sh; echo 'ssh h' > run.sh"):
+            with self.subTest(line=line):
+                self.assertEqual(kind(line), "none")
+
     def test_the_files_a_part_writes_are_read_once_for_the_part(self):
         calls = []
         real = ssh_consent._write_runs_part
