@@ -15,6 +15,15 @@ from maisecrets import ssh_consent  # noqa: E402
 from maisecrets.shell_commands import _parse_for_consent as parse  # noqa: E402
 
 ECHO = " -e 'do shell script \"echo ssh\"'"
+
+
+def spelling(i: int) -> str:
+    """The i-th way to write parallel-ssh in upper and lower case. The token pattern ignores case, so each one is
+    another spelling of the word (#305: pssh.a0, pssh.a1 … all read as pssh, one spelling)."""
+    letters = "".join(ch.upper() if (i >> j) & 1 else ch for j, ch in enumerate("parallelssh"))
+    return letters[:8] + "-" + letters[8:]
+
+
 SHAPES = {    # name: (the command for n, n of the large case, the verdict); each large case stays below MAX_READ
     "words after the script": (lambda n: "osascript" + ECHO + " ssh" * n, 2000, "none"),
     "many scripts": (lambda n: "osascript" + ECHO * n, 240, "none"),
@@ -38,12 +47,16 @@ SHAPES = {    # name: (the command for n, n of the large case, the verdict); eac
     "Objective-C": (lambda n: "osascript -l JavaScript -e 'app.doShellScript(\"true\"); $.NSTask'"
                     + " -e '\"echo ssh\"'" * n, 450, "none"),
     "many spellings": (lambda n: "osascript -e 'do shell script \"true\"' -e '"
-                       + "".join(f"\"echo pssh.a{i}\" " for i in range(n)) + "'", 420, "none"),
+                       + "".join(f"\"echo {spelling(i)}\" " for i in range(n)) + "'", 400, "none"),
 }
 
 
 def kind(command: str) -> str:
     return ssh_consent.classify(command, parse).kind
+
+
+def spellings(command: str) -> set:
+    return set(ssh_consent._TOKEN_RE.findall(command))
 
 
 class OsascriptLinear(unittest.TestCase):
@@ -52,7 +65,12 @@ class OsascriptLinear(unittest.TestCase):
             with self.subTest(name):
                 self.assertLessEqual(len(make(n)), ssh_consent.MAX_READ)
                 self.assertEqual(kind(make(64)), verdict)
+                self.assertEqual(kind(make(n)), verdict)
                 assert_linear(self, kind, make, n)
+
+    def test_the_many_spellings_are_distinct(self):
+        make, n, _ = SHAPES["many spellings"]
+        self.assertEqual(len(spellings(make(n))), n)
 
     def test_a_script_still_asks_for_the_ssh_it_runs(self):
         for command in (
@@ -69,6 +87,19 @@ class OsascriptLinear(unittest.TestCase):
 
     def test_a_string_with_no_script_that_runs_it_is_text(self):
         self.assertEqual(kind("osascript -e 'display dialog \"ssh h1 uptime\"' ssh"), "none")
+
+    def test_a_program_through_objective_c_comes_before_the_shell_code(self):
+        # both start /usr/bin/ssh; the Objective-C start names the program, so its reason stands
+        command = ("osascript -l JavaScript -e 'app.doShellScript(\"/usr/bin/ssh h1 true\"); "
+                   "$.NSTask.launchedTaskWithLaunchPathArguments(\"/usr/bin/ssh\", [\"h1\"])'")
+        v = ssh_consent.classify(command, parse)
+        self.assertEqual(v.kind, "unknown")
+        self.assertEqual(v.why, "'ssh' in a program that an AppleScript starts through Objective-C")
+
+    def test_an_escaped_quote_in_a_script_string_is_a_quote(self):
+        # AppleScript hands the shell `echo "; ssh h1 true; echo "`: one echo, no ssh
+        self.assertEqual(kind("osascript -e 'do shell script \"echo \\\"; ssh h1 true; echo \\\"\"'"), "none")
+        self.assertEqual(kind("osascript -e 'do shell script \"echo \\\"x\\\"; ssh h1 rm -f /tmp/x\"'"), "unknown")
 
 
 if __name__ == "__main__":
