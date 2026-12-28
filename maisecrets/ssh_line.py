@@ -25,6 +25,7 @@ from .ssh_consent import (  # noqa: F401
     _HARMLESS_REDIRECT,
     _HEAD_ASSIGN,
     _LINE_JOINED,
+    _PerPass,
     _RANK,
     _READ_WORDS,
     _RUN_TEXT,
@@ -214,7 +215,7 @@ def _source_note(segs: list[dict]) -> str:
 # A table that holds a nested verdict also holds its parser: the second view of classify() reads with another one.
 # The caches drop the entry used least recently, so the nested lines of a call do not drop the table of the line
 # itself (round 2: 0.96 s at 8 KB), and classify() empties them when it returns (_forget).
-_LINE_SEEN: dict = {}            # (ids of command, ctxs, parts, parser): (command, ctxs, parts, parser, tables)
+_LINE_SEEN = _PerPass("line")    # (ids of command, ctxs, parts, parser): (command, ctxs, parts, parser, tables)
 
 
 def _seen(cache: dict, key):
@@ -301,7 +302,7 @@ def _is_sure(command: str, ctxs: list[str], pos: int, kind: str) -> bool:
     return plain and first >= k
 
 
-_CMD_SEEN: dict = {}             # id of a part: (part, its command name)
+_CMD_SEEN = _PerPass("cmd")      # id of a part: (part, its command name)
 
 
 def _cmd_name(sg: dict) -> str:
@@ -349,7 +350,7 @@ def _index(command: str, ctxs: list[str], segs: list[dict], sg: dict) -> int:
 # a redirect that opens a file for writing, with or without a descriptor number: >, >>, >|, 1>, 2>>, 3>, &>, &>>, <>
 # (Gate B round 7, R7-1: `(?<![<\d&])>` skipped 1>, 2>, 3> and &>, also on origin/next)
 _WRITE_REDIRECT = re.compile(r"(?<![<>\d&])(?:\d+|&)?(?:<>|>>?\|?)")
-_WRITES_SEEN: dict = {}          # id of a part: (part, ctxs, command, its write targets)
+_WRITES_SEEN = _PerPass("writes")    # id of a part: (part, ctxs, command, its write targets)
 
 
 def _writes_of(command: str, ctxs: list[str], sg: dict) -> list[str]:
@@ -522,7 +523,7 @@ _DO_SCRIPT = re.compile(r"(?i)\bdo\s+(?:shell\s+)?script\b|doShellScript")
 
 # #305: the index of an osascript part lives for the classify() pass, outside the 64 tables, so the nested lines that
 # its strings classify cannot drop it between two mentions. _forget() empties it.
-_OSA_PASS: dict = {}             # (id of a part, id of the parser): (part, parser, index)
+_OSA_PASS = _PerPass("osa")      # (id of a part, id of the parser): (part, parser, index)
 
 
 _RUN_SCRIPT = re.compile(r"(?i)\b(?:do\s+(?:shell\s+)?|run\s+)script\b|doShellScript")
@@ -1451,7 +1452,7 @@ _XARGS_VALUED = {"-I", "-n", "-L", "-P", "-d", "-E", "-s", "-a", "-j", "-S", "-R
                  "--sshloginfile", "--slf", "--memfree", "--load", "--nice", "--retries", "-N"}
 _FIND_RUNS = {"-exec", "-execdir", "-ok", "-okdir"}
 _BODY = ("hd", "hdq", "hdx")            # the parser's contexts of a heredoc body
-_PART_SEEN: dict = {}                   # id of a part: (part, ctxs, command, [spans, hidden program or None])
+_PART_SEEN = _PerPass("part")           # id of a part: (part, ctxs, command, [spans, hidden program or None])
 
 
 def _part_info(command: str, sg: dict, ctxs: list[str]) -> list:
@@ -1641,7 +1642,7 @@ def _written_word(command: str, sg: dict, ctxs: list[str], k: int) -> str:
     return _dequote(command[span[0]:span[1]]) if span else (sg.get("words") or [""])[k]
 
 
-_RUNS_TEXT_LAST: dict = {}       # "last": (segs, ctxs, command, answer)
+_RUNS_TEXT_LAST = _PerPass("runs_text")    # "last": (segs, ctxs, command, answer)
 
 
 def _runs_text_parts(command: str, segs: list[dict], ctxs: list[str]) -> "tuple[bool, ...]":
@@ -1660,7 +1661,7 @@ def _runs_text_parts(command: str, segs: list[dict], ctxs: list[str]) -> "tuple[
 _TABLES = r"(?:dis_)?(?:functions|aliases|galiases|saliases)"
 _ZSH_TABLE = re.compile(r"(?:^|[\s;&|(){}])" + _TABLES + r"(?:\[(?:[^\[\]\n]|\[[^\[\]\n]*\])*\])?(?:\+|::?)?=")
 _TABLE_WORD = re.compile(_TABLES + r"(?:\[.*\])?(?:\+?=.*)?", re.S)
-_ZSH_LAST: dict = {}             # "last": (ctxs, command, answer)
+_ZSH_LAST = _PerPass("zsh")      # "last": (ctxs, command, answer)
 
 
 def _zsh_table(command: str, ctxs: list[str], segs: list[dict]) -> bool:

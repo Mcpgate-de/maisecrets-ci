@@ -29,6 +29,7 @@ import functools
 import os
 import re
 import shlex
+import threading
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -402,7 +403,72 @@ def _shlex_reads(text: str) -> bool:
     return True
 
 
-_SHELL_VIEW = False          # #288: classify reads the code word of sh -c over its line breaks (the second view)
+class _PassState(threading.local):
+    """#306: the state of one classify() pass, one per thread: a classification in another thread has its own, and
+    the nested calls of a pass (in its thread) share it."""
+    def __init__(self) -> None:
+        self.env: "dict[str, int] | None" = None   # the verdict per sourced file; None outside a pass
+        self.cwd: "str | None" = None               # the folder the command starts in
+        self.shell_view = False                     # #288: the code word of sh -c read over its line breaks
+        self.tables = _Tables()
+
+
+class _Tables(dict):
+    def __missing__(self, name: str):
+        got = self[name] = _TABLE_KINDS[name]()
+        return got
+
+
+_TABLE_KINDS: "dict[str, Callable]" = {}
+_PASS = _PassState()
+
+
+class _PerPass:
+    """A table of the pass by its name: each thread reads its own (#306)."""
+    __slots__ = ("name",)
+    __hash__ = None  # type: ignore[assignment]
+
+    def __init__(self, name: str, make: Callable = dict) -> None:
+        self.name = name
+        _TABLE_KINDS[name] = make
+
+    def __getitem__(self, k):
+        return _PASS.tables[self.name][k]
+
+    def __setitem__(self, k, v):
+        _PASS.tables[self.name][k] = v
+
+    def __delitem__(self, k):
+        del _PASS.tables[self.name][k]
+
+    def __contains__(self, k):
+        return k in _PASS.tables[self.name]
+
+    def __iter__(self):
+        return iter(_PASS.tables[self.name])
+
+    def __len__(self):
+        return len(_PASS.tables[self.name])
+
+    def __eq__(self, other):
+        return _PASS.tables[self.name] == other
+
+    def __repr__(self):
+        return repr(_PASS.tables[self.name])
+
+    def get(self, k, d=None):
+        return _PASS.tables[self.name].get(k, d)
+
+    def pop(self, k, *d):
+        return _PASS.tables[self.name].pop(k, *d)
+
+    def clear(self):
+        _PASS.tables[self.name].clear()
+
+    def values(self):
+        return _PASS.tables[self.name].values()
+
+
 _CODE_WORDS = 64             # at most this many option words between a shell and its code word
 
 
@@ -481,7 +547,7 @@ def _quoted_newlines_kept(parse: Parser, calls_only: bool) -> Parser:
             q = i if ctxs[i] == "ansi" else i - 1    # the opening quote: `$'` is ansi, `'` and `"` are plain
             if lines and (not calls_only or _opens_in_a_call(text, ctxs, _seg_at(segs, q, seen, "quote"), q)):
                 spots += lines
-            elif lines and _SHELL_VIEW and _code_word_at(text, ctxs, segs, q, seen):
+            elif lines and _PASS.shell_view and _code_word_at(text, ctxs, segs, q, seen):
                 spots += lines
                 _SHELL_SPOTS[0] += 1
             i = j
@@ -1820,7 +1886,7 @@ def _shell_code(words: list[str], shell: str = "") -> str:
             continue
         if not w.startswith("--") and any(ch in w[1:] for ch in code_short):
             has_c = True
-        k += 2 if w in ("-o", "+o", "-O", "+O", "--rcfile", "--init-file") or _SHELL_VIEW and re.match(
+        k += 2 if w in ("-o", "+o", "-O", "+O", "--rcfile", "--init-file") or _PASS.shell_view and re.match(
             r"[-+]\w*[oO]$", w) else 1           # -euo pipefail, in the second view only (#288)
     else:
         code = words[k] if has_c and k < len(words) else ""
@@ -1924,7 +1990,7 @@ def _continues_args(command: str, segs: list[dict], k: int) -> dict | None:
                 first[p], free[p] = i, p + 1
                 p += 1
         hit = (segs, command, first, {})
-        if _ENV_CACHE is not None:           # kept only inside classify(), which clears it
+        if _PASS.env is not None:            # kept only inside classify(), which clears it
             _WALKS[id(segs)] = hit
     first, memo, path, k0 = hit[2], hit[3], [], k
     while k not in memo:
@@ -2936,14 +3002,12 @@ def _may_start_ssh(segs: list[dict]) -> bool:
     return False
 
 
-_ENV_CACHE: "dict[str, int] | None" = None   # the verdict per sourced file, for one classify() call
-
-
 def _plain_env_file(word: str) -> int:
-    if _ENV_CACHE is not None:
-        if word not in _ENV_CACHE:
-            _ENV_CACHE[word] = _read_env_file(word)
-        return _ENV_CACHE[word]
+    env = _PASS.env                          # the verdict per sourced file, for one classify() call
+    if env is not None:
+        if word not in env:
+            env[word] = _read_env_file(word)
+        return env[word]
     return _read_env_file(word)
 
 
@@ -2951,7 +3015,7 @@ def _work_dir(command: str, segs: list[dict], ctxs: list[str], before: int) -> "
     """The folder that a part at `before` works in: the start folder, then each cd or pushd of a literal path before it
     (a $NAME that the line sets once to a literal counts). None when a cd before it cannot be read: a variable, cd -,
     popd, or a cd inside a subshell (Gate B round 5, R5-3: a target resolves at hook time from this folder)."""
-    d = _CWD or os.getcwd()
+    d = _PASS.cwd or os.getcwd()
     for sg in segs:
         if sg["start"] >= before:
             break
@@ -2968,18 +3032,15 @@ def _work_dir(command: str, segs: list[dict], ctxs: list[str], before: int) -> "
     return d
 
 
-_CWD: "str | None" = None                   # the folder the command starts in, for one classify() call
-
-
 def classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | None" = None,
              cwd: "str | None" = None) -> Verdict:
     """quiet_path (#231): whether a path below ~/.ssh decides nothing about where ssh connects (ssh_files.quiet_path);
     None keeps every mention of ~/.ssh a question. cwd: the folder the command starts in (the hook payload's cwd; the
     hook's own folder when None), against which a write target is resolved. A sourced file is read once per spelling
     of its path in one call (Gate A round 4, M2)."""
-    global _ENV_CACHE, _CWD, _SHELL_VIEW
-    if _ENV_CACHE is not None:                   # a loop of the same command classifies its parts with the same cache
-        key = (command, _SHELL_VIEW, id(quiet_path), id(getattr(parse, "raw", parse)))
+    p = _PASS                                    # #306: this thread's pass; another thread's call has its own
+    if p.env is not None:                        # a loop of the same command classifies its parts with the same cache
+        key = (command, p.shell_view, id(quiet_path), id(getattr(parse, "raw", parse)))
         if key not in _NESTED:                   # #288: a nested script is read once per call, not once per mention
             if _DEPTH[0] >= _NEST_MAX:           # eval eval … ssh: one level per eval (RecursionError before)
                 return _deep()
@@ -2990,7 +3051,7 @@ def classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | N
                 _DEPTH[0] -= 1
         v = _NESTED[key]
         return Verdict(v.kind, [dataclasses.replace(c) for c in v.calls], v.why)
-    _ENV_CACHE, _CWD, _DEPTH[0] = {}, cwd, 0
+    p.env, p.cwd, _DEPTH[0] = {}, cwd, 0
     try:
         try:
             verdict = _with_joined(command, parse, quiet_path)
@@ -3000,7 +3061,7 @@ def classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | N
             return verdict                       # over MAX_READ: the length verdict of the first view stands
         # #288: the second view keeps the line breaks of a sh -c code word; the stricter of both views counts, so
         # the reading of the line as before never gets weaker
-        _SHELL_VIEW, _SHELL_SPOTS[0] = True, 0
+        p.shell_view, _SHELL_SPOTS[0] = True, 0
         try:
             _quoted_newlines_kept(parse, calls_only=True)(command)
             if not _SHELL_SPOTS[0]:
@@ -3010,7 +3071,7 @@ def classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | N
             second = _deep(command)
         return _stricter(verdict, second)
     finally:
-        _ENV_CACHE, _CWD, _SHELL_VIEW = None, None, False
+        p.env, p.cwd, p.shell_view = None, None, False
         _NESTED.clear()
         _WALKS.clear()
         _forget()
@@ -3039,10 +3100,10 @@ def _stricter(verdict: Verdict, second: Verdict) -> Verdict:
     return verdict
 
 
-_NESTED: dict = {}                               # the verdict of a nested text, for one classify() call
-_WALKS: dict = {}                                # the walks of _continues_args per parts list, for one classify() call
-_SHELL_SPOTS = [0]                               # the line breaks the second view keeps that the first does not
-_DEPTH = [0]                                     # the nested classify() calls open now
+_NESTED = _PerPass("nested")                     # the verdict of a nested text, for one classify() call
+_WALKS = _PerPass("walks")                       # the walks of _continues_args per parts list, for one classify() call
+_SHELL_SPOTS = _PerPass("spots", lambda: [0])    # the line breaks the second view keeps that the first does not
+_DEPTH = _PerPass("depth", lambda: [0])          # the nested classify() calls open now
 _NEST_MAX = 32
 _DEEP_WHY = f"a command nested more than {_NEST_MAX} levels deep, or too deep to read"
 
@@ -3289,7 +3350,8 @@ def _classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | 
     if not any(c.kind in ("unknown", "deny") for c in calls):
         for sg in segs:                      # "ss" & "h h reboot", run script "…" (#304)
             if _cmd_name(sg) == "osascript" and _applescript_runs(command, ctxs, segs, sg, parse):
-                calls.append(Call("ssh", "", "unknown", "an ssh-family start in the shell code of an AppleScript"))
+                calls.append(Call("ssh", "", "unknown", "an ssh-family start in the shell code of an AppleScript",
+                                  "none"))
                 break
     if not calls:
         for sg in segs:                      # fish -C'ssh …': the code is glued to the option (codex, round 7)
