@@ -1887,9 +1887,11 @@ def _find_runs(text: str, word: str, parse: Parser) -> bool:
     return False
 
 
-def _write_runs(command: str, ctxs: list[str], segs: list[dict], writers: list[dict], after: int, raw: str) -> str:
+def _write_runs(command: str, ctxs: list[str], segs: list[dict], writers: "list[dict] | int", after: int,
+                raw: str) -> str:
     """The word goes into a file a later part runs, or into a startup file (the writers: the part itself, a tee it is
-    piped into, the command that owns its heredoc). The facts once per writers (#298)."""
+    piped into, the command that owns its heredoc; an int k: part k and the parts it pipes into). The facts once per
+    writers (#298)."""
     last_run, startup = _write_facts(command, ctxs, segs, writers)
     if last_run > after:
         return _Why(f"'{raw}' written to a file that a later part runs")
@@ -2421,12 +2423,12 @@ def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match",
             if raw in code and classify(code, parse).kind != "none":
                 return _Why(f"'{raw}' in the code that {cmd} runs")
     # 3. a shell runs the text: a pipe into it, a file this line wrote, a process substitution it reads
-    chained, runner, writers = _pipe_facts(command, ctxs, segs, k)     # writers: echo 'alias …' | tee -a ~/.zshrc
+    chained, runner = _pipe_facts(command, ctxs, segs, k)
     if chained:
         return _Why(f"'{raw}' piped into {_base(chained.get('cmd', ''))}")
     if runner:
         return _Why(f"'{raw}' in a line that pipes text into {_base(runner.get('cmd', ''))}")
-    why = _write_runs(command, ctxs, segs, writers, seg["start"], raw)
+    why = _write_runs(command, ctxs, segs, k, seg["start"], raw)     # echo 'alias …' | tee -a ~/.zshrc
     if why:
         return why                           # 7. a file a later part runs, or a startup file (~/.bashrc)
     if _process_subst(command, ctxs, segs, pos):
@@ -2512,9 +2514,9 @@ def _fixed_host_loop(command: str, parse: Parser) -> "list[str] | None":
     if "(" in plain:
         return None                          # echo () (…) redefines echo for the next pass (Gate B round 3)
     refs = list(re.finditer(r"\$(?:" + var + r"(?!\w)|\{" + var + r"\})", body))
-    rest = body
-    for r in reversed(refs):
-        rest = rest[:r.start()] + " " * (r.end() - r.start()) + rest[r.end():]
+    # #296: each text from slices joined once, the size counted first (a copy of the body per reference and host)
+    cuts = [0] + [i for r in refs for i in r.span()] + [len(body)]
+    rest = "".join(body[a:b] if i % 2 == 0 else " " * (b - a) for i, (a, b) in enumerate(zip(cuts, cuts[1:])))
     if any(ch in "$`" and cx != "sq" for ch, cx in zip(rest, body_ctx)):
         return None                          # $((PATH=1)), ${X:=…}, $(…): a $ outside quotes that is not $VAR
     if re.search(r"[<>]", _HARMLESS_REDIRECT.sub(" ", plain)):
@@ -2522,21 +2524,18 @@ def _fixed_host_loop(command: str, parse: Parser) -> "list[str] | None":
     put: list[tuple[int, int]] = []
     for r in refs:
         cx = body_ctx[r.start()]
-        backslashes = len(body[:r.start()]) - len(body[:r.start()].rstrip("\\"))
+        j = r.start()
+        while j and body[j - 1] == "\\":
+            j -= 1
         if cx == "sq":
             continue                         # '…$h…': no expansion; the remote shell gets the text
-        if cx not in ("", "dq") or backslashes % 2:
+        if cx not in ("", "dq") or (r.start() - j) % 2:
             return None                      # a heredoc, a backtick, $'…', an escaped \$h
         put.append((r.start(), r.end()))
-    out = []
-    for host in hosts:
-        text = body
-        for a, b in reversed(put):
-            text = text[:a] + host + text[b:]
-        out.append(text)
-    if sum(len(t) for t in out) > MAX_READ:
+    parts = [body[a:b] for a, b in zip([0] + [b for _, b in put], [a for a, _ in put] + [len(body)])]
+    if sum(map(len, parts)) * len(hosts) + sum(map(len, hosts)) * len(put) > MAX_READ:
         return None
-    return out
+    return [host.join(parts) for host in hosts]
 
 
 # #130: a read runs without a question and a window lets a write run, so neither may change what runs on this side.

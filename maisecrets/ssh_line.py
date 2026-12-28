@@ -357,17 +357,34 @@ def _write_facts(command: str, ctxs: list[str], segs: list[dict], writers: list[
             for w in words[:1] + [x for x in words[1:] if _base(sg.get("cmd", "")) in _SHELLS | _RUN_TEXT]:
                 ran[_base(w)] = max(ran.get(_base(w), -1), sg["start"])
         t["ran"] = ran
+    def facts(parts: list[dict]) -> "tuple[int, bool]":
+        wrote = [w for sg in parts for w in _writes_of(command, ctxs, sg)]
+        return (max((t["ran"].get(_base(w), -1) for w in wrote), default=-1),
+                any(_STARTUP_FILE.search(w) for w in wrote))
+
+    if isinstance(writers, int):             # part k and its pipe chain: each part once, joined from the end
+        _pipe_facts(command, ctxs, segs, writers)
+        end = t["pipes"][1]
+        todo, j = [], writers
+        while ("chain", j) not in t:          # forward to the first part already read, or the end of the chain
+            todo.append(j)
+            if j >= end[j]:
+                break
+            j += 1
+        for j in reversed(todo):
+            own = facts([segs[j]])
+            after = t.get(("chain", j + 1)) if j < end[j] else None
+            t["chain", j] = (max(own[0], after[0]), own[1] or after[1]) if after else own
+        return t["chain", writers]
     key = ("wrote",) + tuple(id(sg) for sg in writers)
     if key not in t:
-        wrote = [w for sg in writers for w in _writes_of(command, ctxs, sg)]
-        t[key] = (max((t["ran"].get(_base(w), -1) for w in wrote), default=-1),
-                  any(_STARTUP_FILE.search(w) for w in wrote))
+        t[key] = facts(writers)
     return t[key]
 
 
-def _pipe_facts(command: str, ctxs: list[str], segs: list[dict], k: int) -> "tuple[dict | None, dict | None, list]":
-    """For the part k: the first part of its pipe chain that runs the text it gets, the first piped part after it that
-    does, and the writers (the part and its pipe chain). From two tables of the line, once per part (#298)."""
+def _pipe_facts(command: str, ctxs: list[str], segs: list[dict], k: int) -> "tuple[dict | None, dict | None]":
+    """For the part k: the first part of its pipe chain that runs the text it gets, and the first piped part after it
+    that does. From two tables of the line, once per part (#298)."""
     t = _tables(command, ctxs, segs)
     if "pipes" not in t:
         n = len(segs)
@@ -379,8 +396,7 @@ def _pipe_facts(command: str, ctxs: list[str], segs: list[dict], k: int) -> "tup
     runner, end, memo = t["pipes"]
     if k not in memo:
         r = runner[k + 1]
-        memo[k] = (segs[r] if r is not None and r <= end[k] else None, segs[r] if r is not None else None,
-                   segs[k:end[k] + 1])
+        memo[k] = (segs[r] if r is not None and r <= end[k] else None, segs[r] if r is not None else None)
     return memo[k]
 
 
@@ -669,15 +685,17 @@ def _runs_text_looped(command: str, segs: list[dict], ctxs: list[str], seg: dict
     from .ssh_consent import _loop_word
     t = _tables(command, ctxs, segs, parse)
     if "runs" not in t:
-        t["runs"] = [[sg, None] for sg, runs in zip(segs, _runs_text_parts(command, segs, ctxs)) if runs]
-    for entry in t["runs"]:
-        if entry[0] is seg:
-            continue
-        if entry[1] is None:
-            entry[1] = (_loop_word(command, entry[0], parse) if _dynamic_word(command, entry[0]) else None,)
-        if entry[1][0] is None or entry[1][0]:
-            return entry[1][0]
-    return False
+        # the first two parts whose answer is None or loop words: a word skips its own part, so one of them answers
+        found = []
+        for sg, runs in zip(segs, _runs_text_parts(command, segs, ctxs)):
+            if runs:
+                got = _loop_word(command, sg, parse) if _dynamic_word(command, sg) else None
+                if got is None or got:
+                    found.append((sg, got))
+                    if len(found) == 2:
+                        break
+        t["runs"] = found
+    return next((got for sg, got in t["runs"] if sg is not seg), False)
 
 
 _VAR_SET = re.compile(r"(?:^|[;&|\n](?![^\S\n]*\n)\s*)([A-Za-z_]\w*)=([^\s;&|$`'\"()<>\\]+)(?=\s*(?:[;&|\n]|$))")

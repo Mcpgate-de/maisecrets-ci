@@ -36,6 +36,8 @@ SHAPES = {    # name: (the command for n, n of the large case, the verdict)
     "parts with .ssh": (lambda n: "cat .ssh/x; " * n + "ssh h uptime", 640, None),
     "a quoted word into a long pipe": (lambda n: "echo 'ssh h' " + "|cat " * n + "; ssh h uptime", 1600, None),
     "an alias": (lambda n: "alias go=ssh; echo " + "ssh " * n + "; go h", 2000, None),
+    "assignments and words": (lambda n: "".join(f"d{i}=a; " for i in range(n)) + "echo " + "ssh " * (4 * n) + "> "
+                              + "".join(f"$d{i}/" for i in range(n)) + "x.txt", 256, None),
     "loop": (lambda n: "for h in " + HOSTS + "; do ssh $h echo " + "$h" * n + "; done", 3900, None),
     "assignments": (lambda n: "".join(f"d{i}=a; " for i in range(n)) + "cat > " + "".join(f"$d{i}/" for i in range(n))
                     + "x.md <<'EOF'\nssh h uptime\nEOF", 512, "none"),
@@ -56,10 +58,98 @@ class MentionsLinear(unittest.TestCase):
                     self.assertEqual(kind(make(64)), verdict)
                 assert_linear(self, kind, make, n)
 
+    def passes(self, n):
+        """The build of the passes of a loop alone, on a body longer than classify reads, with the parse of each text
+        done before the clock starts: the parser itself is not linear at 64 KB."""
+        parsed: dict = {}
+
+        def cached(text):
+            if text not in parsed:
+                parsed[text] = parse(text)
+            return parsed[text]
+
+        assert_linear(self, lambda c: ssh_consent._fixed_host_loop(c, cached),
+                      lambda n: "for h in " + HOSTS + "; do ssh $h echo " + "$h" * n + "; done", n, slack=0.01)
+
+    def test_the_passes_of_a_loop_are_built_in_linear_time(self):
+        # classify reads 8 KB at most, and the loop then cost 12 ms, then 188 ms for 8 times the input: each
+        # reference copied the body once, and once per host
+        self.passes(16000)
+
+    def test_the_references_of_a_long_loop_are_read_in_linear_time(self):
+        # the count of the backslashes before each reference copied the body up to it: 4 GB of copies at 128 KB
+        self.passes(64000)
+
     def test_a_loop_over_the_host_list_still_reads_each_pass(self):
         self.assertEqual(kind("for h in w1 w2; do ssh $h uptime; done"), "read")
         self.assertEqual(kind("for h in w1 w2; do ssh $h 'rm -rf /'; done"), "deny")
         self.assertEqual(kind("for h in w1 w2; do ssh \\$h uptime; done"), "unknown")
+
+
+def _per_word(lookup):
+    """A run of the mention loop on one lookup: the parts of the line, then the lookup for each word ssh. The parse is
+    done before the clock starts (the parser itself is not linear at 64 KB); each run gets new tables of the line, as
+    the text is a new object."""
+    parsed: dict = {}
+
+    def run(command):
+        if command not in parsed:
+            parsed[command] = parse(command)
+        segs, ctxs = parsed[command]
+        for pos in [m.start() for m in re.finditer(r"(?<![\w-])ssh\b", command)]:
+            lookup(command, segs, ctxs, pos)
+    return run
+
+
+def _owned(command, segs, ctxs, pos):
+    return ssh_line._owner(command, ctxs, segs, pos)
+
+
+def _piped(command, segs, ctxs, pos):
+    k = ssh_line._index(command, ctxs, segs, _owned(command, segs, ctxs, pos))
+    return ssh_line._pipe_facts(command, ctxs, segs, k), ssh_line._write_facts(command, ctxs, segs, k)
+
+
+# classify reads 8 KB at most, and a lookup that copies or searches the line per word in C code costs some 20 ms
+# there: below the slack of the growth check. So each lookup is also called per word on a longer line
+LOOKUPS = {    # name: (the line for n, n of the large case, the lookup per word)
+    "owner part": (lambda n: "echo ssh; " * n, 8000, _owned),
+    "part index": (lambda n: "echo ssh; " * n, 16000,
+                   lambda c, segs, ctxs, p: ssh_line._index(c, ctxs, segs, _owned(c, segs, ctxs, p))),
+    "command name": (lambda n: "cat <<'EOF'\n" + "ssh " * n + "\nEOF\n", 16000,
+                     lambda c, segs, ctxs, p: ssh_line._cmd_name(_owned(c, segs, ctxs, p))),
+    "write targets": (lambda n: "echo " + "ssh " * n + "> a", 3000,
+                      lambda c, segs, ctxs, p: ssh_line._writes_of(c, ctxs, segs[0])),
+    "pipe facts": (lambda n: "echo ssh " + "| ssh h cat " * n, 4000, lambda c, segs, ctxs, p: _piped(c, segs, ctxs, p)),
+    "code options": (lambda n: "foo -c 'a b' " + "ssh " * n, 8000,
+                     lambda c, segs, ctxs, p: ssh_line._code_args(c, ctxs, segs, segs[0])),
+    "url word": (lambda n: "echo " + "a/ssh " * n, 4000, lambda c, segs, ctxs, p: ssh_line._url_word(c, p)),
+    "option value": (lambda n: "curl " + "--a=ssh " * n, 12000, lambda c, segs, ctxs, p: ssh_line._option_value(c, p)),
+    "git message": (lambda n: "git commit -m 'x " + "ssh " * n + "'", 12000,
+                    lambda c, segs, ctxs, p: ssh_line._in_message(c, 0, p)),
+    "last word": (lambda n: "curl " + "ssh " * n, 12000, lambda c, segs, ctxs, p: ssh_line._last_word(c, 0, p)),
+    "parts that run text": (lambda n: "echo ssh; " * n, 8000,
+                            lambda c, segs, ctxs, p: ssh_line._runs_text_looped(c, segs, ctxs, _owned(c, segs, ctxs, p),
+                                                                                parse)),
+    "heredoc body": (lambda n: "cat > x.txt <<'EOF'\n" + "ssh " * n + "\nEOF\n", 16000,
+                     lambda c, segs, ctxs, p: ssh_line._inert_text(c, segs, ctxs, p)),
+    "echo arguments": (lambda n: "echo " + "ssh " * n + "> x.txt", 8000,
+                       lambda c, segs, ctxs, p: ssh_line._inert_text(c, segs, ctxs, p)),
+    "substitution": (lambda n: "echo $(echo " + "ssh " * n + ")", 16000,
+                     lambda c, segs, ctxs, p: ssh_line._open_substitution(c, ctxs, p, "ssh", parse)),
+    "wrapper word": (lambda n: "echo ssh; " * n, 32000,
+                     lambda c, segs, ctxs, p: ssh_line._wrapped(c, segs, ssh_line._index(c, ctxs, segs,
+                                                                                        _owned(c, segs, ctxs, p)))),
+    "route of a long pipe": (lambda n: "echo 'ssh h' " + "|cat " * n, 16000,
+                             lambda c, segs, ctxs, p: ssh_line._line_holds(c, segs, ctxs, 0)),
+}
+
+
+class LookupsLinear(unittest.TestCase):
+    def test_each_lookup_per_word_is_linear(self):
+        for name, (make, n, lookup) in LOOKUPS.items():
+            with self.subTest(name):
+                assert_linear(self, _per_word(lookup), make, n, slack=0.01)
 
 
 class ReadBack(unittest.TestCase):
