@@ -24,7 +24,7 @@ def kind(command: str) -> str:
 
 
 def _assert_valid_bash(case, line):
-    # bash -n proves the test line is valid bash; on Windows, "bash" can resolve to the WSL launcher, so only POSIX checks
+    # bash -n proves the line is valid bash; on Windows "bash" can be the WSL launcher, so only POSIX checks
     if os.name != "nt" and shutil.which("bash"):
         case.assertEqual(subprocess.run(["bash", "-n"], input=line, text=True).returncode, 0)
 
