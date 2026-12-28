@@ -438,7 +438,8 @@ def _code_word_at(text: str, ctxs: list[str], segs: list[dict], q: int, seen: di
     words = plain.split()
     at = max((k for k, w in enumerate(words) if _base(w).lstrip("=") in _SHELLS), default=-1)
     seen["last"] = (start, at >= 0 and len(words) - at <= _CODE_WORDS + 1 and
-                    _shell_code(words[at:] + ["\x00"], _base(words[at])) == "\x00")
+                    _shell_code(words[at:] + ["\x00"], _base(words[at])) == "\x00"
+                    or "osascript" in map(_base, words[-_CODE_WORDS - 1:]))     # each word of a script (#304)
     return seen["last"][1]
 
 
@@ -2258,6 +2259,7 @@ _process_subst = _moved("_process_subst")
 _part_code = _moved("_part_code")
 _code_hit = _moved("_code_hit")
 _applescript_hit = _moved("_applescript_hit")
+_applescript_runs = _moved("_applescript_runs")
 _url_word = _moved("_url_word")
 _option_value = _moved("_option_value")
 _in_message = _moved("_in_message")
@@ -2301,6 +2303,8 @@ def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match",
         if name in _SHELLS | _RUN_TEXT | {"xargs", "parallel", "at", "batch"} or owner and piped_on(owner) and \
                 shell_at > owner["start"]:
             return _Why(f"'{raw}' in the heredoc of a shell")
+        if name == "osascript" and _applescript_hit(command, ctxs, segs, owner, raw, parse):
+            return _Why(f"'{raw}' in the shell code of an AppleScript", "none")     # osascript <<'EOF' (#304)
         if owner:                            # cat > run.sh <<'EOF' … EOF; bash run.sh (Opus, review of #15)
             return _write_runs(command, ctxs, segs, [owner], pos, raw)
         return ""                            # the text of another program: python, cat, git commit -F -
@@ -3282,6 +3286,11 @@ def _classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | 
             calls.append(Call(m.group(0), "", "unknown", why + _source_note(segs),
                               getattr(why, "cat", "") if m.group(0).lower() in _FORM_WORDS else "transport"))
             break
+    if not any(c.kind in ("unknown", "deny") for c in calls):
+        for sg in segs:                      # "ss" & "h h reboot", run script "…" (#304)
+            if _cmd_name(sg) == "osascript" and _applescript_runs(command, ctxs, segs, sg, parse):
+                calls.append(Call("ssh", "", "unknown", "an ssh-family start in the shell code of an AppleScript"))
+                break
     if not calls:
         for sg in segs:                      # fish -C'ssh …': the code is glued to the option (codex, round 7)
             words = sg.get("words") or []

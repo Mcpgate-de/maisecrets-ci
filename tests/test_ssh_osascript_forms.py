@@ -1,0 +1,127 @@
+"""#304: C21 reads the shell code of an osascript script in the forms AppleScript and JXA build it: several lines of one
+-e argument, a heredoc or a here-string, strings joined with & or +, an escape such as \\t, a JavaScript template, and
+a nested run script. Each form ran a write ssh and gave none; now it asks (unknown). Text that does not run ssh stays
+none, and each new path reads in linear time. Synthetic text, classified only, never run."""
+import os
+import sys
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _isolate  # noqa: E402,F401
+
+from _timing import assert_linear  # noqa: E402
+from maisecrets import ssh_consent, ssh_line  # noqa: E402
+from maisecrets.shell_commands import _parse_for_consent as parse  # noqa: E402
+
+B = "\\"
+WHY = "'ssh' in the shell code of an AppleScript"
+BUILT = "an ssh-family start in the shell code of an AppleScript"
+
+
+def verdict(command: str):
+    return ssh_consent.classify(command, parse)
+
+
+def kind(command: str) -> str:
+    return verdict(command).kind
+
+
+class OsascriptForms(unittest.TestCase):
+    def assertAsks(self, command: str, why: str = WHY):
+        v = verdict(command)
+        self.assertEqual((v.kind, v.why), ("unknown", why), command)
+
+    def test_several_scripts_in_the_lines_of_one_argument(self):
+        self.assertAsks("osascript -e 'do shell script \"echo hi\"\ndo shell script \"ssh h1 reboot\"'")
+        self.assertAsks("osascript -e \"tell app \\\"Finder\\\"\nend tell\ndo shell script \\\"ssh h1 reboot\\\"\"")
+        self.assertEqual(kind("osascript -e 'do shell script \"echo hi\"\ndo shell script \"echo ssh\"'"), "none")
+
+    def test_a_script_in_a_heredoc_or_a_here_string(self):
+        for command in ("osascript <<'EOF'\ndo shell script \"ssh h1 reboot\"\nEOF",
+                        "osascript <<EOF\ndo shell script \"ssh h1 reboot\"\nEOF",
+                        "osascript - <<-EOF\n\tdo shell script \"ssh h1 reboot\"\n\tEOF",
+                        "osascript -l JavaScript <<'EOF'\napp.doShellScript(\"ssh h1 reboot\")\nEOF",
+                        "osascript <<< 'do shell script \"ssh h1 reboot\"'"):
+            with self.subTest(command):
+                self.assertAsks(command)
+        self.assertEqual(kind("osascript <<'EOF'\ndo shell script \"echo ssh\"\nEOF"), "none")
+        # a call read before the script does not hide it: the stricter verdict counts
+        self.assertAsks("ssh h0 uptime; osascript <<'EOF'\ndo shell script \"ssh h2 reboot\"\nEOF")
+
+    def test_strings_joined_into_an_ssh_call(self):
+        self.assertAsks("osascript -e 'do shell script \"ss\" & \"h h1 reboot\"'", BUILT)
+        self.assertAsks("osascript -l JavaScript -e 'app.doShellScript(\"ss\" + \"h h1 reboot\")'", BUILT)
+        self.assertAsks("osascript <<'EOF'\ndo shell script \"ss\" & \"h h1 reboot\"\nEOF", BUILT)
+        self.assertEqual(kind("osascript -e 'display dialog \"ss\" & \"h h1 reboot\"'"), "none")    # no shell code
+        # strings that the script does not join stay apart: it runs `h h1 reboot`
+        self.assertEqual(kind("osascript -e 'set a to \"ss\"\ndo shell script \"h h1 reboot\"'"), "none")
+
+    def test_a_javascript_template(self):
+        self.assertAsks("osascript -l JavaScript -e 'app.doShellScript(`ssh h1 reboot`)'")
+        self.assertAsks("osascript -l JavaScript -e 'var h = \"h1\"; app.doShellScript(`ssh ${h} reboot`)'")
+        self.assertEqual(kind("osascript -l JavaScript -e 'app.doShellScript(`echo ssh`)'"), "none")
+
+    def test_a_nested_run_script(self):
+        self.assertAsks("osascript -e 'run script \"do shell script " + B + "\"ssh h1 reboot" + B + "\"\"'")
+        # two levels: run script "run script \"do shell script \\\"ssh …\\\"\""
+        self.assertAsks("osascript -e 'run script \"run script " + B + "\"do shell script " + B * 3 + "\"ssh h1 reboot"
+                        + B * 3 + "\"" + B + "\"\"'")
+        self.assertEqual(kind("osascript -e 'run script \"do shell script " + B + "\"echo ssh" + B + "\"\"'"), "none")
+
+    def test_an_escape_in_a_script_string(self):
+        self.assertAsks("osascript -e 'do shell script \"ssh" + B + "th1 reboot\"'")     # \t: a tab after ssh
+        self.assertAsks("osascript -e 'do shell script \"ssh\th1 reboot\"'")             # a tab as written
+        self.assertAsks("osascript -e 'do shell script \"true" + B + "nssh h1 reboot\"'")
+        self.assertAsks("osascript <<'EOF'\ndo shell script \"ssh" + B + "th1 reboot\"\nEOF")
+        self.assertEqual(kind("osascript -e 'do shell script \"echo ssh" + B + "tx\"'"), "none")
+
+    def test_a_path_with_quotes_before_osascript_is_no_script_string(self):
+        # #306 (b): the program is a file below /tmp/"ssh h1 rm x"/; the string in its path is no script, and the
+        # last word ssh is an argument the script does not read. Read with the program word, it would ask
+        self.assertEqual(kind("'/tmp/\"ssh h1 rm x\"/osascript' -e 'do shell script \"true\"' ssh"), "none")
+
+
+SHAPES = {    # name: (the command for n, n of the large case, the verdict); each large case stays below MAX_READ
+    "lines of one argument": (lambda n: "osascript -e '" + "do shell script \"echo ssh\"\n" * n + "'", 300, "none"),
+    "a heredoc": (lambda n: "osascript <<'EOF'\n" + "do shell script \"echo ssh\"\n" * n + "EOF", 300, "none"),
+    "many heredocs": (lambda n: "osascript <<'E'\ndo shell script \"echo ssh\"\nE\n" * n + "true", 180, "none"),
+    "a long join": (lambda n: "osascript -e 'do shell script " + "\"echo ssh\" & \" b; \" & " * n + "\"x\"'", 350,
+                    "none"),
+    "templates": (lambda n: "osascript -l JavaScript -e '" + "app.doShellScript(`echo ssh ${x}`); " * n + "'", 220,
+                  "none"),
+    "nested run scripts": (lambda n: "osascript" + (" -e 'run script \"do shell script " + B + "\"echo ssh" + B
+                                                    + "\"\"'") * n, 170, "none"),
+    "escapes": (lambda n: "osascript -e 'do shell script \"" + ("echo ssh" + B + "t" + B + "n") * n + "\"'", 670,
+                "none"),
+    "separate commands": (lambda n: "osascript -e 'do shell script \"echo ssh\"' ssh; " * n + "true", 170, "none"),
+}
+
+
+class OsascriptFormsLinear(unittest.TestCase):
+    def test_each_new_path_reads_in_linear_time(self):
+        for name, (make, n, want) in SHAPES.items():
+            with self.subTest(name):
+                self.assertLessEqual(len(make(n)), ssh_consent.MAX_READ)
+                self.assertEqual(kind(make(n)), want)
+                assert_linear(self, kind, make, n)
+
+    def test_each_part_of_a_long_line_is_read_once(self):
+        # #304: 190 parts; the tables of a part kept 128 and dropped them, so each part was read again (2.4 times the
+        # time per doubling from 4 to 8 KB, also before #304)
+        command = "osascript -e 'do shell script \"echo ssh\"'; " * 190 + "true"
+        calls = []
+        real = ssh_line._word_spans
+
+        def counted(*args):
+            calls.append((args[0], args[1]["start"]))       # a nested line ("echo ssh") has parts of its own
+            return real(*args)
+
+        with mock.patch.object(ssh_line, "_word_spans", counted):
+            self.assertEqual(kind(command), "none")
+        self.assertEqual(len(calls), len(set(calls)), "a part was read twice in one pass")
+
+
+if __name__ == "__main__":
+    unittest.main()
