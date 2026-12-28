@@ -81,8 +81,7 @@ def _data_mention(command: str, ctxs: list[str], pos: int, data_part: bool) -> b
     if cx in ("sq", "dq"):
         return data_part
     if cx in ("hd", "hdq"):
-        from .shell_commands import heredoc_is_sure
-        return heredoc_is_sure(command, ctxs, pos)
+        return _is_sure(command, ctxs, pos, "hd")
     return False
 
 
@@ -111,14 +110,24 @@ def _sends_stdin(sg: dict) -> bool:
     return False
 
 
-def _sent_on(segs: list[dict], k: int) -> bool:
-    """The part k pipes its text through text filters into curl or gh, which send it as a request body."""
-    chain, j = [], k
-    while j + 1 < len(segs) and segs[j + 1].get("piped"):
-        j += 1
-        chain.append(segs[j])
-    return bool(chain) and _sends_stdin(chain[-1]) and all(
-        _base(x.get("cmd", "")) in _TEXT_SAFE_CMDS | {"jq"} and not x.get("heredoc") for x in chain[:-1])
+def _sent_on(command: str, ctxs: list[str], segs: list[dict], k: int) -> bool:
+    """The part k pipes its text through text filters into curl or gh, which send it as a request body. From the
+    pipe ends and the first part from each offset on that is no filter, once per line (round 2 of #298)."""
+    end = _pipe_end(command, ctxs, segs, k)
+    t = _tables(command, ctxs, segs)
+    if "no_filter" not in t:
+        nxt = [len(segs)] * (len(segs) + 1)
+        for i in range(len(segs) - 1, -1, -1):
+            x = segs[i]
+            nxt[i] = nxt[i + 1] if _base(x.get("cmd", "")) in _TEXT_SAFE_CMDS | {"jq"} and not x.get("heredoc") else i
+        t["no_filter"] = nxt
+    return end > k and _sends_stdin(segs[end]) and t["no_filter"][k + 1] >= end
+
+
+def _pipe_end(command: str, ctxs: list[str], segs: list[dict], k: int) -> int:
+    """The last part of the pipe chain from part k: k, then each next part that is piped."""
+    _pipe_facts(command, ctxs, segs, k)
+    return _tables(command, ctxs, segs)["pipes"][1][k]
 
 
 _ENV_LIMIT = 256 * 1024                      # a sourced file larger than this asks (part C)
@@ -203,18 +212,38 @@ def _source_note(segs: list[dict]) -> str:
 # 2000 mentions took 6.5 s and the 7 s watchdog came near. The tables below are built once per line and looked up per
 # word; each holds its line, its contexts and its parts, so an id is never reused while its entry lives.
 # A table that holds a nested verdict also holds its parser: the second view of classify() reads with another one.
+# The caches drop the entry used least recently, so the nested lines of a call do not drop the table of the line
+# itself (round 2: 0.96 s at 8 KB), and classify() empties them when it returns (_forget).
 _LINE_SEEN: dict = {}            # (ids of command, ctxs, parts, parser): (command, ctxs, parts, parser, tables)
+
+
+def _seen(cache: dict, key):
+    """The entry of key, now the one used last; None for none."""
+    got = cache.pop(key, None)
+    if got is not None:
+        cache[key] = got
+    return got
+
+
+def _keep(cache: dict, key, value, limit: int) -> None:
+    cache[key] = value
+    if len(cache) > limit:
+        del cache[next(iter(cache))]
+
+
+def _forget() -> None:
+    """Empty the caches of this module: classify() calls it when the top-level call returns."""
+    for cache in (_LINE_SEEN, _CMD_SEEN, _WRITES_SEEN, _PART_SEEN, _RUNS_TEXT_LAST, _ZSH_LAST):
+        cache.clear()
 
 
 def _tables(command: str, ctxs, segs=None, parse=None) -> dict:
     key = (id(command), id(ctxs), id(segs), id(parse))
-    got = _LINE_SEEN.get(key)
+    got = _seen(_LINE_SEEN, key)
     if got and got[0] is command and got[1] is ctxs and got[2] is segs and got[3] is parse:
         return got[4]
-    if len(_LINE_SEEN) > 64:
-        _LINE_SEEN.clear()
     out: dict = {}
-    _LINE_SEEN[key] = (command, ctxs, segs, parse, out)
+    _keep(_LINE_SEEN, key, (command, ctxs, segs, parse, out), 64)
     return out
 
 
@@ -254,13 +283,22 @@ def _body_start(command: str, ctxs: list[str], pos: int, kinds: tuple) -> int:
 
 
 def _is_sure(command: str, ctxs: list[str], pos: int, kind: str) -> bool:
-    """heredoc_is_sure or comment_is_sure, once per body: both read only the text before the body (#298)."""
-    from .shell_commands import comment_is_sure, heredoc_is_sure
+    """heredoc_is_sure or comment_is_sure, once per body: both read only the text before the body (#298). Each asks
+    for a character of a class before the body; the first such offset is found once per line (round 2: a search from
+    the start per body)."""
+    from .shell_commands import _UNSURE_BEFORE_COMMENT, _UNSURE_BEFORE_HEREDOC
     k = _body_start(command, ctxs, pos, ("comment",) if kind == "comment" else _BODY)
     t = _tables(command, ctxs)
-    if (kind, k) not in t:
-        t[kind, k] = (comment_is_sure if kind == "comment" else heredoc_is_sure)(command, ctxs, k)
-    return t[kind, k]
+    if ("unsure", kind) not in t:
+        if kind == "comment":
+            m = _UNSURE_BEFORE_COMMENT.search(command)
+            first = m.start() if m else len(command)
+        else:                                # heredoc_is_sure reads only the plain text before the body
+            first = next((m.start() for m in _UNSURE_BEFORE_HEREDOC.finditer(command)
+                          if m.start() < len(ctxs) and ctxs[m.start()] == ""), len(command))
+        t["unsure", kind] = "\r" not in command, first
+    plain, first = t["unsure", kind]
+    return plain and first >= k
 
 
 _CMD_SEEN: dict = {}             # id of a part: (part, its command name)
@@ -269,13 +307,11 @@ _CMD_SEEN: dict = {}             # id of a part: (part, its command name)
 def _cmd_name(sg: dict) -> str:
     """The base name of the part's command word before a < or > (bash<<<'…'), once per part: the masked word of a
     heredoc body is as long as the body (#298)."""
-    got = _CMD_SEEN.get(id(sg))
+    got = _seen(_CMD_SEEN, id(sg))
     if got and got[0] is sg:
         return got[1]
     name = _base(re.split(r"[<>]", sg.get("cmd", ""), maxsplit=1)[0])
-    if len(_CMD_SEEN) > 256:
-        _CMD_SEEN.clear()
-    _CMD_SEEN[id(sg)] = (sg, name)
+    _keep(_CMD_SEEN, id(sg), (sg, name), 256)
     return name
 
 
@@ -316,7 +352,7 @@ _WRITES_SEEN: dict = {}          # id of a part: (part, ctxs, command, its write
 def _writes_of(command: str, ctxs: list[str], sg: dict) -> list[str]:
     """The files the part writes, with the quotes taken off: a redirect target, tee's arguments, -o FILE. Once per part
     (#298: once per ssh-family word of the part before)."""
-    got = _WRITES_SEEN.get(id(sg))
+    got = _seen(_WRITES_SEEN, id(sg))
     if got and got[0] is sg and got[1] is ctxs and got[2] is command:
         return list(got[3])
     text = command[sg["start"]:sg["end"]]
@@ -338,9 +374,7 @@ def _writes_of(command: str, ctxs: list[str], sg: dict) -> list[str]:
     if _base(sg.get("cmd", "")) == "tee":
         out += [w for w in (sg.get("words") or [])[1:] if not w.startswith("-")]
     out = [w for w in out if w]
-    if len(_WRITES_SEEN) > 128:
-        _WRITES_SEEN.clear()
-    _WRITES_SEEN[id(sg)] = (sg, ctxs, command, tuple(out))
+    _keep(_WRITES_SEEN, id(sg), (sg, ctxs, command, tuple(out)), 128)
     return list(out)
 
 
@@ -354,7 +388,8 @@ def _write_facts(command: str, ctxs: list[str], segs: list[dict], writers: list[
             if sg.get("cmd", "").startswith("QQQ"):
                 continue
             words = sg.get("words") or []
-            for w in words[:1] + [x for x in words[1:] if _base(sg.get("cmd", "")) in _SHELLS | _RUN_TEXT]:
+            runs_args = _base(sg.get("cmd", "")) in _SHELLS or _base(sg.get("cmd", "")) in _RUN_TEXT
+            for w in words if runs_args else words[:1]:
                 ran[_base(w)] = max(ran.get(_base(w), -1), sg["start"])
         t["ran"] = ran
     def facts(parts: list[dict]) -> "tuple[int, bool]":
@@ -437,6 +472,44 @@ def _code_args(command: str, ctxs: list[str], segs: list[dict], seg: dict) -> li
         words = seg.get("words") or []
         t[key] = [words[j + 1] for j, w in enumerate(words[1:-1], 1)
                   if w in _CODE_OPTIONS and " " in words[j + 1] and words[j + 1] != command]
+    return t[key]
+
+
+def _writes_out(command: str, sg: dict) -> bool:
+    """A > in the part outside the harmless redirects (2>&1, >/dev/null), once per part (round 2 of #298)."""
+    t = _tables(command, None)
+    got = t.get(("writes_out", id(sg)))
+    if got is None or got[0] is not sg:
+        got = t["writes_out", id(sg)] = (sg, ">" in _HARMLESS_REDIRECT.sub(" ", command[sg["start"]:sg["end"]]))
+    return got[1]
+
+
+def _heredoc_owner(command: str, ctxs: list[str], segs: list[dict], pos: int) -> "tuple[dict | None, int]":
+    """The last part in the list with a heredoc that starts before pos, and the last start of a part that is a shell
+    (-1 for none). From tables of the line (round 2 of #298: a scan of the parts per word of a heredoc body)."""
+    t = _tables(command, ctxs, segs)
+    if "hd_owner" not in t:
+        found = sorted((sg["start"], j) for j, sg in enumerate(segs) if sg.get("heredoc"))
+        best, most = [], -1                  # the largest list index among the first i+1 starts
+        for _, j in found:
+            most = max(most, j)
+            best.append(most)
+        t["hd_owner"] = ([s for s, _ in found], best, max(
+            (sg["start"] for sg in segs if _base(sg.get("cmd", "")) in _SHELLS), default=-1))
+    starts, best, shell_at = t["hd_owner"]
+    i = bisect.bisect_left(starts, pos)
+    return (segs[best[i - 1]] if i else None), shell_at
+
+
+def _code_hit(command: str, ctxs: list[str], segs: list[dict], seg: dict, raw: str, parse: Parser) -> bool:
+    """A code argument of the part holds raw and asks on its own. Once per part and word: a search of each code per
+    mention was quadratic (round 2 of #298)."""
+    from .ssh_consent import classify
+    t = _tables(command, ctxs, segs, parse)
+    key = ("code_hit", id(seg), raw)
+    if key not in t:
+        t[key] = any(raw in code and classify(code, parse).kind != "none"
+                     for code in _code_args(command, ctxs, segs, seg))
     return t[key]
 
 
@@ -808,10 +881,7 @@ def _inert_body(command: str, segs: list[dict], ctxs: list[str], ctx: str, a: in
     if not _is_sure(command, ctxs, a, "hd") and not _closed_substitutions_only(command, ctxs, a):
         return False
     body = command[a:b]
-    owner = None
-    for sg in segs:
-        if sg.get("heredoc") and sg["start"] < a:
-            owner = sg
+    owner = _heredoc_owner(command, ctxs, segs, a)[0]
     words = (owner.get("words") or []) if owner else []
     if owner is None or sum(w.startswith("<<") for w in words) != 1 or any("<<<" in w for w in words) \
             or owner.get("env_split") or _HEAD_ASSIGN.match(command, owner["start"]):
@@ -834,7 +904,7 @@ def _inert_body(command: str, segs: list[dict], ctxs: list[str], ctx: str, a: in
             r"(?:^|\s)(?:-F\s*-|--file[=\s]-)(?:\s|$)", " ".join(words[1:])))
     if cmd in ("cat", "tee"):
         if piped:
-            return cmd == "cat" and not wrote and _sent_on(segs, k)
+            return cmd == "cat" and not wrote and _sent_on(command, ctxs, segs, k)
         return bool(wrote) and all(_inert().text_file(w, body, base) for w in wrote)
     if _python(cmd):
         if piped or ctx == "hd" and "$" in body or not all(
@@ -897,7 +967,7 @@ def _echo_inert(command: str, segs: list[dict], ctxs: list[str], seg: dict, cmd:
         base = _work_dir(command, segs, ctxs, seg["start"])
         return not (k + 1 < len(segs) and segs[k + 1].get("piped")) and all(
             _inert().text_file(w, text, base) for w in wrote) and base is not None
-    return _sent_on(segs, k)
+    return _sent_on(command, ctxs, segs, k)
 
 
 def _last_word(command: str, s: int, t: int) -> str:
@@ -1136,9 +1206,7 @@ def _line_holds(command: str, segs: list[dict], ctxs: list[str], k: int) -> bool
     if "part_rest" not in t:                     # the parts that some route may not stand beside: read per route
         t["part_rest"] = [j for j, sg in enumerate(segs) if not (_in_heredoc(command, ctxs, sg) or part_ok(
             j, True) and part_ok(j, False))]
-    last = k                                     # the route and the parts it pipes into: k to last
-    while last + 1 < len(segs) and segs[last + 1].get("piped"):
-        last += 1
+    last = _pipe_end(command, ctxs, segs, k)     # the route and the parts it pipes into: k to last
     route = segs[k]["start"]
     t["holds", k] = not _wrapped(command, segs, k) and all(k <= j <= last or part_ok(j, segs[j]["start"] < route)
                                                            or _target_assignment(command, segs, ctxs, j, k)

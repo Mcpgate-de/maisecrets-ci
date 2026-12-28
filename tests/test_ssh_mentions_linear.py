@@ -39,6 +39,14 @@ SHAPES = {    # name: (the command for n, n of the large case, the verdict)
     "assignments and words": (lambda n: "".join(f"d{i}=a; " for i in range(n)) + "echo " + "ssh " * (4 * n) + "> "
                               + "".join(f"$d{i}/" for i in range(n)) + "x.txt", 256, None),
     "loop": (lambda n: "for h in " + HOSTS + "; do ssh $h echo " + "$h" * n + "; done", 3900, None),
+    # round 2: a long command name with many arguments, code options, comments, a pipe chain, a substitution beside
+    # many words, heredoc bodies
+    "a long command name": (lambda n: "x" * (4 * n) + " a" * (2 * n) + "; grep ssh x.txt", 1000, "none"),
+    "words in code options": (lambda n: "foo " + "-c 'a b' " * n + "'t ssh t' " * n, 420, None),
+    "comments": (lambda n: "# ssh\n" * n + "ssh h uptime", 1300, "read"),
+    "a pipe of echoes": (lambda n: "echo ssh | " * n + "cat", 740, None),
+    "a substitution and words": (lambda n: "echo $(echo ssh i) " + "ssh " * n, 2000, None),
+    "heredoc bodies": (lambda n: "cat <<E\nssh\nE\n" * n + "ssh h uptime", 580, "read"),
     "assignments": (lambda n: "".join(f"d{i}=a; " for i in range(n)) + "cat > " + "".join(f"$d{i}/" for i in range(n))
                     + "x.md <<'EOF'\nssh h uptime\nEOF", 512, "none"),
     "assignments of an echo": (lambda n: "".join(f"d{i}=a; " for i in range(n)) + "echo 'ssh h' > "
@@ -89,15 +97,21 @@ class MentionsLinear(unittest.TestCase):
 def _per_word(lookup):
     """A run of the mention loop on one lookup: the parts of the line, then the lookup for each word ssh. The parse is
     done before the clock starts (the parser itself is not linear at 64 KB); each run gets new tables of the line, as
-    the text is a new object."""
+    the text is a new object. The lookups run as inside one classify() call: a nested classify() then keeps the
+    tables of the line, as it does there."""
     parsed: dict = {}
 
     def run(command):
         if command not in parsed:
             parsed[command] = parse(command)
         segs, ctxs = parsed[command]
-        for pos in [m.start() for m in re.finditer(r"(?<![\w-])ssh\b", command)]:
-            lookup(command, segs, ctxs, pos)
+        ssh_consent._ENV_CACHE = {}
+        try:
+            for pos in [m.start() for m in re.finditer(r"(?<![\w-])ssh\b", command)]:
+                lookup(command, segs, ctxs, pos)
+        finally:
+            ssh_consent._ENV_CACHE = None
+            ssh_consent._NESTED.clear()
     return run
 
 
@@ -123,6 +137,21 @@ LOOKUPS = {    # name: (the line for n, n of the large case, the lookup per word
     "pipe facts": (lambda n: "echo ssh " + "| ssh h cat " * n, 4000, lambda c, segs, ctxs, p: _piped(c, segs, ctxs, p)),
     "code options": (lambda n: "foo -c 'a b' " + "ssh " * n, 8000,
                      lambda c, segs, ctxs, p: ssh_line._code_args(c, ctxs, segs, segs[0])),
+    "words in code options": (lambda n: "foo " + "-c 'a b' " * n + "'t ssh t' " * n, 4000,
+                              lambda c, segs, ctxs, p: ssh_line._code_hit(c, ctxs, segs, segs[0], "ssh", parse)),
+    "comments": (lambda n: "# ssh\n" * n, 8000, lambda c, segs, ctxs, p: ssh_line._is_sure(c, ctxs, p, "comment")),
+    "heredoc bodies": (lambda n: "cat <<E\nssh\nE\n" * n, 2000,
+                       lambda c, segs, ctxs, p: ssh_line._is_sure(c, ctxs, p, "hd")),
+    "data in heredoc bodies": (lambda n: "cat <<E\nssh\nE\n" * n, 2000,
+                               lambda c, segs, ctxs, p: ssh_line._data_mention(c, ctxs, p, False)),
+    "inert heredoc bodies": (lambda n: "cat <<'E'\nssh\nE\n" * n, 2000,
+                             lambda c, segs, ctxs, p: ssh_line._inert_text(c, segs, ctxs, p)),
+    "a pipe into curl": (lambda n: "echo ssh | " * n + "curl -d @- x", 4000,
+                         lambda c, segs, ctxs, p: ssh_line._sent_on(c, ctxs, segs, ssh_line._index(
+                             c, ctxs, segs, _owned(c, segs, ctxs, p)))),
+    "routes in a pipe": (lambda n: "echo ssh | " * n + "cat", 2000,
+                         lambda c, segs, ctxs, p: ssh_line._line_holds(c, segs, ctxs, ssh_line._index(
+                             c, ctxs, segs, _owned(c, segs, ctxs, p)))),
     "url word": (lambda n: "echo " + "a/ssh " * n, 4000, lambda c, segs, ctxs, p: ssh_line._url_word(c, p)),
     "option value": (lambda n: "curl " + "--a=ssh " * n, 12000, lambda c, segs, ctxs, p: ssh_line._option_value(c, p)),
     "git message": (lambda n: "git commit -m 'x " + "ssh " * n + "'", 12000,
@@ -143,6 +172,56 @@ LOOKUPS = {    # name: (the line for n, n of the large case, the lookup per word
     "route of a long pipe": (lambda n: "echo 'ssh h' " + "|cat " * n, 16000,
                              lambda c, segs, ctxs, p: ssh_line._line_holds(c, segs, ctxs, 0)),
 }
+
+
+class TablesKeepTheVerdicts(unittest.TestCase):
+    """The tables and caches of #298 give the verdicts of the scans they replaced (Gate B of #298: each case below
+    was weaker under a mutant of its table), and stay bounded."""
+
+    def test_an_alias_set_after_a_mention_still_starts_ssh(self):
+        self.assertEqual(kind("echo ssh; alias go=ssh; go h uptime"), "unknown")
+        self.assertEqual(kind("alias go=ssh; go h uptime"), "unknown")
+
+    def test_a_dynamic_command_after_an_eval_of_ssh_text_asks(self):
+        self.assertEqual(kind("eval \"echo ssh\"; $X h"), "unknown")
+        self.assertEqual(kind("eval echo ssh; $X"), "unknown")
+
+    def test_a_loop_whose_passes_together_pass_the_limit_asks(self):
+        # each pass is short, the four passes together are longer than MAX_READ: the loop is not read pass by pass
+        long_body = "for h in a b c d; do ssh $h echo " + "x " * 1500 + "; done"
+        self.assertLess(len(long_body), ssh_consent.MAX_READ)
+        self.assertIsNone(ssh_consent._fixed_host_loop(long_body, parse))
+        self.assertEqual(kind(long_body), "unknown")
+        self.assertEqual(kind("for h in a b c d; do ssh $h echo " + "x " * 900 + "; done"), "read")
+
+    def test_the_caches_stay_bounded_and_are_empty_after_a_call(self):
+        command = "echo " + " ".join(f"$(echo ssh {i})" for i in range(300)) + "; ssh h uptime"
+        self.assertLess(len(command), ssh_consent.MAX_READ)
+        seen = []
+        real = ssh_line._tables
+
+        def watch(*args, **kwargs):
+            seen.append((len(ssh_line._LINE_SEEN), len(ssh_line._CMD_SEEN), len(ssh_line._WRITES_SEEN)))
+            return real(*args, **kwargs)
+
+        ssh_line._tables = watch
+        try:
+            kind(command)
+        finally:
+            ssh_line._tables = real
+        self.assertLessEqual(max(s[0] for s in seen), 64)
+        self.assertLessEqual(max(s[1] for s in seen), 256)
+        self.assertLessEqual(max(s[2] for s in seen), 128)
+        self.assertEqual((ssh_line._LINE_SEEN, ssh_line._CMD_SEEN, ssh_line._WRITES_SEEN), ({}, {}, {}))
+
+    def test_the_table_used_last_stays_when_other_lines_come(self):
+        line = "echo ssh"
+        outer = ssh_line._tables(line, None)
+        for i in range(200):
+            ssh_line._tables(f"echo {i}", None)
+            self.assertIs(ssh_line._tables(line, None), outer)
+        self.assertLessEqual(len(ssh_line._LINE_SEEN), 64)
+        ssh_line._forget()
 
 
 class LookupsLinear(unittest.TestCase):
