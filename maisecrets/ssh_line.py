@@ -781,8 +781,8 @@ def _launched_at(words: list[str], k: int, plain: Callable, memo: dict, getopt: 
 
 # #301, #294: a substitution in the place of the program (a= $(x), nice sudo $(x), $(x)=$(y)); a text test
 _NAME_EQ = re.compile(r"[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=")
-_RUN_WORD = re.compile(r"[\w.:@%+,/=\\'\"-]+")
-_OPENS = {"then", "do", "else", "elif", "if", "while", "until", "!", "{"}
+_RUN_WORD = re.compile(r"(?:\$(?=')|[\w.:@%+,/=\\'\"-])+")
+_EXPANSION = re.compile(r"\$\w+|\$[@*#?$!-]|\$\{[^}]*\}|`[^`]*`")
 
 
 @functools.lru_cache(maxsize=8)
@@ -797,24 +797,26 @@ def _closers(command: str) -> dict:
     return got
 
 
+@functools.lru_cache(maxsize=8)
+def _word_starts(command: str) -> list:
+    """For each p the start of the word that ends at p, in one pass; a (…) in it is part of it: $(x), a=(1 2)."""
+    closers, got = _closers(command), [0] * (len(command) + 1)
+    for p in range(1, len(command) + 1):
+        c = command[p - 1]
+        got[p] = p if c in " \t\n;&|(" else got[closers[p - 1]] if p - 1 in closers else got[p - 1]
+    return got
+
+
 def _word_start(command: str, p: int) -> int:
-    """The start of the word that ends at p; a $(…) in it is part of it. -1 after a ) that closes no $(."""
-    closers, w = _closers(command), p
-    while w and command[w - 1] not in " \t\n;&|(":
-        if command[w - 1] == ")":
-            o = closers.get(w - 1, 0)
-            if command[o - 1:o] != "$":
-                return -1
-            w = o
-        w -= 1
-    return w
+    """The start of the word that ends at p (_word_starts)."""
+    return _word_starts(command)[p]
 
 
 def _program_place(command: str, w: int, end: int) -> bool:
     """The word command[w:end] is the program, or a launcher's option that builds it: after the start, a line break,
-    ; & | ( or an opening keyword, behind NAME=value words and launchers (_WRAP) with their options. It reads each
-    word before w once and stops at the first that no such run can hold."""
-    from .ssh_consent import _back, _command_position
+    ; & | (, behind NAME=value words and launchers (_WRAP) with their options. It reads each word before w once and
+    stops at the first that no such run can hold (a keyword: the parser view and the joined view read those)."""
+    from .ssh_consent import _back
     words, q = [command[w:end]], w
     while True:
         r = q
@@ -822,20 +824,29 @@ def _program_place(command: str, w: int, end: int) -> bool:
             r = r - 1 if command[r - 1] in " \t" else _back(command, r)
         if not r or command[r - 1] in "\n;&|(":
             break
-        s = _word_start(command, r) if r < q else -1
-        t = _back(command, s) if s > 0 else s
-        if t and command[t - 1] not in " \t\n;&|(":
-            return False                     # }\⏎then is one word to bash
-        word = command[s:r]
-        if s >= 0 and word in _OPENS and _command_position(command, s):
-            break
-        if s < 0 or not (_NAME_EQ.match(word) or _RUN_WORD.fullmatch(word)):
+        s = _word_start(command, r)
+        word = command[s:r]                  # }\⏎then: then is no launcher, so the walk stops there too
+        if not (_NAME_EQ.match(word) or _RUN_WORD.fullmatch(word)):
             return False
         words.append(word)
         q = s
     words.reverse()
     i = next((j for j, x in enumerate(words) if not _NAME_EQ.match(x)), len(words) - 1)
-    return _launched_at(words, i, lambda j: _dequote(words[j]), {}, True) == len(words) - 1
+    return _launched_at(words, i, lambda j: _dequote(words[j].replace("$'", "'")), {}, True) == len(words) - 1
+
+
+def _parser_program(command: str, segs: list[dict], k: int, opener: int) -> bool:
+    """The parser shows the $( at opener as the command word of its part (it removed a='x y', 2>x, coproc, !, sudo):
+    bash runs what it prints. Not a part that continues the words after a substitution ($(a) $(b)), nor a part with
+    a backslash-newline, which the joined view reads."""
+    sg = segs[k - 2] if k > 1 else {}
+    s = sg.get("start", 0)
+    if sg.get("end") != opener + 1 or sg.get("words") != ["$"] or "\\\n" in command[s:opener]:
+        return False
+    while s and command[s - 1] in " \t":
+        s -= 1
+    o = _closers(command).get(s - 1, 0) if s else 0
+    return not (s and command[s - 1] == ")" and command[o - 1:o] == "$")
 
 
 def _subst_program(command: str, p: int, opener: int) -> bool:
@@ -844,7 +855,7 @@ def _subst_program(command: str, p: int, opener: int) -> bool:
     if p < opener:
         return _program_place(command, opener, opener + 2)
     w = _word_start(command, p)
-    return w >= 0 and not _NAME_EQ.fullmatch(command, w, p) and _program_place(command, w, p)
+    return not _NAME_EQ.fullmatch(command, w, p) and _program_place(command, w, p)
 
 
 def _built_code(command: str, sg: dict, ctxs: list[str], code: str) -> bool:
@@ -859,39 +870,98 @@ def _built_code(command: str, sg: dict, ctxs: list[str], code: str) -> bool:
     return a < span[1] and command[a] in "$`" and ctxs[a] in ("", "dq")
 
 
-_SHELL_SEEN: dict = {}                  # id of a part: (part, command, answer of _shell_words)
+_SHELL_SEEN: dict = {}                  # id of a part list: (parts, command, {index: (owner index, answer)})
+
+
+def _fragment(segs: list[dict], k: int) -> bool:
+    """The part k may continue a shell's words after a substitution: an option (bash $(:) -c '…') or the word after
+    an option glued to it (bash -c$(:) '…'); the parser starts a part there."""
+    return k > 1 and (segs[k].get("cmd", "")[:1] in ("-", "+") or bool(
+        re.fullmatch(r"-\w+\$", (segs[k - 2].get("words") or [""])[-1])))
+
+
+def _shell_view(command: str, segs: list[dict], ctxs: list[str], k: int) -> tuple:
+    """(the index of the shell part, _shell_words). A shell part and the parts that continue it after substitutions
+    are read once together, and each of them gets that one answer (codex: once per part was quadratic)."""
+    seen = _SHELL_SEEN.get(id(segs))
+    if not seen or seen[0] is not segs or seen[1] is not command:
+        if len(_SHELL_SEEN) > 8:
+            _SHELL_SEEN.clear()
+        seen = _SHELL_SEEN[id(segs)] = (segs, command, {})
+    memo = seen[2]
+    if k in memo:
+        return memo[k]
+    from .ssh_consent import _continues_args
+    owner = k
+    if _base(segs[k].get("cmd", "")) not in _SHELLS:
+        outer = _continues_args(command, segs, k) if _fragment(segs, k) else None
+        if outer is None or _base(outer.get("cmd", "")) not in _SHELLS:
+            memo[k] = (k, None)
+            return memo[k]
+        if "ids" not in memo:
+            memo["ids"] = {id(x): i for i, x in enumerate(segs)}
+        owner = memo["ids"][id(outer)]
+        if owner in memo:
+            memo[k] = (k, None)              # not one of the parts read with that shell
+            return memo[k]
+    parts, j = [owner], owner + 2
+    while j < len(segs) and _fragment(segs, j) and _continues_args(command, segs, j) is segs[owner]:
+        parts.append(j)
+        j += 2
+    words: list = []
+    for i in parts:
+        pw = segs[i].get("words") or []
+        spans = _part_info(command, segs[i], ctxs)[0] if any("$" in w for w in pw) else [None] * len(pw)
+        opt = next((j for j, w in enumerate(pw) if j and w[:1] == "-"), 0)
+        for j, w in enumerate(pw):
+            if i != parts[-1] and j == len(pw) - 1 and w.endswith("$"):
+                w = w[:-1]                   # the opener of the substitution
+                if not w:
+                    continue
+            elif 0 < j < opt and i == owner and _EXPANSION.fullmatch(w):
+                continue                     # bash $x -c '…', bash `:` -c '…': read as if empty
+            elif spans[j] and "$'" in command[spans[j][0]:spans[j][1]]:
+                w = _dequote(command[spans[j][0]:spans[j][1]].replace("$'", "'"))    # $'-c', 's'$'sh …'
+            elif not spans[j] and w[:2] == "$-":
+                w = w[1:]                    # $'-c' where no span is found (ssh\ h): read as the option
+            words.append(w)
+    got = (_base(words[0]), words) if words and (len(parts) > 1 or words != segs[owner].get("words")) else None
+    for i in parts:
+        memo[i] = (owner, got)
+    if k not in memo:
+        memo[k] = (k, None)
+    return memo[k]
 
 
 def _shell_words(command: str, segs: list[dict], ctxs: list[str], k: int) -> "tuple[str, list[str]] | None":
     """#300: the shell and its words as bash runs them, when the parser shows them otherwise: $'-c' is -c, and the part
     after an empty substitution continues the shell's words (bash $(:) -c '…'). None when nothing changes."""
+    return _shell_view(command, segs, ctxs, k)[1]
+
+
+def _nested_codes(command: str, segs: list[dict], ctxs: list[str], k: int) -> list[str]:
+    """#300: the code that the part k gives a nested shell or eval, as bash reads it after quote removal: behind
+    launchers (busybox sh, sudo sh) and xargs, with the code glued to its option (fish -C'…')."""
+    from .ssh_consent import _shell_code
     sg = segs[k]
-    got = _SHELL_SEEN.get(id(sg))
-    if got and got[0] is sg and got[1] is command:
-        return got[2]
-    from .ssh_consent import _continues_args
-    parts = [sg]
-    if _base(sg.get("cmd", "")) not in _SHELLS:
-        # only an option in the place of the program: bash $(:) -c '…' (the parser starts a part at -c)
-        outer = _continues_args(command, segs, k) if sg.get("cmd", "")[:1] in ("-", "+") else None
-        if outer is None or _base(outer.get("cmd", "")) not in _SHELLS:
-            parts = []
-        else:
-            parts = [outer, sg]
-    words: list = []
-    for part in parts:
-        pw = part.get("words") or []
-        spans = _part_info(command, part, ctxs)[0] if any(w[:1] == "$" for w in pw) else [None] * len(pw)
-        for j, w in enumerate(pw):
-            if part is not sg and w == "$" and j == len(pw) - 1:
-                continue                     # the opener of the substitution
-            ansi = spans[j] and command.startswith("$'", spans[j][0]) and w.startswith("$")
-            words.append(w[1:] if ansi else w)
-    got = (_base(words[0]), words) if words and (len(parts) > 1 or words != sg.get("words")) else None
-    if len(_SHELL_SEEN) > 128:
-        _SHELL_SEEN.clear()
-    _SHELL_SEEN[id(sg)] = (sg, command, got)
-    return got
+    owner, got = _shell_view(command, segs, ctxs, k)
+    if owner != k:
+        return []                            # the shell part reads it
+    name, words = got or (_base(sg.get("cmd", "")), sg.get("words") or [])
+    j = 0
+    if name in ("xargs", "parallel"):
+        j = 1
+        while j < len(words) and (words[j].startswith("-") or words[j].isdigit()):
+            j += 2 if words[j] in _XARGS_VALUED else 1
+    j = _launched_at(words, j, lambda i: _dequote(words[i]), {}, True)
+    words = words[j:]
+    name = _base(words[0]) if words else ""
+    if name == "eval":
+        return [" ".join(words[1:])]
+    if name not in _SHELLS:
+        return []
+    return [w[2:] for w in words[1:] if re.match(r"-[cC].", w) and not w.startswith("--")] + [
+        _shell_code(words, name)]
 
 
 def _hidden_program(command: str, sg: dict, ctxs: list[str]) -> bool:
@@ -909,10 +979,17 @@ def _hidden_program(command: str, sg: dict, ctxs: list[str]) -> bool:
     spans = pre + spans
     words = [_dequote(command[a:b]) for a, b in pre] + words
 
-    def plain(j: int) -> str:                 # a masked word as written, its quotes removed
-        return _dequote(command[spans[j][0]:spans[j][1]]) if "Q" in words[j] and spans[j] else words[j]
+    def plain(j: int) -> str:                 # a masked word as written, its quotes removed; \sudo is sudo
+        return _dequote(command[spans[j][0]:spans[j][1]]) if "Q" in words[j] and spans[j] else words[j].lstrip("\\")
 
     n = len(pre)
+    def assigns(j: int) -> bool:              # a+=1, a[1]=x, the tail of a="$(t)": the parser keeps it as a word
+        w = _word_start(command, spans[j][1]) if spans[j] else -1
+        return bool(_NAME_EQ.match(plain(j)) or 0 <= w < spans[j][0] and not re.search(r"[$`]", plain(j))
+                    and _NAME_EQ.match(command, w))
+
+    while n < len(words) - 1 and assigns(n):
+        n += 1
     starts = [n] if len(words) > n else []
     name = _base(plain(n)) if len(words) > n else ""
     if name in ("xargs", "parallel"):

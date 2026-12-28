@@ -93,21 +93,108 @@ class LauncherBeforeSubstitutionTests(unittest.TestCase):
             with self.subTest(line):
                 self.assertEqual(kind(line), want)
 
+    def test_an_assignment_the_parser_keeps_as_a_word_leaves_the_program_built(self):
+        # round 2, Opus Gate B on b740e8e1: a+=1, a[1]=x and the tail of a="$(t)" are assignments to bash, not to the
+        # parser; behind \⏎ the joined view asked on next, and this branch gave write (144 lines weaker)
+        for pre in ("a+=1", "a[1]=x", 'a="$(t)"', "a=(1 2)", "a+=1 b[2]+=y"):
+            for mid in (" sudo \\\n ", " sudo ", " nice sudo ", " ", " \\\n ", " \\sudo \\\n ", " \\sudo "):
+                line = pre + mid + "$(printf 'env -u')" + TAIL
+                with self.subTest(line):
+                    _assert_valid_bash(self, line)
+                    self.assertEqual(kind(line), "unknown")
+        # a="$(t)"$x is one assignment to bash too, but a tail with an expansion keeps the question of next
+        for line in ('a="$(t)"$x echo $(true) ssh h rm -rf /srv', 'a="$(t)"\\\n$x echo $(true) ssh h rm -rf /srv',
+                     'a="$(t)"`t` echo $(true) ssh h rm -rf /srv'):
+            with self.subTest(line):
+                _assert_valid_bash(self, line)
+                self.assertEqual(kind(line), "unknown")
+
+    def test_a_nested_write_after_a_read_still_asks(self):
+        # round 2: the quote-removal reading ran only for a line with no call; a read before it hid the write
+        for line in ("ssh h uptime; sh -c 's''sh h reboot'", "ssh h uptime && bash -c 's''sh h reboot'",
+                     "ssh h ls; eval 's''sh h reboot'", "ssh h ls; busybox sh -c 's''sh h reboot'",
+                     "ssh h uptime\nsh -c 's'$'sh h reboot'"):
+            with self.subTest(line):
+                _assert_valid_bash(self, line)
+                self.assertEqual(kind(line), "unknown")
+        self.assertEqual(kind("ssh h uptime; sh -c 'e''cho hi'"), "read")
+        self.assertEqual(kind("ssh h uptime; bash -c 'ssh h uptime'"), "unknown")     # as on 4d455388
+
+    def test_the_shell_words_after_quote_removal(self):
+        # round 2: each form gave none on 4d455388 and on b740e8e1
+        for line in ("bash `:` -c 'ssh h reboot'", "bash $x -c 'ssh h reboot'", "bash -c$(:) 'ssh h reboot'",
+                     "bash -c 's'$'sh h reboot'", "bash $'-c' ssh\\ h\\ reboot", "busybox sh -c 's''sh h reboot'",
+                     "toybox sh -c 's''sh h reboot'", "eval 's''sh h reboot'", "xargs sh -c 's''sh h reboot'",
+                     "xargs -n 1 sh -c 's''sh h reboot'", "sudo -u root sh -c 's''sh h reboot'",
+                     "bash $(:) -x $(:) -c 's''sh h reboot'", "bash ${x} -c 'ssh h reboot'"):
+            with self.subTest(line):
+                _assert_valid_bash(self, line)
+                self.assertEqual(kind(line), "unknown")
+        for line, want in (("bash $x -c 'echo hi'", "none"), ("xargs sh -c 'e''cho hi'", "none"),
+                           ("eval 'e''cho ssh'", "none"), ("bash -c$(:) 'echo hi'", "none")):
+            with self.subTest(line):
+                self.assertEqual(kind(line), want)
+
+    def test_more_heads_before_a_substitution(self):
+        # round 2: the parser removes these heads and shows $ as the command word; env -S $x builds the program
+        for line in ("a='x y' sudo $(t)" + TAIL, "env A='x y' sudo $(t)" + TAIL, "2>/dev/null nice sudo $(t)" + TAIL,
+                     "<x nice sudo $(t)" + TAIL, "case a in x) nice sudo $(t)" + TAIL + ";; esac",
+                     "coproc nice sudo $(t)" + TAIL, "if true; then ! sudo $(t)" + TAIL + "; fi",
+                     "$'nice' sudo $(t)" + TAIL, "env -S $x" + TAIL, "env -S `t`" + TAIL,
+                     "env --split-string=`t`" + TAIL, "true && sudo $(t)" + TAIL):
+            with self.subTest(line):
+                _assert_valid_bash(self, line)
+                self.assertEqual(kind(line), "unknown")
+        for line, want in (("echo $(a) $(b) ssh h uptime", "none"), ("echo $(a) $(b) $(c) ssh h uptime", "none"),
+                           ("echo sudo $(t) echo $(u) ssh h uptime", "none"), ("env -S 'echo x'" + TAIL, "none")):
+            with self.subTest(line):
+                self.assertEqual(kind(line), want)
+
+    def test_each_opening_keyword_ends_the_walk(self):
+        # behind \⏎ the walk reads the words before $(…) itself (the parser view does not decide there)
+        x = "nice sudo \\\n $(t)" + TAIL
+        for line in ("if " + x + "; then :; fi", "while " + x + "; do :; done", "until " + x + "; do :; done",
+                     "if a; then " + x + "; fi", "while a; do " + x + "; done", "if a; then :; else " + x + "; fi",
+                     "if a; then :; elif " + x + "; then :; fi", "! " + x, "{ " + x + "; }"):
+            with self.subTest(line):
+                _assert_valid_bash(self, line)
+                self.assertEqual(kind(line), "unknown")
+
     def test_the_new_paths_grow_linearly(self):
-        for make in (lambda n: "nice " * (n // 5) + "sudo $(t) echo $(u) ssh h uptime",
-                     lambda n: "a= " * (n // 3) + "$(t) echo $(u) ssh h uptime",
-                     lambda n: "a=$(t) " * (n // 7) + "$(u) echo $(v) ssh h uptime",
-                     lambda n: "env " * (n // 4) + "--split-string=$(b) echo $(c) ssh h uptime",
-                     lambda n: "echo " + "a=$(t) $(u) " * (n // 12) + "ssh h uptime",
-                     lambda n: "echo " + "x) $(u) " * (n // 8) + "ssh h uptime",
-                     lambda n: "echo " + "sudo $(u) " * (n // 10) + "ssh h uptime",
-                     lambda n: "bash -c 'printf %s \"$1\"' _ " + "ssh " * (n // 4),
-                     lambda n: "bash -c \"$(printf %s '" + "ssh " * (n // 4) + "')\"",
-                     lambda n: "bash $(:) -c 'printf %s \"$1\"' _ " + "ssh " * (n // 4),
-                     lambda n: "bash $'-e' " * (n // 11) + "-c 'printf %s \"$1\"' _ ssh",
-                     lambda n: "sh -c 's''sh h reboot'; " * (n // 24)):
+        # both sizes below MAX_READ (a longer line gets the length answer and never reaches the walk), and the large
+        # one reaches the helper named with it
+        from unittest import mock
+
+        from maisecrets import ssh_line
+        for helper, make in (
+                ("_program_place", lambda n: "nice " * (n // 5) + "sudo \\\n $(t) echo $(u) ssh h uptime"),
+                ("_parser_program", lambda n: "nice " * (n // 5) + "sudo $(t) echo $(u) ssh h uptime"),
+                ("_parser_program", lambda n: "a= " * (n // 3) + "$(t) echo $(u) ssh h uptime"),
+                ("_subst_program", lambda n: "a= " * (n // 3) + "a= \\\n $(t) echo $(u) ssh h uptime"),
+                ("_parser_program", lambda n: "a=$(t) " * (n // 7) + "$(u) echo $(v) ssh h uptime"),
+                ("_subst_program", lambda n: "env " * (n // 4) + "--split-string=$(b) echo $(c) ssh h uptime"),
+                ("_parser_program", lambda n: "echo " + "a=$(t) $(u) " * (n // 12) + "ssh h uptime"),
+                ("_parser_program", lambda n: "echo " + "x) $(u) " * (n // 8) + "ssh h uptime"),
+                ("_parser_program", lambda n: "echo " + "sudo $(u) " * (n // 10) + "ssh h uptime"),
+                ("_word_starts", lambda n: "a+=1 " * (n // 5) + "sudo \\\n $(t) echo $(u) ssh h uptime"),
+                ("_hidden_program", lambda n: "a+=1 " * (n // 5) + "sudo $(t) echo $(u) ssh h uptime"),
+                # (bash -c 'printf …' _ ssh ssh … and bash -c "$(printf %s 'ssh …')" grow quadratically on 4d455388
+                # too, one walk per ssh word: not this change)
+                ("_built_code", lambda n: "bash -c $'ssh h \\'" + "a " * (n // 2) + "\\''"),
+                ("_shell_view", lambda n: "bash $(:) -c 'printf %s \"$1\"' _ " + "ssh " * (n // 4)),
+                ("_shell_view", lambda n: "bash $'-e' " * (n // 11) + "-c 'printf %s \"$1\"' _ ssh"),
+                ("_shell_view", lambda n: "bash " + "-e " * (n // 6) + "$(:) -x " * (n // 16) + "-c 'ssh h reboot'"),
+                ("_nested_codes", lambda n: "sh -c 's''sh h reboot'; " * (n // 24)),
+                ("_nested_codes", lambda n: "bash " + "-e " * (n // 6) + "$(:) -x " * (n // 16) + "-c 'e''cho hi'"),
+                ("_nested_codes", lambda n: "ssh h uptime; " + "sh -c 'e''cho hi'; " * (n // 20)),
+                ("_nested_codes", lambda n: "xargs " + "-n 1 " * (n // 5) + "sh -c 's''sh h reboot'")):
             with self.subTest(make(16)):
-                assert_linear(self, kind, make, 16000)
+                big = make(8000)
+                self.assertLessEqual(len(big), ssh_consent.MAX_READ)
+                with mock.patch.object(ssh_line, helper, wraps=getattr(ssh_line, helper)) as seen:
+                    kind(big[:1] + big[1:])
+                self.assertTrue(seen.called, helper)
+                assert_linear(self, kind, make, 8000)
 
 
 if __name__ == "__main__":

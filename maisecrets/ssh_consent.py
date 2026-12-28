@@ -1996,6 +1996,9 @@ def _outer_at(command: str, segs: list[dict], k: int, first: list) -> "int | Non
     opener = segs[k - 1]["start"] - 2
     if opener < 0 or command[opener:opener + 2] != "$(":
         return None
+    from .ssh_line import _parser_program, _program_place, _subst_program
+    if _parser_program(command, segs, k, opener):
+        return _DYN                          # a='x y' sudo $(t), 2>x nice $(t) (#301)
     p, joined = opener, False
     while p and command[p - 1].isspace():    # \f \v … are no blank to bash: _dynamic_word asks for such a word
         if command[p - 1] == "\n":
@@ -2006,7 +2009,6 @@ def _outer_at(command: str, segs: list[dict], k: int, first: list) -> "int | Non
                 return _DYN                  # a line break ends the command as ; does (#291: echo a⏎$(true) ssh …)
             p, joined = p - 1, True          # a backslash continues the line: both are blank
         p -= 1
-    from .ssh_line import _program_place, _subst_program
     if p and command[p - 1] == "=":
         # x=$(date) ssh web1: an assignment, then the command. a= \⏎ $(t): bash joins a= $(t), so the views differ, ask
         if _subst_program(command, p, opener):
@@ -2090,13 +2092,14 @@ def _container_program_at(words: list[str]) -> int | None:
     return -1
 
 
-def _quiet_continuation(command: str, segs: list[dict], k: int, data_only) -> bool:
+def _quiet_continuation(command: str, segs: list[dict], k: int, data_only, ctxs=None) -> bool:
     """The part k only continues the arguments of a text command that shows them: echo $(date) ssh. Not when the outer
     command is find, git or a container client (find $(pwd) -exec ssh …), nor when the line pipes or writes the
     text on (echo $(true) ssh web1 | sh; Opus, review round 4)."""
     outer = _continues_args(command, segs, k)
-    if outer is None or _base(outer.get("cmd", "")) not in _TEXT_SAFE_CMDS or not data_only(outer):
-        return False
+    if outer is None or _base(outer.get("cmd", "")) not in _TEXT_SAFE_CMDS or not data_only(outer) or ctxs and \
+            _dynamic_word(command, outer, ctxs):
+        return False                         # env -S $x echo $(t) ssh: x names the program (#301)
     tail = segs[k]
     if ">" in _HARMLESS_REDIRECT.sub(" ", command[tail["start"]:tail["end"]]):
         return False
@@ -3150,7 +3153,7 @@ def _classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | 
         if re.match(r"\s*command\s+-[vV]\b", command[sg["start"]:sg["end"]]):
             continue                         # command -v ssh: a lookup, the program does not start
         if _quiet_continuation(command, segs, segs.index(sg), lambda o: o.get("cmd") in _DATA_CMDS and ">" not in
-                               _HARMLESS_REDIRECT.sub(" ", _plain(command, ctxs, o))):
+                               _HARMLESS_REDIRECT.sub(" ", _plain(command, ctxs, o)), ctxs):
             continue                         # echo $(date) ssh: an argument of echo, not a command
         text = command[sg["start"]:sg["end"]]
         local = _program_change(text, cmd, words[0] if words else "")
@@ -3364,16 +3367,14 @@ def _classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | 
             calls.append(Call(m.group(0), "", "unknown", why + _source_note(segs),
                               getattr(why, "cat", "") if m.group(0).lower() in _FORM_WORDS else "transport"))
             break
-    if not calls:
-        for i, sg in enumerate(segs):        # fish -C'ssh …': the code is glued to the option (codex, round 7)
-            name, words = _moved("_shell_words")(command, segs, ctxs, i) or (_base(sg.get("cmd", "")), sg.get(
-                "words") or [])
-            if name in _SHELLS:              # sh -c 's''sh …': no ssh word in the text, only in the code (#300)
-                glued = [w[2:] for w in words[1:] if re.match(r"-[cC].", w) and not w.startswith("--")]
-                if any(classify(code, parse).kind != "none" for code in glued + [_shell_code(words, name)]):
-                    calls.append(Call("ssh", "", "unknown", "an ssh-family start in the code of a nested shell",
-                                      "form"))
-                    break
+    if all(c.kind != "unknown" for c in calls):
+        for i, sg in enumerate(segs):        # fish -C'…', sh -c 's''sh …': ssh only in the code (codex round 7, #300)
+            if calls and (any(a <= sg["start"] < b for a, b in spans)
+                          or _TOKEN_RE.search(command, sg["start"], sg["end"])):
+                continue
+            if any(classify(c, parse).kind != "none" for c in _moved("_nested_codes")(command, segs, ctxs, i)):
+                calls.append(Call("ssh", "", "unknown", "an ssh-family start in the code of a nested shell", "form"))
+                break
     if not calls:
         return Verdict("none")
     worst = max(calls, key=lambda c: _RANK[c.kind])
