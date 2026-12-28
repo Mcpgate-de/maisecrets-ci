@@ -383,13 +383,56 @@ class FindWalkWorkTests(unittest.TestCase):
                                ("echo a \\; ", "echo ssh \\; ", ""), ("find . ", "-exec grep ssh {} + ", ""),
                                ("xargs find . ", "-exec grep ssh {} + ", ""),
                                ("find . \\; ", "-exec grep ssh {} + ", ""),
-                               ("echo $(true) ", "ssh ", ""), ("alias x=y; echo ", "ssh ", "")):
+                               ("echo $(true) ", "ssh ", ""), ("alias x=y; echo ", "ssh ", ""),
+                               ("xargs find . ", "-c 'echo ssh' ", "")):
             def make(count, pre=pre, unit=unit, suf=suf):
                 return pre + unit * count + suf
 
             n = (8000 - len(pre) - len(suf)) // len(unit)
             with self.subTest(pre=pre, unit=unit, suf=suf):
                 assert_linear(self, kind, make, n)
+
+    def test_each_legacy_clause_ends_at_the_first_end_after_it(self):
+        text = "find . -exec a {} \\; -exec b {} + -exec c \\;"
+        view = ssh_line._VIEW[0]
+        ssh_line._VIEW[0] = "legacy"
+        try:
+            clauses = ssh_line._find_clause_list(text, [""] * len(text))
+        finally:
+            ssh_line._VIEW[0] = view
+        self.assertEqual([(w, text[p:e].strip()) for w, p, e in clauses], [("a", "a {}"), ("b", "b {}"), ("c", "c")])
+
+    def test_the_files_a_part_writes_are_read_once_for_the_part(self):
+        calls = []
+        real = ssh_consent._write_runs_part
+
+        def counted(*args):
+            calls.append(args[4])
+            return real(*args)
+
+        ssh_consent._write_runs_part = counted
+        try:
+            self.assertEqual(kind("echo \\; " + '"ssh" ' * 200 + "> f"), "write")
+        finally:
+            ssh_consent._write_runs_part = real
+        self.assertTrue(calls)
+        self.assertLess(len(calls), 20, "once for each writer and view, not once for each word")
+
+    def test_the_code_options_of_a_part_are_read_once_for_the_part(self):
+        codes = []
+        real = ssh_consent.classify
+
+        def counted(text, *args, **kw):
+            codes.append(text)
+            return real(text, *args, **kw)
+
+        ssh_consent.classify = counted
+        try:
+            self.assertEqual(real("xargs find . " + "-c 'echo ssh' " * 100, parse).kind, "none")
+        finally:
+            ssh_consent.classify = real
+        self.assertTrue(codes.count("echo ssh"))
+        self.assertLess(codes.count("echo ssh"), 20, "once for each part and view, not once for each word")
 
     def test_repeated_plus_clauses_reach_the_new_view(self):
         line = "find . " + "-exec grep ssh {} + " * 100
