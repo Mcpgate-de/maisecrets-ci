@@ -2,7 +2,7 @@
 belief = "c21-a-find-program-is-read-without-its-quotes"
 control = "C21"
 serves = ["M3.4"]
-statement = "With ssh_consent on, the program of a find -exec, -execdir, -ok or -okdir clause is read with its quotes and backslashes removed: find . -exec \\ssh h reboot \\;, -exec s''sh h, -exec \"ssh\" h, -exec $'ss'h h, -exec env s''sh h and -exec \\sh -c 'ssh h reboot' ask (unknown), also under xargs, in bash -c and after a read of the line (ssh h uptime; find …). Before (and on next), \\ssh and \\sh asked nothing (#299, Gate B on 26a62598 and 81f3a516)."
+statement = "With ssh_consent on, the program of a find -exec, -execdir, -ok or -okdir clause is read with its quotes and backslashes removed: find . -exec \\ssh h reboot \\;, -exec s''sh h, -exec \"ssh\" h, -exec $'ss'h h, -exec env s''sh h and -exec \\sh -c 'ssh h reboot' ask (unknown), also under xargs, in bash -c and after a read of the line (ssh h uptime; find …). A quoted word of a clause that is an ssh-family name, or starts with one and a space, asks whatever launcher options stand before it (sudo --user root s''sh, env -S 's''sh h'), also in backticks, for $'find' and gfind. Before (and on next), \\ssh and \\sh asked nothing (#299, Gate B on 26a62598 and 81f3a516)."
 runner = [
   "tests/test_ssh_find_exec_clauses.py::FindLaterClauseTests::test_a_program_name_with_quotes_or_backslashes_is_read",
 ]

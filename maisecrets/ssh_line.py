@@ -358,11 +358,12 @@ def _inert_text(command: str, segs: list[dict], ctxs: list[str], pos: int) -> bo
     if _NESTED[("value", ctx, value)]:
         return False                             # a commit message, a request body: a setting in any spelling asks
     words, cmd = seg.get("words") or [], _base(seg.get("cmd", ""))
-    part = ("part", command, seg["start"], seg["end"], len(segs), _VIEW[0], _sh_view())   # once per part (Gate B r6)
+    part = ("part", command, seg["start"], seg["end"], len(segs), _VIEW[0], _sh_view(), _DEPTH[0])   # once per part
     if part not in _NESTED:
         k = _part_index(segs, seg)
-        _NESTED[part] =(k, _line_holds(command, segs, ctxs, k), _echo_inert(command, segs, ctxs, seg, k, words, cmd)
-                         if cmd in ("echo", "printf", "jq") else None)
+        holds = _line_holds(command, segs, ctxs, k)      # the echo check only where the line holds (codex r7)
+        _NESTED[part] = (k, holds, _echo_inert(command, segs, ctxs, seg, k, words, cmd)
+                         if holds and cmd in ("echo", "printf", "jq") else None)
     k, holds, echo = _NESTED[part]
     if not holds:
         return False
@@ -625,9 +626,10 @@ def _find_clauses(text: str, ctxs: list[str], word: str, parse: Parser) -> bool:
     """A find -exec clause starts the word: its program is the word, or a shell or launcher whose clause starts it.
     The view of next (#299) finds the openers and the ends as next does, in the raw text; the new view reads whole
     words with their quotes removed: an end is ;, or + after {} (for -exec and -execdir only), and a part whose words
-    are not certain asks. A clause with no end overlaps the next ones: past 4 times the part read, the line asks
-    (#295). Each walk is linear: no rest of the part is copied, and each scan for the word counts against the budget."""
-    budget = 4 * len(text)                   # for each view: a line reads at most 8 times its length (r6)
+    are not certain asks. A clause with no end overlaps the next ones: when the clause spans this call reads pass 4
+    times the part, the line asks (#295). No rest of the part is copied, and each scan for the word is charged too.
+    The bound is on the spans charged in one call; the tests measure the growth of whole lines up to 8 KB."""
+    budget = 4 * len(text)                   # charged clause spans of this call (one call for each view and word)
     _FIND_WORK[0] += len(text)
     clauses = _find_clause_list(text, ctxs)
     if clauses is None:
@@ -654,34 +656,54 @@ def _find_quoted_start(command: str, sg: dict, ctxs: list[str]) -> str:
     text = command[a:b]
     if not re.search(r"[\\'\"]", text):
         return ""
-    spans = [(m.start(), m.group(0)) for m in re.finditer(r"\S+", text)]
-    at = {s: k for k, (s, _) in enumerate(spans)}
-    walked: dict[int, str] = {}              # the outcome of a walk from each word: each word is walked once
-    for _, p, _ in _find_clause_list(text, ctxs[a:b]) or []:
-        i, path = at.get(p, len(spans)), []
-        while i < len(spans) and i not in walked:    # find . -exec env s''sh h: the program after its launchers
-            path.append(i)
-            w = spans[i][1]
-            if re.search(r"\$'[^']*\\", w):
-                walked[i] = "ssh"            # $'\x73sh': an escape this check does not decode asks (Gate B r6)
-                break
-            name = _base(_bare(w))
-            if name in SSH_CMDS or name not in _LAUNCHERS | _FIND_LAUNCHERS:
-                walked[i] = name if name in SSH_CMDS else ""
-                break
-            i += 1                           # its options, settings and a duration (sudo -u r, env A=1, timeout 5)
-            while i < len(spans) and re.match(r"-|[A-Za-z_]\w*=|\d[\d.]*[smhd]?$", spans[i][1]):
-                path.append(i)
-                i += 2 if spans[i][1] in _LAUNCHER_ARG_OPTS else 1
-        found = walked.get(i, "") if i < len(spans) else ""
-        for k in path:
-            walked.setdefault(k, found)
-        if found:
-            return found
+    # Gate B r7: no walk over the options of a launcher (sudo --user root, env -S '…', timeout --signal KILL 5): a
+    # quoted word of a clause that is an ssh-family name, or starts with one and a space (sh -c 's''sh h'), asks.
+    # One pass over the words of the part; a clause finds its first such word by a binary search.
+    words = _top_words(text, ctxs[a:b]) or [(m.start(), m.end()) for m in re.finditer(r"\S+", text)]
+    hits: list[tuple[int, str]] = []
+    for s, e in words:
+        w = text[s:e]
+        if not re.search(r"[\\'\"]", w):
+            continue                         # a plain ssh word: the walk over the words reads it
+        if re.search(r"\$'[^']*\\", w):
+            hits.append((s, "ssh"))          # $'\x73sh': an escape this check does not decode asks (Gate B r6)
+            continue
+        name = _base(_bare(w).strip().split(None, 1)[0]) if _bare(w).strip() else ""
+        if name in SSH_CMDS:
+            hits.append((s, name))
+    if not hits:
+        return ""
+    starts = [s for s, _ in hits]
+    for first, p, stop in _find_clause_list(text, ctxs[a:b]) or []:
+        if _base(_bare(first)) in _TEXT_SAFE_CMDS:
+            continue                         # find . -exec grep 'ssh' {} +: a data command starts nothing
+        k = bisect.bisect_left(starts, p)
+        if k < len(hits) and hits[k][0] < stop:
+            return hits[k][1]
     return ""
 
 
-_LAUNCHER_ARG_OPTS = {"-u", "-g", "-n", "-C", "-p", "-U", "-s", "-k", "-S", "-h", "-D", "-r", "-t"}
+def _find_codes(command: str, segs: list[dict], ctxs: list[str]) -> list[str]:
+    """The code that the line runs and that names find: the text in backticks (echo `find …`) and the -c code of a
+    shell (bash -c "find . -exec s''sh h \\;"). The parser cuts $(…) into parts, not backticks or -c code (r7)."""
+    from .ssh_consent import _FIND_WORD
+    codes, i, n = [], 0, len(ctxs)
+    while i < n:
+        if ctxs[i] != "backtick":
+            i += 1
+            continue
+        j = i
+        while j < n and ctxs[j] == "backtick":
+            j += 1
+        inner = command[i:j].strip("`")
+        if _FIND_WORD.search(inner):
+            codes.append(inner)
+        i = j
+    for sg in segs:
+        words = sg.get("words") or []
+        if _base(sg.get("cmd", "")) in _SHELLS:
+            codes += [c for w, c in zip(words[1:], words[2:]) if w == "-c" and _FIND_WORD.search(c)]
+    return [c for c in dict.fromkeys(codes) if c != command]
 
 
 def _bare(word: str) -> str:
@@ -1204,7 +1226,7 @@ def _quoted_strings(text: str) -> "list[tuple[str, str]]":
 
 from .ssh_consent import (  # noqa: E402
     _ALIAS_RE, _COPY_ARG, _COPY_PORT, _COPY_RETARGET, _DAEMON_RE, _HOST_RE, _SPEC_RE, _SSHFS_PROGRAM, _URI_RE, _USER_RE,
-    _o_option, _one)
+    _o_option, _one, _DEPTH, _root)
 
 
 def _part_at(segs: list[dict], pos: int) -> "tuple[int, dict | None]":
@@ -1291,7 +1313,7 @@ def _open_substitution_runs(command: str, ctxs: list[str], pos: int, raw: str, p
         close = tick_at[j] if j < len(tick_at) else -1
     if not still_open or ctxs[opener] == "sq":
         return False
-    hit = ("subst-at", command, opener, close, raw)
+    hit = ("subst-at", command, opener, close, raw, _DEPTH[0], id(_root(parse)), _VIEW[0], _sh_view())   # classify()
     if hit not in _NESTED:                   # once per substitution and word, not once per mention in it
         inner = command[opener + (2 if command[opener] == "$" else 1):close if close > 0 else len(command)]
         inner_head = _HEAD_ASSIGN.match(inner)

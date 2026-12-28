@@ -1844,6 +1844,7 @@ def _find_runs(command: str, seg: dict, ctxs: list[str], word: str, parse: Parse
 
 _FIND_WORK = [0]                                 # the characters the find walk read, for the test of #299
 _FIND_LAUNCHERS = _LAUNCHERS | {"busybox", "toybox"}     # busybox find, busybox xargs find (#299)
+_FIND_NAMES = {"find", "gfind"}
 
 
 def _write_runs(command: str, ctxs: list[str], segs: list[dict], writers: list[dict], after: int, raw: str) -> str:
@@ -2225,6 +2226,7 @@ _copy_call = _moved("_copy_call")
 _alias_at = _moved("_alias_at")
 _open_substitution_runs = _moved("_open_substitution_runs")
 _bare = _moved("_bare")
+_find_codes = _moved("_find_codes")
 _part_at = _moved("_part_at")
 _part_index = _moved("_part_index")
 _in_git_message = _moved("_in_git_message")
@@ -2276,11 +2278,14 @@ def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match",
             _Why(f"'{raw}' in a comment whose end this hook cannot be sure of", "none")
     # 1. a command substitution starts it, also in double quotes, in zsh's ${(e)…} and in a -v array subscript
     before = re.sub(r"[\s\"']", "", command[max(0, pos - 16):pos])
-    if "${(e)" not in command:
+    zsh_e = _NESTED.get(("zsh-e", command))
+    if zsh_e is None:                        # once per text, not a scan of the text per word (codex r7)
+        zsh_e = _NESTED[("zsh-e", command)] = "${(e)" in command
+    if not zsh_e:
         before = re.sub(r"\\[`$]", "", before)        # "use \`ssh\` config": an escaped backtick is text
     before = before.replace("\\", "")
     own_part = command[seg["start"]:seg["end"]] if seg else command
-    evaluated = lambda: "${(e)" in command or re.search(  # noqa: E731 - only where it decides, not once per word
+    evaluated = lambda: zsh_e or re.search(  # noqa: E731 - only where it decides, not once per word
         r"(?:^|[\s;&|(])(?:printf|test|\[\[?)\s+(?:-\w+\s+)*-v\b", re.sub(r"['\"]", "", own_part)) \
         or re.match(r"\s*(?:let|(?:declare|typeset|local|readonly)\s+(?:-\w+\s+)*-\w*i\w*)\b",
                     own_part)   # let 'a[$(…)]', declare -i 'n=a[$(…)]': bash evaluates the subscript (#16)
@@ -2397,7 +2402,8 @@ def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match",
     elif cmd not in _DATA_CMDS | _LOOKS_UP | _INTERPRETERS:
         # quoted code that another program runs: sg docker -c '…', nix-shell --run "…", op run -- '…'. A word with no
         # space is a name, not code (tox -e ssh); an interpreter's code is outside C21 (python3 -c 'ssh = 1')
-        key = ("codes", command, seg["start"] if seg else -1, raw, _VIEW[0], _SHELL_VIEW)     # once per part (r6)
+        key = ("codes", command, seg["start"] if seg else -1, raw, _VIEW[0], _SHELL_VIEW, _DEPTH[0],
+               id(_root(parse)))                 # once per part (r6); a classify() verdict: its depth and parser (r7)
         if key not in _NESTED:               # each code once: xargs find with 300 -c clauses (#299)
             _NESTED[key] = any(classify(c, parse).kind != "none" for c in dict.fromkeys(
                 c for w, c in zip(words[1:-1], words[2:]) if w in _CODE_OPTIONS and raw in c and " " in c
@@ -3112,7 +3118,8 @@ def _classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | 
             return Verdict(worst.kind, loop_calls, worst.why)
     if len(command) > MAX_READ:
         low = command.lower()
-        if _TOKEN_RE.search(command) or ".ss" in low:
+        if _TOKEN_RE.search(command) or ".ss" in low or _TOKEN_RE.search(_bare(command)) or re.search(
+                r"\$'[^']*\\", command):     # s''sh and $'\x73sh' fail closed too (codex r7)
             return Verdict("unknown", [Call("ssh", "", "unknown", f"a command over {MAX_READ} characters that names "
                                                                "ssh; maisecrets does not read it", "length")],
                            f"a command over {MAX_READ} characters that names ssh")
@@ -3357,12 +3364,16 @@ def _classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | 
     for sg in () if any(_RANK[c.kind] >= _RANK["unknown"] for c in calls) else segs:     # find . -exec s''sh h:
         # no ssh word shows; also after a read of its own (ssh h uptime; find …: codex on 81f3a516)
         words = sg.get("words") or []
-        if _base(sg.get("cmd", "")) == "find" or _VIEW[0] == "new" and _base(sg.get("cmd", "")) in _FIND_LAUNCHERS \
-                and "find" in map(_base, words[1:]):
+        cmd = _base(_bare(sg.get("cmd", ""))).lstrip("$")             # $'find', gfind (r7)
+        if cmd in _FIND_NAMES or _VIEW[0] == "new" and cmd in _FIND_LAUNCHERS and any(
+                _base(_bare(w)) in _FIND_NAMES for w in words[1:]):
             name = _find_quoted_start(command, sg, ctxs)
             if name:
                 calls.append(Call(name, "", "unknown", f"'{name}' started by find, its name in quotes", "form"))
                 break
+    if all(_RANK[c.kind] < _RANK["unknown"] for c in calls) and any(
+            _RANK[classify(code, parse).kind] >= _RANK["unknown"] for code in _find_codes(command, segs, ctxs)):
+        calls.append(Call("ssh", "", "unknown", "an ssh-family start by a find in code that the line runs", "form"))
     if not calls:
         for sg in segs:                      # fish -C'ssh …': the code is glued to the option (codex, round 7)
             words = sg.get("words") or []
