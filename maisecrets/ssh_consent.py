@@ -439,7 +439,7 @@ def _code_word_at(text: str, ctxs: list[str], segs: list[dict], q: int, seen: di
     words = plain.split()
     at = max((k for k, w in enumerate(words) if _base(w).lstrip("=") in _SHELLS), default=-1)
     seen["last"] = (start, at >= 0 and len(words) - at <= _CODE_WORDS + 1 and
-                    _shell_code(words[at:] + ["\x00"], _base(words[at])) == "\x00")
+                    "\x00" in _shell_code(words[at:] + ["\x00"], _base(words[at])).split("\n"))
     return seen["last"][1]
 
 
@@ -1612,7 +1612,7 @@ _CONFIG_WORD_RE = re.compile(r"GIT_SSH|sshCommand|RSYNC_RSH|DOCKER_HOST", re.I)
 # assignment, docker -H or a context of its own is another word of the command and is read on its own. A variable after
 # the scheme names a path or a port, never a scheme; anything else (ssh://, a variable as the value) still asks
 _LOCAL_DOCKER_HOST = re.compile(r"=[\"']?(?:unix|npipe|tcp)://", re.I)
-_SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "fish", "ash", "mksh"}
+_SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "fish", "ash", "mksh", "yash", "posh", "csh", "tcsh"}
 # a program that starts the program named in its arguments (sudo and doas the parser strips itself)
 _LAUNCHERS = {"env", "xargs", "timeout", "nohup", "exec", "nice", "ionice", "chrt", "setsid", "stdbuf", "command",
               "builtin", "time", "watch", "caffeinate", "flock", "sshpass", "script", "tmux", "screen", "parallel",
@@ -1728,34 +1728,6 @@ def _git_runs(words: list[str]) -> bool:
         or sub == "bisect" and rest[:1] == ["run"] or sub == "submodule" and "foreach" in rest \
         or sub == "difftool" and any(w.startswith("--extcmd") for w in rest) \
         or sub == "config" and any(w.startswith("!") or _GIT_PROGRAM_KEY.match(w) for w in rest)
-
-
-def _shell_code(words: list[str], shell: str = "") -> str:
-    """The code of `sh -c CODE`, `bash -lc -- CODE`, `fish -C CODE`, `--command=CODE`: the first word after the
-    options, when one of them runs code (fish's -C and --init-command; codex, review round 3 of #15)."""
-    k, has_c, parts, code = 1, False, [], ""
-    code_short = "cC" if shell == "fish" else "c"
-    while k < len(words) and words[k].startswith(("-", "+")) and len(words[k]) > 1:
-        w = words[k]
-        if w.startswith(("--command=", "--init-command=")):
-            code = w.split("=", 1)[1]
-            break
-        if w in ("--command", "--init-command") and k + 1 < len(words):
-            code = words[k + 1]
-            break
-        if shell == "fish" and w in ("-C", "-c") and k + 1 < len(words):
-            parts.append(words[k + 1])       # fish -C 'set …' -c 'ssh …' runs both; read in a loop (#288)
-            k, has_c = k + 2, False
-            continue
-        if not w.startswith("--") and any(ch in w[1:] for ch in code_short):
-            has_c = True
-        k += 2 if w in ("-o", "+o", "-O", "+O", "--rcfile", "--init-file") or _SHELL_VIEW and re.match(
-            r"[-+]\w*[oO]$", w) else 1           # -euo pipefail, in the second view only (#288)
-    else:
-        code = words[k] if has_c and k < len(words) else ""
-    for part in reversed(parts):
-        code = part + ("\n" + code if code else "")
-    return code
 
 
 def _runs_its_input(sg: dict) -> bool:
@@ -2226,6 +2198,8 @@ _alias_at = _moved("_alias_at")
 _open_substitution_runs = _moved("_open_substitution_runs")
 _bare = _moved("_bare")
 _find_codes = _moved("_find_codes")
+_shell_code = _moved("_shell_code")             # one reader of the options of a shell (r9)
+_deny_text = _moved("_deny_text")
 _find_clause_code = _moved("_find_clause_code")
 _run_starts = _moved("_run_starts")
 _part_at = _moved("_part_at")
@@ -2992,6 +2966,9 @@ def classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | N
         if key not in _NESTED:                   # #288: a nested script is read once per call, not once per mention
             if _DEPTH[0] >= _NEST_MAX:           # eval eval … ssh: one level per eval (RecursionError before)
                 return _deep()
+            _DEPTH[2] += len(command)            # the nested text of one call: twice its line (codex r9)
+            if _DEPTH[2] > _DEPTH[3]:
+                return _deep(command)
             _DEPTH[0] += 1
             try:
                 _NESTED[key] = _read(command, parse, quiet_path)
@@ -2999,7 +2976,7 @@ def classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | N
                 _DEPTH[0] -= 1
         v = _NESTED[key]
         return Verdict(v.kind, [dataclasses.replace(c) for c in v.calls], v.why)
-    _ENV_CACHE, _CWD, _DEPTH[0], _DEPTH[1] = {}, cwd, 0, 0
+    _ENV_CACHE, _CWD, _DEPTH[:] = {}, cwd, [0, 0, 0, _NEST_BYTES * len(command) + MAX_READ // 2]
     try:
         try:
             verdict = _read(command, parse, quiet_path)
@@ -3052,8 +3029,9 @@ def _read(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | None
     try:
         _VIEW[0] = "legacy"
         verdict = _with_joined(command, split, quiet_path)
-        if _RANK[verdict.kind] >= _RANK["unknown"] or len(command) > MAX_READ or not _new_view_reads(command, root):
-            return verdict
+        if verdict.kind == "deny" or verdict.kind == "unknown" and not _deny_text(command, [None]) or \
+                len(command) > MAX_READ or not _new_view_reads(command, root):
+            return verdict                   # after an unknown the new view runs only to find a deny (codex r9)
         _DEPTH[1] += len(command)
         if _DEPTH[1] > _SPLIT_BUDGET:            # each admitted text holds a family word (_new_view_reads)
             why = "a line whose new view holds more text than this hook reads"     # the budget of the new view
@@ -3102,8 +3080,9 @@ def _stricter(verdict: Verdict, second: Verdict) -> Verdict:
 _NESTED: dict = {}                               # the verdict of a nested text, for one classify() call
 _WALKS: dict = {}                                # the walks of _continues_args per parts list, for one classify() call
 _SHELL_SPOTS = [0]                               # the line breaks the second view keeps that the first does not
-_DEPTH = [0, 0]                                  # the nested classify() calls open now; the text of #299 reads
+_DEPTH = [0, 0, 0, MAX_READ]                     # nesting now; the text of #299 reads; nested text, its budget
 _NEST_MAX = 32
+_NEST_BYTES = 2                                  # nested text per byte of a line, and 4 KB, then it asks (r9)
 _DEEP_WHY = f"a command nested more than {_NEST_MAX} levels deep, or too deep to read"
 
 
@@ -3362,22 +3341,38 @@ def _classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | 
             calls.append(Call(m.group(0), "", "unknown", why + _source_note(segs),
                               getattr(why, "cat", "") if m.group(0).lower() in _FORM_WORDS else "transport"))
             break
-    for sg in () if any(_RANK[c.kind] >= _RANK["unknown"] for c in calls) else segs:     # find . -exec s''sh h:
-        # no ssh word shows; also after a read of its own (ssh h uptime; find …: codex on 81f3a516)
+    asks = any(_RANK[c.kind] >= _RANK["unknown"] for c in calls)
+    deny_text = [None]                       # after an unknown, only a line with a deny pattern is read on (r9)
+    for sg in segs:                          # find . -exec s''sh h: no ssh word shows; also after a read of its own
         words = sg.get("words") or []
         cmd = _base(_bare(sg.get("cmd", ""))).lstrip("$")             # $'find', gfind (r7)
         if cmd in _FIND_NAMES or _VIEW[0] == "new" and cmd in _FIND_LAUNCHERS and any(
                 _base(_bare(w)) in _FIND_NAMES for w in words[1:]):
-            name = _find_quoted_start(command, sg, ctxs)
+            name = "" if asks else _find_quoted_start(command, sg, ctxs)
             if name:
                 calls.append(Call(name, "", "unknown", f"'{name}' started by find, its name in quotes", "form"))
+                asks = True
+            if asks and not _deny_text(command, deny_text):
+                continue
+            v = _find_clause_code(command, sg, ctxs, parse, asks)   # sh -c 'true; s''sh h' (r8)
+            if v and v.kind == "deny":       # a deny in the code stays (r9)
+                calls += [c for c in v.calls if c.kind == "deny"][:1] or [Call("ssh", "", "deny", v.why)]
                 break
-            if _find_clause_code(command, sg, ctxs, parse):     # sh -c 'true; s''sh h' (r8)
+            if v:
                 calls.append(Call("ssh", "", "unknown", "an ssh-family start in code that find runs", "form"))
+                asks = True
+    if not any(c.kind == "deny" for c in calls) and (not asks or _deny_text(command, deny_text)):
+        for code in _find_codes(command, segs, ctxs):
+            v = classify(code, parse)
+            if v.kind == "deny":
+                calls += [c for c in v.calls if c.kind == "deny"][:1] or [Call("ssh", "", "deny", v.why)]
                 break
-    if all(_RANK[c.kind] < _RANK["unknown"] for c in calls) and any(
-            _RANK[classify(code, parse).kind] >= _RANK["unknown"] for code in _find_codes(command, segs, ctxs)):
-        calls.append(Call("ssh", "", "unknown", "an ssh-family start by a find in code that the line runs", "form"))
+            if _RANK[v.kind] >= _RANK["unknown"] and not asks:
+                calls.append(Call("ssh", "", "unknown", "an ssh-family start by a find in code that the line runs",
+                                  "form"))
+                asks = True
+                if not _deny_text(command, deny_text):
+                    break
     if not calls:
         for sg in segs:                      # fish -C'ssh …': the code is glued to the option (codex, round 7)
             words = sg.get("words") or []
