@@ -358,9 +358,10 @@ class FindWalkWorkTests(unittest.TestCase):
     def test_the_find_walk_reads_each_character_a_bounded_number_of_times(self):
         for unit in ("-exec true \\; ", "-exec sh -c 'echo x' \\; ", "-exec true ", "-exec sh -c 'echo x' ",
                      "-exec sh -c 'echo x' {} + ", "-ok sh -c 'echo x' '{}' + "):
-            for n in (50, 200):                # 200 units stay below the read limit of 8,192 characters
-                line = "find . " + unit * n + "ssh h uptime"
-                with self.subTest(unit=unit, n=n):
+            for n, line in ((n, line) for n in (50, 200)     # 200 units stay below the read limit of 8,192 characters
+                            # the word before the clauses: no clause holds it, so no nested read ends the walk (r10)
+                            for line in ("find . " + unit * n + "ssh h uptime", "find . -name ssh " + unit * n)):
+                with self.subTest(unit=unit, n=n, line=line[:20]):
                     work = self.work(line)
                     self.assertGreaterEqual(work, 1)       # the walk read the part (a count of 0 proves nothing)
                     self.assertLess(work, 8)               # 4 times the part for the budget, and the walk itself
@@ -755,6 +756,20 @@ class ReaderR10Tests(unittest.TestCase):
                      "find . -exec cp ssh x fish -c -- x \\;"):     # the family word stands before the code
             with self.subTest(line=line):
                 self.assertEqual(kind(line), "none")
+
+    def test_the_older_reading_of_a_shell_counts_outside_find(self):
+        # r10 probe: fish -co 'CODE' reads o as the code; the reading before r10 takes the next word, and it counts
+        for line in ("fish -co 'ssh h reboot'", "fish -lco 'ssh h reboot'", "echo x | fish -co 'ssh h'",
+                     "fish -oc x 'ssh h'", "fish -dc x 'ssh h'"):     # fish -oc x: -o takes x, -c the next word
+            with self.subTest(line=line):
+                self.assertEqual(kind(line), "unknown")
+
+    def test_after_an_ask_a_find_code_with_a_deny_is_still_read(self):
+        # r10 probe: after the first unknown, the find code that a later shell or eval runs is read for a deny
+        for line in ("find . -exec s''sh h \\; ; bash -lc \"find . -exec s''sh h 'rm -rf /' \\;\"",
+                     "find . -exec s''sh h \\; ; eval \"find . -exec s''sh h 'rm -rf /' \\;\""):
+            with self.subTest(line=line):
+                self.assertEqual(kind(line), "deny")
 
     def test_a_deny_that_only_the_decoded_code_shows_stays_a_deny(self):
         # codex r10: after an unknown, the check for a deny read the line without its quotes, not as the shell decodes
