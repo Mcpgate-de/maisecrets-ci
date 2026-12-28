@@ -1502,16 +1502,26 @@ def _shell_read(words: list[str], at: int, hi: int, shell: str = "") -> "tuple[s
     return code, end, sure, words[j] if alt and j < hi and words[j] != code else ""
 
 
+_WALK: list = [None, 0, {}]                  # the words, hi and the walk ends of the last word list (r12)
+_WALK_VISITS = [0]                           # the words the walk reads: a test counts them
+
+
 def _older_walk(words: list[str], at: int, hi: int) -> "tuple[int, bool]":
-    """The options of the reading before r9 (-o alone takes a value; bash -lc -okdir ssh h): the end and whether
-    one held a c. -- ends them: a walk past it restarted at each later -/sh or sh -- -o sh (quadratic, r12)."""
-    j, alt = at + 1, False
-    while j < hi and words[j][:1] in "-+" and len(words[j]) > 1:
-        if words[j] == "--":
-            return j + 1, alt                # bash -c -- CODE: the word after -- is the code
-        alt = alt or words[j][1] != "-" and "c" in words[j]
+    """The options of the reading before r9 (-o alone takes a value; bash -lc -okdir ssh h), also past --: the end
+    and whether one held a c. The result of each start is kept for the word list, so a later shell inside the walk
+    (sh -- -/sh -- ..., sh -- -o sh -- -o ...) reuses it: each word is read once per list (r12, was quadratic)."""
+    if _WALK[0] is not words or _WALK[1] != hi:
+        _WALK[:] = [words, hi, {}]
+    memo, path, j = _WALK[2], [], at + 1
+    while j < hi and j not in memo and words[j][:1] in "-+" and len(words[j]) > 1:
+        _WALK_VISITS[0] += 1
+        path.append(j)
         j += 2 if words[j] in ("-o", "+o", "-O", "+O", "--rcfile", "--init-file") else 1
-    return min(j, hi), alt
+    end, alt = memo[j] if j in memo else (min(j, hi), False)
+    for p in reversed(path):
+        alt = alt or words[p][1] != "-" and "c" in words[p]
+        memo[p] = (end, alt)
+    return end, alt
 
 
 def _run_codes(words: list[str], lo: int = 0, hi: "int | None" = None) -> "list[tuple[int, str | None]]":

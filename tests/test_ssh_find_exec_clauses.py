@@ -1045,9 +1045,11 @@ class CarriedCertaintyTests(unittest.TestCase):
             with self.subTest(pre=pre, unit=unit, count="visits"):
                 self.assertLessEqual(visits[0], 2 * len(words))
 
-    def test_the_older_reading_stops_at_the_end_of_options(self):
-        # Opus and codex r12: the walk of the reading before r9 went past --, and each later -/sh (or sh after an
-        # -o) restarted it to the end of the line (quadratic)
+    def test_the_older_reading_reads_each_word_once_per_list(self):
+        # the walk still goes past --, as base reads it: sh -- -c CODE asks
+        self.assertEqual(kind("sh -- -c 'true; ssh h reboot'"), "unknown")
+        # Opus and codex r12: the walk of the reading before r9 goes past --, and each later -/sh (or sh after an
+        # -o) restarted it to the end of the line (quadratic); the walk ends of a word list are now kept
         for pre, unit in (("find . -exec sh -- ", "-/sh -- "), ("sh -- ", "-/sh -- "), ("echo ", "sh -- -o ")):
             def make(count, pre=pre, unit=unit):
                 return pre + unit * count + "x"
@@ -1055,19 +1057,11 @@ class CarriedCertaintyTests(unittest.TestCase):
             n = (8000 - len(pre)) // len(unit)
             with self.subTest(pre=pre, unit=unit):
                 assert_linear(self, kind, make, n)
-            visits, real = [0], ssh_line._older_walk
-
-            def counted(ws, at, hi):
-                out = real(ws, at, hi)
-                visits[0] += out[0] - at
-                return out
-            ssh_line._older_walk = counted
-            try:
-                kind(make(n))
-            finally:
-                ssh_line._older_walk = real
+            ssh_line._WALK_VISITS[0] = 0
+            kind(make(n))
+            visits = ssh_line._WALK_VISITS[0]
             with self.subTest(pre=pre, unit=unit, count="walk"):
-                self.assertLess(visits[0], 8 * len(make(n).split()))     # 3 word lists; quadratic: >3 million
+                self.assertLess(visits, 8 * len(make(n).split()))     # 3 word lists; quadratic: >3 million
 
 
 if __name__ == "__main__":
