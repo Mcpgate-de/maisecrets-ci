@@ -66,7 +66,10 @@ class LauncherBeforeSubstitutionTests(unittest.TestCase):
                      "bash -c \"$x\" _ ssh h reboot", "bash -c `printf ssh`",
                      # Gate B on #299: the flag and the body as bash reads them, after quote removal
                      "sh -c 's''sh h reboot'", "bash $'-c' 'ssh h reboot'", "bash $(:) -c 'ssh h reboot'",
-                     "bash -c s\"sh\"' h reboot'", "bash $'-lc' $'ssh h reboot'", "true; sh -c 's''cp' a h:/b"):
+                     "bash -c s\"sh\"' h reboot'", "bash $'-lc' $'ssh h reboot'", "true; sh -c 's''cp' a h:/b",
+                     # a read before it, and both forms at once: each view still reaches the nested write
+                     "ssh h uptime; bash $'-c' 'ssh h reboot'", "ssh h uptime; bash $(:) -c 'ssh h reboot'",
+                     "bash $'-c' 's''sh h reboot'", "bash $(:) -c 's''sh h reboot'"):
             with self.subTest(line):
                 _assert_valid_bash(self, line)
                 self.assertEqual(kind(line), "unknown")
