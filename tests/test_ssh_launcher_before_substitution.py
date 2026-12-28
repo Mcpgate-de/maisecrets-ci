@@ -220,7 +220,8 @@ class LauncherBeforeSubstitutionTests(unittest.TestCase):
         mkfs = "sh -c 's''sh h m''\\''kfs.ext4 /dev/sda'"
         for line in (mkfs, "ssh h uptime; " + mkfs, "bash $(:) -c 'ssh h reboot'; " + mkfs,
                      "ssh h reboot; eval 's''sh h \"mkfs.ext4 /dev/sda\"'",
-                     "sh -c 's''sh h reboot'; " + mkfs, "sudo -u \"$u\" sh -c 's''sh h reboot'; " + mkfs):
+                     "sh -c 's''sh h reboot'; " + mkfs, "sudo -u \"$u\" sh -c 's''sh h reboot'; " + mkfs,
+                     "timeout $t ssh h uptime; " + mkfs):    # the first part is unknown already: the scan runs
             # a nested start or a code read not exactly before the deny: the deny still wins (round 5, N20)
             with self.subTest(line):
                 _assert_valid_bash(self, line)
@@ -303,6 +304,7 @@ class LauncherBeforeSubstitutionTests(unittest.TestCase):
                      "bash --rcfile \"$x\" -c 's''sh h reboot'", "bash -o \"$x\" -c 's''sh h reboot'",
                      "fish -C \"$x\" -c 's''sh h reboot'", "2>\"$f\" sh -c 's''sh h reboot'",
                      "sudo -u $u sh -c 's''sh h reboot'", "sudo -u `id -un` sh -c 's''sh h reboot'",
+                     "bash \"\" -c 's''sh h reboot'", "bash '' -c 'ssh h reboot'", "s${e}h -c 's''sh h reboot'",
                      # $'…' and a comment inside $(…) (Opus, codex); a $( that nothing closes asks
                      "echo $(echo $'\\''); sh -c 's''sh h reboot'"):
             with self.subTest(line):
@@ -320,7 +322,9 @@ class LauncherBeforeSubstitutionTests(unittest.TestCase):
                            ("sh -c \"$(: # it's a note\n)e\"\"cho hi\"; ssh h uptime", "read"),
                            ("sh $(: # it's a note\n) -c 'e''cho ok'", "none"), ("ssh h uptime; echo $(", "unknown"),
                            ("echo $(", "none"), ("ssh h uptime; echo `", "unknown"),
-                           ("ssh h uptime; echo ${x:-$(echo })}", "read")):
+                           ("ssh h uptime; echo ${x:-$(echo })}", "read"),
+                           # the expansion stands in the ssh word, or no shell or launcher comes before it
+                           ("sh -c \"echo $x ssh\"", "none"), ("echo \"$x\" 's''sh h reboot'", "none")):
             with self.subTest(line):
                 self.assertEqual(kind(line), want)
 

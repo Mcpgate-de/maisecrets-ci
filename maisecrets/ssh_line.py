@@ -1751,7 +1751,7 @@ def _flat_codes(command: str, parse: Callable) -> "list[str | None]":
                      for w in shlex.split(flat[sg["start"]:sg["end"]])]
         except ValueError:
             words = []                       # an open quote: the line asks for it elsewhere
-        dyn = next((m for m, w in enumerate(words) if _DYN in w), len(words))
+        dyn = next((m for m, w in enumerate(words) if _DYN in w or not w), len(words))   # bash "" -c: ask too
         words = [w.replace(_DYN, "") for w in words]
         ssh = next((m for m, w in enumerate(words) if _SSH_WORD.search(w)), -1)
         if dyn < ssh and not _SSH_WORD.fullmatch(words[ssh]) and any(_base(w) in _READERS for w in words[:ssh]):
