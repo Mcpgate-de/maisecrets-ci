@@ -22,6 +22,7 @@ from .ssh_consent import (  # noqa: F401
     Verdict,
     _AWK_WORD,
     _FIND_EXEC,
+    _FIND_LAUNCHERS,
     _FIND_WORK,
     _GH_RUNS,
     _HARMLESS_REDIRECT,
@@ -261,6 +262,25 @@ def _closed_substitutions_only(command: str, ctxs: list[str], pos: int) -> bool:
     return depth == 0
 
 
+def _sh_view() -> bool:
+    from . import ssh_consent
+    return ssh_consent._SHELL_VIEW
+
+
+def _echo_inert(command: str, segs: list[dict], ctxs: list[str], seg: dict, k: int, words: list[str], cmd: str) -> bool:
+    """Whether the text of an echo, printf or jq part is data (see _inert_text); the same for each word of the part."""
+    if cmd == "printf" and any(w.startswith("-v") for w in words[1:]):
+        return False
+    wrote = _expand_targets(command, seg["start"], _writes_of(command, ctxs, seg), ctxs)
+    # each argument as a line of the file, \n as printf and echo -e write it: the check of a critical setting
+    text = "\n".join(words[1:]).replace("\\n", "\n")
+    if wrote:
+        base = _work_dir(command, segs, ctxs, seg["start"])
+        return not (k + 1 < len(segs) and segs[k + 1].get("piped")) and all(
+            _inert().text_file(w, text, base) for w in wrote) and base is not None
+    return _sent_on(segs, k)
+
+
 def _inert_text(command: str, segs: list[dict], ctxs: list[str], pos: int) -> bool:
     """#231 D (field data: 13 of 25 ssh questions in one day): the text at pos is data that its program never runs: the
     body of git commit -F -, text into a text file (cat, tee, echo, printf), a request body of curl or gh, a -k test
@@ -317,7 +337,7 @@ def _inert_text(command: str, segs: list[dict], ctxs: list[str], pos: int) -> bo
             ok, files = _inert().python_only_edits(body, base)
             return ok
         return False
-    seg = next((sg for sg in segs if sg["start"] <= pos < sg["end"]), None)
+    seg = _part_at(segs, pos)[1]
     if seg is None or ctx not in ("sq", "dq", "") or seg.get("env_split") or _HEAD_ASSIGN.match(command, seg["start"]):
         return False
     a, b = pos, pos
@@ -337,22 +357,25 @@ def _inert_text(command: str, segs: list[dict], ctxs: list[str], pos: int) -> bo
             r"[$'\"\\]", value)) or _inert().critical_text(value)
     if _NESTED[("value", ctx, value)]:
         return False                             # a commit message, a request body: a setting in any spelling asks
-    words, cmd, k = seg.get("words") or [], _base(seg.get("cmd", "")), segs.index(seg)
-    if not _line_holds(command, segs, ctxs, k):
+    words, cmd = seg.get("words") or [], _base(seg.get("cmd", ""))
+    part = ("part", command, seg["start"], seg["end"], len(segs), _VIEW[0], _sh_view())   # once per part (Gate B r6)
+    if part not in _NESTED:
+        k = _part_index(segs, seg)
+        _NESTED[part] =(k, _line_holds(command, segs, ctxs, k), _echo_inert(command, segs, ctxs, seg, k, words, cmd)
+                         if cmd in ("echo", "printf", "jq") else None)
+    k, holds, echo = _NESTED[part]
+    if not holds:
         return False
-    if cmd in ("echo", "printf", "jq"):
-        if cmd == "printf" and any(w.startswith("-v") for w in words[1:]):
-            return False
-        wrote = _expand_targets(command, seg["start"], _writes_of(command, ctxs, seg), ctxs)
-        # each argument as a line of the file, \n as printf and echo -e write it: the check of a critical setting
-        text = "\n".join(words[1:]).replace("\\n", "\n")
-        if wrote:
-            base = _work_dir(command, segs, ctxs, seg["start"])
-            return not (k + 1 < len(segs) and segs[k + 1].get("piped")) and all(
-                _inert().text_file(w, text, base) for w in wrote) and base is not None
-        return _sent_on(segs, k)
-    before = re.search(r"(?<!\S)(\S+)\s+$", command[seg["start"]:t])     # #292: from a word start only
-    opt = prefix[:-1] if prefix.endswith("=") and prefix.startswith("-") else before.group(1) if before else ""
+    if echo is not None:
+        return echo
+    j = t                                    # the word before, read back from t: no search of the part per word (r6)
+    while j > seg["start"] and command[j - 1].isspace():
+        j -= 1
+    i = j
+    while i > seg["start"] and not command[i - 1].isspace():
+        i -= 1
+    before = command[i:j] if j < t and i < j else ""
+    opt = prefix[:-1] if prefix.endswith("=") and prefix.startswith("-") else before
     data = value if not prefix or prefix.startswith("-") else prefix + value
     if opt == "-k" and (_python(cmd) and re.search(r"\s-m\s+(?:unittest|pytest)\b", command[seg["start"]:t])
                         or cmd in ("pytest", "py.test")):
@@ -604,13 +627,13 @@ def _find_clauses(text: str, ctxs: list[str], word: str, parse: Parser) -> bool:
     words with their quotes removed: an end is ;, or + after {} (for -exec and -execdir only), and a part whose words
     are not certain asks. A clause with no end overlaps the next ones: past 4 times the part read, the line asks
     (#295). Each walk is linear: no rest of the part is copied, and each scan for the word counts against the budget."""
-    budget = 4 * len(text)
+    budget = 4 * len(text)                   # for each view: a line reads at most 8 times its length (r6)
     _FIND_WORK[0] += len(text)
     clauses = _find_clause_list(text, ctxs)
     if clauses is None:
         return True
     for first, a, stop in clauses:
-        program = _base(_dequote(first))         # \ssh, s''sh and "ssh" are ssh (Gate B on 26a62598)
+        program = _base(_bare(first))            # \ssh, s''sh, "ssh" and $'ssh' are ssh (Gate B on 26a62598)
         if program == word:
             return True
         if program in _SHELLS | _LAUNCHERS | {"eval"} and stop > a:
@@ -628,13 +651,42 @@ def _find_quoted_start(command: str, sg: dict, ctxs: list[str]) -> str:
     """The ssh-family program of a find clause whose name holds quotes or a backslash (find . -exec s''sh h \\;): the
     text shows no ssh word there, so the walk over the words does not reach it (Gate B on 26a62598)."""
     a, b = sg["start"], sg["end"]
-    if not re.search(r"[\\'\"]", command[a:b]):
+    text = command[a:b]
+    if not re.search(r"[\\'\"]", text):
         return ""
-    for first, _, _ in _find_clause_list(command[a:b], ctxs[a:b]) or []:
-        name = _base(_dequote(first)).lower()
-        if name in SSH_CMDS and not _TOKEN_RE.search(first):
-            return name
+    spans = [(m.start(), m.group(0)) for m in re.finditer(r"\S+", text)]
+    at = {s: k for k, (s, _) in enumerate(spans)}
+    walked: dict[int, str] = {}              # the outcome of a walk from each word: each word is walked once
+    for _, p, _ in _find_clause_list(text, ctxs[a:b]) or []:
+        i, path = at.get(p, len(spans)), []
+        while i < len(spans) and i not in walked:    # find . -exec env s''sh h: the program after its launchers
+            path.append(i)
+            w = spans[i][1]
+            if re.search(r"\$'[^']*\\", w):
+                walked[i] = "ssh"            # $'\x73sh': an escape this check does not decode asks (Gate B r6)
+                break
+            name = _base(_bare(w))
+            if name in SSH_CMDS or name not in _LAUNCHERS | _FIND_LAUNCHERS:
+                walked[i] = name if name in SSH_CMDS else ""
+                break
+            i += 1                           # its options, settings and a duration (sudo -u r, env A=1, timeout 5)
+            while i < len(spans) and re.match(r"-|[A-Za-z_]\w*=|\d[\d.]*[smhd]?$", spans[i][1]):
+                path.append(i)
+                i += 2 if spans[i][1] in _LAUNCHER_ARG_OPTS else 1
+        found = walked.get(i, "") if i < len(spans) else ""
+        for k in path:
+            walked.setdefault(k, found)
+        if found:
+            return found
     return ""
+
+
+_LAUNCHER_ARG_OPTS = {"-u", "-g", "-n", "-C", "-p", "-U", "-s", "-k", "-S", "-h", "-D", "-r", "-t"}
+
+
+def _bare(word: str) -> str:
+    """A word without its quotes, backslashes and the $ of $'…' and $"…" (find . -exec $'ss'h h: Gate B r6)."""
+    return _dequote(re.sub(r"\$(?=['\"])", "", word)).lower()
 
 
 def _find_clause_list(text: str, ctxs: list[str]) -> "list[tuple[str, int, int]] | None":
@@ -642,9 +694,11 @@ def _find_clause_list(text: str, ctxs: list[str]) -> "list[tuple[str, int, int]]
     the view that reads now (see _find_clauses); None where the new view cannot be sure of the words."""
     clauses: list[tuple[str, int, int]] = []
     if _VIEW[0] == "legacy":
-        ends = [e.start() for e in _NEXT_END.finditer(text)]
+        ends, k = [e.start() for e in _NEXT_END.finditer(text)], 0
         for m in _NEXT_OPENER.finditer(text):
-            p, k = m.end(), bisect.bisect_left(ends, m.end())
+            p = m.end()
+            while k < len(ends) and ends[k] < p:     # a cursor over the sorted ends: the openers come in order
+                k += 1
             clauses.append((_FIRST_WORD.match(text, p).group(0), p, ends[k] if k < len(ends) else len(text)))
     else:
         words = _top_words(text, ctxs)
@@ -1149,8 +1203,102 @@ def _quoted_strings(text: str) -> "list[tuple[str, str]]":
 
 
 from .ssh_consent import (  # noqa: E402
-    _COPY_ARG, _COPY_PORT, _COPY_RETARGET, _DAEMON_RE, _HOST_RE, _SPEC_RE, _SSHFS_PROGRAM, _URI_RE, _USER_RE, _o_option,
-    _one)
+    _ALIAS_RE, _COPY_ARG, _COPY_PORT, _COPY_RETARGET, _DAEMON_RE, _HOST_RE, _SPEC_RE, _SSHFS_PROGRAM, _URI_RE, _USER_RE,
+    _o_option, _one)
+
+
+def _part_at(segs: list[dict], pos: int) -> "tuple[int, dict | None]":
+    """(index, part) of the part that holds pos, (-1, None) for none: a binary search over the starts of the parts,
+    indexed once per list of parts, not a walk of every part per word (Gate B r6)."""
+    key = ("parts", id(segs))
+    hit = _NESTED.get(key)
+    if not hit or hit[0] is not segs or len(hit[1]) != len(segs):
+        starts = [sg["start"] for sg in segs]
+        ordered = all(segs[k]["end"] <= segs[k + 1]["start"] for k in range(len(segs) - 1))
+        hit = _NESTED[key] = (segs, starts, {id(sg): k for k, sg in enumerate(segs)}, ordered)
+    if not hit[3]:                           # parts that overlap: the first that holds pos, as before
+        return next(((k, sg) for k, sg in enumerate(segs) if sg["start"] <= pos < sg["end"]), (-1, None))
+    k = bisect.bisect_right(hit[1], pos) - 1
+    return (k, segs[k]) if k >= 0 and pos < segs[k]["end"] else (-1, None)
+
+
+def _in_git_message(command: str, start: int, pos: int) -> bool:
+    """command[start:pos] ends inside the quoted value of -m or --message: (^|\\s)(-m|--message)[=\\s]*['"][^'"]*$,
+    read back from pos to the last quote, not a search of the part for each word (Gate B r6)."""
+    q = max(command.rfind("'", start, pos), command.rfind('"', start, pos))
+    if q < 0:
+        return False
+    j = q
+    while j > start and (command[j - 1] == "=" or command[j - 1].isspace()):
+        j -= 1
+    for opt in ("-m", "--message"):
+        if command.startswith(opt, j - len(opt)) and j - len(opt) >= start and (
+                j - len(opt) == start or command[j - len(opt) - 1].isspace()):
+            return True
+    return False
+
+
+def _part_index(segs: list[dict], sg: dict) -> int:
+    """segs.index(sg), from the index of _part_at."""
+    _part_at(segs, 0)
+    k = _NESTED[("parts", id(segs))][2].get(id(sg))
+    return k if k is not None else segs.index(sg)
+
+
+def _alias_at(command: str, pos: int) -> "re.Match | None":
+    """The alias NAME=value of the line whose value holds pos; the aliases of a text are found once (Gate B r6)."""
+    key = ("alias", command)
+    if key not in _NESTED:
+        found = tuple(_ALIAS_RE.finditer(command))
+        _NESTED[key] = (found, [a.start(2) for a in found])
+    found, starts = _NESTED[key]
+    i = bisect.bisect_right(starts, pos) - 1
+    return found[i] if i >= 0 and pos < found[i].end(2) else None
+
+
+def _open_substitution_runs(command: str, ctxs: list[str], pos: int, raw: str, parse: Parser) -> bool:
+    """raw at pos stands in a $(…) or `…` that is still open at pos and that the parser keeps whole ("$(sh -c 'ssh
+    …')"), and the text in it can start a program: the line runs what it prints. The openers, closers and backticks of
+    a text are indexed once, so each word costs a binary search, not a scan of the text before it (Gate B r6)."""
+    key = ("subst", command)
+    if key not in _NESTED:
+        openers = []
+        for m in re.finditer(r"\$\(|`", command):
+            b = m.start()
+            while b and command[b - 1] == "\\":
+                b -= 1
+            if not (m.start() - b) % 2:      # an escaped \$( or \` in double quotes is text (field report, #16)
+                openers.append(m.start())
+        ticks, n = [0], 0
+        for c in command:
+            n += c == "`"
+            ticks.append(n)
+        _NESTED[key] = (openers, [p + (2 if command[p] == "$" else 1) for p in openers],
+                        [i for i, c in enumerate(command) if c == ")"], [i for i, c in enumerate(command) if c == "`"],
+                        ticks)
+    openers, ends, closes, tick_at, ticks = _NESTED[key]
+    i = bisect.bisect_right(ends, pos) - 1
+    if i < 0:
+        return False
+    opener = openers[i]
+    if command[opener] == "$":
+        j = bisect.bisect_left(closes, opener)
+        still_open = j == len(closes) or closes[j] >= pos
+        close = closes[j] if j < len(closes) else -1          # the first ) after pos: none lies before it
+    else:
+        still_open = (ticks[pos] - ticks[opener + 1]) % 2 == 0
+        j = bisect.bisect_left(tick_at, pos)
+        close = tick_at[j] if j < len(tick_at) else -1
+    if not still_open or ctxs[opener] == "sq":
+        return False
+    hit = ("subst-at", command, opener, close, raw)
+    if hit not in _NESTED:                   # once per substitution and word, not once per mention in it
+        inner = command[opener + (2 if command[opener] == "$" else 1):close if close > 0 else len(command)]
+        inner_head = _HEAD_ASSIGN.match(inner)
+        # a data path in a substitution: the line runs what it prints (`TZ=… grep … environ` lb1; Gate B round 11)
+        _NESTED[hit] = raw in inner and inner != command and (classify(inner, parse).kind != "none" or bool(
+            inner_head) and raw in inner[:inner_head.end()])
+    return _NESTED[hit]
 
 
 def _copy_call(cmd: str, words: list[str]) -> "tuple[list[str], str]":

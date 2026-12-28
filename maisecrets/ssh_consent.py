@@ -1848,7 +1848,15 @@ _FIND_LAUNCHERS = _LAUNCHERS | {"busybox", "toybox"}     # busybox find, busybox
 
 def _write_runs(command: str, ctxs: list[str], segs: list[dict], writers: list[dict], after: int, raw: str) -> str:
     """The word goes into a file a later part runs, or into a startup file (the writers: the part itself, a tee it is
-    piped into, the command that owns its heredoc)."""
+    piped into, the command that owns its heredoc). Once per writers, not once per word (Gate B r6)."""
+    key = ("wrote", command, tuple(sg["start"] for sg in writers), after, len(segs), _VIEW[0], _SHELL_VIEW)
+    if key not in _NESTED:
+        _NESTED[key] = _write_runs_part(command, ctxs, segs, writers, after, "{raw}")
+    hit = _NESTED[key]
+    return _Why(hit.replace("{raw}", raw), getattr(hit, "cat", "form")) if hit else ""
+
+
+def _write_runs_part(command: str, ctxs: list[str], segs: list[dict], writers: list[dict], after: int, raw: str):
     wrote = [w for sg in writers for w in _writes_of(command, ctxs, sg)]
     names = {_base(w) for w in wrote}
     later = [sg for sg in segs if sg["start"] > after and not sg.get("cmd", "").startswith("QQQ")]
@@ -2017,7 +2025,14 @@ def _container_program_at(words: list[str]) -> int | None:
 def _quiet_continuation(command: str, segs: list[dict], k: int, data_only) -> bool:
     """The part k only continues the arguments of a text command that shows them: echo $(date) ssh. Not when the outer
     command is find, git or a container client (find $(pwd) -exec ssh …), nor when the line pipes or writes the
-    text on (echo $(true) ssh web1 | sh; Opus, review round 4)."""
+    text on (echo $(true) ssh web1 | sh; Opus, review round 4). Once per part, not once per word in it (r6)."""
+    key = ("quiet", command, k, len(segs), _VIEW[0], _SHELL_VIEW, data_only.__code__)     # each test of data
+    if key not in _NESTED:
+        _NESTED[key] = _quiet_part(command, segs, k, data_only)
+    return _NESTED[key]
+
+
+def _quiet_part(command: str, segs: list[dict], k: int, data_only) -> bool:
     outer = _continues_args(command, segs, k)
     if outer is None or _base(outer.get("cmd", "")) not in _TEXT_SAFE_CMDS or not data_only(outer):
         return False
@@ -2207,6 +2222,12 @@ _find_clauses = _moved("_find_clauses")
 _find_quoted_start = _moved("_find_quoted_start")
 _why_not_read = _moved("_why_not_read")
 _copy_call = _moved("_copy_call")
+_alias_at = _moved("_alias_at")
+_open_substitution_runs = _moved("_open_substitution_runs")
+_bare = _moved("_bare")
+_part_at = _moved("_part_at")
+_part_index = _moved("_part_index")
+_in_git_message = _moved("_in_git_message")
 _quoted_strings = _moved("_quoted_strings")
 
 
@@ -2216,7 +2237,7 @@ def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match",
     pos, raw = m.start(), m.group(0)
     word = raw.lower()
     ctx = ctxs[pos] if pos < len(ctxs) else ""
-    seg = next((sg for sg in segs if sg["start"] <= pos < sg["end"]), None)
+    k, seg = _part_at(segs, pos)
     cmd = _base(re.split(r"[<>]", seg.get("cmd", ""), 1)[0]) if seg else ""     # bash<<<'…' (Opus, round 9)
     words = (seg.get("words") or []) if seg else []
     if _CONFIG_WORD_RE.match(raw):
@@ -2265,20 +2286,8 @@ def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match",
                     own_part)   # let 'a[$(…)]', declare -i 'n=a[$(…)]': bash evaluates the subscript (#16)
     if word in _PROGRAM_WORDS and before.endswith(("$(", "`")) and (ctx != "sq" or evaluated()):
         return _Why(f"'{raw}' in a command substitution")   # 'Use `ssh` …' in single quotes is text (codex, round 7)
-    opener = max(command.rfind("$(", 0, pos), command.rfind("`", 0, pos))
-    while opener > 0 and (len(command[:opener]) - len(command[:opener].rstrip("\\"))) % 2:
-        # an escaped \$( or \` in double quotes is text: "x=\$(ssh web1 uptime)" runs nothing (field report, #16)
-        opener = max(command.rfind("$(", 0, opener), command.rfind("`", 0, opener))
-    still_open = opener >= 0 and (")" not in command[opener:pos] if command[opener] == "$"
-                                   else command.count("`", opener + 1, pos) % 2 == 0)
-    if still_open and ctxs[opener] != "sq":     # a substitution the parser keeps whole: "$(sh -c 'ssh …')"
-        close = command.find(")" if command[opener] == "$" else "`", pos)
-        inner = command[opener + (2 if command[opener] == "$" else 1):close if close > 0 else len(command)]
-        inner_head = _HEAD_ASSIGN.match(inner)
-        if raw in inner and inner != command and (classify(inner, parse).kind != "none" or inner_head and raw in
-                                                   inner[:inner_head.end()]):
-            # a data path in a substitution: the line runs what it prints (`TZ=… grep … environ` lb1; Gate B round 11)
-            return _Why(f"'{raw}' in a command substitution")
+    if _open_substitution_runs(command, ctxs, pos, raw, parse):     # an index per text, not a scan per word (r6)
+        return _Why(f"'{raw}' in a command substitution")
     if word not in _PROGRAM_WORDS and word != "ssh://":
         return ""                            # rsync:// is rsync's own protocol; .ssh/config: the ~/.ssh rules
     pathed = pos > 0 and command[pos - 1] == "/"
@@ -2293,7 +2302,6 @@ def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match",
             pos == 1 or command[pos - 2] in " \t\n=") or bool(re.search(r"(?:^|\s)-{1,2}[\w-]+=['\"]?$",
                                                                      command[:pos]))
         return _Why(f"'{raw}' URL for {cmd}", "none") if seg and own and cmd in _URL_CLIENTS else ""
-    k = segs.index(seg) if seg else -1
     if seg and _quiet_continuation(command, segs, k, data_only):
         return ""                            # echo $(date) ssh: an argument of a command that shows text
     later = segs[k + 1:] if seg else segs
@@ -2327,7 +2335,7 @@ def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match",
             return _Why(f"'{raw}' in the code of a trap")                  # trap 'ssh …' EXIT (Opus, round 8)
         if raw in code:
             return ""                        # classify() read the code as its own call
-    if cmd == "git" and re.search(r"(?:^|\s)(?:-m|--message)[=\s]*['\"][^'\"]*$", command[seg["start"]:pos]):
+    if cmd == "git" and _in_git_message(command, seg["start"], pos):
         return ""                            # the commit message names it (codex, round 8)
     if re.match(r"\s*command\s+-[vV]\b", command[seg["start"]:seg["end"]]):
         return ""                            # command -v ssh: a lookup
@@ -2389,9 +2397,12 @@ def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match",
     elif cmd not in _DATA_CMDS | _LOOKS_UP | _INTERPRETERS:
         # quoted code that another program runs: sg docker -c '…', nix-shell --run "…", op run -- '…'. A word with no
         # space is a name, not code (tox -e ssh); an interpreter's code is outside C21 (python3 -c 'ssh = 1')
-        codes = dict.fromkeys(c for w, c in zip(words[1:-1], words[2:]) if w in _CODE_OPTIONS and raw in c and " " in c
-                              and c != command)            # each code once: xargs find with 300 -c clauses (#299)
-        if any(classify(c, parse).kind != "none" for c in codes):
+        key = ("codes", command, seg["start"] if seg else -1, raw, _VIEW[0], _SHELL_VIEW)     # once per part (r6)
+        if key not in _NESTED:               # each code once: xargs find with 300 -c clauses (#299)
+            _NESTED[key] = any(classify(c, parse).kind != "none" for c in dict.fromkeys(
+                c for w, c in zip(words[1:-1], words[2:]) if w in _CODE_OPTIONS and raw in c and " " in c
+                and c != command))
+        if _NESTED[key]:
             return _Why(f"'{raw}' in the code that {cmd} runs")
     # 3. a shell runs the text: a pipe into it, a file this line wrote, a process substitution it reads
     j = k
@@ -2451,7 +2462,7 @@ def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match",
         if k_word > 0 and not after_option and not managed and not path_only:
             return _Why(f"'{raw}' as an argument of {cmd}, which can start it", "none")
     # an alias of the word that the same line starts: alias go=ssh; go host
-    for a in _ALIAS_RE.finditer(command):
+    for a in filter(None, [_alias_at(command, pos)]):     # an index per text, not a scan per word (Gate B r6)
         value = a.group(2).strip("\"'")
         starts = _first_word(value) in _PROGRAM_WORDS or classify(value, parse).kind != "none"
         if a.start(2) <= pos < a.end(2) and starts and any(
@@ -3037,7 +3048,7 @@ def _read(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | None
         if _RANK[verdict.kind] >= _RANK["unknown"] or len(command) > MAX_READ or not _new_view_reads(command, root):
             return verdict
         _DEPTH[1] += len(command)
-        if _DEPTH[1] > _SPLIT_BUDGET and (_TOKEN_RE.search(command) or ".ss" in command.lower()):
+        if _DEPTH[1] > _SPLIT_BUDGET:            # each admitted text holds a family word (_new_view_reads)
             why = "a line whose new view holds more text than this hook reads"     # the budget of the new view
             return _stricter(verdict, Verdict("unknown", [Call("ssh", "", "unknown", why, "length")], why))
         _VIEW[0] = "new"
@@ -3055,7 +3066,8 @@ def _root(parse: Parser) -> Parser:
 def _new_view_reads(command: str, root: Parser) -> bool:
     """The new view can differ from the view of next only for an escaped operator outside quotes or a find, and only
     where an ssh-family word shows, with its quotes removed (s''sh)."""
-    if not _TOKEN_RE.search(command) and not _TOKEN_RE.search(_dequote(command)):
+    if not _TOKEN_RE.search(command) and not _TOKEN_RE.search(_bare(command)) and not re.search(r"\$'[^']*\\",
+                                                                                                    command):
         return False
     if _FIND_WORD.search(command):
         return True
@@ -3241,7 +3253,7 @@ def _classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | 
         # --compress-program starts a program on the data. Fail closed (Gate B of #224): a receiver after `|(` or a
         # line break, whose pipe mark the parser drops, counts by the `|` before it; a receiver with env -S is no text
         # command; a chain inside a substitution gives its output to the command around it
-        k = segs.index(sg) + 1
+        k = _part_index(segs, sg) + 1
         received = False
         while k < len(segs):
             r = segs[k]
@@ -3342,7 +3354,8 @@ def _classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | 
             calls.append(Call(m.group(0), "", "unknown", why + _source_note(segs),
                               getattr(why, "cat", "") if m.group(0).lower() in _FORM_WORDS else "transport"))
             break
-    for sg in segs if not calls else ():     # find . -exec s''sh h: no ssh word shows (Gate B on 26a62598)
+    for sg in () if any(_RANK[c.kind] >= _RANK["unknown"] for c in calls) else segs:     # find . -exec s''sh h:
+        # no ssh word shows; also after a read of its own (ssh h uptime; find …: codex on 81f3a516)
         words = sg.get("words") or []
         if _base(sg.get("cmd", "")) == "find" or _VIEW[0] == "new" and _base(sg.get("cmd", "")) in _FIND_LAUNCHERS \
                 and "find" in map(_base, words[1:]):

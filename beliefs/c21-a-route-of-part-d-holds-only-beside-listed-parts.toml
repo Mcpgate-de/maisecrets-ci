@@ -17,10 +17,10 @@ replace = '''        piped = k + 1 < len(segs)'''
 [[proof]]
 path = "an argument route beside any part"
 file = "maisecrets/ssh_line.py"
-find = '''    if not _line_holds(command, segs, ctxs, k):
+find = '''    if not holds:
         return False
-    if cmd in ("echo", "printf", "jq"):'''
-replace = '''    if cmd in ("echo", "printf", "jq"):'''
+    if echo is not None:'''
+replace = '''    if echo is not None:'''
 
 [[proof]]
 path = "a wrapper word is no part"
