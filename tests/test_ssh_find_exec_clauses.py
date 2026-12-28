@@ -641,7 +641,8 @@ class ArgumentReaderTests(unittest.TestCase):
         (["su", "root", "-c", "--", "C"], [None, "--"]),         # su hands -c -- C to the shell, which runs C
         (["ksh", "-T", "0", "-c", "C"], [None]),
         (["fish", "-Oi", "x", "-c", "C"], [None]), (["bash", "$OPTS", "-c", "C"], [None]),
-        (["bash", "-c", "$X", "C"], ["$X", None]), (["fish", "-c", "$X", "C"], ["$X", None]),(["$SH", "-c", "C"], [None]), (["sudo", "$SH", "-c", "C"], [None]),
+        (["bash", "-c", "$X", "C"], ["$X", None]), (["fish", "-c", "$X", "C"], ["$X", None]),
+        (["$SH", "-c", "C"], [None]), (["sudo", "$SH", "-c", "C"], [None]),
         # r10: fish -c takes the rest of its word
         (["fish", "-cC"], ["C"]), (["fish", "-lcC"], ["C"]), (["fish", "-CC"], ["C"]),
         (["xargs", "sh", "-c", "C"], ["C"]), (["busybox", "sh", "-c", "C"], ["C"]), (["eval", "a", "b"], ["a b"]),
