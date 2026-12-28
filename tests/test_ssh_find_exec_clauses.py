@@ -418,17 +418,17 @@ class FindWalkWorkTests(unittest.TestCase):
 
     def test_the_files_a_part_writes_are_read_once_for_the_part(self):
         calls = []
-        real = ssh_consent._write_runs_part
+        real = ssh_line._writes_of               # since #298 _write_facts reads them, once per writers
 
         def counted(*args):
-            calls.append(args[4])
+            calls.append(args[2]["start"])
             return real(*args)
 
-        ssh_consent._write_runs_part = counted
+        ssh_line._writes_of = counted
         try:
             self.assertEqual(kind("echo \\; " + '"ssh" ' * 200 + "> f"), "write")
         finally:
-            ssh_consent._write_runs_part = real
+            ssh_line._writes_of = real
         self.assertTrue(calls)
         self.assertLess(len(calls), 20, "once for each writer and view, not once for each word")
 
@@ -899,9 +899,9 @@ class NestedCacheDepthTests(unittest.TestCase):
         ssh_consent._ENV_CACHE = {}
         try:
             ssh_consent._DEPTH[:] = [0, 0, 0, 10 ** 6]     # a nested text budget that is not spent
-            low = ssh_line._open_substitution_runs(command, ctxs, pos, "ssh", parse)
+            low = ssh_line._open_substitution(command, ctxs, pos, "ssh", parse)
             ssh_consent._DEPTH[0] = ssh_consent._NEST_MAX
-            deep = ssh_line._open_substitution_runs(command, ctxs, pos, "ssh", parse)
+            deep = ssh_line._open_substitution(command, ctxs, pos, "ssh", parse)
         finally:
             ssh_consent._ENV_CACHE, ssh_consent._DEPTH[:] = saved
             ssh_consent._NESTED.clear()
