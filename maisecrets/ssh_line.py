@@ -470,7 +470,7 @@ def _part_code(command: str, ctxs: list[str], segs: list[dict], seg: dict, cmd: 
     if key not in t:
         words = seg.get("words") or []
         codes = [" ".join(words[1:])] if cmd == "eval" else _shell_code(words, cmd)
-        sure = cmd == "eval" or bool(codes) or _shell_read(words, 0, len(words), cmd)[2]
+        sure = cmd == "eval" or _shell_read(words, 0, len(words), cmd)[2]     # carried, not inferred (r11)
         t[key] = (codes, any(map(_runs_args, codes)), sure)
     return t[key]
 
@@ -1339,7 +1339,41 @@ _OPT_VALUE = {"sh": ("oO", ("--rcfile", "--init-file", "--emulate", "--command",
               "env": ("uCPS", ("--unset", "--chdir", "--split-string")),
               "su": ("cCsgGwu", ("--command", "--session-command", "--shell", "--group", "--supp-group",
                                  "--whitelist-environment", "--user"))}
-_OPT_FLAGS = {"sh": "abcefhiklmnprstuvxBCDEHP", "fish": "ilnvhPN"}     # the letters without a value; ksh -T takes one
+_OPT_FLAGS = {"sh": "abcefhiklmnprstuvxBCDEHP", "fish": "ilnvhPN",      # the letters without a value; ksh -T takes one
+              "env": "i0v", "su": "lmpfPhV"}
+# the long options without a value: any other long option makes the read uncertain (r11)
+_OPT_LONGS = {"sh": ("--login", "--noprofile", "--norc", "--posix", "--restricted", "--verbose", "--version", "--help",
+                     "--debugger", "--dump-strings", "--dump-po-strings", "--noediting", "--pretty-print",
+                     "--protected", "--interactive", "--no-rcs", "--no-globalrcs", "--"),
+              "fish": ("--login", "--interactive", "--no-execute", "--print-rusage-self", "--private", "--no-config",
+                       "--version", "--help", "--"),
+              "env": ("--ignore-environment", "--null", "--debug", "--help", "--version", "--"),
+              "su": ("--login", "--preserve-environment", "--fast", "--pty", "--help", "--version", "--")}
+_KSH = {"ksh", "mksh", "ksh93", "pdksh", "oksh"}      # run the first operand as code where no such file exists (r11)
+_DYNAMIC = re.compile(r"[$`?*\[]")                     # a word the shell expands: not a plain literal (r11)
+_NOT_PATH = re.compile(r"[\s;'\"$`|&<>()]")            # an operand that is code, not a plain path
+
+
+_CODE_RUNNER = re.compile(r"(?<![\w.-])(?:bash|sh|zsh|dash|ksh|ksh93|fish|ash|mksh|yash|posh|csh|tcsh|env|su|runuser|"
+                          r"eval|busybox|toybox)(?![\w.-])")
+
+
+def _literal(word: str) -> bool:
+    """The word is a plain literal after quote removal: no $, backtick or glob character (r11)."""
+    return not _DYNAMIC.search(word)
+
+
+def _code_sure(word: str) -> bool:
+    """A code word whose text this reader sees: not one expansion as a whole ($X, ${X}, $(…), `…`); code text that
+    only holds a $ (bash -c '$1 h' _ ssh) is read as code (r10, r11)."""
+    return not (word[:1] == "`" or word[:2] == "$(" or word[:1] == "$" and not re.search(r"\s", word))
+
+
+def _known(kind: str, name: str) -> bool:
+    """An option of the program that this reader knows (r11: any other makes the read uncertain)."""
+    if name.startswith("--"):
+        return name in _OPT_LONGS[kind] or name in _OPT_VALUE[kind][1]
+    return name == "-" or name in _OPT_FLAGS[kind] + _OPT_VALUE[kind][0]
 
 
 def _options(words: list[str], k: int, hi: int, kind: str, stop_at_word: bool = True):
@@ -1387,23 +1421,28 @@ def _shell_read(words: list[str], at: int, hi: int, shell: str = "") -> "tuple[s
     +O, -c - CODE, -c -- CODE); a c in an option word marks code, the first word after the options is the code.
     fish: -c and -C take their code as a value and run each of them. sure is False where code can run and is not
     found: bash -c at the end, fish -c --, an option letter this reader does not know (ksh -T 0 takes a value), a
-    word with $ as an option or as the code (r10). alt: the code of the reading before r9, a candidate of its own."""
+    word with $ as an option or as the code (r10). r11: certainty is carried, never inferred from a candidate: an
+    option or option value that is no plain literal ($, backtick, glob) or a long option this reader does not know
+    makes sure False. A Korn shell runs a first operand that is no plain path as code (ksh 'true; ssh h').
+    alt: the code of the reading before r9, a candidate of its own."""
     kind = "fish" if shell == "fish" else "sh"
     has_c, parts, sure, k, glued = False, [], True, at + 1, False
     for name, val, k in _options(words, at + 1, hi, kind):
         if name in ("--command", "--init-command") or kind == "fish" and name in ("c", "C"):
             parts.append(val or "")
-            sure = sure and val not in (None, "", "--", "-") and val[:1] != "$"
+            sure = sure and val not in (None, "", "--", "-") and _code_sure(val)
             glued = glued or bool(val) and words[k - 1][:1] == "-" and words[k - 1] != val     # fish -co/dev/null
-        elif len(name) == 1 and name not in _OPT_FLAGS[kind] + _OPT_VALUE[kind][0] + "-" or \
-                name == "" and not has_c and words[k][:1] == "$":
+        elif name == "" and not has_c and _base(shell) in _KSH and _NOT_PATH.search(words[k]):
+            return words[k], k + 1, _code_sure(words[k]), ""     # ksh 'CODE': ksh93 runs it as code (r11)
+        elif name and not _known(kind, name) or name == "" and not has_c and not _literal(words[k]) or \
+                name not in ("", "--", "-") and not _literal(words[k - 1]):
             return "", k, False, ""          # the exact read ends: fail closed
         has_c = has_c or name == "c" and kind == "sh"
         if name in ("", "--", "-"):
             break
     if parts:                                # the reading before r10 took the next word for a glued code
         return "\n".join(parts), k, sure, words[k] if glued and k < hi else ""
-    code, end, sure = (words[k], k + 1, words[k][:1] != "$") if has_c and k < hi else ("", k, not has_c)
+    code, end, sure = (words[k], k + 1, _code_sure(words[k])) if has_c and k < hi else ("", k, not has_c)
     j, alt = at + 1, False                   # the reading before r9 (-o alone takes a value) counts too: the
     while j < hi and words[j][:1] in "-+" and len(words[j]) > 1:     # stricter of both (bash -lc -okdir ssh h)
         alt = alt or words[j][1] != "-" and "c" in words[j]
@@ -1423,8 +1462,8 @@ def _run_codes(words: list[str], lo: int = 0, hi: "int | None" = None) -> "list[
     out, i = [], lo
     while i < hi:
         name = _base(words[i].lower())
-        if words[i][:1] == "$" and (i == lo or _base(words[i - 1].lower()) in _LAUNCHERS):
-            out.append((i + 1, None))        # $SH -c CODE: a program this reader cannot name (r10)
+        if not _literal(words[i]) and (i == lo or _base(words[i - 1].lower()) in _LAUNCHERS):
+            out.append((i, None))            # $SH -c, `echo bash` -c, /bin/ba?h -c: a program not named (r10, r11)
         if name in _SHELLS:
             code, end, sure, alt = _shell_read(words, i, hi, name)
             out += [(i, c) for c in (code, alt) if c] + ([] if sure else [(i + 1, None)])
@@ -1433,6 +1472,8 @@ def _run_codes(words: list[str], lo: int = 0, hi: "int | None" = None) -> "list[
         if name in ("env", "su", "runuser"):
             kind, code, user, end = "env" if name == "env" else "su", "", False, i + 1
             for opt, val, end in _options(words, i + 1, hi, kind, kind == "env"):
+                if opt and not _known(kind, opt) or val and not (_literal(val) if opt == "" else _code_sure(val)):
+                    out.append((end - 1, None))      # su root `echo -c` CODE, su root $X, env --unknown (r11)
                 if opt in (("S", "--split-string") if kind == "env" else ("c", "C", "--command", "--session-command")):
                     if not val or kind == "su" and val[:1] in "-+":
                         out.append((end, None))      # su -c -- CODE: the shell reads -- as an option (r10)
@@ -1519,6 +1560,11 @@ def _find_clause_code(command: str, sg: dict, ctxs: list[str], parse: Parser, de
     keeps the verdict of a text per view and depth, so no memo of its own is needed (r10 probe)."""
     a, b = sg["start"], sg["end"]
     text = command[a:b]
+    if _DEPTH[2] + len(text) > _DEPTH[3]:    # a spent budget: no words are read (codex r11), the line fails closed
+        from .ssh_consent import _deep
+        plain = _bare(text)                  # a program that runs code, or a family word: the refusal of r10
+        v = _deep(text) if _TOKEN_RE.search(plain) or _CODE_RUNNER.search(plain) else None
+        return v if v and (v.kind == "deny" or not deny_only) else None
     spans = _top_words(text, ctxs[a:b])
     clauses = _find_clause_list(text, ctxs[a:b]) if spans else None
     if not clauses:
@@ -1586,6 +1632,10 @@ def _find_codes(command: str, segs: list[dict], ctxs: list[str]) -> list[str]:
         key = ("find-codes", command, a, b, _VIEW[0], _sh_view())
         if key in _NESTED:                   # once per part and view (codex r10)
             codes += _NESTED[key]
+            continue
+        if _DEPTH[2] + b - a > _DEPTH[3]:     # a spent budget: no words are read; where the part can run a find
+            first = re.match(r"\s*\S*", command[a:b]).end()       # code, classify() of the part fails closed
+            codes += [command[a:b]] if _FIND_WORD.search(command, a + first, b) else []
             continue
         spans = _top_words(command[a:b], ctxs[a:b]) or []   # the words as written: the parser drops env -iS, sudo
         _DEPTH[2] += b - a

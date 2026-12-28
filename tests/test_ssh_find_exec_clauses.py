@@ -647,7 +647,8 @@ class ArgumentReaderTests(unittest.TestCase):
         (["xargs", "sh", "-c", "C"], ["C"]), (["busybox", "sh", "-c", "C"], ["C"]), (["eval", "a", "b"], ["a b"]),
         (["bash", "-c"], [None]), (["fish", "-c", "--", "x"], ["--", None]),
         # a word in an option value is no program (codex r9): env -u sh, su -s bash
-        (["env", "-u", "sh", "-c", "C"], []), (["su", "-s", "bash", "-c", "C"], ["C"]),
+        (["env", "-u", "sh", "-c", "C"], [None]),      # r11: env has no -c, an unknown option is no certain read
+(["su", "-s", "bash", "-c", "C"], ["C"]),
         (["env", "-u", "env", "-u", "env", "ls"], []),
     )
 
@@ -824,9 +825,11 @@ class ReaderR10Tests(unittest.TestCase):
         for line in (ask + "find . " + "".join(f"-exec sh -c 'echo {i}' \\; " for i in range(40)),
                      ask + "".join(f"bash -c 'find . -name {i}'; " for i in range(40))):
             with self.subTest(line=line[:40]):
-                verdict, (reads, _) = NestedBudgetTests.read_bytes(self, line)
+                verdict, (reads, chars) = NestedBudgetTests.read_bytes(self, line)
                 self.assertEqual(verdict, "unknown")
                 self.assertLess(reads, 10)
+                # codex r11: count the characters read, not the calls: the line itself, and no nested code of it
+                self.assertLess(chars, len(line) + 100)
 
     def test_a_line_of_su_words_copies_no_words(self):
         # Opus r10: each su copied the words after it into a code, and the walk went on in them: 2.2 s at 8 KB
@@ -933,6 +936,108 @@ class NestedCacheDepthTests(unittest.TestCase):
             ssh_consent._NESTED.clear()
         self.assertFalse(low)
         self.assertTrue(deep)
+
+
+FN = 'find . -exec s""sh h reboot \\;'
+
+
+class CarriedCertaintyTests(unittest.TestCase):
+    """r11: a program, option or option value that is no plain literal, or an option the reader does not know, makes
+    the read uncertain; an uncertain read asks where an ssh-family word follows. Korn shells run a first operand that
+    is no plain path as code."""
+
+    def test_the_lines_of_gate_b_r11_ask(self):
+        # Opus r11: r19 asked on each; real bash 3.2 and ksh 93u+ ran the code (e''cho RAN)
+        for line in (f"find . -exec /bin/ba?h -c '{FN}' \\;", f"find . -exec /bin/b[a]sh -c '{FN}' \\;",
+                     f"find . -exec /bin/b*sh -c '{FN}' \\;", f"find . -exec `echo bash` -c '{FN}' \\;",
+                     f"find . -exec sudo `echo bash` -c '{FN}' \\;", f"find . -exec bash `echo -x` -c '{FN}' \\;",
+                     f"find . -exec bash -c `echo x` '{FN}' \\;", f"find . -exec su root `echo -c` '{FN}' \\;",
+                     f"find . -exec su root $X '{FN}' \\;", f"find . -exec ksh '{FN}' \\;",
+                     f"find . -exec ksh -C '{FN}' \\;", f"find . -exec ksh -l -C '{FN}' \\;",
+                     "find . -exec ksh 'true; ssh h reboot' \\;", "ksh 'true; ssh h reboot'",
+                     "ksh -C 'true; ssh h reboot'", "find . -exec bash --frobnicate -c 'ssh h' \\;",
+                     "find . -exec bash -o $X -c 'ssh h' \\;", "find . -exec `which ssh` h \\;"):
+            with self.subTest(line=line):
+                self.assertEqual(kind(line), "unknown")
+
+    def test_certain_lines_stay_none(self):
+        for line in ("find . -exec ksh run.sh \\;", "find . -exec bash --norc -c 'echo x' \\;",
+                     "find . -exec ksh -C 'echo x' \\;", "find . -exec /bin/ba?h -c 'echo x' \\;",
+                     "ksh ./run.sh", "bash -c '$1 x' _ ls"):
+            with self.subTest(line=line):
+                self.assertEqual(kind(line), "none")
+
+    def test_the_reader_carries_the_certainty(self):
+        for words, sure in ((["bash", "-c", "$X", "C"], False), (["bash", "-c", "$1 h", "C"], True),
+                            (["bash", "--frobnicate", "-c", "C"], False), (["bash", "--norc", "-c", "C"], True),
+                            (["bash", "-o", "$X", "-c", "C"], False), (["bash", "`echo -x`", "-c", "C"], False),
+                            (["ksh", "true; C"], True), (["ksh", "run.sh"], True), (["ksh", "$X"], False)):
+            with self.subTest(words=words):
+                self.assertEqual(ssh_line._shell_read(words, 0, len(words), words[0])[2], sure)
+        self.assertEqual(ssh_line._shell_read(["ksh", "true; C"], 0, 2, "ksh")[0], "true; C")
+        self.assertEqual(ssh_line._shell_read(["bash", "true; C"], 0, 2, "bash")[0], "")
+        # the candidates do not stand for certainty: _part_code carries sure as _shell_read gives it (codex r11)
+        line = "bash -c $X ssh"
+        segs, ctxs = parse(line)
+        self.assertFalse(ssh_line._part_code(line, ctxs, segs, segs[0], "bash")[2])
+
+    def test_the_family_word_in_the_program_itself_counts(self):
+        # Opus r11 M1: the unread program is the first word that can name the family (last >= at)
+        self.assertEqual([c for _, c in ssh_line._run_codes(["`which", "ssh`", "h"])], [None])
+        self.assertEqual(kind("find . -exec `which ssh` h \\;"), "unknown")
+
+    def test_a_spent_budget_reads_no_words(self):
+        # codex r11: after the nested budget is spent, the readers extract nothing; the line still fails closed
+        line = "find . -exec sh -c 'echo x' \\; -exec bash -c 's\"\"sh h' \\; ; bash -lc 'find . -exec sh {} \\;'"
+        segs, ctxs = parse(line)
+        read, real = [0], ssh_line._top_words
+
+        def counted(text, cx):
+            read[0] += len(text)
+            return real(text, cx)
+        saved = (ssh_consent._ENV_CACHE, list(ssh_consent._DEPTH))
+        ssh_consent._ENV_CACHE, ssh_line._top_words = {}, counted
+        try:
+            ssh_consent._NESTED.clear()
+            ssh_consent._DEPTH[:] = [0, 0, 100, 100]
+            clause = ssh_line._find_clause_code(line, segs[0], ctxs, parse)
+            codes = ssh_line._find_codes(line, segs, ctxs)
+            spent = ssh_consent._DEPTH[2]
+        finally:
+            ssh_line._top_words = real
+            ssh_consent._ENV_CACHE, ssh_consent._DEPTH[:] = saved
+            ssh_consent._NESTED.clear()
+        self.assertEqual(read[0], 0)
+        self.assertEqual(spent, 100)
+        self.assertEqual(clause.kind, "unknown")
+        self.assertTrue(codes)
+
+    def test_the_readers_read_each_word_a_bounded_number_of_times(self):
+        # codex r11 (static): later option words could restart a scan of the rest; measured linear, and pinned here
+        for pre, unit in (("find . -exec ", "bash -- -x "), ("find . -exec ", "sh -o x "), ("", "bash -- -x "),
+                          ("find . ", "-exec bash -- -x "), ("find . -exec ", "bash -o "),
+                          ("find . -exec ", "su -- bash -- "), ("find . -exec ", "env -S bash ")):
+            def make(count, pre=pre, unit=unit):
+                return pre + unit * count
+
+            n = (8000 - len(pre)) // len(unit)
+            with self.subTest(pre=pre, unit=unit):
+                self.assertLess(len(make(n)), ssh_consent.MAX_READ)
+                assert_linear(self, kind, make, n)
+            words = make(n).split()
+            visits, real = [0], ssh_line._options
+
+            def counted(ws, k, hi, *a, **kw):
+                for item in real(ws, k, hi, *a, **kw):
+                    visits[0] += 1
+                    yield item
+            ssh_line._options = counted
+            try:
+                ssh_line._run_codes(words)
+            finally:
+                ssh_line._options = real
+            with self.subTest(pre=pre, unit=unit, count="visits"):
+                self.assertLessEqual(visits[0], 2 * len(words))
 
 
 if __name__ == "__main__":
