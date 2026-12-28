@@ -160,6 +160,57 @@ class LauncherBeforeSubstitutionTests(unittest.TestCase):
                 _assert_valid_bash(self, line)
                 self.assertEqual(kind(line), "unknown")
 
+    def test_a_keyword_before_an_assignment_the_parser_keeps_ends_the_walk(self):
+        # round 3, Opus on 672a08e1: without the keyword stop these gave none (b740e8e1: write or unknown)
+        for open_, close in (("if true; then ", "; fi"), ("! ", ""), ("while false; do ", "; done"), ("{ ", "; }"),
+                             ("until true; do ", "; done"), ("if a; then :; else ", "; fi"),
+                             ("if a; then :; elif ", "; then :; fi"), ("if ", "; then :; fi")):
+            for pre in ("a+=1", "a[1]=x", 'a="$(t)"', "a=$(t)"):
+                for mid in (" sudo ", " nice sudo ", " \\sudo "):
+                    line = open_ + pre + mid + "$(t)" + TAIL + close
+                    with self.subTest(line):
+                        _assert_valid_bash(self, line)
+                        self.assertEqual(kind(line), "unknown")
+
+    def test_the_code_of_a_nested_shell_after_quote_removal(self):
+        # round 3, Opus and codex on 672a08e1: each gave none or read; the code is read as bash reads it after
+        # quote removal, with each expansion empty, at depth + 1
+        for line in ("bash $(:) $(:) -c 's''sh h reboot'", "bash $(:)$(:) -c 's''sh h reboot'",
+                     "bash $((0)) -c 's''sh h reboot'", "bash -c \"$(:)ssh h reboot\"", "bash -c $(:)'ssh h reboot'",
+                     "bash -c \"$x\"'ssh h reboot'", "eval \"$x\"'ssh h reboot'", "sudo bash -c $(:)'ssh h reboot'",
+                     "ssh h uptime; sh -c 's''sh h reboot' # ssh", "ssh h uptime; sh -c 's''sh h reboot' # scp",
+                     "sh -c 's''sh h reboot' # ssh", "env -S 'A=1 s''sh h reboot'", "env -iS 's''sh h reboot'",
+                     "env --split-string='s''sh h reboot'", "su -c 's''sh h reboot'", "su root -c 's''sh h reboot'",
+                     "echo 's''sh h reboot' | sh", "printf %s 's''sh h reboot' | bash", "sh <<< 's''sh h reboot'",
+                     "sh <<<'s''sh h reboot'", "fish -C 'true' -C 's''sh h reboot'",
+                     "sh -c \"bash -c 's''sh h reboot'\"", "if true; then sh -c 's''sh h reboot'; fi",
+                     "2>/dev/null sh -c 's''sh h reboot'", "A=1 sh -c 's''sh h reboot'",
+                     "sh -c $'s\\'\\'sh h reboot'", "bash -c `:`'ssh h reboot'",
+                     "bash -c \"bash \\$(:) -c 's''sh h reboot'\"", "s''h -c 'ss''h h reboot'",
+                     "$(t); s''h -c 'sc''p x h:/y'", "sh -c s`echo '' >/dev/null`'sh h reboot'",
+                     "sh -c a#b'; s''sh h reboot'", "sh -c 's''sh h reboot' # it's a note",
+                     "true # x\nsh -c 's''sh h reboot'"):
+            with self.subTest(line):
+                _assert_valid_bash(self, line)
+                self.assertEqual(kind(line), "unknown")
+        for line, want in (("env -S 'e''cho hi'", "none"), ("su -c 'e''cho hi'", "none"),
+                           ("echo 'ls -l' | bash", "none"), ("sh <<< 'echo hi'", "none"),
+                           ("echo \"bash -c 's''sh h reboot'\"", "none"), ("eval \"$(ssh-agent -s)\"", "none"),
+                           ("echo $(true) ssh web1 touch x | sh", "write")):     # read once, not twice
+            with self.subTest(line):
+                self.assertEqual(kind(line), want)
+
+    def test_the_shell_words_name_the_word_they_found(self):
+        # the shell words of round 2 find the ssh word itself; the nested reading of round 3 asks too, but cannot
+        # name the word, so the reason shows which reading asked
+        for line in ("bash $'-c' 'ssh h reboot'", "bash $(:) -c 'ssh h reboot'", "bash `:` -c 'ssh h reboot'",
+                     "bash $x -c 'ssh h reboot'", "bash ${x} -c 'ssh h reboot'", "bash -c$(:) 'ssh h reboot'",
+                     "bash -lc$(:) 'ssh h reboot'", "bash $'-c' ssh\\ h\\ reboot", "bash $'-lc' $'ssh h reboot'",
+                     "bash $(:) -x $(:) -c 'ssh h reboot'", "bash $'-c' 'ssh h reboot' x"):
+            with self.subTest(line):
+                verdict = ssh_consent.classify(line, parse)
+                self.assertEqual((verdict.kind, verdict.why), ("unknown", "'ssh' in the code of a nested shell"))
+
     def test_the_new_paths_grow_linearly(self):
         # both sizes below MAX_READ (a longer line gets the length answer and never reaches the walk), and the large
         # one reaches the helper named with it
@@ -184,17 +235,37 @@ class LauncherBeforeSubstitutionTests(unittest.TestCase):
                 ("_shell_view", lambda n: "bash $(:) -c 'printf %s \"$1\"' _ " + "ssh " * (n // 4)),
                 ("_shell_view", lambda n: "bash $'-e' " * (n // 11) + "-c 'printf %s \"$1\"' _ ssh"),
                 ("_shell_view", lambda n: "bash " + "-e " * (n // 6) + "$(:) -x " * (n // 16) + "-c 'ssh h reboot'"),
-                ("_nested_codes", lambda n: "sh -c 's''sh h reboot'; " * (n // 24)),
-                ("_nested_codes", lambda n: "bash " + "-e " * (n // 6) + "$(:) -x " * (n // 16) + "-c 'e''cho hi'"),
-                ("_nested_codes", lambda n: "ssh h uptime; " + "sh -c 'e''cho hi'; " * (n // 20)),
-                ("_nested_codes", lambda n: "xargs " + "-n 1 " * (n // 5) + "sh -c 's''sh h reboot'")):
+                ("_flat_codes", lambda n: "sh -c 's''sh h reboot'; " * (n // 24)),
+                ("_flat_codes", lambda n: "bash " + "-e " * (n // 6) + "$(:) -x " * (n // 16) + "-c 'e''cho hi'"),
+                ("_flat_codes", lambda n: "ssh h uptime; sh -c 'e''cho hi'; " * (n // 33)),     # parts and calls
+                ("_flat_codes", lambda n: "xargs " + "-n 1 " * (n // 5) + "sh -c 's''sh h reboot'"),
+                ("_flat_codes", lambda n: "echo " + "$(:)a " * (n // 6) + "'s''sh h reboot' | sh"),
+                ("_shell_code", lambda n: "fish" + " -C 'true'" * (n // 10) + " -c 's''sh h reboot'")):
             with self.subTest(make(16)):
                 big = make(8000)
                 self.assertLessEqual(len(big), ssh_consent.MAX_READ)
-                with mock.patch.object(ssh_line, helper, wraps=getattr(ssh_line, helper)) as seen:
+                where = ssh_consent if helper == "_shell_code" else ssh_line
+                with mock.patch.object(where, helper, wraps=getattr(where, helper)) as seen:
                     kind(big[:1] + big[1:])
                 self.assertTrue(seen.called, helper)
                 assert_linear(self, kind, make, 8000)
+
+    def test_the_nested_reading_visits_each_code(self):
+        # distinct benign codes: no early stop, and the last one is read too (codex round 3)
+        from maisecrets import ssh_line
+
+        def make(n):
+            return "".join(f"sh -c 'e''cho {i}'; " for i in range(n // 22))
+        seen = []
+
+        def spy(code, parse):
+            seen.append(code)
+            return ssh_consent.classify(code, parse)
+        big = make(8000)
+        self.assertLessEqual(len(big), ssh_consent.MAX_READ)
+        self.assertFalse(ssh_line._nested_ask(big, parse, spy))
+        self.assertIn(f"echo {8000 // 22 - 1}", seen)
+        assert_linear(self, kind, make, 8000)
 
 
 if __name__ == "__main__":

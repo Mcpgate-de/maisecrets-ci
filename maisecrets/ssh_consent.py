@@ -1827,9 +1827,7 @@ def _shell_code(words: list[str], shell: str = "") -> str:
             r"[-+]\w*[oO]$", w) else 1           # -euo pipefail, in the second view only (#288)
     else:
         code = words[k] if has_c and k < len(words) else ""
-    for part in reversed(parts):
-        code = part + ("\n" + code if code else "")
-    return code
+    return "\n".join(parts + [code] if code else parts)     # one join in run order (codex round 3)
 
 
 def _runs_its_input(sg: dict) -> bool:
@@ -3367,14 +3365,10 @@ def _classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | 
             calls.append(Call(m.group(0), "", "unknown", why + _source_note(segs),
                               getattr(why, "cat", "") if m.group(0).lower() in _FORM_WORDS else "transport"))
             break
-    if all(c.kind != "unknown" for c in calls):
-        for i, sg in enumerate(segs):        # fish -C'…', sh -c 's''sh …': ssh only in the code (codex round 7, #300)
-            if calls and (any(a <= sg["start"] < b for a, b in spans)
-                          or _TOKEN_RE.search(command, sg["start"], sg["end"])):
-                continue
-            if any(classify(c, parse).kind != "none" for c in _moved("_nested_codes")(command, segs, ctxs, i)):
-                calls.append(Call("ssh", "", "unknown", "an ssh-family start in the code of a nested shell", "form"))
-                break
+    # fish -C'…', sh -c 's''sh …', su -c, env -S: the code of a nested shell after quote removal (codex round 7, #300)
+    if all(c.kind != "unknown" for c in calls) and _moved("_nested_ask")(
+            command, parse, classify, max([_RANK[c.kind] for c in calls], default=0)):
+        calls.append(Call("ssh", "", "unknown", "an ssh-family start in the code of a nested shell", "form"))
     if not calls:
         return Verdict("none")
     worst = max(calls, key=lambda c: _RANK[c.kind])

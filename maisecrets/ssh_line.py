@@ -782,6 +782,7 @@ def _launched_at(words: list[str], k: int, plain: Callable, memo: dict, getopt: 
 # #301, #294: a substitution in the place of the program (a= $(x), nice sudo $(x), $(x)=$(y)); a text test
 _NAME_EQ = re.compile(r"[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=")
 _RUN_WORD = re.compile(r"(?:\$(?=')|[\w.:@%+,/=\\'\"-])+")
+_OPENS = {"then", "do", "else", "elif", "if", "while", "until", "!", "{"}
 _EXPANSION = re.compile(r"\$\w+|\$[@*#?$!-]|\$\{[^}]*\}|`[^`]*`")
 
 
@@ -814,9 +815,9 @@ def _word_start(command: str, p: int) -> int:
 
 def _program_place(command: str, w: int, end: int) -> bool:
     """The word command[w:end] is the program, or a launcher's option that builds it: after the start, a line break,
-    ; & | (, behind NAME=value words and launchers (_WRAP) with their options. It reads each word before w once and
-    stops at the first that no such run can hold (a keyword: the parser view and the joined view read those)."""
-    from .ssh_consent import _back
+    ; & | ( or an opening keyword, behind NAME=value words and launchers (_WRAP) with their options. It reads each
+    word before w once and stops at the first that no such run can hold."""
+    from .ssh_consent import _back, _command_position
     words, q = [command[w:end]], w
     while True:
         r = q
@@ -825,7 +826,12 @@ def _program_place(command: str, w: int, end: int) -> bool:
         if not r or command[r - 1] in "\n;&|(":
             break
         s = _word_start(command, r)
-        word = command[s:r]                  # }\⏎then: then is no launcher, so the walk stops there too
+        t = _back(command, s)
+        if t and command[t - 1] not in " \t\n;&|(":
+            return False                     # }\⏎then is one word to bash
+        word = command[s:r]
+        if word in _OPENS and _command_position(command, s):
+            break                            # then a+=1 sudo $(t) (round 3: the stop is needed)
         if not (_NAME_EQ.match(word) or _RUN_WORD.fullmatch(word)):
             return False
         words.append(word)
@@ -939,29 +945,131 @@ def _shell_words(command: str, segs: list[dict], ctxs: list[str], k: int) -> "tu
     return _shell_view(command, segs, ctxs, k)[1]
 
 
-def _nested_codes(command: str, segs: list[dict], ctxs: list[str], k: int) -> list[str]:
-    """#300: the code that the part k gives a nested shell or eval, as bash reads it after quote removal: behind
-    launchers (busybox sh, sudo sh) and xargs, with the code glued to its option (fish -C'…')."""
+_NEST = [0]                             # how deep _nested_ask reads code inside code
+_CODE_NAMES = re.compile(r"(?<![\w-])(?:sh|bash|zsh|dash|ksh|fish|ash|mksh|eval|su|runuser|env)(?![\w-])")
+_MARK = {"$": "\ue000", "`": "\ue001"}    # a $ or ` that bash passes on as text: no part start for the parser
+_SKIP_HEAD = {"then", "do", "else", "elif", "if", "while", "until", "!", "{", "}", "(", ")", "coproc"}
+
+
+def _flatten(command: str) -> str:
+    """The line with each expansion outside single quotes removed ($(…), $((…)), `…`, ${…}, $x) and $'…' read as
+    '…': the words bash builds when each expansion is empty. One pass; quotes stay for the word split."""
+    out, i, n, q = [], 0, len(command), ""
+    while i < n:
+        c, nxt = command[i], command[i + 1:i + 2]
+        if q == "$" and c == "\\":
+            out.append({"'": "'\\''", "\\": "\\"}.get(nxt, command[i:i + 2]))    # $'\'' is a literal quote
+            i += 2
+            continue
+        if q in ("'", "$"):
+            q = "" if c == "'" else q
+        elif c == "\\":
+            out.append(_MARK.get(nxt, nxt) if q and nxt in "$`" else command[i:i + 2])   # "\$(x)" passes $(x) on
+            i += 2
+            continue
+        elif c == "$" and nxt == "'" and not q:
+            q, i = "$", i + 2                # $'…' as '…' (an escape other than \' and \\ stays as written)
+            out.append("'")
+            continue
+        elif c == "$" and nxt in ("(", "{"):
+            close, depth, i = ")" if nxt == "(" else "}", 0, i + 1
+            while i < n:
+                depth += command[i] == nxt
+                depth -= command[i] == close
+                i += 1
+                if not depth:
+                    break
+            continue
+        elif c == "$" and re.match(r"[\w@*#?$!-]", nxt):
+            i += 2
+            while (nxt.isalpha() or nxt == "_") and i < n and (command[i].isalnum() or command[i] == "_"):
+                i += 1
+            continue
+        elif c == "`":
+            j = command.find("`", i + 1)
+            i = n if j < 0 else j + 1
+            continue
+        elif c == "#" and not q and (not i or command[i - 1] in " \t\n;&|()"):
+            j = command.find("\n", i)        # a comment starts only at a word start: sh -c a#b'; …' runs both
+            i = n if j < 0 else j
+            continue
+        elif c == "'" and not q:
+            q = "'"
+        elif c == '"':
+            q = "" if q == '"' else '"'
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def _codes_of(words: list[str], piped: bool, prev: list[str]) -> list[str]:
+    """The code a part runs in a nested shell, its words after quote removal: sh -c, eval, su -c, env -S, a
+    here-string into a shell, and echo or printf piped into a shell; behind launchers and xargs."""
     from .ssh_consent import _shell_code
-    sg = segs[k]
-    owner, got = _shell_view(command, segs, ctxs, k)
-    if owner != k:
-        return []                            # the shell part reads it
-    name, words = got or (_base(sg.get("cmd", "")), sg.get("words") or [])
-    j = 0
-    if name in ("xargs", "parallel"):
-        j = 1
-        while j < len(words) and (words[j].startswith("-") or words[j].isdigit()):
-            j += 2 if words[j] in _XARGS_VALUED else 1
-    j = _launched_at(words, j, lambda i: _dequote(words[i]), {}, True)
-    words = words[j:]
-    name = _base(words[0]) if words else ""
+    i = 0
+    while i < len(words) and (words[i] in _SKIP_HEAD or _NAME_EQ.match(words[i]) or re.match(r"\d*[<>]", words[i])):
+        i += 2 if re.fullmatch(r"\d*(?:[<>]+|>&|<&|&>+)", words[i]) else 1
+    if i < len(words) and _base(words[i]) in ("xargs", "parallel"):
+        i += 1
+        while i < len(words) and (words[i].startswith("-") or words[i].isdigit()):
+            i += 2 if words[i] in _XARGS_VALUED else 1
+    j = _launched_at(words, i, lambda m: words[m], {}, True)
+    codes = []
+    for m in range(i, min(j + 1, len(words))):        # env -S 'A=1 ssh …': the split string is a command line
+        x = words[m]
+        if x.startswith("--split-string") or re.match(r"-[A-Za-z]*S", x):
+            rest = x.split("=", 1)[1] if x[1] == "-" and "=" in x else "" if x[1] == "-" else x[x.index("S") + 1:]
+            codes.append(" ".join(([rest] if rest else []) + words[m + 1:]))
+            break
+    w = words[j:]
+    name = _base(w[0]) if w else ""
     if name == "eval":
-        return [" ".join(words[1:])]
-    if name not in _SHELLS:
+        codes.append(" ".join(w[1:]))
+    elif name in ("su", "runuser"):
+        for m, x in enumerate(w[1:], 1):
+            if x in ("-c", "--command") and m + 1 < len(w) or x.startswith("--command="):
+                codes.append(w[m + 1] if x in ("-c", "--command") else x[10:])
+                break
+    elif name in _SHELLS:
+        codes += [x[2:] for x in w[1:] if re.match(r"-[cC].", x) and not x.startswith("--")]
+        codes.append(_shell_code(w, name))
+        codes += [w[m + 1] if x == "<<<" else x[3:] for m, x in enumerate(w)
+                  if x.startswith("<<<") and (x != "<<<" or m + 1 < len(w))]
+        if piped and prev and _base(prev[0]) in ("echo", "printf"):
+            codes.append(" ".join(prev[1:]))      # printf %s 'ssh …': %s as a program with ssh asks too
+    return codes
+
+
+def _flat_codes(command: str, parse: Callable) -> list[str]:
+    """#300: each code the line gives a nested shell, as bash reads it after quote removal (_codes_of) when each
+    expansion is empty (_flatten). Each part is split once."""
+    flat = _flatten(command)
+    if not _CODE_NAMES.search(re.sub(r"['\"\\]", "", flat)):     # s''h -c is sh -c
         return []
-    return [w[2:] for w in words[1:] if re.match(r"-[cC].", w) and not w.startswith("--")] + [
-        _shell_code(words, name)]
+    codes: list = []
+    prev: list = []
+    for sg in parse(flat)[0]:
+        try:
+            words = [w.replace("\ue000", "$").replace("\ue001", "`")
+                     for w in shlex.split(flat[sg["start"]:sg["end"]])]
+        except ValueError:
+            words = []                       # an open quote: the line asks for it elsewhere
+        codes += _codes_of(words, bool(sg.get("piped")), prev)
+        prev = words
+    return [c for c in codes if c.strip()]
+
+
+def _nested_ask(command: str, parse: Callable, classify: Callable, floor: int = 0) -> bool:
+    """A nested code of the line (_flat_codes) gets a verdict above floor, the rank of the calls the line read
+    already (the code it read is not read twice); three levels deep at most."""
+    from .ssh_consent import _RANK
+    if _NEST[0] > 2:
+        return False
+    _NEST[0] += 1
+    try:
+        return any(_RANK[classify(c, parse).kind] > floor for c in _flat_codes(command, parse))
+    finally:
+        _NEST[0] -= 1
 
 
 def _hidden_program(command: str, sg: dict, ctxs: list[str]) -> bool:
