@@ -3368,7 +3368,7 @@ def _classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | 
             break
     # fish -C'…', sh -c 's''sh …', su -c, env -S: the code of a nested shell after quote removal (codex round 7, #300)
     if all(c.kind != "deny" for c in calls):
-        calls += _moved("_nested_call")(command, parse, classify, spans)
+        calls += _moved("_nested_call")(command, parse, classify)
     if not calls:
         return Verdict("none")
     worst = max(calls, key=lambda c: _RANK[c.kind])

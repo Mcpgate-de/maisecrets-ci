@@ -7,7 +7,6 @@ command word and a zsh function table. _why_not_read names why a remote command 
 these through thin wrappers, so its import of this module stays late."""
 from __future__ import annotations
 
-import bisect
 import functools
 import os
 import re
@@ -16,6 +15,7 @@ import stat
 from typing import Callable
 
 from .ssh_consent import (  # noqa: F401
+    SSH_CMDS,
     Call,
     Parser,
     Verdict,
@@ -949,10 +949,15 @@ def _shell_words(command: str, segs: list[dict], ctxs: list[str], k: int) -> "tu
 _CODE_NAMES = re.compile(r"(?<![\w-])(?:sh|bash|zsh|dash|ksh|fish|ash|mksh|eval|su|runuser|env)(?![\w-])")
 _MARK = {"$": "\ue000", "`": "\ue001"}    # a $ or ` that bash passes on as text: no part start for the parser
 _SKIP_HEAD = {"then", "do", "else", "elif", "if", "while", "until", "!", "{", "}", "(", ")", "coproc"}
+_DYN, _OPEN = "\ue002", "\ue003"         # an expansion in the flat line; a $( or ` that nothing closes
+_SSH_WORD = re.compile(r"(?<![\w.-])(?:" + "|".join(sorted(map(re.escape, SSH_CMDS), key=len, reverse=True))
+                       + r")(?![\w-])")
+_READERS = _SHELLS | {"eval", "su", "runuser", "env", "xargs", "parallel"}
 
 
 def _subst_end(command: str, i: int) -> int:
-    """The offset after the ) or } that closes the ( or { at i; a bracket in quotes counts not: $(: '(')."""
+    """The offset after the ) or } that closes the ( or { at i; a bracket in quotes, in $'…' or in a comment counts
+    not: $(: '('), $(echo $'\\''), $(: # it's). -1 when nothing closes it: the caller asks."""
     opener, closer, stack, q, n = command[i], ")" if command[i] == "(" else "}", [], "", len(command)
     while i < n:                             # stack: the quote state outside each open bracket
         c = command[i]
@@ -960,6 +965,8 @@ def _subst_end(command: str, i: int) -> int:
             q = "" if c == "'" else q
         elif c == "\\":
             i += 1
+        elif q == "$":                       # $'…': \' is a quote in it
+            q = "" if c == "'" else q
         elif q == '"' and c == '"':
             q = ""
         elif c == opener and (not q or command[i - 1] == "$"):
@@ -969,15 +976,22 @@ def _subst_end(command: str, i: int) -> int:
             q = stack.pop()
             if not stack:
                 return i + 1
+        elif c == "$" and command[i + 1:i + 2] == "'" and not q:
+            q, i = "$", i + 1
+        elif c == "#" and not q and command[i - 1] in " \t\n;&|(":
+            j = command.find("\n", i)
+            i = n if j < 0 else j
+            continue
         elif c in "'\"" and not q:
             q = c
         i += 1
-    return n
+    return -1
 
 
 def _flatten(command: str) -> str:
-    """The line with each expansion outside single quotes removed ($(…), $((…)), `…`, ${…}, $x) and $'…' read as
-    '…': the words bash builds when each expansion is empty. One pass; quotes stay for the word split."""
+    """The line with each expansion outside single quotes ($(…), $((…)), `…`, ${…}, $x) as the mark _DYN and $'…'
+    read as '…': the words bash builds when each expansion is empty, with the place of each. One pass; quotes stay
+    for the word split."""
     out, i, n, q = [], 0, len(command), ""
     while i < n:
         c, nxt = command[i], command[i + 1:i + 2]
@@ -995,17 +1009,19 @@ def _flatten(command: str) -> str:
             q, i = "$", i + 2                # $'…' as '…' (an escape other than \' and \\ stays as written)
             out.append("'")
             continue
-        elif c == "$" and nxt in ("(", "{"):
-            i = _subst_end(command, i + 1)
+        elif c == "$" and nxt in ("(", "{") or c == "`":
+            j = _subst_end(command, i + 1) if c == "$" else command.find("`", i + 1) + 1
+            if j <= 0:
+                out.append(_OPEN)            # not closed: the rest is not read, the line asks (_flat_codes)
+                break
+            out.append(_DYN)
+            i = j
             continue
         elif c == "$" and re.match(r"[\w@*#?$!-]", nxt):
             i += 2
             while (nxt.isalpha() or nxt == "_") and i < n and (command[i].isalnum() or command[i] == "_"):
                 i += 1
-            continue
-        elif c == "`":
-            j = command.find("`", i + 1)
-            i = n if j < 0 else j + 1
+            out.append(_DYN)
             continue
         elif c == "#" and not q and (not i or command[i - 1] in " \t\n;&|()"):
             j = command.find("\n", i)        # a comment starts only at a word start: sh -c a#b'; …' runs both
@@ -1024,7 +1040,7 @@ def _codes_of(words: list[str], piped: bool, prev: list[str]) -> "tuple[list[str
     """The code a part runs in a nested shell, its words after quote removal: sh -c, eval, su -c, env -S and a
     here-string into a shell, behind launchers and xargs; and apart the text of echo or printf piped into it."""
     from .ssh_consent import _shell_code
-    words, i = [x for x in words if x], 0     # bash "$x" -c …: an empty word may be any word, an option too
+    i = 0
     while i < len(words) and (words[i] in _SKIP_HEAD or _NAME_EQ.match(words[i]) or re.match(r"\d*[<>]|&>", words[i])):
         i += 2 if re.fullmatch(r"\d*(?:[<>]+|>&|<&|&>+)", words[i]) else 1
     if i < len(words) and _base(words[i]) in ("xargs", "parallel"):
@@ -1037,7 +1053,10 @@ def _codes_of(words: list[str], piped: bool, prev: list[str]) -> "tuple[list[str
         x = words[m]
         if x.startswith("--split-string") or re.match(r"-[A-Za-z]*S", x):
             rest = x.split("=", 1)[1] if x[1] == "-" and "=" in x else "" if x[1] == "-" else x[x.index("S") + 1:]
-            codes.append(" ".join(([rest] if rest else []) + words[m + 1:]))
+            tail, k = ([rest] if rest else []) + words[m + 1:], 0
+            while tail[k:k + 2] == ["env", "-S"]:     # env -S env -S …: one level, not one per env (Opus round 5)
+                k += 2
+            codes.append(" ".join(tail[k:]))
             break
     w = words[j:]
     name = _base(w[0]) if w else ""
@@ -1058,13 +1077,16 @@ def _codes_of(words: list[str], piped: bool, prev: list[str]) -> "tuple[list[str
     return codes, ""
 
 
-def _flat_codes(command: str, parse: Callable) -> "list[tuple[str, bool]]":
+def _flat_codes(command: str, parse: Callable) -> "list[str | None]":
     """#300: each code the line gives a nested shell, as bash reads it after quote removal (_codes_of) when each
-    expansion is empty (_flatten), and whether it is the text of echo or printf. Each part is split once."""
+    expansion is empty (_flatten), the text of echo or printf piped into a shell too. Each part is split once.
+    None: a code the line does not show exactly (Gate B round 5): a $( that nothing closes, or an expansion before
+    a shell or launcher and a later word with an ssh-family name in its text (sudo -u "$u" sh -c 's''sh h x': "$u"
+    may be no word, an option or a value, so the place of each later word is not known)."""
     flat = _flatten(command)
-    if not _CODE_NAMES.search(re.sub(r"['\"\\]", "", flat)):     # s''h -c is sh -c
-        return []
-    codes: list = []
+    codes: list = [None] if _OPEN in flat and _SSH_WORD.search(re.sub(r"['\"\\]", "", command)) else []
+    if not _CODE_NAMES.search(re.sub(r"['\"\\\ue002]", "", flat)):     # s''h -c is sh -c
+        return codes
     prev: list = []
     for sg in parse(flat)[0]:
         try:
@@ -1072,37 +1094,30 @@ def _flat_codes(command: str, parse: Callable) -> "list[tuple[str, bool]]":
                      for w in shlex.split(flat[sg["start"]:sg["end"]])]
         except ValueError:
             words = []                       # an open quote: the line asks for it elsewhere
+        dyn = next((m for m, w in enumerate(words) if _DYN in w), len(words))
+        words = [w.replace(_DYN, "") for w in words]
+        ssh = next((m for m, w in enumerate(words) if _SSH_WORD.search(w)), -1)
+        if dyn < ssh and not _SSH_WORD.fullmatch(words[ssh]) and any(_base(w) in _READERS for w in words[:ssh]):
+            codes.append(None)
         got, text = _codes_of(words, bool(sg.get("piped")), prev)
-        codes += [(c, False) for c in got] + [(text, True)]
+        codes += got + [text]
         prev = words
-    return [(c, t) for c, t in codes if c.strip()]
+    return [c for c in codes if c is None or c.strip()]
 
 
-def _nested_call(command: str, parse: Callable, classify: Callable, spans: list) -> list:
+def _nested_call(command: str, parse: Callable, classify: Callable) -> list:
     """The call for the codes of the nested shells of the line (_flat_codes): deny if one denies, else unknown if
-    one starts an ssh-family program: its host need not be the host of a call read already (Gate B round 4). Only
-    piped text that stands as written in a call read already is that call: echo $(true) ssh h x | sh. classify
-    reads each level once and asks at its depth cap (_NEST_MAX)."""
+    one starts an ssh-family program or cannot be read exactly: its host need not be the host of a call read
+    already (Gate B rounds 4 and 5). classify reads each level once and asks at its depth cap (_NEST_MAX)."""
     from .ssh_consent import Call
-    spans = sorted(spans)
-    starts, ends = [a for a, _ in spans], [b for _, b in spans]
     got: list = []
-    for code, text in _flat_codes(command, parse):
-        v = classify(code, parse)
-        if v.kind == "deny":
+    for code in _flat_codes(command, parse):
+        v = None if code is None else classify(code, parse)
+        if v is not None and v.kind == "deny":
             return [Call("ssh", "", "deny", v.why)]
-        if v.kind == "none" or text and v.kind in ("read", "write") and _in_span(command, code, starts, ends):
-            continue
-        got = [Call("ssh", "", "unknown", "an ssh-family start in the code of a nested shell", "form")]
+        if v is None or v.kind != "none":
+            got = [Call("ssh", "", "unknown", "an ssh-family start in the code of a nested shell", "form")]
     return got
-
-
-def _in_span(command: str, code: str, starts: list, ends: list) -> bool:
-    """code stands as written inside the last span that starts before it (sorted starts and their ends): one search.
-    Spans of parts do not overlap; if two did, this asks more, not less."""
-    p = command.find(code)
-    k = bisect.bisect_right(starts, p) - 1
-    return p >= 0 and k >= 0 and ends[k] >= p + len(code)
 
 
 def _hidden_program(command: str, sg: dict, ctxs: list[str]) -> bool:
