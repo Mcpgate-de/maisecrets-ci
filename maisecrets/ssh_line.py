@@ -1515,16 +1515,8 @@ def _find_clause_code(command: str, sg: dict, ctxs: list[str], parse: Parser, de
     the next depth, not by its first word (r8); a deny in it stays a deny, and the search goes on after an unknown
     for a deny (r9). A program that runs code that _run_codes cannot find asks when a later word of its clause names
     the ssh family (fail closed, r9). deny_only: the line asks already, only a deny counts, so only a code that shows
-    a deny pattern is read (r10). Once per part, view and depth; its text counts against the nested budget of the
-    line (codex r10)."""
-    key = ("clause-code", command, sg["start"], sg["end"], _VIEW[0], _sh_view(), _DEPTH[0], id(_root(parse)),
-           deny_only)
-    if key not in _NESTED:
-        _NESTED[key] = _clause_code(command, sg, ctxs, parse, deny_only)
-    return _NESTED[key]
-
-
-def _clause_code(command: str, sg: dict, ctxs: list[str], parse: Parser, deny_only: bool) -> "Verdict | None":
+    a deny pattern is read (r10). Its text counts against the nested budget of the line (codex r10); classify()
+    keeps the verdict of a text per view and depth, so no memo of its own is needed (r10 probe)."""
     a, b = sg["start"], sg["end"]
     text = command[a:b]
     spans = _top_words(text, ctxs[a:b])
@@ -2098,7 +2090,7 @@ def _quoted_strings(text: str) -> "list[tuple[str, str]]":
 
 from .ssh_consent import (  # noqa: E402
     _COPY_ARG, _COPY_PORT, _COPY_RETARGET, _DAEMON_RE, _HOST_RE, _SPEC_RE, _SSHFS_PROGRAM, _URI_RE, _USER_RE,
-    _o_option, _one, _DEPTH, _root)
+    _o_option, _one, _DEPTH)
 
 
 def _copy_call(cmd: str, words: list[str]) -> "tuple[list[str], str]":
