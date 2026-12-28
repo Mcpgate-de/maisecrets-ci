@@ -610,16 +610,17 @@ class ArgumentReaderTests(unittest.TestCase):
         (["bash", "-euo", "pipefail", "-c", "C"], ["C"]),
         (["bash", "-eo", "pipefail", "-c", "C"], ["C"]),
         (["bash", "-Eo", "pipefail", "-c", "C"], ["C"]),
-        (["bash", "-oc", "pipefail", "C"], ["C\npipefail"]),       # the reading before r9 (-oc pipefail) too
+        (["bash", "-oc", "pipefail", "C"], ["C", "pipefail"]),     # the reading before r9: a candidate of its own
         (["bash", "+O", "extglob", "-c", "C"], ["C"]),
         (["bash", "+o", "posix", "-c", "C"], ["C"]),
         (["bash", "+Oo", "extglob", "posix", "-c", "C"], ["C"]),     # only this reader reads a combined + form
         (["bash", "-xo", "-c", "C"], ["C"]),                       # -o takes no word that starts with -
         (["bash", "--rcfile", "f", "-c", "C"], ["C"]),
         (["bash", "-c", "--", "C"], ["C"]),
-        (["bash", "-c", "-", "C"], ["C\n-"]), (["bash", "-c", "-", "-x"], ["-x\n-"]),
+        (["bash", "-c", "-", "C"], ["C", "-"]), (["bash", "-c", "-", "-x"], ["-x", "-"]),
+        (["bash", "-o", "-c", "C"], ["C"]),                        # -o takes no word that starts with -
         (["zsh", "--emulate", "sh", "-c", "C"], ["C"]),
-        (["fish", "-C", "A", "-c", "B"], ["A\nB"]), (["fish", "-Oi", "extglob", "-c", "C"], ["C"]),
+        (["fish", "-C", "A", "-c", "B"], ["A\nB"]), (["fish", "-ic", "C"], ["C"]),
         (["tcsh", "-c", "C"], ["C"]), (["csh", "-fc", "C"], ["C"]), (["yash", "-c", "C"], ["C"]),
         (["posh", "-c", "C"], ["C"]),
         (["env", "-iS", "C"], ["C"]), (["env", "-vS", "C"], ["C"]), (["env", "-SC"], ["C"]),
@@ -628,8 +629,20 @@ class ArgumentReaderTests(unittest.TestCase):
         (["env", "A=1", "sh", "-c", "C"], ["C"]),
         (["su", "-", "root", "-c", "C"], ["C"]), (["su", "-s", "/bin/sh", "root", "-c", "C"], ["C"]),
         (["sudo", "su", "-", "root", "-c", "C"], ["C"]), (["su", "--command=C"], ["C"]), (["su", "-lc", "C"], ["C"]),
-        (["su", "--", "root", "-c", "C"], ["sh -c C"]), (["runuser", "-u", "x", "--", "sh", "-c", "C"],
-                                                        ["sh sh -c C", "C"]),
+        (["su", "--", "root", "-c", "C"], ["C"]), (["runuser", "-u", "x", "--", "sh", "-c", "C"], ["C"]),
+        (["su", "root", "--", "-c", "C"], ["C"]),
+        # r10: su reads its options after a word that follows the user (GNU getopt), up to the next program
+        (["su", "root", "foo", "-c", "C"], ["C"]), (["runuser", "root", "foo", "--command=C"], ["C"]),
+        (["su", "-", "root", "foo", "--command", "C"], ["C"]), (["runuser", "-u", "x", "sh", "-c", "C"], ["C"]),
+        (["su", "r", "p0", "su", "r", "p1", "-c", "C"], ["C"]), (["runuser", "-u", "x", "env", "-S", "C"], ["C"]),
+        # r10: no value, an option letter this reader does not know, a word with $: fail closed (None)
+        (["su", "root", "-c"], [None]), (["env", "-S"], [None]),
+        (["su", "root", "-c", "--", "C"], [None, "--"]),         # su hands -c -- C to the shell, which runs C
+        (["ksh", "-T", "0", "-c", "C"], [None]),
+        (["fish", "-Oi", "x", "-c", "C"], [None]), (["bash", "$OPTS", "-c", "C"], [None]),
+        (["bash", "-c", "$X", "C"], ["$X", None]), (["$SH", "-c", "C"], [None]), (["sudo", "$SH", "-c", "C"], [None]),
+        # r10: fish -c takes the rest of its word
+        (["fish", "-cC"], ["C"]), (["fish", "-lcC"], ["C"]), (["fish", "-CC"], ["C"]),
         (["xargs", "sh", "-c", "C"], ["C"]), (["busybox", "sh", "-c", "C"], ["C"]), (["eval", "a", "b"], ["a b"]),
         (["bash", "-c"], [None]), (["fish", "-c", "--", "x"], ["--", None]),
         # a word in an option value is no program (codex r9): env -u sh, su -s bash
@@ -704,9 +717,10 @@ class ClauseCodeVerdictTests(unittest.TestCase):
                 self.assertEqual(kind(line), "deny")
 
     def test_a_launcher_whose_code_is_not_found_asks(self):
-        # fail closed (r9): fish -c -- hands -- to fish as its code; a later word that names ssh asks
-        self.assertEqual(kind("find . -exec fish -c -- 's''sh h' \\;"), "unknown")
-        self.assertEqual(kind("find . -exec fish -c -- 'echo hi' \\;"), "none")
+        # fail closed (r9): fish -c -- hands -- to fish as its code; a later word that names ssh asks. The ssh word
+        # is plain, so no check of a quoted name asks first (codex r10)
+        self.assertEqual(kind("find . -exec fish -c -- ssh h \\;"), "unknown")
+        self.assertEqual(kind("find . -exec fish -c -- echo h \\;"), "none")
 
     def test_code_that_starts_nothing_stays_none(self):
         for line in ("find . -exec bash -euo pipefail -c 'echo ssh' \\;", "find . -exec env -iS 'grep x' {} +",
@@ -714,6 +728,122 @@ class ClauseCodeVerdictTests(unittest.TestCase):
                      "find . -exec tcsh -c 'echo hi' \\;", "su - root -c 'find . -name x'"):
             with self.subTest(line=line):
                 self.assertEqual(kind(line), "none")
+
+
+# Gate B and codex r10 on 7b0bf886
+class ReaderR10Tests(unittest.TestCase):
+    FN = 'find . -exec s""sh h reboot \\;'
+
+    def test_the_lines_of_gate_b_r10_ask(self):
+        fn = self.FN
+        for line in (f"find . -exec su root foo -c '{fn}' \\;", f"find . -exec su root -s /bin/sh foo -c '{fn}' \\;",
+                     f"find . -exec su - root foo --command='{fn}' \\;", f"find . -exec runuser root foo -c '{fn}' \\;",
+                     f"find . -exec ksh -T 0 -c '{fn}' \\;", f"ksh -T 0 -c '{fn}'",
+                     f"find . -exec mksh -T /dev/tty2 -c '{fn}' \\;", f"find . -exec fish -c'{fn}' {{}} \\;",
+                     f"find . -exec fish -lc'{fn}' {{}} \\;", f"find . -exec fish -C'{fn}' {{}} \\;",
+                     f"find . -exec bash -c \"$X\" '{fn}' \\;", f"find . -exec bash \"$OPTS\" -c '{fn}' \\;",
+                     f"find . -exec $SH -c '{fn}' \\;", f"find . -exec fish -Oi x -c '{fn}' \\;",
+                     # su passes -c -- CODE to the shell, which runs CODE
+                     f"find . -exec su root --command -- '{fn}' \\;", f"find . -exec su - root -c -- '{fn}' \\;",
+                     # gave unknown on base: an option this reader does not know, at the top level too
+                     "yash -T x -c 'true; ssh h reboot'", "csh -R x -c 'true; ssh h reboot'",
+                     "fish -oc 'true; ssh h reboot'", "find . -exec fish -co/dev/null 'true; ssh h reboot' \\;"):
+            with self.subTest(line=line):
+                self.assertEqual(kind(line), "unknown")
+        for line in ("find . -exec ksh -T 0 -c 'echo hi' \\;", "find . -exec fish -c'echo hi' {} \\;",
+                     "find . -exec su root foo -c ls \\;", "ksh -T 0 -c 'echo hi'", "bash -c 'printf %s \"$1\"' _ ssh",
+                     "find . -exec cp ssh x fish -c -- x \\;"):     # the family word stands before the code
+            with self.subTest(line=line):
+                self.assertEqual(kind(line), "none")
+
+    def test_a_deny_that_only_the_decoded_code_shows_stays_a_deny(self):
+        # codex r10: after an unknown, the check for a deny read the line without its quotes, not as the shell decodes
+        # it ($'\x72m'); each code is checked as it is decoded
+        for line in ("ssh h reboot; find . -exec sh -c $'true; s\\x73h h \\x27rm -rf /\\x27' \\;",
+                     "find . -exec s''sh h \\; -exec sh -c $'true; s\\x73h h \\x27rm -rf /\\x27' \\;",
+                     "ssh h reboot; bash -c $'find . -exec sh -c \"true; s\\x73h h \\x27\\x72m -rf /\\x27\" \\\\;'"):
+            with self.subTest(line=line):
+                self.assertEqual(kind(line), "deny")
+
+    def test_a_deny_at_the_nesting_limit_stays_a_deny(self):
+        saved = (ssh_consent._ENV_CACHE, list(ssh_consent._DEPTH))
+        ssh_consent._ENV_CACHE = {}
+        try:
+            deep = []
+            for text in ("ssh h 'rm -rf /'", "ssh h $'\\x72m -rf /'"):
+                ssh_consent._DEPTH[:] = [ssh_consent._NEST_MAX, 0, 0, 10 ** 6]
+                deep.append(ssh_consent.classify(text, parse).kind)
+        finally:
+            ssh_consent._ENV_CACHE, ssh_consent._DEPTH[:] = saved
+            ssh_consent._NESTED.clear()
+        self.assertEqual(deep, ["deny", "deny"])
+
+    def test_the_text_of_a_find_part_counts_against_the_nested_budget(self):
+        # codex r10: the reader's work on a part counts, not only the texts it hands to classify()
+        line = "find . -exec sh -c 'echo x' \\; -exec bash -c 'echo y' \\;"
+        segs, ctxs = parse(line)
+        saved = (ssh_consent._ENV_CACHE, list(ssh_consent._DEPTH))
+        ssh_consent._ENV_CACHE = {}
+        try:
+            spent = []
+            for read in (lambda: ssh_line._find_clause_code(line, segs[0], ctxs, parse, True),
+                         lambda: ssh_line._find_codes(line, segs, ctxs)):
+                ssh_consent._NESTED.clear()
+                ssh_consent._DEPTH[:] = [0, 0, 0, 10 ** 6]
+                read()
+                spent.append(ssh_consent._DEPTH[2])
+        finally:
+            ssh_consent._ENV_CACHE, ssh_consent._DEPTH[:] = saved
+            ssh_consent._NESTED.clear()
+        self.assertEqual(spent, [len(line), len(line)])
+
+    def test_after_an_unknown_only_a_code_with_a_deny_pattern_is_read(self):
+        # r9 and codex r10: after the line asks, a code is read only where it can still add a deny
+        ask = "find . -exec s''sh h \\; ; "
+        for line in (ask + "find . " + "".join(f"-exec sh -c 'echo {i}' \\; " for i in range(40)),
+                     ask + "".join(f"bash -c 'find . -name {i}'; " for i in range(40))):
+            with self.subTest(line=line[:40]):
+                verdict, (reads, _) = NestedBudgetTests.read_bytes(self, line)
+                self.assertEqual(verdict, "unknown")
+                self.assertLess(reads, 10)
+
+    def test_a_line_of_su_words_copies_no_words(self):
+        # Opus r10: each su copied the words after it into a code, and the walk went on in them: 2.2 s at 8 KB
+        for words in (["find", ".", "-exec"] + ["su", "r", "p"] * 600, ["echo"] + ["su", "r", "p"] * 600 + ["find"],
+                      ["su", "--"] * 900, ["runuser", "-u", "x", "--"] * 400):
+            with self.subTest(words=words[:4]):
+                self.assertLessEqual(sum(len(c) for _, c in ssh_line._run_codes(words) if c), len(" ".join(words)))
+
+    def test_the_family_words_of_a_clause_are_searched_once(self):
+        # codex r10: each code that the reader cannot find searched the rest of its clause for a family word
+        calls, real = [0], ssh_line._TOKEN_RE
+
+        class Counted:
+            def search(self, text):
+                calls[0] += 1
+                return real.search(text)
+        line = "find . -exec " + "fish -c -- " * 300 + "ssh h \\;"
+        ssh_line._TOKEN_RE = Counted()
+        try:
+            verdict = kind(line)
+        finally:
+            ssh_line._TOKEN_RE = real
+        self.assertEqual(verdict, "unknown")
+        self.assertGreater(calls[0], 0)
+        self.assertLessEqual(calls[0], 2 * len(line.split()))
+
+    def test_the_su_and_fallback_shapes_read_in_linear_time(self):
+        for pre, unit, suf in (("find . -exec ", "su r p{i} ", "\\;"), ("echo ", "su r p{i} ", "find ."),
+                               ("find . -exec ", "fish -c -- {i} ", "ssh h \\;"),
+                               ("find . -exec ", "ksh -T {i} ", "\\;"),
+                               ("ksh -T 0 -c ", "'find {i}' ", ""), ("find . -exec ", "su r -- {i} ", "\\;")):
+            def make(count, pre=pre, unit=unit, suf=suf):
+                return pre + "".join(unit.format(i=i) for i in range(count)) + suf
+
+            n = (8000 - len(pre) - len(suf)) // len(unit.format(i=999))
+            with self.subTest(pre=pre, unit=unit):
+                self.assertLess(len(make(n)), ssh_consent.MAX_READ)
+                assert_linear(self, kind, make, n)
 
 
 class NestedBudgetTests(unittest.TestCase):
@@ -750,6 +880,7 @@ class NestedBudgetTests(unittest.TestCase):
         saved = ssh_consent._NEST_BYTES
         ssh_consent._NEST_BYTES = 0
         try:
+            self.assertEqual(kind(f"find . -exec sh -c \"true; echo {pad}\" \\;"), "unknown")    # the refusal (r10)
             self.assertEqual(kind(f"find . -exec sh -c \"true; s''sh h reboot; echo {pad}\" \\;"), "unknown")
             self.assertEqual(kind(f"find . -exec sh -c \"true; s''sh h 'rm -rf /'; echo {pad}\" \\;"), "deny")
         finally:
