@@ -5,6 +5,7 @@ behind a launcher, a backslash or a path (nice sudo $(x), \\sudo $(x), /usr/bin/
 walk took the arguments after it for the arguments of echo: none. #294: $(x)=$(t), `x`=$(t), ${x}=$(t) are no
 assignment, and env --split-string=$(x) builds the command. #300: bash -c $'…' and bash -c "$(…)" run code that the
 parser shows only masked. Each line gave none on 4d455388 and asks now. Synthetic text, classified only, never run."""
+import functools
 import os
 import sys
 import unittest
@@ -361,6 +362,19 @@ class LauncherBeforeSubstitutionTests(unittest.TestCase):
                 self.assertEqual(kind("x=${y " + tail), "unknown")
         self.assertEqual(kind("echo ${x:-{a}; ssh h reboot"), "write")
 
+    def test_round_7_a_glued_code_inside_a_substitution(self):
+        # Opus on ed530dca: the nested reader keeps $(…) as one mark, so fish -C'ssh …' inside it gave none (base asks)
+        for wrap in ("x=$(", "echo \"$(", "echo $(", "y=$("):
+            for head in ("echo \")\"; ", "echo \"$(echo a)\"; ", "echo '('; "):
+                for code in ("fish -C'ssh h reboot'", "fish -C\"ssh h reboot\"", "fish -c'ssh h reboot'",
+                             "sudo fish -C'ssh h reboot'", "fish -C'scp x h:/y'"):
+                    line = wrap + head + code + (")\"" if wrap.endswith("\"$(") else ")")
+                    with self.subTest(line):
+                        _assert_valid_bash(self, line)
+                        self.assertEqual(kind(line), "unknown")
+        self.assertEqual(kind("x=$(echo \")\"; fish -C'echo hi')"), "none")
+        self.assertEqual(ssh_consent._built_word.cache_info().currsize, 0)     # the scan cache ends with the call
+
     def test_the_fish_codes_join_in_run_order(self):
         # fish runs each -C code, then the -c code; one join, no prepend in a loop (codex round 3)
         self.assertEqual(ssh_consent._shell_code(["fish", "-C", "a", "-C", "b", "-c", "c"], "fish"), "a\nb\nc")
@@ -444,10 +458,11 @@ class LauncherBeforeSubstitutionTests(unittest.TestCase):
                 self.assertLessEqual(len(make(8000)), ssh_consent.MAX_READ)
                 counts = []
                 for n in (1000, 8000):
-                    ssh_consent._built_word.cache_clear()
-                    with mock.patch.object(ssh_consent, "_shell_code", wraps=ssh_consent._shell_code) as seen:
+                    scan = mock.Mock(wraps=ssh_consent._built_word.__wrapped__)     # a scan the cache did not answer
+                    with mock.patch.object(ssh_consent, "_shell_code", wraps=ssh_consent._shell_code) as seen, \
+                            mock.patch.object(ssh_consent, "_built_word", functools.lru_cache(maxsize=256)(scan)):
                         kind(make(n))
-                    counts.append((seen.call_count, ssh_consent._built_word.cache_info().misses))
+                    counts.append((seen.call_count, scan.call_count))
                 for calls, scans in counts:                   # 250 and 2000 ssh words: a few reads, not one each
                     self.assertLessEqual(calls, 8)
                     self.assertLessEqual(scans, 8)

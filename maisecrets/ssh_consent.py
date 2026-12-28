@@ -3028,6 +3028,7 @@ def classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | N
         _NESTED.clear()
         _WALKS.clear()
         _forget()
+        _built_word.cache_clear()
 
 
 def _deep(command: str = "") -> Verdict:
@@ -3303,6 +3304,15 @@ def _classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | 
     # fish -C'…', sh -c 's''sh …', su -c, env -S: the code of a nested shell after quote removal (codex round 7, #300)
     if all(c.kind != "deny" for c in calls):
         calls += _moved("_nested_call")(command, parse, classify)
+    if not calls:
+        for sg in segs:                      # fish -C'ssh …' in $(…): the reader above keeps $(…) as one mark (r7)
+            words = sg.get("words") or []
+            if _base(sg.get("cmd", "")) in _SHELLS:
+                glued = [w[2:] for w in words[1:] if re.match(r"-[cC].", w) and not w.startswith("--")]
+                if any(classify(code, parse).kind != "none" for code in glued):
+                    calls.append(Call("ssh", "", "unknown", "an ssh-family start in the code of a nested shell",
+                                      "form"))
+                    break
     if not calls:
         return Verdict("none")
     worst = max(calls, key=lambda c: _RANK[c.kind])
