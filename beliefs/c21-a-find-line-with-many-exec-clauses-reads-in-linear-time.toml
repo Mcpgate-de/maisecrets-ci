@@ -6,7 +6,7 @@ statement = "With ssh_consent on, the find -exec, -execdir, -ok and -okdir claus
 runner = ["tests/test_ssh_find_exec_clauses.py::FindExecClausesTests::test_a_find_line_with_many_exec_clauses_reads_in_linear_time"]
 
 [proof]
-file = "maisecrets/ssh_consent.py"
+file = "maisecrets/ssh_line.py"
 find = '''            if budget < 0:
                 return True'''
 replace = '''            if False:

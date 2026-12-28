@@ -1,0 +1,13 @@
+# c21-a-find-program-is-read-without-its-quotes: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c21-a-find-program-is-read-without-its-quotes"
+control = "C21"
+serves = ["M3.4"]
+statement = "With ssh_consent on, the program of a find -exec, -execdir, -ok or -okdir clause is read with its quotes and backslashes removed: find . -exec \\ssh h reboot \\;, -exec s''sh h, -exec \"ssh\" h and -exec \\sh -c 'ssh h reboot' ask (unknown), also under xargs and in bash -c. Before (and on next), \\ssh and \\sh asked nothing (#299, Gate B on 26a62598)."
+runner = [
+  "tests/test_ssh_find_exec_clauses.py::FindLaterClauseTests::test_a_program_name_with_quotes_or_backslashes_is_read",
+]
+
+[proof]
+file = "maisecrets/ssh_line.py"
+find = '''        program = _base(_dequote(first))         # \ssh, s''sh and "ssh" are ssh (Gate B on 26a62598)'''
+replace = '''        program = _base(first.strip("'\""))'''

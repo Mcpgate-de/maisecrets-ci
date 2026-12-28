@@ -139,6 +139,33 @@ class FindLaterClauseTests(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertEqual(kind(command), "unknown")
 
+    def test_a_program_name_with_quotes_or_backslashes_is_read(self):
+        # Gate B on 26a62598 (also on next): find . -exec \ssh h reboot \; asked nothing
+        for name in ("\\ssh", "s''sh", '"ssh"', "'ssh'", "ss\\h", '\\s"s"h'):
+            for flag, end in (("-exec", "\\;"), ("-execdir", "\\;"), ("-ok", "\\;"), ("-okdir", "';'"),
+                              ("-exec", "{} +"), ("-execdir", "{} +")):
+                for command in (f"find . {flag} {name} h reboot {end}",
+                                f"xargs find . -exec true \\; {flag} {name} h reboot {end}",
+                                f"find . -name y {flag} \\sh -c 'ssh h reboot' {end}"):
+                    with self.subTest(command=command):
+                        self.assertEqual(kind(command), "unknown")
+        self.assertEqual(kind("bash -c 'find . -exec \\ssh h reboot \\;'"), "unknown")
+        self.assertEqual(kind("find . -exec \\grep ssh {} +"), "none")
+
+    def test_an_ok_clause_ends_only_at_a_semicolon(self):
+        # codex on 26a62598: find ends -ok and -okdir at ; only, so + {} is an argument there
+        for flag in ("-ok", "-okdir"):
+            command = f"find . {flag} sh -c 'shift 2; \"$@\"' _ {{}} + ssh h reboot \\;"
+            with self.subTest(command=command):
+                self.assertEqual(kind(command), "unknown")
+
+    def test_a_quoted_brace_before_plus_ends_the_clause(self):
+        # codex on 26a62598: the words are compared without their quotes: '{}' + and "{}" + end the clause
+        for braces in ("'{}'", '"{}"', "{}", "\\{\\}"):
+            command = f"find . -exec sh -c 'shift 2; \"$@\"' _ {braces} + ssh h reboot \\;"
+            with self.subTest(command=command):
+                self.assertEqual(kind(command), "none")
+
     def test_a_clause_stops_at_its_end(self):
         # the words after the end of a clause are not in its code (the verdicts of next ef0df385)
         for command in ("find . -exec sh -c 'echo x' {} + -name ssh",
@@ -163,6 +190,9 @@ class FindLaterClauseTests(unittest.TestCase):
             with self.subTest(text=text):
                 spans = ssh_consent._top_words(text, parse.contexts(text))
                 self.assertEqual([text[a:b] for a, b in spans], words)
+        for text in ("a $(b c", "a \"$(b c\" d"):    # a $( that does not close: the words are not certain
+            with self.subTest(text=text):
+                self.assertIsNone(ssh_consent._top_words(text, parse.contexts(text)))
 
     def test_each_word_of_the_family_is_read_on_its_own(self):
         # the clauses of a part are read once per word, not once for the part: grep scp does not hide sh -c 'ssh …'
@@ -202,7 +232,7 @@ class EscapedOperatorTests(unittest.TestCase):
                 self.assertEqual(len(parse(text)[0]), parts)
 
     def test_both_parsers_give_the_same_parts_for_a_text_with_no_escape(self):
-        # the nested cache shares such a text between both parsers (_parser_key)
+        # so the new view skips such a text unless it holds a find (_new_view_reads)
         for text in ("echo a; ssh h reboot", "ls | grep x && ssh h", "find . -exec ssh h ';' -print",
                      "bash -c 'a \\; b'", "echo 'x;y' & ls", "(cd /srv) || ssh h"):
             with self.subTest(text=text):
@@ -216,11 +246,31 @@ class EscapedOperatorTests(unittest.TestCase):
                          "echo a\nxargs -I{} find {} -exec true \\; -exec scp a h:b \\;"):
                 command = f"{shell} '{code}'"
                 with self.subTest(command=command):
-                    self.assertNotEqual(kind(command), "none")
+                    self.assertEqual(kind(command), "unknown")
         for op in ";&|":     # the #288 view of the line itself, with the parts of next: bash -c is a part there
             command = f"echo x \\{op} bash -c 'cd /srv\nssh h rm x'"
             with self.subTest(command=command):
-                self.assertNotEqual(kind(command), "none")
+                self.assertEqual(kind(command), "unknown")
+
+    def test_the_new_view_runs_only_where_it_can_ask_more(self):
+        # Gate B on 26a62598: the view of next runs in full; the new view, after it, only for an escaped operator
+        # outside quotes or a find, and not when next asks already (_DEPTH[1] counts the text the new view reads)
+        for line, want, read in (("echo a \\; echo ssh", "none", True), ("ssh h 'rm -rf /' ; echo a \\; echo ssh",
+                                 "deny", False), ("ssh h reboot ; find . -exec ssh h \\;", "unknown", False),
+                                 ("echo 'a \\;' ssh", "none", False), ("echo ssh ; ls", "none", False),
+                                 ("echo ssh ; find .", "none", True)):
+            with self.subTest(line=line):
+                self.assertEqual(kind(line), want)
+                self.assertEqual(ssh_consent._DEPTH[1], len(line) if read else 0)
+
+    def test_a_deny_of_next_stays_when_the_budget_of_the_new_view_is_spent(self):
+        budget = ssh_consent._SPLIT_BUDGET
+        ssh_consent._SPLIT_BUDGET = 1
+        try:
+            self.assertEqual(kind("ssh h 'rm -rf /' ; echo a \\; echo ssh"), "deny")
+            self.assertEqual(kind("ssh h reboot ; echo a \\; echo ssh"), "unknown")    # write, and a spent budget
+        finally:
+            ssh_consent._SPLIT_BUDGET = budget
 
     def test_the_escape_after_an_even_run_of_backslashes_ends_the_part(self):
         # bash: \\; is a backslash and an end; \; is a semicolon in a word
@@ -267,11 +317,26 @@ class FindWalkWorkTests(unittest.TestCase):
 
     def test_the_find_walk_reads_each_character_a_bounded_number_of_times(self):
         for unit in ("-exec true \\; ", "-exec sh -c 'echo x' \\; ", "-exec true ", "-exec sh -c 'echo x' ",
-                     "-exec sh -c 'echo x' {} + ", "-exec sh -c \"$(echo ;)\" ssh "):
+                     "-exec sh -c 'echo x' {} + ", "-ok sh -c 'echo x' '{}' + "):
             for n in (50, 200):                # 200 units stay below the read limit of 8,192 characters
                 line = "find . " + unit * n + "ssh h uptime"
                 with self.subTest(unit=unit, n=n):
-                    self.assertLess(self.work(line), 8)    # 4 times the part for the budget, and the walk itself
+                    work = self.work(line)
+                    self.assertGreaterEqual(work, 1)       # the walk read the part (a count of 0 proves nothing)
+                    self.assertLess(work, 8)               # 4 times the part for the budget, and the walk itself
+
+    def test_the_shapes_of_gate_b_read_in_linear_time(self):
+        # Gate B on 26a62598: 11/30/86/266 ms at 1/2/4/8 KB (next 2/4/9/19): the new view ran after next asked
+        for pre in ("find . ", "xargs find . "):
+            for unit in ("-exec grep ssh {} \\; ", "-exec env echo ssh \\; ", "-name ssh -exec env echo x \\; ",
+                         "-exec env A={i} echo ssh \\; "):
+                def make(count, unit=unit, pre=pre):
+                    return pre + "".join(unit.replace("{i}", str(i)) for i in range(count))
+
+                n = 8000 // len(make(1))
+                with self.subTest(pre=pre, unit=unit):
+                    self.assertLess(len(make(n)), ssh_consent.MAX_READ)
+                    assert_linear(self, kind, make, n)
 
 
 class FindUnderALauncherTests(unittest.TestCase):
@@ -285,6 +350,13 @@ class FindUnderALauncherTests(unittest.TestCase):
                             "-exec true \\; -exec bash -lc 'ssh h rm -r x ; true' \\;",
                             "-name y -exec sh -c 'ssh h' {} +"):
                 command = f"{pre}find {{}} {clauses}"
+                with self.subTest(command=command):
+                    self.assertEqual(kind(command), "unknown")
+
+    def test_a_find_that_busybox_starts_asks(self):
+        for pre in ("busybox ", "busybox xargs ", "xargs busybox ", "toybox "):
+            for clauses in ("-exec ssh h reboot \\;", "-exec true \\; -exec bash -lc 'ssh h reboot' \\;"):
+                command = f"{pre}find . {clauses}"
                 with self.subTest(command=command):
                     self.assertEqual(kind(command), "unknown")
 
