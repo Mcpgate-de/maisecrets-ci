@@ -954,6 +954,7 @@ class CarriedCertaintyTests(unittest.TestCase):
                      f"find . -exec bash -c `echo x` '{FN}' \\;", f"find . -exec su root `echo -c` '{FN}' \\;",
                      f"find . -exec su root $X '{FN}' \\;", f"find . -exec ksh '{FN}' \\;",
                      f"find . -exec ksh -C '{FN}' \\;", f"find . -exec ksh -l -C '{FN}' \\;",
+                     f"find . -exec ksh93 '{FN}' \\;", f"find . -exec /bin/ksh -x '{FN}' {{}} \\;",
                      "find . -exec ksh 'true; ssh h reboot' \\;", "ksh 'true; ssh h reboot'",
                      "ksh -C 'true; ssh h reboot'", "find . -exec bash --frobnicate -c 'ssh h' \\;",
                      "find . -exec bash -o $X -c 'ssh h' \\;", "find . -exec `which ssh` h \\;"):
@@ -985,6 +986,11 @@ class CarriedCertaintyTests(unittest.TestCase):
         # Opus r11 M1: the unread program is the first word that can name the family (last >= at)
         self.assertEqual([c for _, c in ssh_line._run_codes(["`which", "ssh`", "h"])], [None])
         self.assertEqual(kind("find . -exec `which ssh` h \\;"), "unknown")
+        # the family word is in the unread program word and nowhere after it: the search starts at that word
+        for line in ("find . -exec /usr/bin/ssh* h reboot \\;", "find . -exec ssh? h reboot \\;"):
+            with self.subTest(line=line):
+                self.assertEqual(kind(line), "unknown")
+        self.assertEqual(ssh_line._run_codes(["/usr/bin/ssh*", "h"]), [(0, None)])
 
     def test_a_spent_budget_reads_no_words(self):
         # codex r11: after the nested budget is spent, the readers extract nothing; the line still fails closed

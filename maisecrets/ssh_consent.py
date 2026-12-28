@@ -1612,7 +1612,7 @@ _CONFIG_WORD_RE = re.compile(r"GIT_SSH|sshCommand|RSYNC_RSH|DOCKER_HOST", re.I)
 # assignment, docker -H or a context of its own is another word of the command and is read on its own. A variable after
 # the scheme names a path or a port, never a scheme; anything else (ssh://, a variable as the value) still asks
 _LOCAL_DOCKER_HOST = re.compile(r"=[\"']?(?:unix|npipe|tcp)://", re.I)
-_SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "fish", "ash", "mksh", "yash", "posh", "csh", "tcsh"}
+_SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "ksh93", "fish", "ash", "mksh", "yash", "posh", "csh", "tcsh"}
 # a program that starts the program named in its arguments (sudo and doas the parser strips itself)
 _LAUNCHERS = {"env", "xargs", "timeout", "nohup", "exec", "nice", "ionice", "chrt", "setsid", "stdbuf", "command",
               "builtin", "time", "watch", "caffeinate", "flock", "sshpass", "script", "tmux", "screen", "parallel",
