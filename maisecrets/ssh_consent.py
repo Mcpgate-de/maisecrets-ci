@@ -2426,7 +2426,7 @@ def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match",
             return _Why(f"'{raw}' in the code of a nested shell")
         if code and raw not in code and _built_code(command, seg, ctxs, code):
             return _Why(f"'{raw}' in shell code this hook cannot read")     # bash -c $'…', bash -c "$(…)" (#300)
-        if code and cmd != "eval" and raw not in code and not runs_args and not sh:
+        if code and cmd != "eval" and raw not in code and not runs_args:
             return ""                        # bash -c 'printf %s "$1"' _ ssh: $1 is printed (codex, round 4)
         if code and cmd != "eval" and raw not in code:
             return _Why(f"'{raw}' in the arguments a nested shell runs")   # bash -c 'exec "$@"' _ ssh … (Opus, round 5)

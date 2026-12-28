@@ -1658,6 +1658,7 @@ _SSH_NAMES = "(?:" + "|".join(sorted(map(re.escape, SSH_CMDS), key=len, reverse=
 _SSH_WORD = re.compile(r"(?:(?<![\w.-])|(?<=-[cC])|(?<=-\w[cC]))" + _SSH_NAMES)   # fish -C'ssh …' (Opus round 6)
 _SSH_ANY = re.compile(_SSH_NAMES)            # no word start: a text this reading cannot split
 _READERS = _SHELLS | {"eval", "su", "runuser", "env", "xargs", "parallel"}
+_PARAM = re.compile(r"[#!]?(?:[A-Za-z_]\w*|\d+|[@*#?$!-])(?:\[[^\]]*\])?(?:[:/#%^,@+=?}-]|$)")   # ${…} bash reads
 
 
 def _subst_end(command: str, i: int) -> int:
@@ -1675,7 +1676,7 @@ def _subst_end(command: str, i: int) -> int:
             q = "" if c == "'" else q
         elif q == '"' and c == '"':
             q = ""
-        elif c == "$" and command[i + 1:i + 2] == opener or c == "(" == opener and not q:
+        elif c == "$" and command[i + 1:i + 2] == opener or c == "(" == opener and not q:   # bash: ${x:-{a} is {a
             stack.append(q)
             q = ""
             i += c == "$"
@@ -1718,8 +1719,8 @@ def _flatten(command: str) -> str:
             continue
         elif c == "$" and nxt in ("(", "{") or c == "`":
             j = _subst_end(command, i + 1) if c == "$" else command.find("`", i + 1) + 1
-            if j <= 0:
-                out.append(_OPEN)            # not closed: the rest is not read, the line asks (_flat_codes)
+            if j <= 0 or nxt == "{" and not _PARAM.match(command, i + 2, j):
+                out.append(_OPEN)            # not closed, or a bad substitution (${y fish …}): the line asks
                 break
             out.append(_DYN)
             i = j

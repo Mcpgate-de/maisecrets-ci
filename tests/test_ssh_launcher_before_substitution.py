@@ -354,6 +354,12 @@ class LauncherBeforeSubstitutionTests(unittest.TestCase):
         self.assertEqual(kind("x=$(cat <<E\nit's\nE\n)\nfish -C'ssh h reboot'"), "unknown")
         self.assertEqual(ssh_line_end("$(echo \"\\$(\") x"), len("$(echo \"\\$(\")"))
         self.assertEqual(ssh_line_end("${x:-\\${} x"), len("${x:-\\${}"))
+        self.assertEqual(ssh_line_end("${x:-{a} x"), len("${x:-{a}"))     # bash 3.2 and 5: "{a", no nesting
+        # a bad substitution (bash stops the line): it asks, as on base
+        for tail in ("fish -C'ssh h reboot'; { :; }", "sh -c 's''sh h reboot'\n}", "eval 's''sh h reboot'; { :; }"):
+            with self.subTest(tail):
+                self.assertEqual(kind("x=${y " + tail), "unknown")
+        self.assertEqual(kind("echo ${x:-{a}; ssh h reboot"), "write")
 
     def test_the_fish_codes_join_in_run_order(self):
         # fish runs each -C code, then the -c code; one join, no prepend in a loop (codex round 3)
