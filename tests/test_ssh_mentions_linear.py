@@ -48,6 +48,9 @@ SHAPES = {    # name: (the command for n, n of the large case, the verdict)
     "a pipe of echoes": (lambda n: "echo ssh | " * n + "cat", 740, None),
     "a substitution and words": (lambda n: "echo $(echo ssh i) " + "ssh " * n, 2000, None),
     "heredoc bodies": (lambda n: "cat <<E\nssh\nE\n" * n + "ssh h uptime", 580, "read"),
+    # round 3: bodies the parser marks hdx for an escaped opener only; the search for an opener read the rest of the
+    # line from each body
+    "bodies with escaped openers": (lambda n: "cat <<EOF\nssh \\$(x)\nEOF\n" * n + "ssh h uptime", 370, "read"),
     "assignments": (lambda n: "".join(f"d{i}=a; " for i in range(n)) + "cat > " + "".join(f"$d{i}/" for i in range(n))
                     + "x.md <<'EOF'\nssh h uptime\nEOF", 512, "none"),
     "assignments of an echo": (lambda n: "".join(f"d{i}=a; " for i in range(n)) + "echo 'ssh h' > "
@@ -149,6 +152,8 @@ LOOKUPS = {    # name: (the line for n, n of the large case, the lookup per word
     "comments": (lambda n: "# ssh\n" * n, 8000, lambda c, segs, ctxs, p: ssh_line._is_sure(c, ctxs, p, "comment")),
     "heredoc bodies": (lambda n: "cat <<E\nssh\nE\n" * n, 2000,
                        lambda c, segs, ctxs, p: ssh_line._is_sure(c, ctxs, p, "hd")),
+    "openers of bodies": (lambda n: "cat <<EOF\nssh \\$(x)\nEOF\n" * n, 2000,
+                          lambda c, segs, ctxs, p: ssh_line._in_substitution(c, ctxs, p)),
     "data in heredoc bodies": (lambda n: "cat <<E\nssh\nE\n" * n, 2000,
                                lambda c, segs, ctxs, p: ssh_line._data_mention(c, ctxs, p, False)),
     "inert heredoc bodies": (lambda n: "cat <<'E'\nssh\nE\n" * n, 2000,
@@ -222,13 +227,45 @@ class TablesKeepTheVerdicts(unittest.TestCase):
         self.assertEqual((ssh_line._LINE_SEEN, ssh_line._CMD_SEEN, ssh_line._WRITES_SEEN), ({}, {}, {}))
 
     def test_the_table_used_last_stays_when_other_lines_come(self):
+        # each round uses the outer table again, as the outer line of a call does between its nested lines
+        self.addCleanup(ssh_line._forget)
+        ssh_line._forget()
         line = "echo ssh"
         outer = ssh_line._tables(line, None)
         for i in range(200):
             ssh_line._tables(f"echo {i}", None)
             self.assertIs(ssh_line._tables(line, None), outer)
         self.assertLessEqual(len(ssh_line._LINE_SEEN), 64)
+
+    def test_the_cache_drops_the_entry_used_least_recently(self):
+        self.addCleanup(ssh_line._forget)
         ssh_line._forget()
+        line, others = "echo ssh", [f"echo {i}" for i in range(64)]
+        ssh_line._tables(line, None)
+        for text in others:                  # 65 entries: the limit is 64, so the oldest (the outer table) goes
+            ssh_line._tables(text, None)
+        self.assertNotIn(line, [v[0] for v in ssh_line._LINE_SEEN.values()])
+        ssh_line._forget()
+        outer = ssh_line._tables(line, None)
+        for text in others[:63]:             # the limit: the outer table and 63 others
+            ssh_line._tables(text, None)
+        self.assertIs(ssh_line._tables(line, None), outer)     # a use: now others[0] is the oldest
+        ssh_line._tables("echo new", None)
+        held = [v[0] for v in ssh_line._LINE_SEEN.values()]
+        self.assertEqual(len(held), 64)
+        self.assertNotIn(others[0], held)
+        self.assertIn(others[1], held)
+        self.assertIs(ssh_line._tables(line, None), outer)
+
+    def test_a_write_of_the_continued_arguments_still_asks(self):
+        # echo $(date) ssh …: the part after the substitution continues the echo; its redirect writes the text
+        self.assertEqual(kind("echo $(date) ssh > f"), "unknown")
+        self.assertEqual(kind("echo $(date) ssh web1 uptime > log"), "write")
+        self.assertEqual(kind("echo $(date) ssh h rm -rf x > f"), "write")
+
+    def test_a_heredoc_body_belongs_to_the_last_heredoc_before_it(self):
+        self.assertEqual(kind("tee a.md <<'E'\nssh\nE\nsh <<'F'\nssh\nF"), "unknown")
+        self.assertEqual(kind("sh <<'E'; cat <<F\nssh h rm x\nE\nssh\nF"), "none")
 
 
 class LookupsLinear(unittest.TestCase):

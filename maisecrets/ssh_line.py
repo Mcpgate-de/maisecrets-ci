@@ -603,11 +603,14 @@ def _open_at(command: str, ctxs: list[str], pos: int) -> bool:
 
 
 def _first_opener(command: str, ctxs: list[str], pos: int) -> int:
-    """_in_substitution's scan from the start of the hdx body: the first `$(` or backtick, once per body."""
+    """_in_substitution's scan from the start of the hdx body: the first `$(` or backtick, once per body. The scan
+    ends with the body (round 3: with only escaped openers, each body read the rest of the line); an opener after it
+    is after pos too."""
     a = _body_start(command, ctxs, pos, ("hdx",))
     t = _tables(command, ctxs)
     if ("opener", a) not in t:
-        i, n, hit = a, len(command), len(command) + 1
+        inside = a < min(len(command), len(ctxs)) and ctxs[a] == "hdx"
+        i, n, hit = a, (_body_runs(command, ctxs, ("hdx",))[1][a] if inside else a), len(command) + 1
         while i < n:                          # the scan of _in_substitution before #298, up to its first opener
             if command[i] == "\\":
                 i += 2
