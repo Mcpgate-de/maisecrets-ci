@@ -2226,6 +2226,7 @@ _alias_at = _moved("_alias_at")
 _open_substitution_runs = _moved("_open_substitution_runs")
 _bare = _moved("_bare")
 _find_codes = _moved("_find_codes")
+_find_clause_code = _moved("_find_clause_code")
 _run_starts = _moved("_run_starts")
 _part_at = _moved("_part_at")
 _part_index = _moved("_part_index")
@@ -3370,6 +3371,9 @@ def _classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | 
             name = _find_quoted_start(command, sg, ctxs)
             if name:
                 calls.append(Call(name, "", "unknown", f"'{name}' started by find, its name in quotes", "form"))
+                break
+            if _find_clause_code(command, sg, ctxs, parse):     # sh -c 'true; s''sh h' (r8)
+                calls.append(Call("ssh", "", "unknown", "an ssh-family start in code that find runs", "form"))
                 break
     if all(_RANK[c.kind] < _RANK["unknown"] for c in calls) and any(
             _RANK[classify(code, parse).kind] >= _RANK["unknown"] for code in _find_codes(command, segs, ctxs)):

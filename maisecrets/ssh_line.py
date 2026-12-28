@@ -673,19 +673,97 @@ def _find_quoted_start(command: str, sg: dict, ctxs: list[str]) -> str:
             hits.append((s, name))
     if not hits:
         return ""
-    starts = [s for s, _ in hits]
-    for first, p, stop in _find_clause_list(text, ctxs[a:b]) or []:
+    k = 0
+    for first, p, stop in _find_clause_list(text, ctxs[a:b]) or []:     # the clauses come in order of their start
+        while k < len(hits) and hits[k][0] < p:
+            k += 1                           # one cursor over the hits for all clauses (codex r8)
         if _base(_bare(first)) in _TEXT_SAFE_CMDS:
             continue                         # find . -exec grep 'ssh' {} +: a data command starts nothing
-        k = bisect.bisect_left(starts, p)
         if k < len(hits) and hits[k][0] < stop:
             return hits[k][1]
     return ""
 
 
+def _run_codes(words: list[str]) -> "list[tuple[int, str]]":
+    """(index, code) for each code that the decoded words run: the code of a shell (sh -c, bash -lc, also after
+    xargs or busybox), of env -S and --split-string, of su -c and of eval. Linear: _shell_code reads only the
+    options after a shell, and an eval takes the rest of the words once (Gate B r8)."""
+    from .ssh_consent import _shell_code
+    n, out, i = len(words), [], 0
+    opt_end = [n] * (n + 1)                  # the first word at or after i that is no option
+    for j in range(n - 1, -1, -1):
+        opt_end[j] = opt_end[j + 1] if words[j].startswith(("-", "+")) and len(words[j]) > 1 else j
+    while i < n:
+        name = _base(words[i].lower())
+        if name in _SHELLS:
+            code = _shell_code(words[i:min(n, opt_end[i + 1] + 1)], name)
+            if code:
+                out.append((i, code))
+        elif name == "env":
+            j = i + 1
+            while j < n and (words[j].startswith("-") or re.match(r"[A-Za-z_]\w*=", words[j])):
+                w = words[j]
+                if w in ("-S", "--split-string") and j + 1 < n or w.startswith(("--split-string=", "-S")) and w[2:]:
+                    out.append((i, words[j + 1] if w in ("-S", "--split-string") else w.split("=", 1)[-1]
+                                if w.startswith("--") else w[2:]))
+                    break
+                j += 2 if w in ("-u", "--unset", "-C", "--chdir") else 1
+        elif name in ("su", "runuser"):
+            for j in range(i + 1, min(n, opt_end[i + 1] + 2)):
+                if words[j] in ("-c", "--command") and j + 1 < n:
+                    out.append((i, words[j + 1]))
+                    break
+                if words[j].startswith("--command="):
+                    out.append((i, words[j].split("=", 1)[1]))
+                    break
+        elif name == "eval" and i + 1 < n:
+            out.append((i, " ".join(words[i + 1:])))
+            break                            # the code holds every later word: an eval after it is read there
+        i += 1
+    return out
+
+
+def _decode(word: str) -> str:
+    """A shell word without its quotes, its backslashes and the $ of $'…' and $"…"; the case stays (Gate B r8)."""
+    return _dequote(re.sub(r"\$(?=['\"])", "", word))
+
+
+def _find_clause_code(command: str, sg: dict, ctxs: list[str], parse: Parser) -> bool:
+    """A find clause runs code that classify() reads as an ssh-family start: sh -c 'true; s''sh h', env -S 'A=1
+    s''sh h', su -c '…', bash -c 'find . -exec s''sh h \\;'. The code is read as a command, at the next depth, not
+    by its first word (Gate B and codex r8)."""
+    a, b = sg["start"], sg["end"]
+    text = command[a:b]
+    spans = _top_words(text, ctxs[a:b])
+    if not spans:
+        return False
+    words = [_decode(text[s:e]) for s, e in spans]
+    codes = _run_codes(words)
+    if not codes:
+        return False
+    at = {s: k for k, (s, _) in enumerate(spans)}
+    k, done, seen = 0, 0, set()
+    for first, p, stop in _find_clause_list(text, ctxs[a:b]) or []:
+        lo = at.get(p, len(spans))
+        while k < len(codes) and codes[k][0] < lo:
+            k += 1                           # one cursor over the codes for all clauses
+        if _base(_bare(first)) in _TEXT_SAFE_CMDS:
+            continue
+        j = max(k, done)                     # a code read for an earlier clause is not read again
+        while j < len(codes) and spans[codes[j][0]][0] < stop:
+            if codes[j][1] not in seen and codes[j][1] != command:
+                seen.add(codes[j][1])
+                if classify(codes[j][1], parse).kind != "none":
+                    return True
+            j += 1
+        done = max(done, j)
+    return False
+
+
 def _find_codes(command: str, segs: list[dict], ctxs: list[str]) -> list[str]:
-    """The code that the line runs and that names find: the text in backticks (echo `find …`) and the -c code of a
-    shell (bash -c "find . -exec s''sh h \\;"). The parser cuts $(…) into parts, not backticks or -c code (r7)."""
+    """The code that the line runs and that names find: the text in backticks (echo `find …`) and the code of a shell,
+    env -S, su -c or eval (bash -lc "find . -exec s''sh h \\;"). The parser cuts $(…) into parts, not backticks or
+    such code (r7, r8)."""
     from .ssh_consent import _FIND_WORD
     codes, i, n = [], 0, len(ctxs)
     while i < n:
@@ -699,16 +777,17 @@ def _find_codes(command: str, segs: list[dict], ctxs: list[str]) -> list[str]:
         if _FIND_WORD.search(inner):
             codes.append(inner)
         i = j
-    for sg in segs:
-        words = sg.get("words") or []
-        if _base(sg.get("cmd", "")) in _SHELLS:
-            codes += [c for w, c in zip(words[1:], words[2:]) if w == "-c" and _FIND_WORD.search(c)]
+    for sg in segs:                          # bash -lc, xargs sh -c, busybox sh -c, env -S, su -c, eval (r8)
+        a, b = sg["start"], sg["end"]
+        words = sg.get("words") or [_decode(command[a + s:a + e]) for s, e in _top_words(command[a:b], ctxs[a:b])
+                                    or []]          # env -S '…': the parser keeps no words of an env split
+        codes += [c for _, c in _run_codes(words) if _FIND_WORD.search(c)]
     return [c for c in dict.fromkeys(codes) if c != command]
 
 
 def _bare(word: str) -> str:
     """A word without its quotes, backslashes and the $ of $'…' and $"…" (find . -exec $'ss'h h: Gate B r6)."""
-    return _dequote(re.sub(r"\$(?=['\"])", "", word)).lower()
+    return _decode(word).lower()
 
 
 def _find_clause_list(text: str, ctxs: list[str]) -> "list[tuple[str, int, int]] | None":
@@ -726,7 +805,7 @@ def _find_clause_list(text: str, ctxs: list[str]) -> "list[tuple[str, int, int]]
         words = _top_words(text, ctxs)
         if words is None:
             return None
-        vals = [_dequote(text[a:b]) for a, b in words]
+        vals = [_decode(text[a:b]) for a, b in words]      # $'-exec', $';' (codex r8)
         n = semi = any_end = len(words)
         to_semi, to_any = [n] * n, [n] * n       # the next end after each word, one walk from the back
         for i in range(n - 1, -1, -1):
