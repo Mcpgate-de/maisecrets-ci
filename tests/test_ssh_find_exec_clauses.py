@@ -617,7 +617,7 @@ class ArgumentReaderTests(unittest.TestCase):
         (["bash", "-xo", "-c", "C"], ["C"]),                       # -o takes no word that starts with -
         (["bash", "--rcfile", "f", "-c", "C"], ["C"]),
         (["bash", "-c", "--", "C"], ["C"]),
-        (["bash", "-c", "-", "C"], ["C\n-"]),
+        (["bash", "-c", "-", "C"], ["C\n-"]), (["bash", "-c", "-", "-x"], ["-x\n-"]),
         (["zsh", "--emulate", "sh", "-c", "C"], ["C"]),
         (["fish", "-C", "A", "-c", "B"], ["A\nB"]), (["fish", "-Oi", "extglob", "-c", "C"], ["C"]),
         (["tcsh", "-c", "C"], ["C"]), (["csh", "-fc", "C"], ["C"]), (["yash", "-c", "C"], ["C"]),
