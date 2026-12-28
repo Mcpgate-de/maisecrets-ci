@@ -83,7 +83,9 @@ class LauncherBeforeSubstitutionTests(unittest.TestCase):
                            ("bash -c 'printf %s \"$1\"' _ ssh", "none"),
                            ("bash -c 'echo hi' ssh", "none"),
                            ("bash -c \"echo $HOME\" _ ssh", "none"),          # a body that only starts plain
-                           ("bash $(:) -c 'printf %s \"$1\"' _ ssh", "none"),
+                           # the joined view only adds a question; next asked here, and so does this branch
+                           ("bash $(:) -c 'printf %s \"$1\"' _ ssh", "unknown"),
+                           ("bash $'-c' 'echo hi' ssh", "unknown"),
                            ("sh -c 'e''cho hi'", "none")):
             with self.subTest(line):
                 self.assertEqual(kind(line), want)

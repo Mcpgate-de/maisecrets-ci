@@ -2446,7 +2446,8 @@ def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match",
                 code = (code[0] or code[1]).replace('\\"', '"')
                 if raw in code and classify(code, parse).kind != "none":
                     return _Why(f"'{raw}' in the shell code of an AppleScript", "none")
-    cmd, words = (_moved("_shell_words")(command, segs, ctxs, k) if seg else None) or (cmd, words)
+    sh = _moved("_shell_words")(command, segs, ctxs, k) if seg else None
+    cmd, words = sh or (cmd, words)
     if cmd in _SHELLS | {"eval"}:
         code = " ".join(words[1:]) if cmd == "eval" else _shell_code(words, cmd)
         if code and raw in code and classify(code, parse).kind != "none":
@@ -2455,7 +2456,7 @@ def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match",
         if code and raw not in code and _built_code(command, seg, ctxs, code):
             return _Why(f"'{raw}' in shell code this hook cannot read")     # bash -c $'…', bash -c "$(…)" (#300)
         runs_args = _runs_args(code)
-        if code and cmd != "eval" and raw not in code and not runs_args:
+        if code and cmd != "eval" and raw not in code and not runs_args and not sh:
             return ""                        # bash -c 'printf %s "$1"' _ ssh: $1 is printed (codex, round 4)
         if code and cmd != "eval" and raw not in code:
             return _Why(f"'{raw}' in the arguments a nested shell runs")   # bash -c 'exec "$@"' _ ssh … (Opus, round 5)
