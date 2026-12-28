@@ -9,5 +9,7 @@ runner = [
 
 [proof]
 file = "maisecrets/ssh_consent.py"
-find = '''                _NESTED[key] = _read(command, parse, quiet_path)'''
-replace = '''                _NESTED[key] = _with_joined(command, parse, quiet_path)'''
+find = '''        verdict = _with_joined(command, split, quiet_path)
+'''
+replace = '''        verdict = Verdict("none", [], "")
+'''
