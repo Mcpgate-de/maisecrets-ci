@@ -496,13 +496,15 @@ class FindQuotedWordTests(unittest.TestCase):
     def test_a_quoted_data_word_stays_none(self):
         for line in ("find . -exec grep 'ssh' {} +", "find . -name 'ssh' -exec rm {} \\;",
                      "find . -exec env A='1 2' grep x {} +", "find . -exec sh -c 'echo ssh' \\;",
-                     "echo `find . -name x`", "bash -c 'find . -name x'"):
+                     "echo `find . -name x`", "bash -c 'find . -name x'", "find . -exec ls ssh \\;",
+                     "find . -exec chmod 600 ssh \\;"):
             with self.subTest(line=line):
                 self.assertEqual(kind(line), "none")
 
     def test_a_find_in_backticks_asks_as_in_a_substitution(self):
         for find in ("find . -exec s''sh h reboot \\;", "find . -exec sudo --user root s''sh h reboot \\;"):
-            for line in (f"echo `{find}`", f"x=`{find}`", f"`{find}`", f"echo $({find})"):
+            for line in (f"echo `{find}`", f"x=`{find}`", f"`{find}`", f"echo $({find})",
+                         f"ssh h uptime; echo `{find}`", f'ssh h uptime; bash -c "{find}"'):
                 with self.subTest(line=line):
                     self.assertEqual(kind(line), "unknown")
 
