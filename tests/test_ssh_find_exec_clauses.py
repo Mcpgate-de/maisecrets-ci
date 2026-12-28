@@ -640,7 +640,7 @@ class ArgumentReaderTests(unittest.TestCase):
         (["su", "root", "-c", "--", "C"], [None, "--"]),         # su hands -c -- C to the shell, which runs C
         (["ksh", "-T", "0", "-c", "C"], [None]),
         (["fish", "-Oi", "x", "-c", "C"], [None]), (["bash", "$OPTS", "-c", "C"], [None]),
-        (["bash", "-c", "$X", "C"], ["$X", None]), (["$SH", "-c", "C"], [None]), (["sudo", "$SH", "-c", "C"], [None]),
+        (["bash", "-c", "$X", "C"], ["$X", None]), (["fish", "-c", "$X", "C"], ["$X", None]),(["$SH", "-c", "C"], [None]), (["sudo", "$SH", "-c", "C"], [None]),
         # r10: fish -c takes the rest of its word
         (["fish", "-cC"], ["C"]), (["fish", "-lcC"], ["C"]), (["fish", "-CC"], ["C"]),
         (["xargs", "sh", "-c", "C"], ["C"]), (["busybox", "sh", "-c", "C"], ["C"]), (["eval", "a", "b"], ["a b"]),
@@ -816,21 +816,25 @@ class ReaderR10Tests(unittest.TestCase):
 
     def test_the_family_words_of_a_clause_are_searched_once(self):
         # codex r10: each code that the reader cannot find searched the rest of its clause for a family word
-        calls, real = [0], ssh_line._TOKEN_RE
+        real = ssh_line._TOKEN_RE
+        # the second line: a clause searches its own words, not the words of the line before it (r10 probe)
+        for line, want in (("find . -exec " + "fish -c -- " * 300 + "ssh h \\;", "unknown"),
+                           ("find . -name ssh " + "-exec fish -c -- x \\; " * 300, "none")):
+            calls = [0]
 
-        class Counted:
-            def search(self, text):
-                calls[0] += 1
-                return real.search(text)
-        line = "find . -exec " + "fish -c -- " * 300 + "ssh h \\;"
-        ssh_line._TOKEN_RE = Counted()
-        try:
-            verdict = kind(line)
-        finally:
-            ssh_line._TOKEN_RE = real
-        self.assertEqual(verdict, "unknown")
-        self.assertGreater(calls[0], 0)
-        self.assertLessEqual(calls[0], 2 * len(line.split()))
+            class Counted:
+                def search(self, text, calls=calls):
+                    calls[0] += 1
+                    return real.search(text)
+            ssh_line._TOKEN_RE = Counted()
+            try:
+                verdict = kind(line)
+            finally:
+                ssh_line._TOKEN_RE = real
+            with self.subTest(line=line[:30]):
+                self.assertEqual(verdict, want)
+                self.assertGreater(calls[0], 0)
+                self.assertLessEqual(calls[0], 2 * len(line.split()))
 
     def test_the_su_and_fallback_shapes_read_in_linear_time(self):
         for pre, unit, suf in (("find . -exec ", "su r p{i} ", "\\;"), ("echo ", "su r p{i} ", "find ."),
