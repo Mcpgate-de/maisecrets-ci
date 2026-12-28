@@ -701,14 +701,14 @@ _OPT_VALUE = {"sh": ("oO", ("--rcfile", "--init-file", "--emulate", "--command",
 def _options(words: list[str], k: int, hi: int, kind: str, stop_at_word: bool = True):
     """Each option of the program before words[k], once, with its value: (letter or long name, value, next index).
     A value letter takes the rest of its word (env -S'x', su -cx) or the next word; a value letter of a shell takes
-    no word that starts with - (bash -xo -c is no -o value). -- and - end the options; a word that is no option ends
+    no word that starts with - (bash -xo -c is no -o value). -- ends the options; a word that is no option ends
     them (stop_at_word), or is passed as ("", word) for su, whose user may stand before its options (r9)."""
     letters, longs = _OPT_VALUE[kind]
     shell = kind in ("sh", "fish")
     while k < hi:
         w = words[k]
         k += 1
-        if w == "--" or w == "-" and shell:
+        if w == "--":
             yield w, "", k
             return
         if w.startswith("--"):
@@ -717,7 +717,7 @@ def _options(words: list[str], k: int, hi: int, kind: str, stop_at_word: bool = 
                 val, k = words[k], k + 1
             yield name, val, k
         elif w == "-":
-            yield w, None, k                 # su - root, env - (no end of the options there)
+            yield w, None, k                 # a shell ends its options here; su - root and env - go on
         elif w[:1] in ("-+" if shell else "-") and len(w) > 1:
             for m in range(1, len(w)):
                 ch = w[m]

@@ -613,12 +613,13 @@ class ArgumentReaderTests(unittest.TestCase):
         (["bash", "-oc", "pipefail", "C"], ["C\npipefail"]),       # the reading before r9 (-oc pipefail) too
         (["bash", "+O", "extglob", "-c", "C"], ["C"]),
         (["bash", "+o", "posix", "-c", "C"], ["C"]),
+        (["bash", "+Oo", "extglob", "posix", "-c", "C"], ["C"]),     # only this reader reads a combined + form
         (["bash", "-xo", "-c", "C"], ["C"]),                       # -o takes no word that starts with -
         (["bash", "--rcfile", "f", "-c", "C"], ["C"]),
         (["bash", "-c", "--", "C"], ["C"]),
         (["bash", "-c", "-", "C"], ["C\n-"]),
         (["zsh", "--emulate", "sh", "-c", "C"], ["C"]),
-        (["fish", "-C", "A", "-c", "B"], ["A\nB"]),
+        (["fish", "-C", "A", "-c", "B"], ["A\nB"]), (["fish", "-Oi", "extglob", "-c", "C"], ["C"]),
         (["tcsh", "-c", "C"], ["C"]), (["csh", "-fc", "C"], ["C"]), (["yash", "-c", "C"], ["C"]),
         (["posh", "-c", "C"], ["C"]),
         (["env", "-iS", "C"], ["C"]), (["env", "-vS", "C"], ["C"]), (["env", "-SC"], ["C"]),
