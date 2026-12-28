@@ -439,7 +439,7 @@ def _code_word_at(text: str, ctxs: list[str], segs: list[dict], q: int, seen: di
     words = plain.split()
     at = max((k for k, w in enumerate(words) if _base(w).lstrip("=") in _SHELLS), default=-1)
     seen["last"] = (start, at >= 0 and len(words) - at <= _CODE_WORDS + 1 and
-                    "\x00" in _shell_code(words[at:] + ["\x00"], _base(words[at])).split("\n"))
+                    "\x00" in _shell_code(words[at:] + ["\x00"], _base(words[at])))
     return seen["last"][1]
 
 
@@ -2199,6 +2199,7 @@ _open_substitution_runs = _moved("_open_substitution_runs")
 _bare = _moved("_bare")
 _find_codes = _moved("_find_codes")
 _shell_code = _moved("_shell_code")             # one reader of the options of a shell (r9)
+_shell_read = _moved("_shell_read")
 _deny_text = _moved("_deny_text")
 _find_clause_code = _moved("_find_clause_code")
 _run_starts = _moved("_run_starts")
@@ -2365,14 +2366,16 @@ def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match",
                 if raw in code and classify(code, parse).kind != "none":
                     return _Why(f"'{raw}' in the shell code of an AppleScript", "none")
     if cmd in _SHELLS | {"eval"}:
-        code = " ".join(words[1:]) if cmd == "eval" else _shell_code(words, cmd)
-        if code and raw in code and classify(code, parse).kind != "none":
+        codes = [" ".join(words[1:])] if cmd == "eval" else _shell_code(words, cmd)    # each reading on its own
+        if not codes and cmd != "eval" and not _shell_read(words, 0, len(words), cmd)[2]:   # yash -T x -c (r10)
+            return _Why(f"'{raw}' in a {cmd} command whose code this hook cannot read")
+        if any(raw in c and classify(c, parse).kind != "none" for c in codes):
             return _Why(f"'{raw}' in the code of a nested shell")
         from .ssh_line import _runs_args
-        runs_args = _runs_args(code)
-        if code and cmd != "eval" and raw not in code and not runs_args:
+        runs_args, code = any(map(_runs_args, codes)), any(raw in c for c in codes) or not codes
+        if not code and cmd != "eval" and not runs_args:
             return ""                        # bash -c 'printf %s "$1"' _ ssh: $1 is printed (codex, round 4)
-        if code and cmd != "eval" and raw not in code:
+        if not code and cmd != "eval":
             return _Why(f"'{raw}' in the arguments a nested shell runs")   # bash -c 'exec "$@"' _ ssh … (Opus, round 5)
     elif cmd not in _DATA_CMDS | _LOOKS_UP | _INTERPRETERS:
         # quoted code that another program runs: sg docker -c '…', nix-shell --run "…", op run -- '…'. A word with no
@@ -2965,7 +2968,7 @@ def classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | N
         key = (command, _SHELL_VIEW, id(quiet_path), id(_root(parse)), _DEPTH[0])   # the verdict of both views
         if key not in _NESTED:                   # #288: a nested script is read once per call, not once per mention
             if _DEPTH[0] >= _NEST_MAX:           # eval eval … ssh: one level per eval (RecursionError before)
-                return _deep()
+                return _deep(command)
             _DEPTH[2] += len(command)            # the nested text of one call: twice its line (codex r9)
             if _DEPTH[2] > _DEPTH[3]:
                 return _deep(command)
@@ -3004,9 +3007,9 @@ def classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | N
 def _deep(command: str = "") -> Verdict:
     """unknown for a text too deep to read; a deny pattern anywhere in the line, or in the line with each
     backslash-newline removed (_with_joined reads it), still denies (the airbag)."""
-    from .ssh_line import _deny_lines, _joined
+    from .ssh_line import _deny_lines, _joined, _unquote
     hit = next(filter(None, (_deny_lines(t.replace('"', "").replace("'", "").replace("\\", ""))
-                             for t in dict.fromkeys((command, _joined(command))))), None)
+                             for t in dict.fromkeys((command, _joined(command), _unquote(command))))), None)
     if hit:
         return Verdict("deny", [Call("ssh", "", "deny", f"the command matches {hit}")], f"the command matches {hit}")
     return Verdict("unknown", [Call("ssh", "", "unknown", _DEEP_WHY, "form")], _DEEP_WHY)
@@ -3342,7 +3345,6 @@ def _classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | 
                               getattr(why, "cat", "") if m.group(0).lower() in _FORM_WORDS else "transport"))
             break
     asks = any(_RANK[c.kind] >= _RANK["unknown"] for c in calls)
-    deny_text = [None]                       # after an unknown, only a line with a deny pattern is read on (r9)
     for sg in segs:                          # find . -exec s''sh h: no ssh word shows; also after a read of its own
         words = sg.get("words") or []
         cmd = _base(_bare(sg.get("cmd", ""))).lstrip("$")             # $'find', gfind (r7)
@@ -3352,8 +3354,6 @@ def _classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | 
             if name:
                 calls.append(Call(name, "", "unknown", f"'{name}' started by find, its name in quotes", "form"))
                 asks = True
-            if asks and not _deny_text(command, deny_text):
-                continue
             v = _find_clause_code(command, sg, ctxs, parse, asks)   # sh -c 'true; s''sh h' (r8)
             if v and v.kind == "deny":       # a deny in the code stays (r9)
                 calls += [c for c in v.calls if c.kind == "deny"][:1] or [Call("ssh", "", "deny", v.why)]
@@ -3361,8 +3361,10 @@ def _classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | 
             if v:
                 calls.append(Call("ssh", "", "unknown", "an ssh-family start in code that find runs", "form"))
                 asks = True
-    if not any(c.kind == "deny" for c in calls) and (not asks or _deny_text(command, deny_text)):
+    if not any(c.kind == "deny" for c in calls):
         for code in _find_codes(command, segs, ctxs):
+            if asks and not _deny_text(code, [None]):
+                continue                     # after an unknown, only a code that shows a deny is read (codex r10)
             v = classify(code, parse)
             if v.kind == "deny":
                 calls += [c for c in v.calls if c.kind == "deny"][:1] or [Call("ssh", "", "deny", v.why)]
@@ -3371,8 +3373,6 @@ def _classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | 
                 calls.append(Call("ssh", "", "unknown", "an ssh-family start by a find in code that the line runs",
                                   "form"))
                 asks = True
-                if not _deny_text(command, deny_text):
-                    break
     if not calls:
         for sg in segs:                      # fish -C'ssh …': the code is glued to the option (codex, round 7)
             words = sg.get("words") or []
