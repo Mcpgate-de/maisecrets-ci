@@ -764,6 +764,12 @@ class ReaderR10Tests(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertEqual(kind(line), "unknown")
 
+    def test_a_backslash_ssh_that_find_starts_asks(self):
+        # #303 builder: none on next, and 35 s of CPU for the repeated form at 7.7 KB
+        for line in ("find . -exec \\ssh h reboot \\;", "find . " + "-exec \\ssh " * 700):
+            with self.subTest(line=line[:30]):
+                self.assertEqual(kind(line), "unknown")
+
     def test_after_an_ask_a_find_code_with_a_deny_is_still_read(self):
         # r10 probe: after the first unknown, the find code that a later shell or eval runs is read for a deny
         for line in ("find . -exec s''sh h \\; ; bash -lc \"find . -exec s''sh h 'rm -rf /' \\;\"",
@@ -855,7 +861,8 @@ class ReaderR10Tests(unittest.TestCase):
         for pre, unit, suf in (("find . -exec ", "su r p{i} ", "\\;"), ("echo ", "su r p{i} ", "find ."),
                                ("find . -exec ", "fish -c -- {i} ", "ssh h \\;"),
                                ("find . -exec ", "ksh -T {i} ", "\\;"),
-                               ("ksh -T 0 -c ", "'find {i}' ", ""), ("find . -exec ", "su r -- {i} ", "\\;")):
+                               ("ksh -T 0 -c ", "'find {i}' ", ""), ("find . -exec ", "su r -- {i} ", "\\;"),
+                               ("find . ", "-exec \\ssh ", "")):     # #303 builder: 35 s of CPU on next at 7.7 KB
             def make(count, pre=pre, unit=unit, suf=suf):
                 return pre + "".join(unit.format(i=i) for i in range(count)) + suf
 
