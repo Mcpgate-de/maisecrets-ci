@@ -3103,7 +3103,10 @@ def _root(parse: Parser) -> Parser:
 
 
 def _new_view_reads(command: str, root: Parser) -> bool:
-    """The new view can differ from the view of next only for an escaped operator outside quotes or a find."""
+    """The new view can differ from the view of next only for an escaped operator outside quotes or a find, and only
+    where an ssh-family word shows, with its quotes removed (s''sh)."""
+    if not _TOKEN_RE.search(command) and not _TOKEN_RE.search(_dequote(command)):
+        return False
     if _FIND_WORD.search(command):
         return True
     if not _ESCAPED_OP.search(command):
