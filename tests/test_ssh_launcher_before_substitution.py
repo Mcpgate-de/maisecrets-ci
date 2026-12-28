@@ -200,6 +200,11 @@ class LauncherBeforeSubstitutionTests(unittest.TestCase):
             with self.subTest(line):
                 self.assertEqual(kind(line), want)
 
+    def test_the_fish_codes_join_in_run_order(self):
+        # fish runs each -C code, then the -c code; one join, no prepend in a loop (codex round 3)
+        self.assertEqual(ssh_consent._shell_code(["fish", "-C", "a", "-C", "b", "-c", "c"], "fish"), "a\nb\nc")
+        self.assertEqual(ssh_consent._shell_code(["fish", "-C", "a", "-C", "b", "--command=c"], "fish"), "a\nb\nc")
+
     def test_the_shell_words_name_the_word_they_found(self):
         # the shell words of round 2 find the ssh word itself; the nested reading of round 3 asks too, but cannot
         # name the word, so the reason shows which reading asked
