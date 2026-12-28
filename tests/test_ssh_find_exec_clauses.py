@@ -469,5 +469,67 @@ class FindUnderALauncherTests(unittest.TestCase):
                     self.assertEqual(kind(command), "none")
 
 
+# Gate B r7 on 19d4c8c7: a walk over the options of a launcher stopped at an option it did not know (sudo --user
+# root s''sh h) and gave none. A quoted word of a clause that is an ssh-family name, or starts with one and a space,
+# asks, whatever stands before it.
+class FindQuotedWordTests(unittest.TestCase):
+    LAUNCHERS = ("sudo --user root", "timeout --signal KILL 5", "env --chdir /tmp", "env 'A=1 B'", "env A='1 2'",
+                 'sudo "-u" r', "chroot /", "flock /tmp/l", "taskset -c 0-3", "sg grp", "open -a Terminal")
+
+    def test_a_launcher_option_does_not_hide_a_quoted_name(self):
+        for launcher in self.LAUNCHERS:
+            for name in ("s''sh", "$'\\x73sh'", "s''cp"):
+                line = f"find . -exec {launcher} {name} h reboot \\;"
+                with self.subTest(line=line):
+                    self.assertEqual(kind(line), "unknown")
+            with self.subTest(launcher=launcher):
+                self.assertEqual(kind(f"ssh h uptime; find . -exec {launcher} s''sh h reboot \\;"), "unknown")
+                self.assertEqual(kind(f"find . -exec {launcher} ls \\;"), "none")
+
+    def test_quoted_code_in_a_clause_asks(self):
+        for line in ("find . -exec env -S 's''sh h reboot' \\;", "find . -exec sh -c 's''sh h reboot' \\;",
+                     "find . -exec bash -c $'\\x73sh h reboot' \\;", "bash -c 'find . -exec s''sh h reboot \\;'",
+                     "bash -c \"find . -exec s''sh h reboot \\;\"", "bash -c 'find . -exec \"s\"sh h reboot \\;'"):
+            with self.subTest(line=line):
+                self.assertEqual(kind(line), "unknown")
+
+    def test_a_quoted_data_word_stays_none(self):
+        for line in ("find . -exec grep 'ssh' {} +", "find . -name 'ssh' -exec rm {} \\;",
+                     "find . -exec env A='1 2' grep x {} +", "find . -exec sh -c 'echo ssh' \\;",
+                     "echo `find . -name x`", "bash -c 'find . -name x'"):
+            with self.subTest(line=line):
+                self.assertEqual(kind(line), "none")
+
+    def test_a_find_in_backticks_asks_as_in_a_substitution(self):
+        for find in ("find . -exec s''sh h reboot \\;", "find . -exec sudo --user root s''sh h reboot \\;"):
+            for line in (f"echo `{find}`", f"x=`{find}`", f"`{find}`", f"echo $({find})"):
+                with self.subTest(line=line):
+                    self.assertEqual(kind(line), "unknown")
+
+    def test_a_quoted_or_gnu_find_name_is_find(self):
+        for line in ("$'find' . -exec s''sh h reboot \\;", "gfind . -exec s''sh h reboot \\;",
+                     "'find' . -exec s''sh h reboot \\;"):
+            with self.subTest(line=line):
+                self.assertEqual(kind(line), "unknown")
+
+    def test_a_long_line_with_a_dequoted_family_name_asks(self):
+        pad = "x" * (ssh_consent.MAX_READ + 10)
+        self.assertEqual(kind(pad + " s''sh h reboot"), "unknown")
+        self.assertEqual(kind(pad + " $'\\x73sh' h reboot"), "unknown")
+        self.assertEqual(kind(pad), "none")
+
+    def test_many_quoted_words_in_clauses_read_in_linear_time(self):
+        for pre, unit, suf in (("find . ", "-exec sudo --user root 'ls' x \\; ", ""),
+                               ("find . ", "-exec grep 'ssh' {} + ", ""),
+                               ("echo `find . ", "-exec sudo --user root 'ls' x \\; ", "`"),
+                               ("bash -c \"find . ", "-exec env -S 'ls x' \\; ", "\"")):
+            def make(count, pre=pre, unit=unit, suf=suf):
+                return pre + unit * count + suf
+
+            n = (8000 - len(pre) - len(suf)) // len(unit)
+            with self.subTest(pre=pre, unit=unit):
+                assert_linear(self, kind, make, n)
+
+
 if __name__ == "__main__":
     unittest.main()
