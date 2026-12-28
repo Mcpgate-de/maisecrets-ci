@@ -384,7 +384,7 @@ class FindWalkWorkTests(unittest.TestCase):
                                ("xargs find . ", "-exec grep ssh {} + ", ""),
                                ("find . \\; ", "-exec grep ssh {} + ", ""),
                                ("echo $(true) ", "ssh ", ""), ("alias x=y; echo ", "ssh ", ""),
-                               ("xargs find . ", "-c 'echo ssh' ", "")):
+                               ("xargs find . ", "-c 'echo ssh' ", ""), ("", "echo ssh > f; ", "")):
             def make(count, pre=pre, unit=unit, suf=suf):
                 return pre + unit * count + suf
 

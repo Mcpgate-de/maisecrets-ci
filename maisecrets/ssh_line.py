@@ -1244,6 +1244,23 @@ def _part_at(segs: list[dict], pos: int) -> "tuple[int, dict | None]":
     return (k, segs[k]) if k >= 0 and pos < segs[k]["end"] else (-1, None)
 
 
+def _run_starts(segs: list[dict]) -> dict:
+    """{base name: the largest start of a part that runs a word with it}: its command word, and each word of a shell
+    or a text runner (bash run.sh). Built once per list of parts, so that each writer looks up its files (r7)."""
+    key = ("run-starts", id(segs))
+    hit = _NESTED.get(key)
+    if not hit or hit[0] is not segs or hit[1] != len(segs):
+        runs: dict = {}
+        for sg in segs:
+            if sg.get("cmd", "").startswith("QQQ"):
+                continue
+            words = sg.get("words") or []
+            for w in words[:1] + (words[1:] if _base(sg.get("cmd", "")) in _SHELLS | _RUN_TEXT else []):
+                runs[_base(w)] = max(runs.get(_base(w), -1), sg["start"])
+        hit = _NESTED[key] = (segs, len(segs), runs)
+    return hit[2]
+
+
 def _in_git_message(command: str, start: int, pos: int) -> bool:
     """command[start:pos] ends inside the quoted value of -m or --message: (^|\\s)(-m|--message)[=\\s]*['"][^'"]*$,
     read back from pos to the last quote, not a search of the part for each word (Gate B r6)."""

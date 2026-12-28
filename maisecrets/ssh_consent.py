@@ -1860,9 +1860,8 @@ def _write_runs(command: str, ctxs: list[str], segs: list[dict], writers: list[d
 def _write_runs_part(command: str, ctxs: list[str], segs: list[dict], writers: list[dict], after: int, raw: str):
     wrote = [w for sg in writers for w in _writes_of(command, ctxs, sg)]
     names = {_base(w) for w in wrote}
-    later = [sg for sg in segs if sg["start"] > after and not sg.get("cmd", "").startswith("QQQ")]
-    if names and any(_base(w) in names for sg in later for w in (sg.get("words") or [])[:1] + [
-            x for x in (sg.get("words") or [])[1:] if _base(sg.get("cmd", "")) in _SHELLS | _RUN_TEXT]):
+    runs = _run_starts(segs)                 # name: the last part that runs it; an index per list of parts (r7)
+    if any(runs.get(n, -1) > after for n in names):
         return _Why(f"'{raw}' written to a file that a later part runs")
     if any(_STARTUP_FILE.search(w) for w in wrote):
         return _Why(f"'{raw}' written into a startup file, which a shell or a tool runs later", "startup")
@@ -2227,6 +2226,7 @@ _alias_at = _moved("_alias_at")
 _open_substitution_runs = _moved("_open_substitution_runs")
 _bare = _moved("_bare")
 _find_codes = _moved("_find_codes")
+_run_starts = _moved("_run_starts")
 _part_at = _moved("_part_at")
 _part_index = _moved("_part_index")
 _in_git_message = _moved("_in_git_message")
