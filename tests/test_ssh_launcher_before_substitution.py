@@ -196,9 +196,82 @@ class LauncherBeforeSubstitutionTests(unittest.TestCase):
         for line, want in (("env -S 'e''cho hi'", "none"), ("su -c 'e''cho hi'", "none"),
                            ("echo 'ls -l' | bash", "none"), ("sh <<< 'echo hi'", "none"),
                            ("echo \"bash -c 's''sh h reboot'\"", "none"), ("eval \"$(ssh-agent -s)\"", "none"),
-                           ("echo $(true) ssh web1 touch x | sh", "write")):     # read once, not twice
+                           ("bash -c 'echo hi'", "none"), ("ssh h uptime; sh -c 'e''cho hi'", "read")):
             with self.subTest(line):
                 self.assertEqual(kind(line), want)
+        # the piped text stands as written in the call read already: read once, with its host
+        verdict = ssh_consent.classify("echo $(true) ssh web1 touch x | sh", parse)
+        self.assertEqual((verdict.kind, verdict.hosts), ("write", ["web1"]))
+
+    def test_a_nested_start_asks_for_its_host_and_a_nested_deny_denies(self):
+        # round 4, Gate A and B on a9a8ea4e: the rank-only merge hid a write to another host (write ['approved'] for
+        # both lines), and a found deny became unknown; a known unknown also skipped the scan before
+        for line in ("ssh approved reboot; sh -c 's''sh other reboot'", "ssh h reboot; sh -c 's''sh h reboot'",
+                     "ssh approved uptime; echo 's''sh other reboot' | sh", "sh -c 's''sh h reboot'; ssh h reboot",
+                     "ssh h reboot; echo 'ssh h2 reboot' | sh"):
+            with self.subTest(line):
+                _assert_valid_bash(self, line)
+                self.assertEqual(kind(line), "unknown")
+        mkfs = "sh -c 's''sh h m''\\''kfs.ext4 /dev/sda'"
+        for line in (mkfs, "ssh h uptime; " + mkfs, "bash $(:) -c 'ssh h reboot'; " + mkfs,
+                     "ssh h reboot; eval 's''sh h \"mkfs.ext4 /dev/sda\"'"):
+            with self.subTest(line):
+                _assert_valid_bash(self, line)
+                self.assertEqual(kind(line), "deny")
+
+    def test_an_autonomous_host_does_not_cover_a_nested_start(self):
+        # round 4, end to end through the hook: with approved in ssh_autonomous_hosts, a write to another host in
+        # nested code ran without a question on a9a8ea4e
+        from unittest import mock
+
+        from maisecrets import hooks
+        cfg = {"ssh_consent": True, "ssh_autonomous_hosts": ["approved"]}
+
+        def asks(line):
+            r = hooks._ssh_consent({"session_id": "s", "agent_id": ""}, cfg, line)
+            return r is not None and not r.get("covered")
+        with mock.patch.object(hooks, "_ssh_files_changed", lambda: None):   # no ssh-files baseline in a temp home
+            self.assertFalse(asks("ssh approved reboot"))
+            for tail in ("sh -c 's''sh other reboot'", "echo 's''sh other reboot' | sh", "env -S 's''sh other reboot'",
+                         "su -c 's''sh other reboot'", "sh <<< 's''sh other reboot'", "eval 's''sh other reboot'"):
+                for line in ("ssh approved reboot; " + tail, "ssh approved uptime; " + tail):
+                    with self.subTest(line):
+                        self.assertTrue(asks(line))
+
+    def test_each_level_is_read_and_the_depth_cap_asks(self):
+        # round 4: a cap of three levels gave none at the fourth; classify reads each level and asks at _NEST_MAX
+        from unittest import mock
+        sh4 = "sh -c 'sh -c \"sh -c \\\"sh -c s\\\\\\\"\\\\\\\"sh\\\\ h\\\\ reboot\\\"\"'"
+        ev4 = "eval \"eval \\\"eval \\\\\\\"eval s''sh\\\\\\\\ h\\\\\\\\ reboot\\\\\\\"\\\"\""
+        for line in (sh4, ev4):
+            with self.subTest(line):
+                _assert_valid_bash(self, line)
+                self.assertEqual(kind(line), "unknown")
+                with mock.patch.object(ssh_consent, "_NEST_MAX", 2):
+                    self.assertEqual(kind(line), "unknown")      # the cap with code left asks
+        self.assertEqual(kind("sh -c 'sh -c \"sh -c \\\"sh -c e\\\\\\\"\\\\\\\"cho\\\\ hi\\\"\"'"), "none")
+
+    def test_round_4_forms_of_the_nested_code(self):
+        # Opus on a9a8ea4e: a quoted empty expansion, &> before the shell, a bracket in quotes inside $(…), grouped
+        # options and a lone -; a spaced redirection takes its target word
+        for line in ("bash \"$x\" -c 's''sh h reboot'", "bash \"${x}\" -c 's''sh h reboot'",
+                     "sh \"$x\" -c 's''sh h reboot'", "&>x sh -c 's''sh h reboot'",
+                     "2> /dev/null sh -c 's''sh h reboot'", "bash -c \"$(: '(')ssh h reboot\"",
+                     "bash -c \"$(: \")\")ssh h reboot\"", "bash -euo pipefail -c 's''sh h reboot'",
+                     "bash -c - 's''sh h reboot'", "bash -o pipefail -eu -c 's''sh h reboot'",
+                     "bash -c -- 's''sh h reboot'", "bash -O extglob -c 's''sh h reboot'",
+                     "bash $(:) -- -c 's''sh h reboot'", "bash - -c 's''sh h reboot'"):    # as round 3 read them
+            with self.subTest(line):
+                _assert_valid_bash(self, line)
+                self.assertEqual(kind(line), "unknown")
+        self.assertEqual(kind("&>>x sh -c 's''sh h reboot'"), "unknown")       # bash 4 and later (not 3.2)
+        for line in ("bash -euo pipefail -c 'e''cho hi'", "bash \"$x\" -c 'e''cho hi'"):
+            with self.subTest(line):
+                self.assertEqual(kind(line), "none")
+        code = ssh_consent._shell_code
+        self.assertEqual(code(["bash", "-euo", "pipefail", "-c", "x"], "bash", True), "x")
+        self.assertEqual(code(["bash", "-c", "-", "x"], "bash", True), "x")
+        self.assertEqual(code(["bash", "-c", "-", "x"], "bash"), "-")         # the main reading as before
 
     def test_the_fish_codes_join_in_run_order(self):
         # fish runs each -C code, then the -c code; one join, no prepend in a loop (codex round 3)
@@ -245,7 +318,17 @@ class LauncherBeforeSubstitutionTests(unittest.TestCase):
                 ("_flat_codes", lambda n: "ssh h uptime; sh -c 'e''cho hi'; " * (n // 33)),     # parts and calls
                 ("_flat_codes", lambda n: "xargs " + "-n 1 " * (n // 5) + "sh -c 's''sh h reboot'"),
                 ("_flat_codes", lambda n: "echo " + "$(:)a " * (n // 6) + "'s''sh h reboot' | sh"),
-                ("_shell_code", lambda n: "fish" + " -C 'true'" * (n // 10) + " -c 's''sh h reboot'")):
+                ("_shell_code", lambda n: "fish" + " -C 'true'" * (n // 10) + " -c 's''sh h reboot'"),
+                # round 4: the bracket end in quotes, grouped options, empty words, piped text read already, a
+                # deny after many codes, and n${e}ice words that flatten to a long launcher chain (codex)
+                ("_subst_end", lambda n: "bash -c \"$(: '(' " + "')' " * (n // 4) + ")ssh h reboot\""),
+                ("_subst_end", lambda n: "bash -c \"" + "$(: \"" * (n // 12) + ")\"" * (n // 12) + "ssh h reboot\""),
+                ("_flat_codes", lambda n: "bash " + "-euo pipefail " * (n // 14) + "-c 's''sh h reboot'"),
+                ("_flat_codes", lambda n: "bash " + '"" ' * (n // 3) + "-c 's''sh h reboot'"),
+                ("_in_span", lambda n: "ssh h uptime; " * (n // 28) + "echo $(true) ssh h uptime | sh; " * (n // 64)),
+                ("_in_span", lambda n: "ssh h uptime; " + "echo 'ssh h uptime' | sh; " * (n // 26)),
+                ("_nested_call", lambda n: "sh -c 'e''cho x'; " * (n // 20) + "sh -c 's''sh h m''\\''kfs /dev/sda'"),
+                ("_flat_codes", lambda n: "n${e}ice " * (n // 9) + "bash -c 's''sh h reboot'")):
             with self.subTest(make(16)):
                 big = make(8000)
                 self.assertLessEqual(len(big), ssh_consent.MAX_READ)
@@ -268,8 +351,8 @@ class LauncherBeforeSubstitutionTests(unittest.TestCase):
             return ssh_consent.classify(code, parse)
         big = make(8000)
         self.assertLessEqual(len(big), ssh_consent.MAX_READ)
-        self.assertFalse(ssh_line._nested_ask(big, parse, spy))
-        self.assertIn(f"echo {8000 // 22 - 1}", seen)
+        self.assertEqual(ssh_line._nested_call(big, parse, spy, []), [])
+        self.assertEqual(seen, [f"echo {i}" for i in range(8000 // 22)])     # each code once, in line order
         assert_linear(self, kind, make, 8000)
 
 

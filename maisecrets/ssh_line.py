@@ -7,7 +7,9 @@ command word and a zsh function table. _why_not_read names why a remote command 
 these through thin wrappers, so its import of this module stays late."""
 from __future__ import annotations
 
+import bisect
 import functools
+import itertools
 import os
 import re
 import shlex
@@ -945,10 +947,33 @@ def _shell_words(command: str, segs: list[dict], ctxs: list[str], k: int) -> "tu
     return _shell_view(command, segs, ctxs, k)[1]
 
 
-_NEST = [0]                             # how deep _nested_ask reads code inside code
 _CODE_NAMES = re.compile(r"(?<![\w-])(?:sh|bash|zsh|dash|ksh|fish|ash|mksh|eval|su|runuser|env)(?![\w-])")
 _MARK = {"$": "\ue000", "`": "\ue001"}    # a $ or ` that bash passes on as text: no part start for the parser
 _SKIP_HEAD = {"then", "do", "else", "elif", "if", "while", "until", "!", "{", "}", "(", ")", "coproc"}
+
+
+def _subst_end(command: str, i: int) -> int:
+    """The offset after the ) or } that closes the ( or { at i; a bracket in quotes counts not: $(: '(')."""
+    opener, closer, stack, q, n = command[i], ")" if command[i] == "(" else "}", [], "", len(command)
+    while i < n:                             # stack: the quote state outside each open bracket
+        c = command[i]
+        if q == "'":
+            q = "" if c == "'" else q
+        elif c == "\\":
+            i += 1
+        elif q == '"' and c == '"':
+            q = ""
+        elif c == opener and (not q or command[i - 1] == "$"):
+            stack.append(q)
+            q = ""
+        elif c == closer and not q:
+            q = stack.pop()
+            if not stack:
+                return i + 1
+        elif c in "'\"" and not q:
+            q = c
+        i += 1
+    return n
 
 
 def _flatten(command: str) -> str:
@@ -972,13 +997,7 @@ def _flatten(command: str) -> str:
             out.append("'")
             continue
         elif c == "$" and nxt in ("(", "{"):
-            close, depth, i = ")" if nxt == "(" else "}", 0, i + 1
-            while i < n:
-                depth += command[i] == nxt
-                depth -= command[i] == close
-                i += 1
-                if not depth:
-                    break
+            i = _subst_end(command, i + 1)
             continue
         elif c == "$" and re.match(r"[\w@*#?$!-]", nxt):
             i += 2
@@ -1002,12 +1021,12 @@ def _flatten(command: str) -> str:
     return "".join(out)
 
 
-def _codes_of(words: list[str], piped: bool, prev: list[str]) -> list[str]:
-    """The code a part runs in a nested shell, its words after quote removal: sh -c, eval, su -c, env -S, a
-    here-string into a shell, and echo or printf piped into a shell; behind launchers and xargs."""
+def _codes_of(words: list[str], piped: bool, prev: list[str]) -> "tuple[list[str], str]":
+    """The code a part runs in a nested shell, its words after quote removal: sh -c, eval, su -c, env -S and a
+    here-string into a shell, behind launchers and xargs; and apart the text of echo or printf piped into it."""
     from .ssh_consent import _shell_code
-    i = 0
-    while i < len(words) and (words[i] in _SKIP_HEAD or _NAME_EQ.match(words[i]) or re.match(r"\d*[<>]", words[i])):
+    words, i = [x for x in words if x], 0     # bash "$x" -c …: an empty word may be any word, an option too
+    while i < len(words) and (words[i] in _SKIP_HEAD or _NAME_EQ.match(words[i]) or re.match(r"\d*[<>]|&>", words[i])):
         i += 2 if re.fullmatch(r"\d*(?:[<>]+|>&|<&|&>+)", words[i]) else 1
     if i < len(words) and _base(words[i]) in ("xargs", "parallel"):
         i += 1
@@ -1032,17 +1051,17 @@ def _codes_of(words: list[str], piped: bool, prev: list[str]) -> list[str]:
                 break
     elif name in _SHELLS:
         codes += [x[2:] for x in w[1:] if re.match(r"-[cC].", x) and not x.startswith("--")]
-        codes.append(_shell_code(w, name))
+        codes.append(_shell_code(w, name, True))
         codes += [w[m + 1] if x == "<<<" else x[3:] for m, x in enumerate(w)
                   if x.startswith("<<<") and (x != "<<<" or m + 1 < len(w))]
         if piped and prev and _base(prev[0]) in ("echo", "printf"):
-            codes.append(" ".join(prev[1:]))      # printf %s 'ssh …': %s as a program with ssh asks too
-    return codes
+            return codes, " ".join(prev[1:])      # printf %s 'ssh …': %s as a program with ssh asks too
+    return codes, ""
 
 
-def _flat_codes(command: str, parse: Callable) -> list[str]:
+def _flat_codes(command: str, parse: Callable) -> "list[tuple[str, bool]]":
     """#300: each code the line gives a nested shell, as bash reads it after quote removal (_codes_of) when each
-    expansion is empty (_flatten). Each part is split once."""
+    expansion is empty (_flatten), and whether it is the text of echo or printf. Each part is split once."""
     flat = _flatten(command)
     if not _CODE_NAMES.search(re.sub(r"['\"\\]", "", flat)):     # s''h -c is sh -c
         return []
@@ -1054,22 +1073,36 @@ def _flat_codes(command: str, parse: Callable) -> list[str]:
                      for w in shlex.split(flat[sg["start"]:sg["end"]])]
         except ValueError:
             words = []                       # an open quote: the line asks for it elsewhere
-        codes += _codes_of(words, bool(sg.get("piped")), prev)
+        got, text = _codes_of(words, bool(sg.get("piped")), prev)
+        codes += [(c, False) for c in got] + [(text, True)]
         prev = words
-    return [c for c in codes if c.strip()]
+    return [(c, t) for c, t in codes if c.strip()]
 
 
-def _nested_ask(command: str, parse: Callable, classify: Callable, floor: int = 0) -> bool:
-    """A nested code of the line (_flat_codes) gets a verdict above floor, the rank of the calls the line read
-    already (the code it read is not read twice); three levels deep at most."""
-    from .ssh_consent import _RANK
-    if _NEST[0] > 2:
-        return False
-    _NEST[0] += 1
-    try:
-        return any(_RANK[classify(c, parse).kind] > floor for c in _flat_codes(command, parse))
-    finally:
-        _NEST[0] -= 1
+def _nested_call(command: str, parse: Callable, classify: Callable, spans: list) -> list:
+    """The call for the codes of the nested shells of the line (_flat_codes): deny if one denies, else unknown if
+    one starts an ssh-family program: its host need not be the host of a call read already (Gate B round 4). Only
+    piped text that stands as written in a call read already is that call: echo $(true) ssh h x | sh. classify
+    reads each level once and asks at its depth cap (_NEST_MAX)."""
+    from .ssh_consent import Call
+    spans = sorted(spans)
+    starts, ends = [a for a, _ in spans], list(itertools.accumulate((b for _, b in spans), max))
+    got: list = []
+    for code, text in _flat_codes(command, parse):
+        v = classify(code, parse)
+        if v.kind == "deny":
+            return [Call("ssh", "", "deny", v.why)]
+        if v.kind == "none" or text and v.kind in ("read", "write") and _in_span(command, code, starts, ends):
+            continue
+        got = [Call("ssh", "", "unknown", "an ssh-family start in the code of a nested shell", "form")]
+    return got
+
+
+def _in_span(command: str, code: str, starts: list, ends: list) -> bool:
+    """code stands as written inside one of the sorted spans (starts, running maximum of the ends): one search."""
+    p = command.find(code)
+    k = bisect.bisect_right(starts, p) - 1
+    return p >= 0 and k >= 0 and ends[k] >= p + len(code)
 
 
 def _hidden_program(command: str, sg: dict, ctxs: list[str]) -> bool:

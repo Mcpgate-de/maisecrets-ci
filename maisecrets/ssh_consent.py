@@ -1804,12 +1804,13 @@ def _git_runs(words: list[str]) -> bool:
         or sub == "config" and any(w.startswith("!") or _GIT_PROGRAM_KEY.match(w) for w in rest)
 
 
-def _shell_code(words: list[str], shell: str = "") -> str:
+def _shell_code(words: list[str], shell: str = "", grouped: bool = False) -> str:
     """The code of `sh -c CODE`, `bash -lc -- CODE`, `fish -C CODE`, `--command=CODE`: the first word after the
-    options, when one of them runs code (fish's -C and --init-command; codex, review round 3 of #15)."""
-    k, has_c, parts, code = 1, False, [], ""
+    options, when one of them runs code (fish's -C and --init-command; codex, review round 3 of #15). grouped (the
+    nested reading, round 4): each o or O of a short group takes a word (-euo pipefail); - is read as --."""
+    k, has_c, parts, code = 1, False, [], None
     code_short = "cC" if shell == "fish" else "c"
-    while k < len(words) and words[k].startswith(("-", "+")) and len(words[k]) > 1:
+    while k < len(words) and words[k][:1] in ("-", "+") and (len(words[k]) > 1 or grouped):
         w = words[k]
         if w.startswith(("--command=", "--init-command=")):
             code = w.split("=", 1)[1]
@@ -1821,11 +1822,11 @@ def _shell_code(words: list[str], shell: str = "") -> str:
             parts.append(words[k + 1])       # fish -C 'set …' -c 'ssh …' runs both; read in a loop (#288)
             k, has_c = k + 2, False
             continue
-        if not w.startswith("--") and any(ch in w[1:] for ch in code_short):
-            has_c = True
-        k += 2 if w in ("-o", "+o", "-O", "+O", "--rcfile", "--init-file") or _SHELL_VIEW and re.match(
-            r"[-+]\w*[oO]$", w) else 1           # -euo pipefail, in the second view only (#288)
-    else:
+        short = not w.startswith("--")
+        has_c = has_c or short and any(ch in w[1:] for ch in code_short)
+        k += 1 + (w in ("-o", "+o", "-O", "+O", "--rcfile", "--init-file") or short and grouped and w[1:].count(
+            "o") + w[1:].count("O") or _SHELL_VIEW and bool(re.match(r"[-+]\w*[oO]$", w)))   # second view (#288)
+    if code is None:
         code = words[k] if has_c and k < len(words) else ""
     return "\n".join(parts + [code] if code else parts)     # one join in run order (codex round 3)
 
@@ -3366,9 +3367,8 @@ def _classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | 
                               getattr(why, "cat", "") if m.group(0).lower() in _FORM_WORDS else "transport"))
             break
     # fish -C'…', sh -c 's''sh …', su -c, env -S: the code of a nested shell after quote removal (codex round 7, #300)
-    if all(c.kind != "unknown" for c in calls) and _moved("_nested_ask")(
-            command, parse, classify, max([_RANK[c.kind] for c in calls], default=0)):
-        calls.append(Call("ssh", "", "unknown", "an ssh-family start in the code of a nested shell", "form"))
+    if all(c.kind != "deny" for c in calls):
+        calls += _moved("_nested_call")(command, parse, classify, spans)
     if not calls:
         return Verdict("none")
     worst = max(calls, key=lambda c: _RANK[c.kind])
