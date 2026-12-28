@@ -1480,11 +1480,20 @@ def _shell_read(words: list[str], at: int, hi: int, shell: str = "") -> "tuple[s
     if parts:                                # the reading before r10 took the next word for a glued code
         return "\n".join(parts), k, sure, words[k] if glued and k < hi else ""
     code, end, sure = (words[k], k + 1, _code_sure(words[k])) if has_c and k < hi else ("", k, not has_c)
-    j, alt = at + 1, False                   # the reading before r9 (-o alone takes a value) counts too: the
-    while j < hi and words[j][:1] in "-+" and len(words[j]) > 1:     # stricter of both (bash -lc -okdir ssh h)
+    j, alt = _older_walk(words, at, hi)      # the reading before r9 counts too: the stricter of both
+    return code, end, sure, words[j] if alt and j < hi and words[j] != code else ""
+
+
+def _older_walk(words: list[str], at: int, hi: int) -> "tuple[int, bool]":
+    """The options of the reading before r9 (-o alone takes a value; bash -lc -okdir ssh h): the end and whether
+    one held a c. -- ends them: a walk past it restarted at each later -/sh or sh -- -o sh (quadratic, r12)."""
+    j, alt = at + 1, False
+    while j < hi and words[j][:1] in "-+" and len(words[j]) > 1:
+        if words[j] == "--":
+            return j + 1, alt                # bash -c -- CODE: the word after -- is the code
         alt = alt or words[j][1] != "-" and "c" in words[j]
         j += 2 if words[j] in ("-o", "+o", "-O", "+O", "--rcfile", "--init-file") else 1
-    return code, end, sure, words[j] if alt and j < hi and words[j] != code else ""
+    return min(j, hi), alt
 
 
 def _run_codes(words: list[str], lo: int = 0, hi: "int | None" = None) -> "list[tuple[int, str | None]]":
