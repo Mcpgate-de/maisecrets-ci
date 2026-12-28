@@ -297,11 +297,10 @@ class LauncherBeforeSubstitutionTests(unittest.TestCase):
             with self.subTest(line):
                 self.assertEqual(kind(line), "none")
         self.assertEqual(kind("bash -eO extglob -c 's''sh h reboot'"), "unknown")   # each O of a group takes a word
-        code = ssh_consent._shell_code
-        self.assertEqual(code(["bash", "-euo", "pipefail", "-c", "x"], "bash", True), "x")
-        self.assertEqual(code(["bash", "-eO", "extglob", "-c", "x"], "bash", True), "x")
-        self.assertEqual(code(["bash", "-c", "-", "x"], "bash", True), "x")
-        self.assertEqual(code(["bash", "-c", "-", "x"], "bash"), "-")         # the main reading as before
+        code = ssh_consent._shell_code              # the reader of #299 (ssh_line): the code first, then the older one
+        self.assertEqual(code(["bash", "-euo", "pipefail", "-c", "x"], "bash")[0], "x")
+        self.assertEqual(code(["bash", "-eO", "extglob", "-c", "x"], "bash")[0], "x")
+        self.assertEqual(code(["bash", "-c", "-", "x"], "bash")[0], "x")
 
     def test_round_5_a_word_the_line_does_not_show_asks(self):
         # Opus on 1f89b99e: the dropped empty word moved the option values (sudo -u "$u" took sh as the user); an
@@ -377,8 +376,8 @@ class LauncherBeforeSubstitutionTests(unittest.TestCase):
 
     def test_the_fish_codes_join_in_run_order(self):
         # fish runs each -C code, then the -c code; one join, no prepend in a loop (codex round 3)
-        self.assertEqual(ssh_consent._shell_code(["fish", "-C", "a", "-C", "b", "-c", "c"], "fish"), "a\nb\nc")
-        self.assertEqual(ssh_consent._shell_code(["fish", "-C", "a", "-C", "b", "--command=c"], "fish"), "a\nb\nc")
+        self.assertEqual(ssh_consent._shell_code(["fish", "-C", "a", "-C", "b", "-c", "c"], "fish"), ["a\nb\nc"])
+        self.assertEqual(ssh_consent._shell_code(["fish", "-C", "a", "-C", "b", "--command=c"], "fish"), ["a\nb\nc"])
 
     def test_the_shell_words_name_the_word_they_found(self):
         # the shell words of round 2 find the ssh word itself; the nested reading of round 3 asks too, but cannot
