@@ -538,7 +538,7 @@ def _script_unescape(m: "re.Match") -> str:
 
 def _script_codes(text: str, depth: int = 0) -> list:
     """#304: the strings of a script text as the shell gets them: each as written (\\" a quote), with the escapes of
-    AppleScript and JavaScript read (\\t a tab), each run joined by & or +, each JavaScript template (${…} a word),
+    AppleScript and JavaScript read (\\t a tab), each run joined by & or +, each JavaScript template as written,
     and the strings in a string that runs a script (run script "do shell script \\"…\\""), two levels deep."""
     out, run, end = [], [], -1
     for s, e, _, c in _quoted_spans(text):
@@ -551,7 +551,7 @@ def _script_codes(text: str, depth: int = 0) -> list:
             run = [u]
         end = e
     out += ["".join(run)] if len(run) > 1 else []
-    out += [t.replace("${", "x ") for t in text.split("`")[1::2]]
+    out += text.split("`")[1::2]             # ${…} stays: the shell reads it as a value it cannot know either
     if depth < 2:
         out += [d for c in dict.fromkeys(out) if _RUN_SCRIPT.search(c) and re.search("[\"'`]", c)
                 for d in _script_codes(c, depth + 1)]

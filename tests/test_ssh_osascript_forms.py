@@ -54,6 +54,8 @@ class OsascriptForms(unittest.TestCase):
         self.assertAsks("osascript -e 'do shell script \"ss\" & \"h h1 reboot\"'", BUILT)
         self.assertAsks("osascript -l JavaScript -e 'app.doShellScript(\"ss\" + \"h h1 reboot\")'", BUILT)
         self.assertAsks("osascript <<'EOF'\ndo shell script \"ss\" & \"h h1 reboot\"\nEOF", BUILT)
+        # a read call of the same line does not hide the joined one
+        self.assertAsks("ssh h0 uptime; osascript -e 'do shell script \"ss\" & \"h h1 reboot\"'", BUILT)
         self.assertEqual(kind("osascript -e 'display dialog \"ss\" & \"h h1 reboot\"'"), "none")    # no shell code
         # strings that the script does not join stay apart: it runs `h h1 reboot`
         self.assertEqual(kind("osascript -e 'set a to \"ss\"\ndo shell script \"h h1 reboot\"'"), "none")
@@ -62,6 +64,25 @@ class OsascriptForms(unittest.TestCase):
         self.assertAsks("osascript -l JavaScript -e 'app.doShellScript(`ssh h1 reboot`)'")
         self.assertAsks("osascript -l JavaScript -e 'var h = \"h1\"; app.doShellScript(`ssh ${h} reboot`)'")
         self.assertEqual(kind("osascript -l JavaScript -e 'app.doShellScript(`echo ssh`)'"), "none")
+
+    def test_a_quoted_word_in_a_shell_string_is_the_shells(self):
+        # the shell gets `echo 'ssh h1 reboot'` and prints it: the inner quotes are no script string
+        self.assertEqual(kind("osascript <<'EOF'\ndo shell script \"echo 'ssh h1 reboot'\"\nEOF"), "none")
+
+    def test_each_string_is_classified_once_and_only_one_that_names_ssh(self):
+        command = ("osascript -e 'do shell script \"true\"'" + " -e '\"echo ssh\"'" * 50 + " -e '\"echo hi\"'" * 50
+                   + " ssh")
+        classified = []
+        real = ssh_consent.classify
+
+        def counted(text, *args, **kwargs):
+            if sys._getframe(1).f_code.co_name in ("_applescript_read", "_applescript_runs"):
+                classified.append(text)
+            return real(text, *args, **kwargs)
+
+        with mock.patch.object(ssh_consent, "classify", counted):
+            self.assertEqual(kind(command), "none")
+        self.assertEqual(classified, ["echo ssh"])
 
     def test_a_nested_run_script(self):
         self.assertAsks("osascript -e 'run script \"do shell script " + B + "\"ssh h1 reboot" + B + "\"\"'")
