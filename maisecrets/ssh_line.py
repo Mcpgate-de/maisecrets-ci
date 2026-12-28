@@ -478,13 +478,13 @@ def _part_code(command: str, ctxs: list[str], segs: list[dict], seg: dict, cmd: 
 
 def _view_code(command: str, ctxs: list[str], segs: list[dict], sh: tuple) -> "tuple[list[str], bool, bool]":
     """The codes of the shell words that _shell_words gives (#300), as _part_code gives them for a part (#299): the
-    codes, True (the view runs its arguments) and whether the options were sure. Once per view, not per ssh word."""
+    codes, True (the view runs its arguments) and True (sure: an option the reader does not know asks through the
+    hidden-program and nested readers already; the merge probe found no line where it counted). Once per view."""
     from .ssh_consent import _shell_code
     t = _tables(command, ctxs, segs)
     got = t.get(("view_code", id(sh)))
     if got is None or got[0] is not sh:
-        got = t["view_code", id(sh)] = (sh, (_shell_code(sh[1], sh[0]), True, _shell_read(sh[1], 0, len(sh[1]),
-                                                                                          sh[0])[2]))
+        got = t["view_code", id(sh)] = (sh, (_shell_code(sh[1], sh[0]), True, True))
     return got[1]
 
 

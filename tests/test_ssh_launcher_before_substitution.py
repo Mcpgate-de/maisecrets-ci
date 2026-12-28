@@ -374,6 +374,11 @@ class LauncherBeforeSubstitutionTests(unittest.TestCase):
         self.assertEqual(kind("x=$(echo \")\"; fish -C'echo hi')"), "none")
         self.assertEqual(ssh_consent._built_word.cache_info().currsize, 0)     # the scan cache ends with the call
 
+    def test_the_shell_view_keeps_the_certainty_rules_of_299(self):
+        # merge of #299: the view decodes $'-Z' to -Z, a letter the reader does not know, so the code is not sure
+        self.assertEqual(kind("bash $'-Z' -c 'echo ssh'"), "unknown")
+        self.assertEqual(kind("bash $'-c' 'echo ssh'"), "none")             # the view reads it exactly (#300)
+
     def test_the_fish_codes_join_in_run_order(self):
         # fish runs each -C code, then the -c code; one join, no prepend in a loop (codex round 3)
         self.assertEqual(ssh_consent._shell_code(["fish", "-C", "a", "-C", "b", "-c", "c"], "fish"), ["a\nb\nc"])
