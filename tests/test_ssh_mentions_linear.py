@@ -2,6 +2,7 @@
 target in linear time. Before, each mention read the part or the line up to it again (`echo ssh ssh … ; ssh h uptime`
 took 6.5 s at 8 KB), a loop built each pass with a copy of the body per reference and host, and each part looked up
 its assignments with a scan of the line. Synthetic text, classified only, never run."""
+import gc
 import os
 import random
 import re
@@ -76,8 +77,14 @@ class MentionsLinear(unittest.TestCase):
                 parsed[text] = parse(text)
             return parsed[text]
 
-        assert_linear(self, lambda c: ssh_consent._fixed_host_loop(c, cached),
-                      lambda n: "for h in " + HOSTS + "; do ssh $h echo " + "$h" * n + "; done", n, slack=0.01)
+        # in the full suite the large case once read 5.5 ms, then 120 ms; alone it passed 5 of 5 runs. A collection
+        # walks every live object of the suite, and this check is about the build only: the collector waits
+        gc.disable()
+        try:
+            assert_linear(self, lambda c: ssh_consent._fixed_host_loop(c, cached),
+                          lambda n: "for h in " + HOSTS + "; do ssh $h echo " + "$h" * n + "; done", n, slack=0.01)
+        finally:
+            gc.enable()
 
     def test_the_passes_of_a_loop_are_built_in_linear_time(self):
         # classify reads 8 KB at most, and the loop then cost 12 ms, then 188 ms for 8 times the input: each
