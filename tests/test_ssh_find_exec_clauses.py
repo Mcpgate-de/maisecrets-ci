@@ -11,7 +11,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _isolate  # noqa: E402,F401
 
 from _timing import assert_linear  # noqa: E402
-from maisecrets import ssh_consent  # noqa: E402
+from maisecrets import ssh_consent, ssh_line  # noqa: E402
 from maisecrets.shell_commands import _parse_for_consent as parse  # noqa: E402
 
 
@@ -60,12 +60,13 @@ class FindExecClausesTests(unittest.TestCase):
             return real(command, *args, **kw)
 
         line = "find . " + "-exec sh " * 900 + "ssh h uptime"
-        ssh_consent.classify = counted
+        ssh_consent.classify = ssh_line.classify = counted     # the walk lives in ssh_line (Gate B on 81f3a516)
         try:
-            self.assertEqual(kind(line[:1] + line[1:]), "unknown")
+            self.assertEqual(ssh_consent.classify(line[:1] + line[1:], parse).kind, "unknown")
         finally:
-            ssh_consent.classify = real
-        self.assertLessEqual(sum(read[1:]), 4 * len(line), f"{len(read) - 1} clauses read")
+            ssh_consent.classify = ssh_line.classify = real
+        self.assertGreater(sum(read[1:]), len(line))       # the clauses were read: a count of 0 proves nothing
+        self.assertLessEqual(sum(read[1:]), 8 * len(line), f"{len(read) - 1} clauses read")   # 4x, in each view
 
     def test_a_find_line_with_few_exec_clauses_keeps_its_verdict(self):
         for command, want in FEW:
@@ -138,6 +139,34 @@ class FindLaterClauseTests(unittest.TestCase):
                         "find . -exec env x + ssh h reboot \\;", "find . -exec env + sh -c 'ssh h reboot' \\;"):
             with self.subTest(command=command):
                 self.assertEqual(kind(command), "unknown")
+
+    def test_a_quoted_find_program_asks_after_a_read_of_the_line(self):
+        # codex on 81f3a516: a read of its own (ssh h uptime) hid the check of a quoted find program
+        for pre in ("ssh h uptime; ", "ssh h uptime && ", "ls; ssh h df; "):
+            for clause in ("-exec \\ssh h reboot \\;", "-exec s''sh h reboot \\;", "-execdir 's'sh h reboot {} +",
+                           "-exec $'ssh' h reboot \\;"):
+                command = f"{pre}find . {clause}"
+                with self.subTest(command=command):
+                    self.assertEqual(kind(command), "unknown")
+
+    def test_an_ansi_c_or_locale_quoted_find_program_asks(self):
+        # Gate B on 81f3a516: $'ss'h kept its $ after the quotes were removed, so find started it unseen
+        for name in ("$'ss'h", "$'ssh'", '$"ssh"', "$'s'sh", "$'\\x73sh'", "$'\\163sh'", "s$'sh'"):
+            for pre in ("find . -exec", "find . -execdir", "xargs find . -exec", "busybox find . -exec"):
+                command = f"{pre} {name} h reboot \\;"
+                with self.subTest(command=command):
+                    self.assertEqual(kind(command), "unknown")
+        self.assertEqual(kind("find . -execdir $'ss'h h 'rm -rf /' \\;"), "unknown")
+        self.assertEqual(kind("find . -exec $'grep' x {} +"), "none")
+
+    def test_a_launcher_in_a_find_clause_shows_a_quoted_name(self):
+        # Gate B on 81f3a516: env s''sh h reboot asks (write), find . -exec env s''sh h reboot \; asked nothing
+        for launcher in ("env", "env A=1", "command", "sudo", "sudo -u r", "nice", "nice -n 5", "nohup", "timeout 5"):
+            for name in ("s''sh", "\\ssh", '"ssh"', "$'ssh'"):
+                command = f"find . -exec {launcher} {name} h reboot \\;"
+                with self.subTest(command=command):
+                    self.assertEqual(kind(command), "unknown")
+        self.assertEqual(kind("find . -exec env 'grep' x {} +"), "none")
 
     def test_a_program_name_with_quotes_or_backslashes_is_read(self):
         # Gate B on 26a62598 (also on next): find . -exec \ssh h reboot \; asked nothing
@@ -289,8 +318,13 @@ class EscapedOperatorTests(unittest.TestCase):
             self.assertEqual(kind(line), "unknown")
             self.assertEqual(kind("echo a \\; echo x"), "none")       # no ssh word: no question
             self.assertEqual(kind("echo 'a \\;' echo ssh"), "none")   # the escape in quotes: no second view
+            # codex on 81f3a516: a family word that shows only without its quotes is held to the budget too
+            self.assertEqual(kind("echo a \\; echo s''sh"), "unknown")
+            self.assertEqual(kind("ssh h 'rm -rf /' ; echo a \\; echo s''sh"), "deny")
+            self.assertEqual(ssh_consent._DEPTH[1], 0)                 # next denies: the new view did not run
         finally:
             ssh_consent._SPLIT_BUDGET = budget
+        self.assertEqual(kind("echo a \\; echo s''sh"), "none")
 
 
     def test_a_nested_text_has_the_same_verdict_at_each_depth(self):
@@ -339,6 +373,28 @@ class FindWalkWorkTests(unittest.TestCase):
                 with self.subTest(pre=pre, unit=unit):
                     self.assertLess(len(make(n)), ssh_consent.MAX_READ)
                     assert_linear(self, kind, make, n)
+
+    def test_many_family_words_in_one_part_read_in_linear_time(self):
+        # Gate B on 81f3a516: echo \; "ssh" "ssh" … > f took 9.6 s at 8 KB (next 44 ms): each word built the text of
+        # the part again; codex: each -exec grep ssh {} + scanned the text before it for a substitution
+        for pre, unit, suf in (("echo \\; ", '"ssh" ', " > f"), ("echo \\; ", "ssh ", " > f"),
+                               ("printf \\| ", '"ssh" ', " > f"), ("jq \\( ", '"ssh" ', " > f"),
+                               ("echo \\& ", '"ssh" ', " > f"), ("echo \\; ", '"ssh" ', ""),
+                               ("echo a \\; ", "echo ssh \\; ", ""), ("find . ", "-exec grep ssh {} + ", ""),
+                               ("xargs find . ", "-exec grep ssh {} + ", ""),
+                               ("find . \\; ", "-exec grep ssh {} + ", ""),
+                               ("echo $(true) ", "ssh ", ""), ("alias x=y; echo ", "ssh ", "")):
+            def make(count, pre=pre, unit=unit, suf=suf):
+                return pre + unit * count + suf
+
+            n = (8000 - len(pre) - len(suf)) // len(unit)
+            with self.subTest(pre=pre, unit=unit, suf=suf):
+                assert_linear(self, kind, make, n)
+
+    def test_repeated_plus_clauses_reach_the_new_view(self):
+        line = "find . " + "-exec grep ssh {} + " * 100
+        self.assertEqual(kind(line), "none")
+        self.assertEqual(ssh_consent._DEPTH[1], len(line))        # the new view read it
 
 
 class FindUnderALauncherTests(unittest.TestCase):
