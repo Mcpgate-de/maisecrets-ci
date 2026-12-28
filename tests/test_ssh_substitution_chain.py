@@ -23,6 +23,12 @@ def kind(command: str) -> str:
     return ssh_consent.classify(command, parse).kind
 
 
+def _assert_valid_bash(case, line):
+    # bash -n proves the test line is valid bash; on Windows, "bash" can resolve to the WSL launcher, so only POSIX checks
+    if os.name != "nt" and shutil.which("bash"):
+        case.assertEqual(subprocess.run(["bash", "-n"], input=line, text=True).returncode, 0)
+
+
 class SubstitutionChainTests(unittest.TestCase):
     def test_a_long_substitution_chain_keeps_its_verdict_and_does_not_crash(self):
         # none at 800 substitutions (4 KB) on d528841c, RecursionError at 1200 and 1600: ssh is an argument of echo
@@ -208,8 +214,7 @@ class SubstitutionChainTests(unittest.TestCase):
                      "if { if a; then b; fi } then $(t) echo $(u) ssh h rm -rf /srv; fi",
                      "while { a && b; } do $(t) echo $(u) ssh h rm -rf /srv; done"):
             with self.subTest(line):
-                if shutil.which("bash"):
-                    self.assertEqual(subprocess.run(["bash", "-n"], input=line, text=True).returncode, 0)
+                _assert_valid_bash(self, line)
                 segs = parse(line)[0]
                 k = next(i for i, sg in enumerate(segs) if sg.get("cmd") == "ssh")
                 self.assertIsNone(ssh_consent._continues_args(line, segs, k))
@@ -296,8 +301,7 @@ class SubstitutionChainTests(unittest.TestCase):
                      "if (a)then \\\n $(t) echo $(u) ssh h rm -rf /srv; fi",
                      "(sudo $(t) echo $(u) ssh h rm -rf /srv)"):
             with self.subTest(line):
-                if shutil.which("bash"):
-                    self.assertEqual(subprocess.run(["bash", "-n"], input=line, text=True).returncode, 0)
+                _assert_valid_bash(self, line)
                 segs = parse(line)[0]
                 k = next(i for i, sg in enumerate(segs) if sg.get("cmd") == "ssh")
                 self.assertIsNone(ssh_consent._continues_args(line, segs, k))
