@@ -558,7 +558,9 @@ class FindClauseCodeTests(unittest.TestCase):
                   "find . -exec su -c 'true; s''sh h reboot' \\;", "find . -exec bash -ec 'true; s''sh h reboot' \\;",
                   "find . -exec xargs sh -c 'true; s''sh h' \\;", "find . -exec busybox sh -c 'true; s''sh h' \\;",
                   "find . -exec eval 'true; s''sh h' \\;",
-                  "find . -exec bash -c 'find . -exec s''sh h reboot \\;' \\;"]
+                  "find . -exec bash -c 'find . -exec s''sh h reboot \\;' \\;",
+                  "find . -exec bash -o pipefail -c 'find . -exec s\"s\"h h reboot \\;' \\;",
+                  "find . -exec bash --rcfile x -c 'true; s''sh h' \\;"]
         for line in lines:
             with self.subTest(line=line):
                 self.assertEqual(kind(line), "unknown")

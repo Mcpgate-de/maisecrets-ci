@@ -690,9 +690,11 @@ def _run_codes(words: list[str]) -> "list[tuple[int, str]]":
     options after a shell, and an eval takes the rest of the words once (Gate B r8)."""
     from .ssh_consent import _shell_code
     n, out, i = len(words), [], 0
-    opt_end = [n] * (n + 1)                  # the first word at or after i that is no option
+    opt_end = [n] * (n + 2)                  # the first word at or after i that is no option and no option value
     for j in range(n - 1, -1, -1):
-        opt_end[j] = opt_end[j + 1] if words[j].startswith(("-", "+")) and len(words[j]) > 1 else j
+        w = words[j]
+        opt_end[j] = opt_end[j + 2] if w in ("-o", "+o", "-O", "+O", "--rcfile", "--init-file") else \
+            opt_end[j + 1] if w.startswith(("-", "+")) and len(w) > 1 else j     # bash -o pipefail -c (r8)
     while i < n:
         name = _base(words[i].lower())
         if name in _SHELLS:
