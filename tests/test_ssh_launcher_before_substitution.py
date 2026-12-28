@@ -202,6 +202,10 @@ class LauncherBeforeSubstitutionTests(unittest.TestCase):
         # the piped text stands as written in the call read already: read once, with its host
         verdict = ssh_consent.classify("echo $(true) ssh web1 touch x | sh", parse)
         self.assertEqual((verdict.kind, verdict.hosts), ("write", ["web1"]))
+        # it starts in a call read already but runs past its end: it is more than that call, so it asks
+        line = "ssh h uptime | cat; echo $(true) ssh h uptime '|' cat | sh"
+        _assert_valid_bash(self, line)
+        self.assertEqual(kind(line), "unknown")
 
     def test_a_nested_start_asks_for_its_host_and_a_nested_deny_denies(self):
         # round 4, Gate A and B on a9a8ea4e: the rank-only merge hid a write to another host (write ['approved'] for
@@ -257,7 +261,8 @@ class LauncherBeforeSubstitutionTests(unittest.TestCase):
         for line in ("bash \"$x\" -c 's''sh h reboot'", "bash \"${x}\" -c 's''sh h reboot'",
                      "sh \"$x\" -c 's''sh h reboot'", "&>x sh -c 's''sh h reboot'",
                      "2> /dev/null sh -c 's''sh h reboot'", "bash -c \"$(: '(')ssh h reboot\"",
-                     "bash -c \"$(: \")\")ssh h reboot\"", "bash -euo pipefail -c 's''sh h reboot'",
+                     "bash -c \"$(: \")\")ssh h reboot\"", "bash -c \"$(: \"$(echo \")\")\")ssh h reboot\"",
+                     "bash -euo pipefail -c 's''sh h reboot'",
                      "bash -c - 's''sh h reboot'", "bash -o pipefail -eu -c 's''sh h reboot'",
                      "bash -c -- 's''sh h reboot'", "bash -O extglob -c 's''sh h reboot'",
                      "bash $(:) -- -c 's''sh h reboot'", "bash - -c 's''sh h reboot'"):    # as round 3 read them

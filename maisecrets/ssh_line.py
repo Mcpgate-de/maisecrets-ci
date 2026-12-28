@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import bisect
 import functools
-import itertools
 import os
 import re
 import shlex
@@ -1086,7 +1085,7 @@ def _nested_call(command: str, parse: Callable, classify: Callable, spans: list)
     reads each level once and asks at its depth cap (_NEST_MAX)."""
     from .ssh_consent import Call
     spans = sorted(spans)
-    starts, ends = [a for a, _ in spans], list(itertools.accumulate((b for _, b in spans), max))
+    starts, ends = [a for a, _ in spans], [b for _, b in spans]
     got: list = []
     for code, text in _flat_codes(command, parse):
         v = classify(code, parse)
@@ -1099,7 +1098,8 @@ def _nested_call(command: str, parse: Callable, classify: Callable, spans: list)
 
 
 def _in_span(command: str, code: str, starts: list, ends: list) -> bool:
-    """code stands as written inside one of the sorted spans (starts, running maximum of the ends): one search."""
+    """code stands as written inside the last span that starts before it (sorted starts and their ends): one search.
+    Spans of parts do not overlap; if two did, this asks more, not less."""
     p = command.find(code)
     k = bisect.bisect_right(starts, p) - 1
     return p >= 0 and k >= 0 and ends[k] >= p + len(code)
