@@ -480,12 +480,11 @@ def _view_code(command: str, ctxs: list[str], segs: list[dict], sh: tuple) -> "t
     """The codes of the shell words that _shell_words gives (#300), as _part_code gives them for a part (#299): the
     codes, True (the view runs its arguments) and whether the code is sure (bash $'-l'$'c' `echo ssh`: a code the
     shell builds at run time asks). Once per view, not per ssh word."""
-    from .ssh_consent import _shell_code
     t = _tables(command, ctxs, segs)
     got = t.get(("view_code", id(sh)))
     if got is None or got[0] is not sh:
-        sure = _shell_read(sh[1], 0, len(sh[1]), sh[0])[2]
-        got = t["view_code", id(sh)] = (sh, (_shell_code(sh[1], sh[0]), True, sure))
+        code, _, sure, alt = _shell_read(sh[1], 0, len(sh[1]), sh[0])    # one read: _shell_code and sure (codex)
+        got = t["view_code", id(sh)] = (sh, ([c for c in (code, alt) if c], True, sure))
     return got[1]
 
 
