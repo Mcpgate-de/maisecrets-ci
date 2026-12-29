@@ -6,7 +6,6 @@ linear. This test keeps them so. The sizes stay below MAX_READ (8192), so the re
 text, classified only, never run."""
 import os
 import sys
-import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -42,19 +41,6 @@ class PrintfBodyIsLinear(unittest.TestCase):
         for name, make, n in SHAPES:
             with self.subTest(name):
                 assert_linear(self, kind, make, n, slack=SLACK)
-
-    @unittest.skipUnless(os.environ.get("MS_302_RATIOS"), "prints the time per doubling on request")
-    def test_print_the_time_per_doubling(self):
-        for name, make, n in SHAPES:
-            last = None
-            for size in (n // 8, n // 4, n // 2, n):
-                text = make(size)
-                t = time.process_time()
-                kind(text[:1] + text[1:])
-                took = time.process_time() - t
-                ratio = f" x{took / last:.2f}" if last else ""
-                print(f"{name} {len(text)} chars {took * 1000:.1f} ms{ratio}", file=sys.stderr)
-                last = took
 
 
 if __name__ == "__main__":
