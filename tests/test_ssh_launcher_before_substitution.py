@@ -5,7 +5,6 @@ behind a launcher, a backslash or a path (nice sudo $(x), \\sudo $(x), /usr/bin/
 walk took the arguments after it for the arguments of echo: none. #294: $(x)=$(t), `x`=$(t), ${x}=$(t) are no
 assignment, and env --split-string=$(x) builds the command. #300: bash -c $'…' and bash -c "$(…)" run code that the
 parser shows only masked. Each line gave none on 4d455388 and asks now. Synthetic text, classified only, never run."""
-import functools
 import os
 import sys
 import unittest
@@ -372,7 +371,7 @@ class LauncherBeforeSubstitutionTests(unittest.TestCase):
                         _assert_valid_bash(self, line)
                         self.assertEqual(kind(line), "unknown")
         self.assertEqual(kind("x=$(echo \")\"; fish -C'echo hi')"), "none")
-        self.assertEqual(ssh_consent._built_word.cache_info().currsize, 0)     # the scan cache ends with the call
+        self.assertEqual(len(ssh_consent._BUILT), 0)                          # the scan table ends with the call
 
     def test_the_shell_view_keeps_the_certainty_rules_of_299(self):
         # merge of #299: the view decodes $'-Z' to -Z, a letter the reader does not know, so the code is not sure
@@ -525,9 +524,8 @@ class LauncherBeforeSubstitutionTests(unittest.TestCase):
                 self.assertLessEqual(len(make(8000)), ssh_consent.MAX_READ)
                 counts = []
                 for n in (1000, 8000):
-                    scan = mock.Mock(wraps=ssh_consent._built_word.__wrapped__)     # a scan the cache did not answer
                     with mock.patch.object(ssh_line, "_shell_read", wraps=ssh_line._shell_read) as seen, \
-                            mock.patch.object(ssh_consent, "_built_word", functools.lru_cache(maxsize=256)(scan)):
+                            mock.patch.object(ssh_consent, "_built_scan", wraps=ssh_consent._built_scan) as scan:
                         kind(make(n))                         # the reads of the view and of the parts (Gate B LOW)
                     counts.append((seen.call_count, scan.call_count))
                 for calls, scans in counts:                   # 250 and 2000 ssh words: a few reads, not one each
