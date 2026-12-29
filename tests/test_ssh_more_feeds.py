@@ -46,7 +46,10 @@ FEED_GAPS = {
         "sudo -s '" + Q + "'", "doas -s 'ssh h reboot'",
         # gate round 1: a second sudo on the line, -- before the code, sudo as the operand of sudo
         "sudo -i; sudo -s 'ssh h reboot'", "sudo -s ls && sudo -s 'ssh h reboot'", "sudo -s -- 'ssh h reboot'",
-        "sudo sudo -s 'ssh h reboot'"],
+        "sudo sudo -s 'ssh h reboot'",
+        # gate round 2: a sudo in quotes before the real one; its option takes a word that runs into the next command
+        "echo 'sudo -u x'; sudo -s 'ssh h reboot'", "echo 'sudo -g x'; sudo -i 'true; " + Q + "'",
+        "echo 'sudo --user x'; sudo -s 'true; ssh h reboot'"],
     "an ANSI-C escape in the code of -c or eval": [
         "bash -c $'s" + B + "x73h h reboot'", "bash -c $'" + B + "x73sh h reboot'", "eval $'" + B + "x73sh h reboot'",
         "bash -c $'" + B + "163sh h reboot'", "sh -lc $'" + B + "x73sh h reboot'", "eval $'" + B + "x73sh h ls'",
@@ -65,7 +68,8 @@ FEED_GAPS = {
         "s[!x]h h reboot"],
     "a variable that holds the program": [
         "x=ssh; find . -exec sh -c \"$x h reboot\" " + B + ";", "x=ssh; bash -c \"$x h reboot\"",
-        "x='ssh -p 22'; find . -exec sh -c \"$x h reboot\" " + B + ";", "x=/usr/bin/ssh; bash -c \"$x h reboot\""],
+        "x='ssh -p 22'; find . -exec sh -c \"$x h reboot\" " + B + ";", "x=/usr/bin/ssh; bash -c \"$x h reboot\"",
+        "x=ssh>/dev/null; bash -c \"$x h reboot\"", "echo \u0130\u0130\u0130; x=ssh; bash -c \"$x h reboot\""],
     "an osascript that this hook cannot read": [
         "echo x | xargs osascript -e 'do shell script \"ss\" & \"h h reboot\"'",
         "find . -exec osascript -e 'do shell script \"ssh h reboot\"' " + B + ";",
@@ -114,7 +118,9 @@ QUIET = {"none": ["echo hello", "sleep ${n}s", "timeout ${t}s make test", "grep 
                   "echo \"s\"sh && echo \"done; ssh h reboot\"",
                   # a class or an extglob outside the program word, or one that matches no ssh-family name
                   "ls s[^x]h", "cat ss[[:alpha:]]", "x[^y]z", "ls +(a)", "sudo -s echo hi", "sudo -- ls -s",
-                  "a=sshx; $a h"],
+                  "a=sshx; $a h",
+                  # an option value is not taken from the next command or from a quote that runs into it
+                  "sudo -s -u; echo ssh", "echo 'sudo -s -u x'; echo 'ssh'", "echo 'sudo -s --user x'; echo 'ssh'"],
          "read": ["ssh web1 uptime", "ssh web1 'df -h'", "\\ssh web1 uptime",
                   "ssh h0 uptime; osascript -e 'app.doShellScript(`echo ssh`)'"],
          "write": ["ssh h reboot", "ssh web1 \"sudo systemctl status nginx\"", "rsync -az ./dist/ web1:/srv/app/",
@@ -263,6 +269,8 @@ class MoreFeedsTests(unittest.TestCase):
 
     def test_the_view_over_the_length_limit_costs_linear_time(self):
         assert_linear(self, kind, lambda n: "echo 'a''b' $(c)d " * (n // 18), 64000)
+        # gate round 2: İ.lower() is 2 characters; an offset of the view must not point into a lowered copy
+        assert_linear(self, kind, lambda n: "\u0130" * (n // 2) + ";" + "a=b; " * (n // 10), 128000)
 
 
 if __name__ == "__main__":

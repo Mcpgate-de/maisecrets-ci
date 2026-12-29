@@ -42,11 +42,12 @@ _LAUNCHER = re.compile(r"(?:^|[\s;&|(])(?:sudo|doas|env|exec|command|nice|nohup|
 _SUDO = re.compile(r"(?<![\w.-])(?:sudo|doas)(?=[ \t])")
 _WORD = re.compile(r"""(?:"(?:[^"\\]|\\.)*"|'[^']*'|\\.|[^\s"'\\;&|])+""")
 _SUDO_VALUED = set("ugCDhpRrtTU")
+_SPLIT = re.compile(r"[;&|\n]")
 _SUDO_LONG_VALUED = {"--user", "--group", "--close-from", "--chdir", "--host", "--prompt", "--chroot", "--role",
                      "--type", "--command-timeout", "--other-user"}
 _ASSIGN = re.compile(r"(?:^|(?<=[\s;&|(`]))(?:(?:export|local|declare|typeset|readonly)[ \t]+(?:-\w+[ \t]+)*)?"
                      r"([A-Za-z_]\w*)=")
-_VALUE_END = re.compile(r"[\s;&|(`]")
+_VALUE_END = re.compile(r"[\s;&|(`<>]")
 _USE = re.compile(r"\$\{?([A-Za-z_]\w*)")
 _OSA = re.compile(r"(?<![\w.-])osascript(?![\w.-])", re.I)
 _OSA_LAUNCHED = re.compile(r"(?<![\w.-])(?:xargs|parallel|-exec|-execdir|-ok|-okdir)[ \t][^;&|\n]{0,256}?"
@@ -170,19 +171,29 @@ def _sudo(command: str, view: str, at: list) -> bool:
                 name = word.split("=", 1)[0]
                 shell = shell or name in ("--shell", "--login")
                 if name in _SUDO_LONG_VALUED and "=" not in word:
-                    w = _WORD.search(command, pos)
-                    pos = w.end() if w else pos
+                    end = _value(command, pos)
+                    if end is None:
+                        break
+                    pos = end
                 continue
-            for k, ch in enumerate(word[1:], 1):
-                if ch in "si":
-                    shell = True
-                if ch in _SUDO_VALUED:
-                    if k == len(word) - 1:
-                        w = _WORD.search(command, pos)
-                        pos = w.end() if w else pos
+            valued = next((k for k, ch in enumerate(word[1:], 1) if ch in _SUDO_VALUED), len(word))
+            shell = shell or bool(set(word[1:valued]) & {"s", "i"})
+            if valued == len(word) - 1:
+                end = _value(command, pos)
+                if end is None:
                     break
+                pos = end
         done = pos
     return False
+
+
+def _value(command: str, pos: int) -> "int | None":
+    """The end of the value word of a sudo option; None where the walk stops: no word in this command, or a quoted
+    word with ; & | or a line break (echo 'sudo -u x'; sudo -s …: that walk began in quotes, the next sudo is real)."""
+    w = _WORD.search(command, pos)
+    if not w or command[pos:w.start()].strip(" \t") or _SPLIT.search(w.group(0)):
+        return None
+    return w.end()
 
 
 def _family(command: str, a: int, b: int, view: str, at: list) -> bool:
@@ -193,13 +204,13 @@ def _family(command: str, a: int, b: int, view: str, at: list) -> bool:
 
 
 def _var(command: str, view: str, at: list) -> bool:
-    names, low, n = set(), view.lower(), len(view)
+    names, n = set(), len(view)
     for m in _ASSIGN.finditer(command):
         i = bisect.bisect_left(at, m.end())
-        while i < n and low[i] in " \t":
+        while i < n and view[i] in " \t":
             i += 1
-        e = _VALUE_END.search(low, i)            # the first word of the value; it ends before the next assignment
-        word = low[i:e.start() if e else n]
+        e = _VALUE_END.search(view, i)           # the first word of the value; it ends before the next assignment
+        word = view[i:e.start() if e else n].lower()     # İ.lower() is 2 characters: lower the word, not the view
         if any(word == p or word.endswith("/" + p) for p in _NAMES):
             names.add(m.group(1))
     return bool(names) and any(m.group(1) in names for m in _USE.finditer(command))
