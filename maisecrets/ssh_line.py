@@ -1594,6 +1594,78 @@ def _run_codes(words: list[str], lo: int = 0, hi: "int | None" = None) -> "list[
     return out
 
 
+_ANSI_ONE = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v",
+             "\\": "\\", "'": "'", '"': '"', "?": "?"}
+_ANSI_NUM = re.compile(r"[0-7]{1,3}|x[0-9A-Fa-f]{1,2}")
+
+
+def _bash_word(word: str) -> "str | None":
+    """The word as bash passes it on, $'…' escapes decoded as bash decodes them ($'\\x2dc' and $'\\055c' are -c: Gate B
+    on 47233824). None where this reader is not sure: \\c, \\u and \\U (bash 3.2 keeps them), a NUL or a byte over
+    0x7f, an expansion, $"…", an unclosed quote. The caller then keeps the word as written, whose $ makes it no plain
+    literal, so the exact read asks."""
+    out, i, n = [], 0, len(word)
+    while i < n:
+        c = word[i]
+        if c == "\\":
+            if i + 1 >= n:
+                return None
+            out.append("" if word[i + 1] == "\n" else word[i + 1])
+            i += 2
+        elif c == "'":
+            j = word.find("'", i + 1)
+            if j < 0:
+                return None
+            out.append(word[i + 1:j])
+            i = j + 1
+        elif c == '"':
+            i += 1
+            while i < n and word[i] != '"':
+                if word[i] in "$`":
+                    return None
+                if word[i] == "\\" and word[i + 1:i + 2] in ('"', "\\", "\n"):
+                    out.append("" if word[i + 1] == "\n" else word[i + 1])
+                    i += 2
+                else:
+                    out.append(word[i])
+                    i += 1
+            if i >= n:
+                return None
+            i += 1
+        elif c == "$" and word[i + 1:i + 2] == "'":
+            i += 2
+            while i < n and word[i] != "'":
+                if word[i] != "\\":
+                    out.append(word[i])
+                    i += 1
+                    continue
+                e, m = word[i + 1:i + 2], _ANSI_NUM.match(word, i + 1)
+                if e in _ANSI_ONE:
+                    out.append(_ANSI_ONE[e])
+                    i += 2
+                elif m:
+                    t = m.group(0)
+                    v = int(t[1:], 16) if t[0] == "x" else int(t, 8)
+                    if not 0 < v < 0x80:
+                        return None
+                    out.append(chr(v))
+                    i = m.end()
+                elif not e or e in "cuU":
+                    return None
+                else:
+                    out.append("\\" + e)     # bash keeps an escape it does not know: $'\z' is \z
+                    i += 2
+            if i >= n:
+                return None
+            i += 1
+        elif c in "$`":
+            return None
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
 def _unquote(word: str) -> str:
     """A shell word as the shell passes it on: '…' literal, "…" with its four escapes, $'…' with its escapes
     (\\x73, \\163, \\u0073), a backslash outside quotes. One walk (r9: the code that a clause runs, exactly)."""
@@ -2148,7 +2220,10 @@ def _shell_view(command: str, segs: list[dict], ctxs: list[str], k: int) -> tupl
             elif 0 < j < opt and i == owner and _EXPANSION.fullmatch(w):
                 continue                     # bash $x -c '…', bash `:` -c '…': read as if empty
             elif spans[j] and "$'" in command[spans[j][0]:spans[j][1]]:
-                w = _dequote(command[spans[j][0]:spans[j][1]].replace("$'", "'"))    # $'-c', 's'$'sh …'
+                raw = command[spans[j][0]:spans[j][1]]
+                w = _bash_word(raw)          # $'-c', 's'$'sh …', $'\x2dc'
+                if w is None:
+                    w = raw                  # $'\u002dc': not decoded; its $ makes the read ask
             elif not spans[j] and w[:2] == "$-":
                 w = w[1:]                    # $'-c' where no span is found (ssh\ h): read as the option
             words.append(w)

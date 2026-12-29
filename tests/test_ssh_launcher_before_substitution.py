@@ -380,6 +380,35 @@ class LauncherBeforeSubstitutionTests(unittest.TestCase):
         self.assertEqual(kind("bash $'-c' 'echo ssh'"), "none")             # the view reads it exactly (#300)
         self.assertEqual(kind("bash $'-l'$'c' `echo ssh`"), "unknown")     # a code built at run time is not sure
 
+    def test_an_escape_in_a_shell_option_is_decoded_or_asks(self):
+        # Gate B on 47233824: bash decodes $'\x2dc' to -c; the view must not read it as the operand x2dc
+        rank = {"none": 0, "read": 1, "write": 2, "unknown": 3, "deny": 4}
+        forms = [r"$'\x2dc'", r"$'\055c'", r"$'\u002dc'", r"$'\x2d\x63'", r"$'-\x63'", r"$'\x2d'c", r"$'\U0000002dc'",
+                 r"$'\x2dl\x63'", r"$'\cMc'", r"$'\u2dc'", r"$'\x2dc'$'\x20'", r"$'\55c'", r"\$'\x2dc'"]
+        for pre in ("", "sudo ", "env ", "nice ", "sudo -u r env A=1 "):
+            for sh in ("bash", "sh", "dash", "zsh", "ksh"):
+                for form in forms:
+                    line = f"{pre}{sh} {form} 'ssh h reboot'"
+                    with self.subTest(line=line):
+                        self.assertGreaterEqual(rank[kind(line)], rank["write"])
+            for form in (r"$'-\x43'", r"$'\x2dC'", r"$'\055C'", r"$'\x2d\x63'", r"$'\u002dc'"):
+                line = f"{pre}fish {form} 'ssh h reboot'"
+                with self.subTest(line=line):
+                    self.assertGreaterEqual(rank[kind(line)], rank["write"])
+        for line in (r"$'\x62ash' -c 'ssh h reboot'", r"$'\x73'h -c 'ssh h reboot'", r"b$'\141'sh -c 'ssh h reboot'",
+                     r"su r $'\x2dc' 'ssh h reboot'", r"su $'\x2dc' 'ssh h reboot' r", r"runuser -u r $'\x2d\x2d' sh "
+                     r"-c 'ssh h reboot'", r"env $'\x2dS' 'ssh h reboot'", r"env $'\x2dS\x73h -c' 'ssh h reboot'",
+                     r"sudo $'\x2du' r bash -c 'ssh h reboot'", r"bash -o $'\x70osix' $'\x2dc' 'ssh h reboot'",
+                     r"bash $'\x2dlc' 'ssh h reboot'", r"nice -n 1 bash $'\x2dc' 'ssh h reboot'",
+                     r"sh $'\x2dc' 'ssh h reboot' && true", r"true; zsh $'\x2dc' 'ssh h reboot'",
+                     r"timeout 5 bash $'\x2dc' 'ssh h reboot'", r"bash $'\x2dc' \"ssh h reboot\""):
+            with self.subTest(line=line):
+                self.assertGreaterEqual(rank[kind(line)], rank["write"])
+        self.assertEqual(kind(r"bash $'\x2dc' 'echo ssh'"), "none")           # decoded exactly: inert code
+        self.assertEqual(kind(r"bash $'\x2dc' 'ssh h uptime'"), kind("bash -c 'ssh h uptime'"))
+        self.assertEqual(kind(r"bash $'\x2'dc 'ssh h reboot'"), "none")        # bash: \002dc, a file, no code
+        self.assertEqual(kind(r"bash $'\z' -c 'ssh h reboot'"), "none")       # bash keeps \z: a script file, no code
+
     def test_the_fish_codes_join_in_run_order(self):
         # fish runs each -C code, then the -c code; one join, no prepend in a loop (codex round 3)
         self.assertEqual(ssh_consent._shell_code(["fish", "-C", "a", "-C", "b", "-c", "c"], "fish"), ["a\nb\nc"])
