@@ -2950,7 +2950,10 @@ def _work_dir(command: str, segs: list[dict], ctxs: list[str], before: int) -> "
         arg = _expand_targets(command, sg["start"], words[1:2] or ["~"], ctxs)[0]
         if not arg or arg == "-" or re.search(r"[$`*?\[{\\]", arg):
             return None
-        d = os.path.normpath(os.path.join(d, os.path.expanduser(arg)))
+        try:
+            d = os.path.normpath(os.path.join(d, os.path.expanduser(arg)))
+        except ValueError:                   # a NUL or a lone surrogate in a ~user name: the folder is unknown
+            return None
     return d
 
 

@@ -110,6 +110,19 @@ class OsascriptForms(unittest.TestCase):
                 with self.subTest(line=line):
                     self.assertEqual(kind(line), want)
 
+    def test_a_decoded_nul_or_surrogate_in_a_user_name_is_no_crash(self):
+        # Gate A: expanduser("~a\x00b") raises ValueError, "~a\ud800" UnicodeEncodeError (the user name lookup)
+        for e, ch in (("x00", "\x00"), ("ud800", "\ud800"), ("udc00", "\udc00")):
+            for code, in_script, alone in (("source ~a{}b/x; ssh h1 ls", "unknown", "unknown"),
+                                           ("source ~a{}b/x; echo ssh", "none", "none"),
+                                           ("echo ssh > ~a{}/x.md", "none", "none"),
+                                           ("cd ~a{}; echo ssh > n.md", "none", "none"),
+                                           ("cd ~a{}; ssh h1 ls", "unknown", "read")):
+                for line, want in (("osascript -e 'do shell script \"" + code.format(B + e) + "\"'", in_script),
+                                   (code.format(ch), alone)):     # alone: base raised here too
+                    with self.subTest(line=line):
+                        self.assertEqual(kind(line), want)
+
     def test_a_path_with_quotes_before_osascript_is_no_script_string(self):
         # #306 (b): the program is a file below /tmp/"ssh h1 rm x"/; the string in its path is no script, and the
         # last word ssh is an argument the script does not read. Read with the program word, it would ask

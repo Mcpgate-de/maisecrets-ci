@@ -169,7 +169,10 @@ def _read_env_file(word: str) -> int:
     path = "~/" + word[6:] if word.startswith("$HOME/") else word
     if re.search(r"[$`*?\[{\\]", path):
         return -1
-    path = os.path.expanduser(path)
+    try:
+        path = os.path.expanduser(path)
+    except ValueError:                       # a NUL or a lone surrogate in a ~user name
+        return -2
     if not os.path.isabs(path):
         return -1
     try:
