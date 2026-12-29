@@ -378,6 +378,7 @@ class LauncherBeforeSubstitutionTests(unittest.TestCase):
         # merge of #299: the view decodes $'-Z' to -Z, a letter the reader does not know, so the code is not sure
         self.assertEqual(kind("bash $'-Z' -c 'echo ssh'"), "unknown")
         self.assertEqual(kind("bash $'-c' 'echo ssh'"), "none")             # the view reads it exactly (#300)
+        self.assertEqual(kind("bash $'-l'$'c' `echo ssh`"), "unknown")     # a code built at run time is not sure
 
     def test_the_fish_codes_join_in_run_order(self):
         # fish runs each -C code, then the -c code; one join, no prepend in a loop (codex round 3)
