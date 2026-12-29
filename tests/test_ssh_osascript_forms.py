@@ -114,8 +114,11 @@ SHAPES = {    # name: (the command for n, n of the large case, the verdict); eac
                   "none"),
     "nested run scripts": (lambda n: "osascript" + (" -e 'run script \"do shell script " + B + "\"echo ssh" + B
                                                     + "\"\"'") * n, 170, "none"),
-    "escapes": (lambda n: "osascript -e 'do shell script \"" + ("echo ssh" + B + "t" + B + "n") * n + "\"'", 670,
+    "escapes": (lambda n: "osascript -e 'do shell script \"" + ("echo ssh" + B + "t" + B + "n") * n + "\"'", 335,
                 "none"),
+    # the string as written and unescaped, each read twice (classify, _find_codes): past the nested budget of #299
+    "escapes past the budget": (lambda n: "osascript -e 'do shell script \"" + ("echo ssh" + B + "t" + B + "n") * n
+                                + "\"'", 670, "unknown"),
     "separate commands": (lambda n: "osascript -e 'do shell script \"echo ssh\"' ssh; " * n + "true", 170, "none"),
 }
 
