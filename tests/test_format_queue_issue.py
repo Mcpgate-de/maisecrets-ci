@@ -222,9 +222,11 @@ class TextTests(unittest.TestCase):
         self.assertEqual(fq.bare("https://host.example:8443/p/q"), "https://host.example:8443/p/q")
         for lead in (" ", "\t", "\n", "\u00a0"):   # code() strips these later, so bare() must strip them first
             self.assertEqual(fq.bare(f"{lead}https://{user}:{word}@host.example/p"), "https://host.example/p")
-        self.assertEqual(fq.bare(f"ht\ttps://{user}:{word}@host.example/p"), "ht\ttps://host.example/p",
-                         "urlsplit drops the tab and reads the userinfo")
+        for odd in (f"ht\ttps://{user}:{word}@host.example/p", f"https:/\t/{user}:{word}@host.example/p",
+                    f"https:/\n/{user}:{word}@host.example/p", f"https://{user}:{word}\r@host.example/p"):
+            self.assertEqual(fq.bare(odd), "https://host.example/p", "urlsplit drops tab, CR and LF")
         self.assertEqual(fq.bare("https://host.example/a//b@c"), "https://host.example/a//b@c", "an @ in the path")
+        self.assertEqual(fq.bare("releases//build@v1/file"), "releases//build@v1/file", "no authority: no userinfo")
 
     def test_a_port_on_a_trusted_host_keeps_the_link(self):
         items = [{"kind": "report", "source": "github-issue", "item": "a", "url": "https://github.com:443/o/r/issues/3"},
@@ -347,23 +349,26 @@ class FileTests(unittest.TestCase):
 
     def test_a_failed_read_or_update_after_a_post_with_no_answer_names_the_retry(self):
         """Gate A on #308: a timeout on the list or the PUT after a 429 escaped as a traceback without the retry."""
-        def failing(method_to_fail):
+        def failing(method_to_fail, exc):
             gl = FakeGitLab(post_fails=[error(429)], made_anyway=True, shows_after=0)
             real = gl.request
 
             def request(method, path, data=None, deadline=None, once=False):
                 if method == method_to_fail and gl.writes and gl.writes[0][0] == "POST":
-                    raise TimeoutError("read")
+                    raise exc
                 return real(method, path, data, deadline, once)
             gl.request = request
             return gl
-        for method in ("GET", "PUT"):
-            with self.subTest(method=method):
-                gl = failing(method)
+        for method, exc, what in (("GET", TimeoutError("read"), "reading the list again failed (TimeoutError)"),
+                                  ("GET", json.JSONDecodeError("x", "", 0), "failed (JSONDecodeError)"),
+                                  ("GET", RuntimeError("pages"), "failed (RuntimeError)"),
+                                  ("PUT", TimeoutError("read"), "issue #41 shows, but updating its text failed")):
+            with self.subTest(method=method, exc=exc):
+                gl = failing(method, exc)
                 with mock.patch.object(fq.time, "sleep", lambda s: None), mock.patch.dict(
                         fq.os.environ, {"CI_JOB_URL": JOB}), self.assertRaises(fq.Unknown) as caught:
                     self.file(gl)
-                self.assertIn("failed (", str(caught.exception))
+                self.assertIn(what, str(caught.exception))
                 self.assertIn(f"Retry this job ({JOB})", str(caught.exception))
                 self.assertEqual([m for m, _p, _d in gl.writes][:1], ["POST"])
                 self.assertEqual([m for m, _p, _d in gl.writes].count("POST"), 1)
@@ -465,25 +470,27 @@ class JobTests(unittest.TestCase):
         return p.stdout
 
     def test_no_queue_stops_before_the_script(self):
-        def draft_file(d):
-            (d / "format-drafts").mkdir()
-            (d / "format-drafts" / "prefixes-draft.txt").write_text("x\n", encoding="utf-8")
-        for make in (lambda d: None, lambda d: (d / "format-drafts").mkdir(), draft_file):
+        for make in (lambda d: None, lambda d: (d / "format-drafts").mkdir()):
             with self.subTest(make=make):
                 out = self.run_guard(make)
                 self.assertIn("no format queue in this pipeline", out)
                 self.assertNotIn("SCRIPT", out)
 
-    def test_a_draft_that_is_a_link_or_no_file_runs_the_script(self):
+    def test_a_draft_file_runs_the_script(self):
+        """The script checks a draft (size, UTF-8, link) and is red on a bad one, as on the base (Gate A on #308)."""
+        def draft_file(d):
+            (d / "format-drafts").mkdir()
+            (d / "format-drafts" / "prefixes-draft.txt").write_bytes(b"\xff\n")
+
         def link(d):
             (d / "format-drafts").mkdir()
             (d / "format-drafts" / "prefixes-draft.txt").symlink_to(d / "absent")
 
         def directory(d):
             (d / "format-drafts" / "prefixes-draft.txt").mkdir(parents=True)
-        for make in (link, directory):
+        for make in (draft_file, link, directory):
             with self.subTest(make=make):
-                self.assertIn("SCRIPT", self.run_guard(make), "the script refuses it, as on the base")
+                self.assertIn("SCRIPT", self.run_guard(make))
 
     def test_either_queue_or_a_link_in_its_place_runs_the_script(self):
         def intake_queue(d):
