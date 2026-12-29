@@ -187,8 +187,9 @@ def _feed_hosts() -> tuple:
 
 def bare(url: str) -> str:
     """The URL without its userinfo, query and fragment: they can hold a credential or a tracking id (#308)."""
-    url = re.split(r"[?#]", url, maxsplit=1)[0]
-    return re.sub(r"^((?:[A-Za-z][A-Za-z0-9+.-]*:)?//)[^/]*@", r"\1", url)
+    url = re.split(r"[?#]", url.strip(), maxsplit=1)[0]
+    # at the first // whatever the scheme holds: urlsplit drops a tab in the scheme and still reads the userinfo
+    return re.sub(r"^([^/]*//)[^/]*@", r"\1", url)
 
 
 def url_text(item: dict) -> str:
@@ -333,13 +334,17 @@ def file_issue(title: str, text: str) -> str:
         if not _ambiguous(e):
             raise
         print(f"opening the issue got no answer ({_fetch_retry.describe(e)}): reading the issue list again")
-    for wait in SHOW_WAITS:
-        time.sleep(wait)
-        mine = find()
-        if mine:
-            return update(mine, "opened (its POST got no answer) and updated")
+    why = "the issue did not show"
+    try:
+        for wait in SHOW_WAITS:
+            time.sleep(wait)
+            mine = find()
+            if mine:
+                return update(mine, "opened (its POST got no answer) and updated")
+    except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
+        why = f"reading or updating it again failed ({_fetch_retry.describe(e)})"
     # a later pipeline has no queue of this week; a retry of this job reads the same artifacts and week (#308)
-    raise Unknown(f"the POST of {title!r} got no answer and the issue did not show: outcome unknown. Retry this job "
+    raise Unknown(f"the POST of {title!r} got no answer and {why}: outcome unknown. Retry this job "
                   f"({os.environ.get('CI_JOB_URL') or 'format_queue_publish of this pipeline'}) before its "
                   "artifacts expire: it replaces the text of the issue if the POST made it, else opens it")
 
