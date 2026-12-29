@@ -49,7 +49,12 @@ FEED_GAPS = {
         "sudo sudo -s 'ssh h reboot'",
         # gate round 2: a sudo in quotes before the real one; its option takes a word that runs into the next command
         "echo 'sudo -u x'; sudo -s 'ssh h reboot'", "echo 'sudo -g x'; sudo -i 'true; " + Q + "'",
-        "echo 'sudo --user x'; sudo -s 'true; ssh h reboot'"],
+        "echo 'sudo --user x'; sudo -s 'true; ssh h reboot'",
+        # gate round 3: a real quoted value with ; & | in it, and a sudo in a $(…) of the value
+        "sudo -p 'Password; please' -s 'ssh h reboot'", "sudo -u 'a;b' -s 'ssh h reboot'",
+        "sudo -p 'pw|' -i 'ssh h reboot'", "sudo -p \"a&b\" -s 'ssh h reboot'",
+        "sudo --prompt 'a;b' -s 'ssh h reboot'", "sudo -s -p 'a;b' 'ssh h reboot'",
+        "sudo -u root -p 'x;y' -i 'ssh h reboot'", "sudo -u \"$(sudo -s 'ssh h reboot')\" ls"],
     "an ANSI-C escape in the code of -c or eval": [
         "bash -c $'s" + B + "x73h h reboot'", "bash -c $'" + B + "x73sh h reboot'", "eval $'" + B + "x73sh h reboot'",
         "bash -c $'" + B + "163sh h reboot'", "sh -lc $'" + B + "x73sh h reboot'", "eval $'" + B + "x73sh h ls'",
@@ -61,7 +66,9 @@ FEED_GAPS = {
     "a program name built by a substitution or a variable": [
         "$(printf s)sh h reboot", "\"$(printf s)sh\" h reboot", "`printf s`sh h reboot", "$(printf s)sh h ls",
         "ssh$x h1 reboot", "ssh${x} h1 reboot", "ssh\"$x\" h1 reboot", "ssh$1 h1 reboot", "scp$x a h1:b",
-        "bash -c \"$(echo '" + Q + "')\""],
+        "bash -c \"$(echo '" + Q + "')\"",
+        # a closing backtick of a later pass does not move the count of the earlier name (one cursor per pass)
+        "ss`printf h` h reboot; echo `true``ss`"],
     "a glob in the program word": [
         "/usr/bin/s[s]h h reboot", "s[s]h h reboot", "/usr/bin/ss* h reboot", "/usr/bin/ss? h ls",
         "sudo /usr/bin/s[s]h h reboot", "/usr/bin/s[^x]h h reboot", "/usr/bin/ss[[:alpha:]] h reboot",
@@ -120,7 +127,11 @@ QUIET = {"none": ["echo hello", "sleep ${n}s", "timeout ${t}s make test", "grep 
                   "ls s[^x]h", "cat ss[[:alpha:]]", "x[^y]z", "ls +(a)", "sudo -s echo hi", "sudo -- ls -s",
                   "a=sshx; $a h",
                   # an option value is not taken from the next command or from a quote that runs into it
-                  "sudo -s -u; echo ssh", "echo 'sudo -s -u x'; echo 'ssh'", "echo 'sudo -s --user x'; echo 'ssh'"],
+                  "sudo -s -u; echo ssh", "echo 'sudo -s -u x'; echo 'ssh'", "echo 'sudo -s --user x'; echo 'ssh'",
+                  # a second quoted value with ; in it ends the walk: that walk began in quotes
+                  "echo 'sudo -s -u x'; echo 'sudo -u y'; echo 'ssh'",
+                  "echo 'sudo -s --user x'; echo 'sudo --user y'; echo 'ssh'",
+                  "echo 'sudo -s -u x'; echo 'sudo -u y'; echo 'z q' ssh 'b'"],
          "read": ["ssh web1 uptime", "ssh web1 'df -h'", "\\ssh web1 uptime",
                   "ssh h0 uptime; osascript -e 'app.doShellScript(`echo ssh`)'"],
          "write": ["ssh h reboot", "ssh web1 \"sudo systemctl status nginx\"", "rsync -az ./dist/ web1:/srv/app/",
@@ -252,6 +263,8 @@ class MoreFeedsTests(unittest.TestCase):
                 ("_sudo", lambda n: "sudo -s " * (n // 8) + "'echo x'"),
                 ("_sudo", lambda n: "echo '" + "sudo -u " * (n // 8) + "'"),      # gate round 1: B1
                 ("_sudo", lambda n: "sudo -s ls; " * (n // 12) + "true"),
+                ("_sudo", lambda n: "echo 'sudo -u x'; " * (n // 18)),             # round 3: a walk again
+                ("_sudo", lambda n: "sudo -p 'a;b' -u 'c;d' -s x; " * (n // 30)),
                 ("_var", lambda n: "a=b; echo $a; " * (n // 14)),
                 ("_var", lambda n: "echo '" + "a=(" * (n // 3) + "'"),            # B2
                 ("_osa", lambda n: "osascript -e 'do shell script \"ls\"'; " * (n // 38)),   # B3

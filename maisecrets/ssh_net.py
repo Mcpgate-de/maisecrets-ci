@@ -15,7 +15,6 @@ reads the code, each only finds a form:
 A line that asks already and holds a deny pattern after its ANSI-C escapes are decoded ($'\\x72m -rf /') denies."""
 from __future__ import annotations
 
-import bisect
 import fnmatch
 import re
 
@@ -42,7 +41,7 @@ _LAUNCHER = re.compile(r"(?:^|[\s;&|(])(?:sudo|doas|env|exec|command|nice|nohup|
 _SUDO = re.compile(r"(?<![\w.-])(?:sudo|doas)(?=[ \t])")
 _WORD = re.compile(r"""(?:"(?:[^"\\]|\\.)*"|'[^']*'|\\.|[^\s"'\\;&|])+""")
 _SUDO_VALUED = set("ugCDhpRrtTU")
-_SPLIT = re.compile(r"[;&|\n]")
+_SPLIT = re.compile(r"[;&|\n`]|\$\(")
 _SUDO_LONG_VALUED = {"--user", "--group", "--close-from", "--chdir", "--host", "--prompt", "--chroot", "--role",
                      "--type", "--command-timeout", "--other-user"}
 _ASSIGN = re.compile(r"(?:^|(?<=[\s;&|(`]))(?:(?:export|local|declare|typeset|readonly)[ \t]+(?:-\w+[ \t]+)*)?"
@@ -115,16 +114,20 @@ def _hidden(command: str, view: str, at: list) -> "str | None":
 
 def _glued(command: str) -> bool:
     ticks: "list[int] | None" = None
+    j = 0
 
     def opens(k: int) -> bool:               # a backtick after an even number of them opens a substitution
-        nonlocal ticks
+        nonlocal ticks, j
         if ticks is None:
             ticks = [i for i, ch in enumerate(command) if ch == "`" and command[i - 1:i] != "\\"]
-        return bisect.bisect_left(ticks, k) % 2 == 0
+        while j < len(ticks) and ticks[j] < k:   # k rises in a pass: one cursor per pass, no search
+            j += 1
+        return j % 2 == 0
 
     for m in _GLUED_AFTER.finditer(command):
         if m.group(1).lower() in _PARTS and (command[m.start()] != "`" or opens(m.start())):
             return True
+    j = 0
     for m in _GLUED_BEFORE.finditer(command):
         if m.group(1).lower() in _PARTS and (command[m.end():m.end() + 1] != "`" or opens(m.end())):
             return True
@@ -148,12 +151,26 @@ def _glob(command: str) -> bool:
     return False
 
 
-def _sudo(command: str, view: str, at: list) -> bool:
+def _sudo(command: str) -> bool:
+    """sudo -s or -i whose code names the ssh family as written. A name that shows only in the view is written out
+    by _hidden before, and the line is read again."""
     done = 0                                     # one cursor: a word that a walk read is not walked again
+
+    def take(pos: int) -> "int | None":          # the end of an option value; None where the walk stops
+        nonlocal resume
+        w = _WORD.search(command, pos)
+        if not w or command[pos:w.start()].strip(" \t"):
+            return None                          # no value in this command
+        if _SPLIT.search(w.group(0)):            # 'a;b', "$(…)" or a quote that runs into the next command
+            if resume is not None:
+                return None                      # a second one: the walk began in quotes
+            resume = w.start()                   # a sudo in the word is walked too
+        return w.end()
+
     for m in _SUDO.finditer(command):
         if m.start() < done:
             continue
-        pos, shell, ends = m.end(), False, False
+        pos, shell, ends, resume = m.end(), False, False, None
         while True:
             w = _WORD.search(command, pos)
             if not w or command[pos:w.start()].strip(" \t"):
@@ -163,7 +180,7 @@ def _sudo(command: str, view: str, at: list) -> bool:
                 ends = True
                 continue
             if ends or not word.startswith("-"):
-                if shell and _family(command, w.start(), w.end(), view, at):
+                if shell and _TOKEN_RE.search(command, w.start(), w.end()):
                     return True
                 pos = w.start()                  # sudo sudo -s …: the operand can be the next sudo
                 break
@@ -171,7 +188,7 @@ def _sudo(command: str, view: str, at: list) -> bool:
                 name = word.split("=", 1)[0]
                 shell = shell or name in ("--shell", "--login")
                 if name in _SUDO_LONG_VALUED and "=" not in word:
-                    end = _value(command, pos)
+                    end = take(pos)
                     if end is None:
                         break
                     pos = end
@@ -179,34 +196,20 @@ def _sudo(command: str, view: str, at: list) -> bool:
             valued = next((k for k, ch in enumerate(word[1:], 1) if ch in _SUDO_VALUED), len(word))
             shell = shell or bool(set(word[1:valued]) & {"s", "i"})
             if valued == len(word) - 1:
-                end = _value(command, pos)
+                end = take(pos)
                 if end is None:
                     break
                 pos = end
-        done = pos
+        done = pos if resume is None else resume
     return False
 
 
-def _value(command: str, pos: int) -> "int | None":
-    """The end of the value word of a sudo option; None where the walk stops: no word in this command, or a quoted
-    word with ; & | or a line break (echo 'sudo -u x'; sudo -s …: that walk began in quotes, the next sudo is real)."""
-    w = _WORD.search(command, pos)
-    if not w or command[pos:w.start()].strip(" \t") or _SPLIT.search(w.group(0)):
-        return None
-    return w.end()
-
-
-def _family(command: str, a: int, b: int, view: str, at: list) -> bool:
-    """The text command[a:b] names the ssh family, as written or in the view."""
-    if _TOKEN_RE.search(command, a, b):
-        return True
-    return bool(_TOKEN_RE.search(view, bisect.bisect_left(at, a), bisect.bisect_left(at, b)))
-
-
 def _var(command: str, view: str, at: list) -> bool:
-    names, n = set(), len(view)
+    names, n, j = set(), len(view), 0
     for m in _ASSIGN.finditer(command):
-        i = bisect.bisect_left(at, m.end())
+        while j < n and at[j] < m.end():         # the matches rise: one cursor over the view, no search
+            j += 1
+        i = j
         while i < n and view[i] in " \t":
             i += 1
         e = _VALUE_END.search(view, i)           # the first word of the value; it ends before the next assignment
@@ -279,7 +282,7 @@ def after(command: str, parse: Parser, verdict: Verdict, quiet_path=None, cwd: "
             verdict = _stricter(verdict, second)
             if _RANK[verdict.kind] >= _RANK["unknown"]:
                 return verdict
-    kind = kind or ("glued" if _glued(command) else "glob" if _glob(command) else "sudo" if _sudo(command, view, at)
+    kind = kind or ("glued" if _glued(command) else "glob" if _glob(command) else "sudo" if _sudo(command)
                     else "var" if _var(command, view, at) else "osa" if _osa(command, view, parse) else "")
     if not kind:
         return verdict
