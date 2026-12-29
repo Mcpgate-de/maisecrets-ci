@@ -1599,10 +1599,10 @@ _ANSI_NUM = re.compile(r"[0-7]{1,3}|x[0-9A-Fa-f]{1,2}")
 
 
 def _bash_word(word: str) -> "str | None":
-    """The word as bash passes it on, $'…' escapes decoded as bash decodes them ($'\\x2dc' and $'\\055c' are -c: Gate B
-    on 47233824). None where this reader is not sure: \\c, \\u and \\U (bash 3.2 keeps them), a NUL or a byte over
-    0x7f, an expansion, $"…", an unclosed quote. The caller then keeps the word as written, whose $ makes it no plain
-    literal, so the exact read asks."""
+    """The word as the shell passes it on, $'…' decoded where bash and zsh agree ($'\\x2dc' and $'\\055c' are -c: Gate
+    B on 47233824): the one-letter escapes of _ANSI_ONE, \\nnn and \\xHH. None for any other escape (\\x{2d}, \\-,
+    \\c, \\u: Gate B on d7086f7a), a NUL or a byte over 0x7f, an expansion, $"…", an unclosed quote. The caller then
+    keeps the word as written, whose $ makes it no plain literal, so the exact read asks."""
     out, i, n = [], 0, len(word)
     while i < n:
         c = word[i]
@@ -1649,11 +1649,8 @@ def _bash_word(word: str) -> "str | None":
                         return None
                     out.append(chr(v))
                     i = m.end()
-                elif not e or e in "cuU":
-                    return None
                 else:
-                    out.append("\\" + e)     # bash keeps an escape it does not know: $'\z' is \z
-                    i += 2
+                    return None              # \x{2d} (bash 3.2: -), \- (zsh: -), \c, \u, \U: not in the table
             if i >= n:
                 return None
             i += 1

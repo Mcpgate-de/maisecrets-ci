@@ -384,14 +384,16 @@ class LauncherBeforeSubstitutionTests(unittest.TestCase):
         # Gate B on 47233824: bash decodes $'\x2dc' to -c; the view must not read it as the operand x2dc
         rank = {"none": 0, "read": 1, "write": 2, "unknown": 3, "deny": 4}
         forms = [r"$'\x2dc'", r"$'\055c'", r"$'\u002dc'", r"$'\x2d\x63'", r"$'-\x63'", r"$'\x2d'c", r"$'\U0000002dc'",
-                 r"$'\x2dl\x63'", r"$'\cMc'", r"$'\u2dc'", r"$'\x2dc'$'\x20'", r"$'\55c'", r"\$'\x2dc'"]
+                 r"$'\x2dl\x63'", r"$'\cMc'", r"$'\u2dc'", r"$'\x2dc'$'\x20'", r"$'\55c'", r"\$'\x2dc'",
+                 r"$'\x{2d}c'", r"$'\x{002d}c'", r"$'\x{12d}c'", r"$'\-c'", r"$'\-'c", r"-$'\c'", r"$'\x{2d}\x{63}'"]
         for pre in ("", "sudo ", "env ", "nice ", "sudo -u r env A=1 "):
             for sh in ("bash", "sh", "dash", "zsh", "ksh"):
                 for form in forms:
                     line = f"{pre}{sh} {form} 'ssh h reboot'"
                     with self.subTest(line=line):
                         self.assertGreaterEqual(rank[kind(line)], rank["write"])
-            for form in (r"$'-\x43'", r"$'\x2dC'", r"$'\055C'", r"$'\x2d\x63'", r"$'\u002dc'"):
+            for form in (r"$'-\x43'", r"$'\x2dC'", r"$'\055C'", r"$'\x2d\x63'", r"$'\u002dc'", r"$'\x{2d}C'",
+                         r"$'\-C'", r"$'\-c'"):
                 line = f"{pre}fish {form} 'ssh h reboot'"
                 with self.subTest(line=line):
                     self.assertGreaterEqual(rank[kind(line)], rank["write"])
@@ -407,7 +409,22 @@ class LauncherBeforeSubstitutionTests(unittest.TestCase):
         self.assertEqual(kind(r"bash $'\x2dc' 'echo ssh'"), "none")           # decoded exactly: inert code
         self.assertEqual(kind(r"bash $'\x2dc' 'ssh h uptime'"), kind("bash -c 'ssh h uptime'"))
         self.assertEqual(kind(r"bash $'\x2'dc 'ssh h reboot'"), "none")        # bash: \002dc, a file, no code
-        self.assertEqual(kind(r"bash $'\z' -c 'ssh h reboot'"), "none")       # bash keeps \z: a script file, no code
+        self.assertEqual(kind(r"bash $'\z' -c 'ssh h reboot'"), "unknown")    # bash keeps \z, zsh drops the \: asks
+
+    def test_the_bash_word_decodes_only_the_escapes_of_its_table(self):
+        # Gate B on d7086f7a: bash 3.2 reads \x{2d} as -, zsh reads \- as -; any escape not in the table is None
+        from maisecrets.ssh_line import _bash_word
+        for word, want in ((r"$'\a\b\e\E\f\n\r\t\v'", "\a\b\x1b\x1b\f\n\r\t\v"), (r"$'\\\'\"\?'", "\\'\"?"),
+                           (r"$'\1\12\101\1012'", "\x01\nAA2"), (r"$'\x4\x41\x412'", "\x04AA2"),
+                           ("'a'\"b\"c\\d", "abcd"), ('"a\\"b\\\\"', 'a"b\\'), ('"a\\b"', "a\\b"),
+                           (r"$'-c'", "-c"), ("\"\"$'-c'", "-c"), ("\\\nx", "x")):
+            with self.subTest(word=word):
+                self.assertEqual(_bash_word(word), want)
+        for word in (r"$'\x{2d}c'", r"$'\-c'", r"$'\z'", r"$'\cM'", r"$'\u002d'", r"$'\U2d'", r"$'\0'", r"$'\x00'",
+                     r"$'\x80'", r"$'\200'", r"$'\x'", "$x", "`x`", '$"a"', "'a", '"a', "$'a", "a\\", r"$'a\'",
+                     r'"a$"', '"a`b`"'):
+            with self.subTest(word=word):
+                self.assertIsNone(_bash_word(word))
 
     def test_the_fish_codes_join_in_run_order(self):
         # fish runs each -C code, then the -c code; one join, no prepend in a loop (codex round 3)
@@ -484,6 +501,8 @@ class LauncherBeforeSubstitutionTests(unittest.TestCase):
         # round 6 (both gates): bash $'-c' 'echo ssh ssh …' read the code once per ssh word (990 ms at 8 KB), and
         # bash -c$(:) '…' scanned its command word once per ssh word; the work per line is now one read
         from unittest import mock
+
+        from maisecrets import ssh_line
         for make in (lambda n: "bash $'-c' 'echo " + "ssh " * (n // 4) + "'",
                      lambda n: "bash $(:) -c 'echo " + "ssh " * (n // 4) + "'",
                      lambda n: "bash \"\"$'-c' 'echo " + "ssh " * (n // 4) + "'",
@@ -493,9 +512,9 @@ class LauncherBeforeSubstitutionTests(unittest.TestCase):
                 counts = []
                 for n in (1000, 8000):
                     scan = mock.Mock(wraps=ssh_consent._built_word.__wrapped__)     # a scan the cache did not answer
-                    with mock.patch.object(ssh_consent, "_shell_code", wraps=ssh_consent._shell_code) as seen, \
+                    with mock.patch.object(ssh_line, "_shell_read", wraps=ssh_line._shell_read) as seen, \
                             mock.patch.object(ssh_consent, "_built_word", functools.lru_cache(maxsize=256)(scan)):
-                        kind(make(n))
+                        kind(make(n))                         # the reads of the view and of the parts (Gate B LOW)
                     counts.append((seen.call_count, scan.call_count))
                 for calls, scans in counts:                   # 250 and 2000 ssh words: a few reads, not one each
                     self.assertLessEqual(calls, 8)
