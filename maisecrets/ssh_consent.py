@@ -558,9 +558,12 @@ def _quoted_newlines_kept(parse: Parser, calls_only: bool) -> Parser:
         for i in spots:
             chars[i] = _KEEP_NL
         segs = parse("".join(chars))[0]          # same length: the offsets hold for the text with its newlines
+        k = 0                                    # parts and spots both in order: one walk (Gate A of #304)
         for sg in segs:
             sg["words"] = [w.replace(_KEEP_NL, "\n") for w in sg.get("words") or []]
-            sg["joined"] = any(sg["start"] <= k < sg["end"] for k in spots)
+            while k < len(spots) and spots[k] < sg["start"]:
+                k += 1
+            sg["joined"] = k < len(spots) and spots[k] < sg["end"]
         return segs, ctxs                        # "text" masks it to Q; a "cmd" with it names no program either
 
     kept.raw = parse                             # type: ignore[attr-defined]

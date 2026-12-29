@@ -98,6 +98,18 @@ class OsascriptForms(unittest.TestCase):
         self.assertAsks("osascript <<'EOF'\ndo shell script \"ssh" + B + "th1 reboot\"\nEOF")
         self.assertEqual(kind("osascript -e 'do shell script \"echo ssh" + B + "tx\"'"), "none")
 
+    def test_a_decoded_nul_or_surrogate_in_a_path_is_no_crash(self):
+        # Gate A: \x00 and \ud800 decode to a path that os.open and realpath refuse with ValueError
+        for e in ("x00", "ud800", "udc00"):
+            for line, want in (("osascript -e 'do shell script \"source /tmp/a" + B + e + "b; echo ssh\"'", "none"),
+                               ("osascript -e 'do shell script \"echo ssh > notes" + B + e + ".md\"'", "none"),
+                               ("osascript -e 'do shell script \"cd /tmp/d" + B + e + " && echo ssh > n.md\"'",
+                                "none"),
+                               ("osascript -e 'do shell script \"source /tmp/a" + B + e + "b; ssh h1 ls\"'",
+                                "unknown")):
+                with self.subTest(line=line):
+                    self.assertEqual(kind(line), want)
+
     def test_a_path_with_quotes_before_osascript_is_no_script_string(self):
         # #306 (b): the program is a file below /tmp/"ssh h1 rm x"/; the string in its path is no script, and the
         # last word ssh is an argument the script does not read. Read with the program word, it would ask
@@ -120,6 +132,9 @@ SHAPES = {    # name: (the command for n, n of the large case, the verdict); eac
     "escapes past the budget": (lambda n: "osascript -e 'do shell script \"" + ("echo ssh" + B + "t" + B + "n") * n
                                 + "\"'", 670, "unknown"),
     "separate commands": (lambda n: "osascript -e 'do shell script \"echo ssh\"' ssh; " * n + "true", 170, "none"),
+    # Gate A: each part against each kept line break (2.5 times per doubling)
+    "line breaks after many parts": (lambda n: "true; " * n + "osascript -e 'set a to 1" + "\n" * n + "return a'",
+                                     1100, "none"),
 }
 
 
@@ -131,10 +146,27 @@ class OsascriptFormsLinear(unittest.TestCase):
                 self.assertEqual(kind(make(n)), want)
                 assert_linear(self, kind, make, n)
 
+    def test_the_kept_line_breaks_mark_their_parts_in_linear_time(self):
+        # Gate A: each part was tested against each kept line break; past MAX_READ classify() reads no second view,
+        # so the reader itself takes the long text here
+        kept = ssh_consent._quoted_newlines_kept(parse, calls_only=True)
+
+        def make(n):
+            return "true; " * n + "osascript -e 'set a to 1" + "\n" * n + "return a'"
+
+        ssh_consent._PASS.shell_view = True
+        try:
+            self.assertEqual([sg.get("joined") for sg in kept(make(64))[0]], [False] * 64 + [True])
+            assert_linear(self, kept, make, 8000)
+        finally:
+            ssh_consent._PASS.shell_view = False
+            ssh_consent._SHELL_SPOTS[0] = 0
+
     def test_each_part_of_a_long_line_is_read_once(self):
         # #304: 190 parts; the tables of a part kept 128 and dropped them, so each part was read again (2.4 times the
         # time per doubling from 4 to 8 KB, also before #304)
-        command = "osascript -e 'do shell script \"echo ssh\"'; " * 190 + "true"
+        unit = "osascript -e 'do shell script \"echo ssh\"'; "
+        command = unit * 190 + "true"
         calls = []
         real = ssh_line._word_spans
 
@@ -145,6 +177,8 @@ class OsascriptFormsLinear(unittest.TestCase):
         with mock.patch.object(ssh_line, "_word_spans", counted):
             self.assertEqual(kind(command), "none")
         self.assertEqual(len(calls), len(set(calls)), "a part was read twice in one pass")
+        # each part once, from the blank after its `;`: 190 osascript parts and the closing `true`
+        self.assertEqual(sorted(s for c, s in calls if c == command), [0] + [k * len(unit) - 1 for k in range(1, 191)])
 
 
 if __name__ == "__main__":

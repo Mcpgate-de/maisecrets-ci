@@ -90,7 +90,7 @@ def _quiet_target(path: str, base: "str | None" = None) -> bool:
         if os.path.islink(full):
             return False
         real = os.path.realpath(full)
-    except OSError:
+    except (OSError, ValueError):            # ValueError: a NUL or a lone surrogate in the path
         return False
     return _quiet_name(real) and not _ssh_reads(full) and not _ssh_reads(real)
 

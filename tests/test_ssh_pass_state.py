@@ -28,10 +28,10 @@ def state() -> dict:
         (ssh_line, ("_LINE_SEEN", "_CMD_SEEN", "_WRITES_SEEN", "_OSA_PASS", "_PART_SEEN", "_RUNS_TEXT_LAST",
                     "_ZSH_LAST"))) for n in names}
     return {"env": p.env, "cwd": p.cwd, "shell_view": p.shell_view, "depth": ssh_consent._DEPTH[0],
-            "tables": {n: k for n, k in tables.items() if k}}
+            "walk": ssh_line._WALK[0], "tables": {n: k for n, k in tables.items() if k}}
 
 
-EMPTY = {"env": None, "cwd": None, "shell_view": False, "depth": 0, "tables": {}}
+EMPTY = {"env": None, "cwd": None, "shell_view": False, "depth": 0, "walk": None, "tables": {}}
 
 
 class PassPerThread(unittest.TestCase):
@@ -111,6 +111,28 @@ class PassPerThread(unittest.TestCase):
         self.assertTrue(seen)
         self.assertTrue(all(s["env"] == {} and s["cwd"] == "/tmp/c" and s["depth"] >= 1 for s in seen))
         self.assertEqual(state(), EMPTY)
+
+    def test_the_view_the_walk_and_the_line_tables_are_per_thread(self):
+        # Gate B of #304: a write in another thread must not show here (a module global would)
+        def other() -> None:
+            ssh_consent._VIEW[0] = "legacy"
+            ssh_line._WALK[:] = [["w"], 7, {}]
+            ssh_line._LINE_SEEN["k"] = 1
+            ssh_consent._DEPTH[0] = 5
+
+        t = threading.Thread(target=other, daemon=True)
+        t.start()
+        t.join(WAIT)
+        self.assertEqual((ssh_consent._VIEW[0], ssh_line._WALK[0], ssh_consent._DEPTH[0]), ("new", None, 0))
+        self.assertNotIn("k", ssh_line._LINE_SEEN)
+
+    def test_the_shell_view_of_ssh_line_is_the_view_of_the_pass(self):
+        self.assertIs(ssh_line._sh_view(), False)
+        ssh_consent._PASS.shell_view = True
+        try:
+            self.assertIs(ssh_line._sh_view(), True)
+        finally:
+            ssh_consent._PASS.shell_view = False
 
 
 if __name__ == "__main__":

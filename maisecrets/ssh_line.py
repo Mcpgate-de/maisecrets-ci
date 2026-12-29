@@ -174,7 +174,7 @@ def _read_env_file(word: str) -> int:
         return -1
     try:
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
-    except OSError:
+    except (OSError, ValueError):            # ValueError: a NUL or a lone surrogate (a decoded \x00, \ud800)
         return -2
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
@@ -245,6 +245,7 @@ def _forget() -> None:
     """Empty the caches of this module: classify() calls it when the top-level call returns."""
     for cache in (_LINE_SEEN, _CMD_SEEN, _WRITES_SEEN, _PART_SEEN, _RUNS_TEXT_LAST, _ZSH_LAST, _OSA_PASS):
         cache.clear()
+    _WALK[:] = [None, 0, {}]                 # the last word list keeps no words of the pass
 
 
 def _tables(command: str, ctxs, segs=None, parse=None) -> dict:
