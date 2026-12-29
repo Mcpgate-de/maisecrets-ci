@@ -406,23 +406,37 @@ class LauncherBeforeSubstitutionTests(unittest.TestCase):
                      r"timeout 5 bash $'\x2dc' 'ssh h reboot'", r"bash $'\x2dc' \"ssh h reboot\""):
             with self.subTest(line=line):
                 self.assertGreaterEqual(rank[kind(line)], rank["write"])
-        self.assertEqual(kind(r"bash $'\x2dc' 'echo ssh'"), "none")           # decoded exactly: inert code
-        self.assertEqual(kind(r"bash $'\x2dc' 'ssh h uptime'"), kind("bash -c 'ssh h uptime'"))
+        self.assertEqual(kind(r"bash $'\x2d'c 'echo ssh'"), "none")           # decoded exactly: inert code
+        self.assertEqual(kind(r"bash $'\x2dc' 'echo ssh'"), "unknown")        # ksh93 reads \x2dc as one hex value
+        self.assertEqual(kind(r"bash $'\x2d'c 'ssh h uptime'"), kind("bash -c 'ssh h uptime'"))
+        # Gate B round 3: ksh93 takes every hex digit after \x, so $'\x02d'c is -c in ksh (bash and zsh: \002dc)
+        for pre in ("", "sudo ", "env ", "nice "):
+            for sh in ("bash", "ksh", "zsh"):
+                for form in (r"$'\x02d'c", r"$'\x002d'c", r"$'\x02d'$'\x63'", r"$'\x0002d'c"):
+                    line = f"{pre}{sh} {form} 'ssh h reboot'"
+                    with self.subTest(line=line):
+                        self.assertGreaterEqual(rank[kind(line)], rank["write"])
         self.assertEqual(kind(r"bash $'\x2'dc 'ssh h reboot'"), "none")        # bash: \002dc, a file, no code
         self.assertEqual(kind(r"bash $'\z' -c 'ssh h reboot'"), "unknown")    # bash keeps \z, zsh drops the \: asks
+        for line in ("bash -oc 'ssh h reboot' 'echo x'", "bash -oc pipefail 'ssh h reboot'"):   # the reading before
+            with self.subTest(line=line):                                    # r9 counts in the view too (Gate B C2)
+                view, plain = (ssh_consent.classify(x, parse) for x in (line.replace("-oc", "$'-oc'"), line))
+                self.assertEqual((view.kind, view.why), (plain.kind, plain.why))
+                self.assertNotEqual(view.kind, "none")
 
     def test_the_bash_word_decodes_only_the_escapes_of_its_table(self):
         # Gate B on d7086f7a: bash 3.2 reads \x{2d} as -, zsh reads \- as -; any escape not in the table is None
         from maisecrets.ssh_line import _bash_word
         for word, want in ((r"$'\a\b\e\E\f\n\r\t\v'", "\a\b\x1b\x1b\f\n\r\t\v"), (r"$'\\\'\"\?'", "\\'\"?"),
-                           (r"$'\1\12\101\1012'", "\x01\nAA2"), (r"$'\x4\x41\x412'", "\x04AA2"),
+                           (r"$'\1\12\101\1012'", "\x01\nAA2"), (r"$'\x4\x41\x41g'", "\x04AAg"),
+                           (r"$'\x2d'c", "-c"), (r"$'\x4'2", "\x042"),
                            ("'a'\"b\"c\\d", "abcd"), ('"a\\"b\\\\"', 'a"b\\'), ('"a\\b"', "a\\b"),
                            (r"$'-c'", "-c"), ("\"\"$'-c'", "-c"), ("\\\nx", "x")):
             with self.subTest(word=word):
                 self.assertEqual(_bash_word(word), want)
         for word in (r"$'\x{2d}c'", r"$'\-c'", r"$'\z'", r"$'\cM'", r"$'\u002d'", r"$'\U2d'", r"$'\0'", r"$'\x00'",
                      r"$'\x80'", r"$'\200'", r"$'\x'", "$x", "`x`", '$"a"', "'a", '"a', "$'a", "a\\", r"$'a\'",
-                     r'"a$"', '"a`b`"'):
+                     r'"a$"', '"a`b`"', r"$'\x02d'", r"$'\x002d'", r"$'\x2dc'", r"$'\x44a'"):
             with self.subTest(word=word):
                 self.assertIsNone(_bash_word(word))
 

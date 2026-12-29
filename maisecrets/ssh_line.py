@@ -1596,11 +1596,13 @@ def _run_codes(words: list[str], lo: int = 0, hi: "int | None" = None) -> "list[
 _ANSI_ONE = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v",
              "\\": "\\", "'": "'", '"': '"', "?": "?"}
 _ANSI_NUM = re.compile(r"[0-7]{1,3}|x[0-9A-Fa-f]{1,2}")
+_HEX = frozenset("0123456789abcdefABCDEF")
 
 
 def _bash_word(word: str) -> "str | None":
     """The word as the shell passes it on, $'…' decoded where bash and zsh agree ($'\\x2dc' and $'\\055c' are -c: Gate
-    B on 47233824): the one-letter escapes of _ANSI_ONE, \\nnn and \\xHH. None for any other escape (\\x{2d}, \\-,
+    B on 47233824): the one-letter escapes of _ANSI_ONE, \\nnn, and \\xHH with no hex digit after it (ksh93 reads
+    all of them). None for any other escape (\\x{2d}, \\-,
     \\c, \\u: Gate B on d7086f7a), a NUL or a byte over 0x7f, an expansion, $"…", an unclosed quote. The caller then
     keeps the word as written, whose $ makes it no plain literal, so the exact read asks."""
     out, i, n = [], 0, len(word)
@@ -1645,8 +1647,8 @@ def _bash_word(word: str) -> "str | None":
                 elif m:
                     t = m.group(0)
                     v = int(t[1:], 16) if t[0] == "x" else int(t, 8)
-                    if not 0 < v < 0x80:
-                        return None
+                    if not 0 < v < 0x80 or t[0] == "x" and word[m.end():m.end() + 1] in _HEX:
+                        return None          # ksh93 takes every hex digit: $'\x02d'c is -c there (Gate B r3)
                     out.append(chr(v))
                     i = m.end()
                 else:
