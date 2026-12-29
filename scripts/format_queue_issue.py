@@ -187,8 +187,8 @@ def _feed_hosts() -> tuple:
 
 def bare(url: str) -> str:
     """The URL without its userinfo, query and fragment: they can hold a credential or a tracking id (#308)."""
-    # urlsplit deletes tab, CR and LF anywhere before it reads the authority, so they go first here too
-    url = re.split(r"[?#]", re.sub(r"[\t\r\n]", "", url).strip(), maxsplit=1)[0]
+    # urlsplit deletes tab, CR and LF anywhere and C0 controls and spaces at the ends before it reads the authority
+    url = re.split(r"[?#]", re.sub(r"[\t\r\n]", "", url).strip("".join(map(chr, range(33)))).strip(), maxsplit=1)[0]
     return re.sub(r"^((?:[A-Za-z][A-Za-z0-9+.-]*:)?//)[^/]*@", r"\1", url)
 
 

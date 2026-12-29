@@ -220,7 +220,7 @@ class TextTests(unittest.TestCase):
             self.assertNotIn(gone, text)
         self.assertEqual(fq.bare("//a:b@host.example/p?q"), "//host.example/p")
         self.assertEqual(fq.bare("https://host.example:8443/p/q"), "https://host.example:8443/p/q")
-        for lead in (" ", "\t", "\n", "\u00a0"):   # code() strips these later, so bare() must strip them first
+        for lead in (" ", "\t", "\n", "\u00a0", "\x00", "\x01", "\x1f", "\x01 \u00a0"):   # urlsplit/code() drop these
             self.assertEqual(fq.bare(f"{lead}https://{user}:{word}@host.example/p"), "https://host.example/p")
         for odd in (f"ht\ttps://{user}:{word}@host.example/p", f"https:/\t/{user}:{word}@host.example/p",
                     f"https:/\n/{user}:{word}@host.example/p", f"https://{user}:{word}\r@host.example/p"):
