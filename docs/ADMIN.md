@@ -424,7 +424,7 @@ nothing (#141). A comment after the remote words (`ssh lb1 uptime # note`) is no
   also asks when an ssh word shows only with its quotes removed or its
   escapes decoded (`sh<<<'s''sh h'`, `bash -c $'\x73sh h'`), in a name built
   from an expansion (`$(printf s)sh`, `ssh$x`), in a glob program
-  (`/usr/bin/s[s]h`), in the code of `sudo -s` or `sudo -i`, and in an
+  (`/usr/bin/s[s]h`, `s[^x]h`, the extglob `s+(s)h`), in the code of `sudo -s` or `sudo -i`, and in an
   osascript script that runs shell code where the hook does not read the
   script (from a pipe, behind `xargs` or `find -exec`, built with a variable,
   `concat`, `fromCharCode` or `argv`) (#304). A mention

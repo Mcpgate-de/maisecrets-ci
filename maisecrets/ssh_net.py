@@ -31,8 +31,10 @@ _GLUED_OPTION = re.compile(r"(?:^|\s)-[A-Za-z]{1,4}$")
 _EXPANSION = r"(?:\$\([^()]*\)|`[^`]*`|\$\{[^{}]*\}|\$[A-Za-z_]\w*(?!\w)|\$[0-9@*#?$!-])"
 _GLUED_AFTER = re.compile(_EXPANSION + r"[\"']*([A-Za-z-]{2,11})(?![\w.-])")
 _GLUED_BEFORE = re.compile(r"(?<![\w.$-])([A-Za-z-]{2,11})[\"']*(?=\$[({A-Za-z_0-9@*#?!-]|`)")
-_GLOB_WORD = re.compile(r"[^\s;&|()<>]+")
-_GLOB = re.compile(r"[*?\[]")
+_GLOB_WORD = re.compile(r"(?:[+@!?*]\([^()\s]*\)|[^\s;&|()<>])+")
+_GLOB = re.compile(r"[*?\[]|[+@!]\(")
+_EXTGLOB = re.compile(r"[+@!?*]\([^()]*\)")               # ksh and bash extglob: s+(s)h, s@(s)h
+_CLASS = re.compile(r"\[[!^]?\]?(?:\[:[a-z]+:\]|[^\]])*\]")  # s[^x]h, ss[[:alpha:]]: any one character
 _GLOB_PART = re.compile(r"\[[^\]]*\]?|[*?]")
 _LETTER = re.compile(r"[a-z]")
 _LAUNCHER = re.compile(r"(?:^|[\s;&|(])(?:sudo|doas|env|exec|command|nice|nohup|time|xargs|-exec|-execdir|-ok|busybox)"
@@ -44,8 +46,7 @@ _SUDO_LONG_VALUED = {"--user", "--group", "--close-from", "--chdir", "--host", "
                      "--type", "--command-timeout", "--other-user"}
 _ASSIGN = re.compile(r"(?:^|(?<=[\s;&|(`]))(?:(?:export|local|declare|typeset|readonly)[ \t]+(?:-\w+[ \t]+)*)?"
                      r"([A-Za-z_]\w*)=")
-_PROGRAM_VALUE = re.compile(r"\s*(?:\S*/)?(?:" + "|".join(sorted(map(re.escape, _NAMES), key=len, reverse=True))
-                            + r")(?:\s|$)", re.I)
+_VALUE_END = re.compile(r"[\s;&|(`]")
 _USE = re.compile(r"\$\{?([A-Za-z_]\w*)")
 _OSA = re.compile(r"(?<![\w.-])osascript(?![\w.-])", re.I)
 _OSA_LAUNCHED = re.compile(r"(?<![\w.-])(?:xargs|parallel|-exec|-execdir|-ok|-okdir)[ \t][^;&|\n]{0,256}?"
@@ -102,7 +103,8 @@ def _hidden(command: str, view: str, at: list) -> "str | None":
     out, last = [], 0
     for m in _TOKEN_RE.finditer(view):
         a, b = m.span()
-        s, e = at[a], at[b - 1] + 1
+        s, e = at[a], at[b - 1]
+        e = _ESC.match(command, e).end() if command[e] == "\\" else e + 1    # ss\x68: the whole escape
         raw = command[s:e]
         if raw != m.group(0) and s >= last:
             out += [command[last:s], m.group(0), "".join(ch for ch in raw if ch in "'\"")]
@@ -136,7 +138,8 @@ def _glob(command: str) -> bool:
         base = word.rsplit("/", 1)[-1].replace('"', "").replace("'", "").lower()
         if not base or len(base) > 32 or not _GLOB.search(base) or not _LETTER.search(_GLOB_PART.sub("", base)):
             continue                             # *, [A-Z]*: no letter of a name, no ssh-family program
-        if not any(fnmatch.fnmatchcase(n, base) for n in _NAMES):
+        wide = _CLASS.sub("?", _EXTGLOB.sub("*", base))
+        if not any(fnmatch.fnmatchcase(n, base) or fnmatch.fnmatchcase(n, wide) for n in _NAMES):
             continue
         s = m.start()
         if _command_position(command, s, join=False) or _LAUNCHER.search(command, max(0, s - 64), s):
@@ -145,17 +148,24 @@ def _glob(command: str) -> bool:
 
 
 def _sudo(command: str, view: str, at: list) -> bool:
+    done = 0                                     # one cursor: a word that a walk read is not walked again
     for m in _SUDO.finditer(command):
-        pos, shell = m.end(), False
+        if m.start() < done:
+            continue
+        pos, shell, ends = m.end(), False, False
         while True:
             w = _WORD.search(command, pos)
-            if not w or "\n" in command[pos:w.start()]:
-                break
+            if not w or command[pos:w.start()].strip(" \t"):
+                break                            # the end of the command: a newline, ; & |
             word, pos = w.group(0), w.end()
-            if word == "--" or not word.startswith("-"):
-                if not shell or word == "--":
-                    break
-                return _family(command, w.start(), w.end(), view, at)
+            if word == "--" and not ends:
+                ends = True
+                continue
+            if ends or not word.startswith("-"):
+                if shell and _family(command, w.start(), w.end(), view, at):
+                    return True
+                pos = w.start()                  # sudo sudo -s …: the operand can be the next sudo
+                break
             if word.startswith("--"):
                 name = word.split("=", 1)[0]
                 shell = shell or name in ("--shell", "--login")
@@ -171,6 +181,7 @@ def _sudo(command: str, view: str, at: list) -> bool:
                         w = _WORD.search(command, pos)
                         pos = w.end() if w else pos
                     break
+        done = pos
     return False
 
 
@@ -181,11 +192,15 @@ def _family(command: str, a: int, b: int, view: str, at: list) -> bool:
     return bool(_TOKEN_RE.search(view, bisect.bisect_left(at, a), bisect.bisect_left(at, b)))
 
 
-def _var(command: str) -> bool:
-    names = set()
+def _var(command: str, view: str, at: list) -> bool:
+    names, low, n = set(), view.lower(), len(view)
     for m in _ASSIGN.finditer(command):
-        w = _WORD.match(command, m.end())
-        if w and _PROGRAM_VALUE.match(_view(w.group(0))[0]):
+        i = bisect.bisect_left(at, m.end())
+        while i < n and low[i] in " \t":
+            i += 1
+        e = _VALUE_END.search(low, i)            # the first word of the value; it ends before the next assignment
+        word = low[i:e.start() if e else n]
+        if any(word == p or word.endswith("/" + p) for p in _NAMES):
             names.add(m.group(1))
     return bool(names) and any(m.group(1) in names for m in _USE.finditer(command))
 
@@ -207,9 +222,10 @@ def _osa(command: str, view: str, parse: "Parser | None") -> bool:
         s, heredoc = sg["start"], sg.get("heredoc")
         if not ("-e" in (sg.get("words") or []) or heredoc or "<<<" in command[s:sg["end"]]):
             return True
-        end = command.find("\n", s)
-        if heredoc and command.count("<<", command.rfind("\n", 0, s) + 1, len(command) if end < 0 else end) > 1:
-            return True
+        if heredoc:
+            end = command.find("\n", s)
+            if command.count("<<", command.rfind("\n", 0, s) + 1, len(command) if end < 0 else end) > 1:
+                return True
     return bool(osa) and bool(_UNREAD.search(command, osa[0]["start"]))
 
 
@@ -245,11 +261,15 @@ def after(command: str, parse: Parser, verdict: Verdict, quiet_path=None, cwd: "
         else:                                # over the length limit the reader asks for the written-out word
             from .ssh_consent import _classify_pass, _stricter
             second = after(repaired, parse, _classify_pass(repaired, parse, quiet_path, cwd), quiet_path, cwd, False)
+            if _RANK[second.kind] > _RANK[verdict.kind]:     # the calls of the line stay, those of the word join
+                seen = {(c.tool, c.host, c.kind) for c in verdict.calls}
+                verdict = Verdict(second.kind, verdict.calls + [c for c in second.calls
+                                                                if (c.tool, c.host, c.kind) not in seen], second.why)
             verdict = _stricter(verdict, second)
             if _RANK[verdict.kind] >= _RANK["unknown"]:
                 return verdict
     kind = kind or ("glued" if _glued(command) else "glob" if _glob(command) else "sudo" if _sudo(command, view, at)
-                    else "var" if _var(command) else "osa" if _osa(command, view, parse) else "")
+                    else "var" if _var(command, view, at) else "osa" if _osa(command, view, parse) else "")
     if not kind:
         return verdict
     why = _WHY[kind]

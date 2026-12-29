@@ -43,7 +43,10 @@ FEED_GAPS = {
     "sudo -s and -i with code": [
         "sudo -s 'ssh h reboot'", "sudo -i 'ssh h reboot'", "sudo -s 'ssh h ls'", "sudo -u root -s 'ssh h reboot'",
         "sudo --login 'ssh h reboot'", "sudo --shell 'ssh h reboot'", "sudo -Hs 'ssh h reboot'",
-        "sudo -s '" + Q + "'", "doas -s 'ssh h reboot'"],
+        "sudo -s '" + Q + "'", "doas -s 'ssh h reboot'",
+        # gate round 1: a second sudo on the line, -- before the code, sudo as the operand of sudo
+        "sudo -i; sudo -s 'ssh h reboot'", "sudo -s ls && sudo -s 'ssh h reboot'", "sudo -s -- 'ssh h reboot'",
+        "sudo sudo -s 'ssh h reboot'"],
     "an ANSI-C escape in the code of -c or eval": [
         "bash -c $'s" + B + "x73h h reboot'", "bash -c $'" + B + "x73sh h reboot'", "eval $'" + B + "x73sh h reboot'",
         "bash -c $'" + B + "163sh h reboot'", "sh -lc $'" + B + "x73sh h reboot'", "eval $'" + B + "x73sh h ls'",
@@ -58,10 +61,11 @@ FEED_GAPS = {
         "bash -c \"$(echo '" + Q + "')\""],
     "a glob in the program word": [
         "/usr/bin/s[s]h h reboot", "s[s]h h reboot", "/usr/bin/ss* h reboot", "/usr/bin/ss? h ls",
-        "sudo /usr/bin/s[s]h h reboot"],
+        "sudo /usr/bin/s[s]h h reboot", "/usr/bin/s[^x]h h reboot", "/usr/bin/ss[[:alpha:]] h reboot",
+        "s[!x]h h reboot"],
     "a variable that holds the program": [
         "x=ssh; find . -exec sh -c \"$x h reboot\" " + B + ";", "x=ssh; bash -c \"$x h reboot\"",
-        "x='ssh -p 22'; find . -exec sh -c \"$x h reboot\" " + B + ";"],
+        "x='ssh -p 22'; find . -exec sh -c \"$x h reboot\" " + B + ";", "x=/usr/bin/ssh; bash -c \"$x h reboot\""],
     "an osascript that this hook cannot read": [
         "echo x | xargs osascript -e 'do shell script \"ss\" & \"h h reboot\"'",
         "find . -exec osascript -e 'do shell script \"ssh h reboot\"' " + B + ";",
@@ -107,11 +111,27 @@ QUIET = {"none": ["echo hello", "sleep ${n}s", "timeout ${t}s make test", "grep 
                   "git commit -m 'Use `ssh` for deploys'", "* @org/team-backend", "[A-Z_]* x", "f=/opt/a*; cat $f",
                   # the written-out word keeps the quotes of the line in pairs: echo "ssh" && echo "…", not
                   # echo "ssh && echo "…", whose ssh call is a command word
-                  "echo \"s\"sh && echo \"done; ssh h reboot\""],
+                  "echo \"s\"sh && echo \"done; ssh h reboot\"",
+                  # a class or an extglob outside the program word, or one that matches no ssh-family name
+                  "ls s[^x]h", "cat ss[[:alpha:]]", "x[^y]z", "ls +(a)", "sudo -s echo hi", "sudo -- ls -s",
+                  "a=sshx; $a h"],
          "read": ["ssh web1 uptime", "ssh web1 'df -h'", "\\ssh web1 uptime",
                   "ssh h0 uptime; osascript -e 'app.doShellScript(`echo ssh`)'"],
          "write": ["ssh h reboot", "ssh web1 \"sudo systemctl status nginx\"", "rsync -az ./dist/ web1:/srv/app/",
-                   "\\ssh h reboot"]}
+                   "\\ssh h reboot", "sudo -i; ssh h reboot"]}
+
+# the hosts of the reader stay when the net raises the verdict; a written-out word adds its own call
+HOSTS = {"ssh h0 uptime; s''sh h1 reboot": ("write", ["h0", "h1"]),
+         "ssh h1 reboot; s''sh h2 reboot": ("write", ["h1", "h2"]),
+         "ssh h0 uptime; s''sh h1 uptime": ("read", ["h0", "h1"]),
+         "ssh h0 reboot; $(printf s)sh h1 reboot": ("unknown", ["h0"]),
+         "ssh h0 uptime; echo 's''sh h1 reboot' | sh": ("unknown", ["h0"]),
+         "ssh h0 uptime; sudo -s 'ssh h1 reboot'": ("unknown", ["h0"]),
+         "ssh h0 uptime; s[s]h h1 reboot": ("unknown", ["h0"]),
+         "s''sh h1 " + B + "& ;": ("unknown", ["h1"]),       # the second reading asks and names no host
+         # the view decodes an escape outside quotes too (printf and echo -e read it): the word adds its host
+         "s" + B + "x73h h1 uptime": ("read", ["h1"]),
+         "ssh h0 reboot; s" + B + "x73h h1 reboot": ("write", ["h0", "h1"])}
 
 
 class MoreFeedsTests(unittest.TestCase):
@@ -147,6 +167,61 @@ class MoreFeedsTests(unittest.TestCase):
             with self.subTest(line):
                 self.assertEqual(kind(line), "unknown")
 
+    def test_an_extglob_or_a_class_in_the_program_word_asks(self):
+        # ksh93 reads extglob by default, bash with shopt -s extglob (bash -n refuses it without the option)
+        for line in ("/usr/bin/s+(s)h h reboot", "/usr/bin/s@(s)h h reboot", "s*(s)h h reboot", "env s?(s)h h ls",
+                     "ss[[:alpha:]] h reboot", "s[^x]h h reboot"):
+            with self.subTest(line):
+                self.assertEqual(kind(line), "unknown")
+        for line in ("echo s+(s)h", "ls +(a)h", "x@(y)z h"):
+            with self.subTest(line):
+                self.assertEqual(kind(line), "none")
+
+    def test_a_written_out_word_keeps_the_whole_escape_of_its_last_character(self):
+        from maisecrets import ssh_net
+        for line, want in (("echo 'ss" + B + "x68'", "echo 'ssh'"), ("echo s" + B + "163" + B + "x68 x", "echo ssh x"),
+                           ("echo 's''s" + B + "u0068' x", "echo 'ssh''' x")):
+            with self.subTest(line):
+                self.assertEqual(ssh_net._hidden(line, *ssh_net._view(line)), want)
+
+    def test_the_net_keeps_each_host_of_the_reader_and_never_gives_less(self):
+        from maisecrets.ssh_consent import _RANK, _classify_pass
+        lines = [ln for lines in (*FEED_GAPS.values(), *QUIET.values(), PINNED, DENY) for ln in lines] + list(HOSTS)
+        for line in lines:
+            with self.subTest(line):
+                first, net = _classify_pass(line, parse), ssh_consent.classify(line, parse)
+                self.assertGreaterEqual(_RANK[net.kind], _RANK[first.kind])
+                self.assertLessEqual(set(first.hosts), set(net.hosts))
+        for line, (want, hosts) in HOSTS.items():
+            with self.subTest(line):
+                v = ssh_consent.classify(line, parse)
+                self.assertEqual((v.kind, v.hosts), (want, hosts))
+
+    def test_a_hidden_call_beside_an_autonomous_host_still_asks_in_the_hook(self):
+        from unittest import mock
+
+        from _hygiene import CLAUDE
+        from maisecrets import consent_lessons, consent_store, hooks
+        from maisecrets.vault import HOME
+
+        def clean():
+            for f in ("audit.log", consent_store.STORE, consent_lessons.STORE):
+                if os.path.exists(os.path.join(HOME, f)):
+                    os.unlink(os.path.join(HOME, f))
+            hooks._live_cache.clear()
+        self.addCleanup(clean)
+        cfg = {**hooks.load_config(), "ssh_consent": True, "ssh_autonomous_hosts": ["h1"]}
+
+        def decide(command: str) -> "str | None":
+            payload = {"tool_name": "Bash", "tool_input": {"command": command}, "session_id": "S304", **CLAUDE}
+            with mock.patch.object(hooks, "load_config", return_value=cfg):
+                return hooks.pre_tool(payload).get("hookSpecificOutput", {}).get("permissionDecision")
+        self.assertIsNone(decide("ssh h1 reboot"), "h1 runs without a question: the test below can fail")
+        for tail in ("s''sh h2 reboot", "echo 's''sh h2 reboot' | sh", "sudo -s 'ssh h2 reboot'",
+                     "$(printf s)sh h2 reboot", "s[s]h h2 reboot"):
+            with self.subTest(tail):
+                self.assertEqual(decide("ssh h1 reboot; " + tail), "ask")
+
     def test_a_line_over_the_length_limit_asks_for_a_built_name_a_glob_or_an_osascript(self):
         pad = "; : " + "a" * (ssh_consent.MAX_READ + 100)
         for line in ("$(printf s)sh h reboot", "/usr/bin/s[s]h h reboot", "osascript -e 'do shell script \"ls\"'",
@@ -169,7 +244,13 @@ class MoreFeedsTests(unittest.TestCase):
                 ("_glob", lambda n: "s*" * (n // 2)),
                 ("_sudo", lambda n: "sudo -u r -H x; " * (n // 16)),
                 ("_sudo", lambda n: "sudo -s " * (n // 8) + "'echo x'"),
+                ("_sudo", lambda n: "echo '" + "sudo -u " * (n // 8) + "'"),      # gate round 1: B1
+                ("_sudo", lambda n: "sudo -s ls; " * (n // 12) + "true"),
                 ("_var", lambda n: "a=b; echo $a; " * (n // 14)),
+                ("_var", lambda n: "echo '" + "a=(" * (n // 3) + "'"),            # B2
+                ("_osa", lambda n: "osascript -e 'do shell script \"ls\"'; " * (n // 38)),   # B3
+                ("_glob", lambda n: "s[^x]h s+(s)h " * (n // 14)),
+                ("_hidden", lambda n: "echo '" + ("ss" + B + "x68 ") * (n // 7) + "'"),
                 ("_osa", lambda n: "osascript -e 'display notification \"x\"'; " * (n // 44)
                  + "osascript -e 'do shell script \"ls\"'")):
             with self.subTest(make(40)):
