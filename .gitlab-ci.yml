@@ -228,7 +228,8 @@ reuse_mr_result:
     # them; the pipeline on main after the release merge request runs every job on the same code
     - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME =~ /^chore\/baseline-/
       when: never
-    # the release merge request (next into main): next is protected (no push, merge only), so each of its commits came
+    # the release merge request (next of this project into main; a branch "next" of a fork is no release merge request
+    # and runs every job): next is protected (no push, merge only), so each of its commits came
     # through a merge request that ran these jobs, and the pipeline on main runs them once more on the merged tree
     # (or reuses the pass of that exact tree, scripts/ci_reuse.py) before the release job, which needs them. The
     # merge request ran them a second time on nearly the same tree,
@@ -236,6 +237,7 @@ reuse_mr_result:
     # into main (a hotfix) runs every job
     - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "main"
         && $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME == "next"
+        && $CI_MERGE_REQUEST_SOURCE_PROJECT_ID == $CI_MERGE_REQUEST_PROJECT_ID
       when: never
     # a merge request into next that changes only measurement results or the format-watch snapshot runs baseline_only
     # instead (scripts/mr_scope.py): 38 merge requests without code used 477 runner minutes in test jobs in 14 days
@@ -262,6 +264,7 @@ reuse_mr_result:
       when: never
     - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "main"
         && $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME == "next"
+        && $CI_MERGE_REQUEST_SOURCE_PROJECT_ID == $CI_MERGE_REQUEST_PROJECT_ID
       when: never
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
       changes: &tested_paths
@@ -308,6 +311,7 @@ reuse_mr_result:
       when: never
     - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "main"
         && $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME == "next"
+        && $CI_MERGE_REQUEST_SOURCE_PROJECT_ID == $CI_MERGE_REQUEST_PROJECT_ID
       when: never
     # a merge request into next: the tests/ part narrowed, and nothing else starts it there
     - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "next"
@@ -489,6 +493,7 @@ beliefs_can_fail_replay:
     - if: $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME =~ /^chore\/baseline-/
       when: never
     - if: $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "main" && $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME == "next"
+        && $CI_MERGE_REQUEST_SOURCE_PROJECT_ID == $CI_MERGE_REQUEST_PROJECT_ID
       when: never
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
       changes: *tested_paths

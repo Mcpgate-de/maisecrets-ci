@@ -216,7 +216,9 @@ class ListingManifestTests(unittest.TestCase):
             self.assertIn("if: $CI_COMMIT_TAG\n      when: never", jobs[template], template)
             # the release merge request (from next) skips them; the pipeline on main runs them before the release
             self.assertIn('$CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "main"\n'
-                          '        && $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME == "next"\n      when: never',
+                          '        && $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME == "next"\n'
+                          '        && $CI_MERGE_REQUEST_SOURCE_PROJECT_ID == $CI_MERGE_REQUEST_PROJECT_ID\n'
+                          '      when: never',
                           jobs[template], template)
         release = jobs["release"]
         release_needs = next(x for x in release.splitlines() if x.strip().startswith("needs:"))

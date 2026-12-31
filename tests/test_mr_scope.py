@@ -181,7 +181,8 @@ class GlobTests(unittest.TestCase):
 
 
 def _if(expr: str, env: dict) -> bool:
-    """The forms of GitLab rules:if that the test jobs use: ||, &&, parentheses, ==, !=, =~, !~, a bare variable."""
+    """The forms of GitLab rules:if that the test jobs use: ||, &&, parentheses, ==, !=, =~, !~, a bare variable, and
+    == or != between two variables."""
     def regex(m: re.Match) -> str:
         return str(bool(re.search(m[3].replace("\\/", "/"), env.get(m[1], ""))) == (m[2] == "=~"))
 
@@ -189,6 +190,8 @@ def _if(expr: str, env: dict) -> bool:
         return str((env.get(m[1], "") == m[3]) == (m[2] == "=="))
 
     out = re.sub(r"\$(\w+)\s*(=~|!~)\s*/((?:[^/\\]|\\.)*)/", regex, expr)
+    out = re.sub(r"\$(\w+)\s*(==|!=)\s*\$(\w+)",
+                 lambda m: str((env.get(m[1], "") == env.get(m[3], "")) == (m[2] == "==")), out)
     out = re.sub(r'\$(\w+)\s*(==|!=)\s*"([^"]*)"', compare, out)
     out = re.sub(r"\$(\w+)", lambda m: str(bool(env.get(m[1]))), out)
     out = out.replace("&&", " and ").replace("||", " or ")
@@ -232,9 +235,11 @@ class RuleTests(unittest.TestCase):
                 break
         return out
 
-    def mr(self, paths: list[str], target="next", source="feat/x", labels="") -> set[str]:
+    def mr(self, paths: list[str], target="next", source="feat/x", labels="", fork=False) -> set[str]:
         return self.jobs({"CI_PIPELINE_SOURCE": "merge_request_event", "CI_MERGE_REQUEST_TARGET_BRANCH_NAME": target,
-                          "CI_MERGE_REQUEST_SOURCE_BRANCH_NAME": source, "CI_MERGE_REQUEST_LABELS": labels}, paths)
+                          "CI_MERGE_REQUEST_SOURCE_BRANCH_NAME": source, "CI_MERGE_REQUEST_LABELS": labels,
+                          "CI_MERGE_REQUEST_PROJECT_ID": "100", "CI_PROJECT_ID": "200" if fork else "100",
+                          "CI_MERGE_REQUEST_SOURCE_PROJECT_ID": "200" if fork else "100"}, paths)
 
     SUITES = {"unit", "unit_python39"}
     LONG = SUITES | {"beliefs_can_fail_replay", "harness_claude", "harness_codex", "windows_macos",
@@ -287,6 +292,8 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(self.jobs({"CI_PIPELINE_SOURCE": "schedule", "MAISECRETS_SCHEDULE": "nightly-replay",
                                     "NIGHTLY_REPLAY": "true"}, [CODE]), set())
         self.assertEqual(self.mr([CODE, RESULT, ".gitlab-ci.yml"], target="main", source="next"), {"windows_macos"})
+        # a branch "next" of a fork is no release merge request (Gate A, #319): every job, the replay included
+        self.assertEqual(self.mr([CODE], target="main", source="next", fork=True), self.LONG)
         # a hotfix into main: every job
         self.assertEqual(self.mr([".gitlab-ci.yml"], target="main", source="fix/x"), self.LONG)
         self.assertEqual(self.mr([RESULT], target="main", source="fix/x"), self.SUITES | {"windows_macos"})
