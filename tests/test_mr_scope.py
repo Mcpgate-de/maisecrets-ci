@@ -455,6 +455,14 @@ class TagReplayScriptTests(unittest.TestCase):
                                   "1 of 2 beliefs proven; failures: 1 (2 job(s))\n")
         self.assertEqual((d / "replay.log").read_text(encoding="utf-8"), self.RED[0])
 
+    def test_a_red_count_line_needs_the_exit_code_1(self):
+        # the exit-4 branch checks the exit code too: a kill or another code after a red count line is no verified run
+        for code in (0, 2, 137):
+            with self.subTest(code=code):
+                r, summary, _args, _d = self.run_job(self.RED[0], code)
+                self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+                self.assertIn("status: incomplete", summary)
+
     def test_only_a_verified_failed_belief_is_allowed(self):
         self.assertEqual(self.allowed, [4])
         for name, (output, code) in (("green", self.GREEN), ("crash", self.CRASH), ("usage", self.USAGE),
