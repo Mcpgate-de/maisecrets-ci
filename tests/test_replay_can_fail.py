@@ -1528,5 +1528,124 @@ class TimingStressTests(unittest.TestCase):
                 self.assertIn("stayed GREEN", why)
 
 
+@unittest.skipIf(tomllib is None, "tomllib is Python 3.11+, like the replay")
+class ProgressTests(unittest.TestCase):
+    """#319: while the pool of replay_all runs, a progress line about every PROGRESS_EVERY seconds names the count of
+    tasks done and the tasks that run. It changes no result line, no verdict and no order."""
+
+    LINE = r"progress: (\d+) of (\d+) tasks done after (\d+) s; running: (.*)"
+
+    def setUp(self):
+        import replay_can_fail as R
+        self.R = R
+
+    @staticmethod
+    def beliefs():
+        def belief(name, n):
+            return {"belief": name, "control": "C9", "kind": "mechanism", "runner": [f"tests/test_{name}.py::T::t"],
+                    "proof": [{"file": "f.txt", "find": "x", "replace": "y", "path": f"{name}-m{i}"}
+                              for i in range(1, n + 1)]}
+        return [belief("alpha", 3), belief("beta", 1), belief("gamma", 2)]
+
+    def run_all(self, every: float, sleep: float):
+        import contextlib
+        import io
+        import time
+        from unittest import mock
+
+        def copy(tmp, n):
+            d = Path(tmp) / f"tree-{n}"
+            d.mkdir()
+            return d
+
+        def one(_belief, proof, _root):
+            time.sleep(sleep)
+            if proof["path"] == "gamma-m2":
+                return False, "the owning tests stayed GREEN under the mutation", set()
+            return True, "red under the mutation, green restored", {"x"}
+        out = io.StringIO()
+        with mock.patch.object(self.R, "PROGRESS_EVERY", every), mock.patch.object(self.R, "_tree_copy", copy), \
+                mock.patch.object(self.R, "_baseline_kind", lambda *_a: None), \
+                mock.patch.object(self.R, "_replay_one", one), \
+                mock.patch.object(self.R, "_temp_in_tree", lambda: False), \
+                contextlib.redirect_stdout(out):
+            results = self.R.replay_all(self.beliefs(), 2)
+        return [(b["belief"], ok, why) for b, ok, why in results], out.getvalue()
+
+    def test_the_line_counts_the_done_tasks_and_names_the_running_ones(self):
+        import re
+        _results, out = self.run_all(0.02, 0.15)
+        lines = [m for m in (re.fullmatch(self.LINE, x) for x in out.splitlines()) if m]
+        self.assertGreaterEqual(len(lines), 3, out)
+        done = [int(m[1]) for m in lines]
+        self.assertEqual(done, sorted(done), "the count of done tasks never goes back")
+        self.assertGreater(done[-1], done[0], "the count moves while the pool runs")
+        # the tasks: the green runs of the 2 beliefs with several mutations, then each of the 6 mutations
+        self.assertEqual({int(m[2]) for m in lines}, {8})
+        self.assertTrue(all(int(m[1]) <= 8 for m in lines))
+        counts = {b["belief"]: len(b["proof"]) for b in self.beliefs()}
+        seen = set()
+        for m in lines:
+            if m[4] == "nothing":
+                continue
+            for label in m[4].split(", "):
+                got = re.fullmatch(r"(\w+) \((green run|mutation (\d+) of (\d+))\)", label)
+                self.assertIsNotNone(got, label)
+                if got[3]:
+                    self.assertEqual(int(got[4]), counts[got[1]], label)
+                    self.assertLessEqual(1, int(got[3]))
+                    self.assertLessEqual(int(got[3]), int(got[4]))
+                seen.add(got[2].split()[0])
+            self.assertLessEqual(len(m[4].split(", ")), 2, "two workers run at most two tasks")
+        self.assertIn("mutation", seen)
+
+    def test_the_output_without_the_progress_lines_is_the_output_without_progress(self):
+        quiet_results, quiet = self.run_all(1000.0, 0.05)
+        self.assertNotIn("progress:", quiet)
+        results, out = self.run_all(0.01, 0.05)
+        self.assertIn("progress:", out)
+        self.assertEqual(results, quiet_results)
+        self.assertEqual([x for x in out.splitlines() if not x.startswith("progress: ")], quiet.splitlines())
+        self.assertEqual([r[:2] for r in results], [("alpha", True), ("beta", True), ("gamma", False)])
+
+    def test_the_count_and_the_labels_of_one_progress(self):
+        p = self.R._Progress(3)
+        a = p.begin("alpha (green run)")
+        b = p.begin("beta (mutation 1 of 2)")
+        self.assertEqual(p.line(), "progress: 0 of 3 tasks done after 0 s; running: alpha (green run), "
+                                   "beta (mutation 1 of 2)")
+        p.end(a)
+        p.set_total(4)
+        self.assertEqual(p.line(), "progress: 1 of 4 tasks done after 0 s; running: beta (mutation 1 of 2)")
+        p.end(b)
+        self.assertEqual(p.line(), "progress: 2 of 4 tasks done after 0 s; running: nothing")
+
+    def test_the_thread_stops_on_close_and_on_a_stop(self):
+        import contextlib
+        import io
+        import time
+        from unittest import mock
+        for how in ("close", "stop"):
+            with self.subTest(how=how):
+                out = io.StringIO()
+                with mock.patch.object(self.R, "PROGRESS_EVERY", 0.01), contextlib.redirect_stdout(out):
+                    p = self.R._Progress(1).start()
+                    time.sleep(0.1)
+                    if how == "stop":
+                        self.R._STOP.set()
+                        try:
+                            p._thread.join(timeout=5)
+                        finally:
+                            self.R._STOP.clear()
+                    t0 = time.monotonic()
+                    p.close()
+                    self.assertLess(time.monotonic() - t0, 5)
+                    self.assertFalse(p._thread.is_alive())
+                    printed = out.getvalue()
+                    time.sleep(0.05)
+                self.assertIn("progress: 0 of 1 tasks done", printed)
+                self.assertEqual(out.getvalue(), printed, "no line after the stop")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -855,6 +855,65 @@ def _resolve(belief: dict, results: list[tuple[str, object]]) -> tuple[bool, str
     return _verdict(belief, plain)
 
 
+# seconds between two progress lines while the pool of replay_all runs (#319): a full run takes hours, and a job log
+# without a line for that long cannot tell a slow replay from a hung one
+PROGRESS_EVERY = 60.0
+
+
+class _Progress:
+    """The progress line of replay_all: about every PROGRESS_EVERY seconds while the pool runs, the count of tasks done
+    and the tasks that run. It takes a snapshot under its own lock and prints outside it; it changes no result line,
+    no verdict and no order. close() stops the thread and waits for it at most 5 s."""
+
+    def __init__(self, total: int) -> None:
+        import itertools
+        import time
+        self._time = time.monotonic
+        self._lock = threading.Lock()
+        self._keys = itertools.count()
+        self.total, self.done = total, 0
+        self.running: dict[int, str] = {}
+        self._t0 = self._time()
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._loop, name="replay-progress", daemon=True)
+
+    def start(self) -> "_Progress":
+        self._thread.start()
+        return self
+
+    def begin(self, label: str) -> int:
+        with self._lock:
+            key = next(self._keys)
+            self.running[key] = label
+        return key
+
+    def end(self, key: int) -> None:
+        with self._lock:
+            self.running.pop(key, None)
+            self.done += 1
+
+    def set_total(self, total: int) -> None:
+        with self._lock:
+            self.total = total
+
+    def line(self) -> str:
+        with self._lock:
+            done, total, running = self.done, self.total, list(self.running.values())
+        return (f"progress: {done} of {total} tasks done after {int(self._time() - self._t0)} s; "
+                f"running: {', '.join(running) or 'nothing'}")
+
+    def _loop(self) -> None:
+        while not self._stop.wait(PROGRESS_EVERY) and not _STOP.is_set():
+            text = self.line()
+            sys.stdout.write(text + "\n")   # one write: a line of another thread cannot split it
+            sys.stdout.flush()
+
+    def close(self) -> None:
+        self._stop.set()
+        if self._thread.is_alive():
+            self._thread.join(timeout=5)
+
+
 def replay_all(beliefs: list[dict], jobs: int) -> list[tuple[dict, bool, str]]:
     """The replay of every belief. With one job (or one mutation in all, or a temporary folder inside this tree) it
     runs in this tree, as it did before; with more, every worker owns a copy, and each task (a mutation, or the green
@@ -942,8 +1001,12 @@ def replay_all(beliefs: list[dict], jobs: int) -> list[tuple[dict, bool, str]]:
             return failed
 
         def baseline(b: dict) -> tuple[tuple[NotGreen, str] | None, float]:
-            t0 = time.monotonic()
-            return in_a_tree(green_here, b), time.monotonic() - t0
+            key = progress.begin(f"{b['belief']} (green run)")
+            try:
+                t0 = time.monotonic()
+                return in_a_tree(green_here, b), time.monotonic() - t0
+            finally:
+                progress.end(key)
 
         def mutate(bel: dict, proof: dict, root: Path) -> tuple[str, object]:
             if id(bel) not in green_in.get(root, ()):
@@ -958,10 +1021,13 @@ def replay_all(beliefs: list[dict], jobs: int) -> list[tuple[dict, bool, str]]:
 
         def mutation(task: tuple) -> tuple[str, object]:
             _bi, _pi, bel, proof = task
+            key = progress.begin(f"{bel['belief']} (mutation {_pi + 1} of {len(proofs_of(bel))})")
             try:
                 return in_a_tree(mutate, bel, proof)
             except Exception as exc:   # a stop is a SystemExit and ends the replay at once
                 return "raised", exc
+            finally:
+                progress.end(key)
 
         # a belief with one mutation runs its green run and its mutation as one task in one copy, so it costs no more
         # runs than serially; only a belief with several mutations runs its green run first, once in each copy that
@@ -970,14 +1036,20 @@ def replay_all(beliefs: list[dict], jobs: int) -> list[tuple[dict, bool, str]]:
         index = list(range(len(beliefs)))
         order = sorted(index, key=lambda i: -len(proofs_of(beliefs[i])) * len(beliefs[i]["runner"]))
         many = [i for i in order if len(proofs_of(beliefs[i])) > 1]
-        with ThreadPoolExecutor(max_workers=jobs) as pool:
-            base = dict(zip(many, pool.map(baseline, [beliefs[i] for i in many])))
-            for i in order:
-                base.setdefault(i, (None, 0.0))
-            tasks = [(i, j, beliefs[i], p) for i in order if base[i][0] is None
-                     for j, p in enumerate(proofs_of(beliefs[i]))]
-            tasks.sort(key=lambda t: -base[t[0]][1])   # stable: the beliefs with one mutation keep their order
-            done = dict(zip(((t[0], t[1]) for t in tasks), pool.map(mutation, tasks)))
+        # the tasks: the green runs of `many`, then each mutation; the count drops when a green run was not green
+        progress = _Progress(len(many) + sum(len(proofs_of(b)) for b in beliefs)).start()
+        try:
+            with ThreadPoolExecutor(max_workers=jobs) as pool:
+                base = dict(zip(many, pool.map(baseline, [beliefs[i] for i in many])))
+                for i in order:
+                    base.setdefault(i, (None, 0.0))
+                tasks = [(i, j, beliefs[i], p) for i in order if base[i][0] is None
+                         for j, p in enumerate(proofs_of(beliefs[i]))]
+                tasks.sort(key=lambda t: -base[t[0]][1])   # stable: the beliefs with one mutation keep their order
+                progress.set_total(len(many) + len(tasks))
+                done = dict(zip(((t[0], t[1]) for t in tasks), pool.map(mutation, tasks)))
+        finally:
+            progress.close()   # before the result lines: no progress line falls between them
         out = []
         here_green: list = []   # one green run of the mod's suite in this tree serves every fallback, as serially
         for i, b in enumerate(beliefs):
@@ -1102,8 +1174,8 @@ def _main(args) -> int:
             print(f"{b['belief']:<55} {b['control']:<12} {files}")
         return 0
     if not beliefs and total and args.changed_since:
-        print("no belief to replay: the change touches no file a belief names (the full replay runs on main and "
-              "every night on next)")
+        print("no belief to replay: the change touches no file a belief names (the full replay runs once after each "
+              "release, in the tag pipeline)")
         if args.scope_file:
             _write_scope(args.scope_file, kind, 0, total, full=False)
         return 0
