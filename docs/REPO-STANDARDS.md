@@ -52,7 +52,7 @@ and OpenAI plugin directories.
 - The replay of the beliefs (#319). A merge request replays the beliefs that its change can touch
   (`scripts/replay_select.py`), also when it changes `.gitlab-ci.yml` or the replay itself, and a failed belief blocks
   the merge. The full replay of the Python beliefs runs once after each release, in the tag pipeline
-  (`beliefs_can_fail_replay_release`). A failed belief (exit 1 and a last count line with failures) gives exit 4, a
+  (`beliefs_can_fail_replay_release`). A failed belief (exit 1, a last count line with failures, and the marker of `main()` as the last log line) gives exit 4, a
   warning, so it blocks no release. Any other end fails the job: a replay that did not finish or crashed (exit 3) and a
   setup that failed. Its summary (exit code, `status: complete`, `complete-with-failures` or `incomplete`, each failed
   belief, the count) is in the job log and in the artifact `replay-summary.txt`. After a cancel GitLab uploads no
