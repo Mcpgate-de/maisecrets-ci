@@ -1,6 +1,7 @@
 """The beliefs a merge request into next replays (scripts/replay_select.py, the selection M1+ of #122): those whose
-mutated file, runner test file, own file or imported test helper the change touches; every belief when the replay,
-its job or test data changes; the mod's beliefs when the mod or a *.test.ts file changes."""
+mutated file, runner test file, own file or imported test helper the change touches; every belief when a shared test
+helper or test data changes; none for a change of the replay or of its job alone (#319); the mod's beliefs when the
+mod or a *.test.ts file changes."""
 import shutil
 import subprocess
 import sys
@@ -60,15 +61,22 @@ class SelectionTests(unittest.TestCase):
     def test_a_change_no_belief_names_selects_none(self):
         self.assertEqual(self.chosen("maisecrets/other.py", "docs/TESTING.md", "tests/test_c.py")[0], [])
 
-    def test_the_replay_its_job_a_test_helper_and_test_data_run_every_belief(self):
-        every = ["scripts/replay_can_fail.py", "scripts/_run_tests_json.py", "scripts/replay_select.py",
-                 ".gitlab-ci.yml"]
-        self.assertEqual(sorted(S.ALL_FILES), sorted(every))
+    def test_the_replay_and_its_job_select_no_belief_by_themselves(self):
+        # #319: a change of the replay or of .gitlab-ci.yml replayed every belief in the merge request (36 runner hours
+        # in December, no product defect); the full replay runs once after each release instead
+        self.assertFalse(hasattr(S, "ALL_FILES"))
+        for path in ("scripts/replay_can_fail.py", "scripts/_run_tests_json.py", "scripts/replay_select.py",
+                     ".gitlab-ci.yml"):
+            with self.subTest(path):
+                self.assertEqual(self.chosen(path), ([], {}, ""))
+                self.assertEqual(self.chosen(path, "maisecrets/a.py")[0], ["a"])
+
+    def test_a_test_helper_and_test_data_run_every_belief(self):
         # a helper imported by a string, a relative import, a deleted helper, data a helper reads: the source does not
         # say for sure which test uses them
         shared = ["tests/_isolate.py", "tests/conformance/cases.py", "tests/client_payloads/one.json",
                   "tests/client_tools.json"]
-        for path in every + shared:
+        for path in shared:
             with self.subTest(path):
                 picked, why, reason = self.chosen(path)
                 self.assertEqual(picked, ["a", "b", "m"])
@@ -300,10 +308,14 @@ class RealBeliefsTests(unittest.TestCase):
         # the job runs in a merge request only when a path of .tested_when_changed changed: a belief's file outside it
         # would never be selected (Gate A, 2026-11-30: scripts/replay_select.py was missing)
         ci = (ROOT / ".gitlab-ci.yml").read_text(encoding="utf-8")
-        block = ci.split("\n.tested_when_changed:\n", 1)[1].split("changes:\n", 1)[1].split("    - if:", 1)[0]
+        # the paths of .tested_when_changed, which the replay of a merge request names too (*tested_paths)
+        block = ci.split("\n.tested_when_changed:\n", 1)[1].split("changes: &tested_paths\n", 1)[1]
+        block = block.split("    - if:", 1)[0]
+        job = ci.split("\nbeliefs_can_fail_replay:\n", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("changes: *tested_paths", job)
         globs = [line.strip()[2:] for line in block.splitlines() if line.strip().startswith("- ")]
         self.assertGreater(len(globs), 5)
-        paths = set(S.ALL_FILES)
+        paths = {"scripts/replay_can_fail.py", "scripts/_run_tests_json.py", "scripts/replay_select.py"}
         for b in self.beliefs:
             paths |= {p["file"] for p in self.proofs_of(b)} | {t.partition("::")[0] for t in b["runner"]}
             paths.add(f"beliefs/{b['belief']}.toml")
@@ -389,6 +401,34 @@ class ChangedFilesTests(unittest.TestCase):
         self.assertEqual(sorted(S.changed_files(base, root)), ["new.py", "old.py"])
         with self.assertRaises(subprocess.CalledProcessError):
             S.changed_files("f" * 40, root)
+
+    def test_a_shared_helper_with_a_name_outside_ascii_selects_every_belief(self):
+        # Gate A, #319: without -z git quotes such a path ("tests/helpers/caf\303\251.py"), and the quoted form
+        # matched no rule: 0 beliefs instead of all
+        root = Path(tempfile.mkdtemp(prefix="maisecrets-select-git-"))
+        self.addCleanup(shutil.rmtree, root, True)
+
+        def git(*args):
+            return subprocess.run(["git", "-c", "user.email=t@example.com", "-c", "user.name=t", "-c",
+                                   "core.quotePath=true", *args], cwd=root, check=True, capture_output=True,
+                                  text=True).stdout.strip()
+        git("init", "-q")
+        (root / "tests" / "helpers").mkdir(parents=True)
+        (root / "tests" / "test_a.py").write_text("A = 1\n", encoding="utf-8")
+        git("add", "-A")
+        git("commit", "-qm", "one")
+        base = git("rev-parse", "HEAD")
+        (root / "tests" / "helpers" / "café.py").write_text("B = 2\n", encoding="utf-8")
+        git("add", "-A")
+        git("commit", "-qm", "two")
+        self.assertIn('"tests/helpers/caf\\303\\251.py"', git("diff", "--name-only", base, "HEAD"), "the premise")
+        changed = S.changed_files(base, root)
+        self.assertEqual(changed, ["tests/helpers/café.py"])
+        beliefs = [belief("a", ["tests/test_a.py::T::t"], "maisecrets/a.py"),
+                   belief("b", ["tests/test_b.py::T::t"], "maisecrets/b.py")]
+        self.assertEqual([b["belief"] for b in S.select(beliefs, changed, root)[0]], ["a", "b"])
+        # the quoted form that the old call passed on selects nothing
+        self.assertEqual(S.select(beliefs, ['"tests/helpers/caf\\303\\251.py"'], root)[0], [])
 
 
 if __name__ == "__main__":

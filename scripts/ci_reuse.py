@@ -27,7 +27,7 @@ A job is reused only when all of these hold, else it runs its tests:
 Every answer that is missing, odd or late is no reuse. The job token reads the two endpoints this needs (a commit,
 and a job artifact by ref) in its own project; no other credential is used.
 
-    python3 scripts/ci_reuse.py check unit unit_python39 beliefs_can_fail_replay harness_claude harness_codex
+    python3 scripts/ci_reuse.py check unit unit_python39 harness_claude harness_codex
     python3 scripts/ci_reuse.py check --commit <sha> JOB...   (a dry run: GITLAB_DRY_RUN_TOKEN, a personal token,
                                                               reads the job list instead of the artifact)
 The decision does not read the variables a forged answer would need: the API address and the project are fixed, the
@@ -161,9 +161,9 @@ def reusable(jobs: list[str], head: str, log: str, now: float, dry_run: bool = F
 # A job that replays beliefs is a pass of the tree only when its replay ran every belief of its kind. In a merge
 # request into next the replay runs the beliefs the change can touch (scripts/replay_select.py); main must never
 # reuse such a partial run. The replay writes its scope (replay_can_fail.py --scope-file); without that file, or
-# with another commit or kind in it, the job records nothing.
-SCOPE_OF_JOB = {"beliefs_can_fail_replay": ("replay-scope-python.json", "python"),
-                "harness_claude": ("replay-scope-mod.json", "mod")}
+# with another commit or kind in it, the job records nothing. The Python replay (beliefs_can_fail_replay) records
+# nothing since #319: main does not run it, so there is nothing to reuse.
+SCOPE_OF_JOB = {"harness_claude": ("replay-scope-mod.json", "mod")}
 
 
 def full_replay(job: str, sha: str, root: str = ".") -> tuple[bool, str]:

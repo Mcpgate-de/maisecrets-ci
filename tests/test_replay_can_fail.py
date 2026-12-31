@@ -1460,7 +1460,9 @@ class OneBeliefManyWorkersTests(unittest.TestCase):
         for belief in (self.belief("nothing", "a-off b-off"), self.belief("a-off", "b-off")):
             rc1, out1 = self.cli(belief, 1)
             with self.subTest(replace=[p["replace"] for p in belief["proof"]]):
-                self.assertEqual(len(out1.splitlines()), 2, out1)
+                # the result line, the count line and the marker of main()
+                self.assertEqual(len(out1.splitlines()), 3, out1)
+                self.assertEqual(out1.splitlines()[-1], self.R.FINISHED)
                 self.assertEqual(self.cli(belief, 2), (rc1, out1.replace("(1 job(s))", "(2 job(s))")))
 
     def test_a_later_mutation_that_raises_does_not_hide_an_earlier_failure(self):
@@ -1526,6 +1528,287 @@ class TimingStressTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual((ok, red), (False, set()), why)
                 self.assertIn("stayed GREEN", why)
+
+
+@unittest.skipIf(tomllib is None, "tomllib is Python 3.11+, like the replay")
+class ProgressTests(unittest.TestCase):
+    """#319: while the pool of replay_all runs, a progress line about every PROGRESS_EVERY seconds names the count of
+    tasks done and the tasks that run. It changes no result line, no verdict and no order."""
+
+    LINE = r"progress: (\d+) of (\d+) tasks done after (\d+) s; running: (.*)"
+
+    def setUp(self):
+        import replay_can_fail as R
+        self.R = R
+
+    @staticmethod
+    def beliefs():
+        def belief(name, n):
+            return {"belief": name, "control": "C9", "kind": "mechanism", "runner": [f"tests/test_{name}.py::T::t"],
+                    "proof": [{"file": "f.txt", "find": "x", "replace": "y", "path": f"{name}-m{i}"}
+                              for i in range(1, n + 1)]}
+        return [belief("alpha", 3), belief("beta", 1), belief("gamma", 2)]
+
+    def run_all(self, every: float, held: bool, gamma_green: bool = True):
+        """replay_all over beliefs() with stubs. With ``held`` each task holds its worker until a progress line written
+        after its start names it (bounded: 10 s), so every task shows in the output whatever the scheduling; a task
+        that no line named lands in ``self.missed``."""
+        import contextlib
+        import io
+        import time
+        from unittest import mock
+        out = io.StringIO()
+        self.missed = []
+        counts = {b["belief"]: len(b["proof"]) for b in self.beliefs()}
+
+        def wait_for(text: str) -> None:
+            if not held:
+                return
+            since, end = len(out.getvalue()), time.monotonic() + 10
+            while time.monotonic() < end:
+                if any(x.startswith("progress: ") and text in x for x in out.getvalue()[since:].splitlines()[:-1]
+                       + [""]):
+                    return
+                time.sleep(0.005)
+            self.missed.append(text)
+
+        def copy(tmp, n):
+            d = Path(tmp) / f"tree-{n}"
+            d.mkdir()
+            return d
+
+        def kind(bel, *_a):
+            # a green run: its own task, or the first step of a mutation task in a copy that has not run it
+            wait_for(f"{bel['belief']} (")
+            return (self.R.NotGreen.ORDINARY, "red") if bel["belief"] == "gamma" and not gamma_green else None
+
+        def one(bel, proof, _root):
+            i = int(proof["path"].rpartition("-m")[2])
+            wait_for(f"{bel['belief']} (mutation {i} of {counts[bel['belief']]})")
+            if proof["path"] == "gamma-m2":
+                return False, "the owning tests stayed GREEN under the mutation", set()
+            return True, "red under the mutation, green restored", {"x"}
+        with mock.patch.object(self.R, "PROGRESS_EVERY", every), mock.patch.object(self.R, "_tree_copy", copy), \
+                mock.patch.object(self.R, "_baseline_kind", kind), mock.patch.object(self.R, "_replay_one", one), \
+                mock.patch.object(self.R, "_baseline", lambda *_a, **_k: "red here too"), \
+                mock.patch.object(self.R, "_temp_in_tree", lambda: False), contextlib.redirect_stdout(out):
+            results = self.R.replay_all(self.beliefs(), 2)
+        return [(b["belief"], ok, why) for b, ok, why in results], out.getvalue()
+
+    def lines(self, out: str) -> list:
+        import re
+        return [m for m in (re.fullmatch(self.LINE, x) for x in out.splitlines()) if m]
+
+    def test_the_line_counts_the_done_tasks_and_names_the_running_ones(self):
+        import re
+        _results, out = self.run_all(0.01, held=True)
+        self.assertEqual(self.missed, [], "each task shows in a progress line while it runs")
+        lines = self.lines(out)
+        done = [int(m[1]) for m in lines]
+        self.assertEqual(done, sorted(done), "the count of done tasks never goes back")
+        self.assertGreater(done[-1], done[0], "the count moves while the pool runs")
+        # the tasks: the green runs of the 2 beliefs with several mutations, then each of the 6 mutations
+        self.assertEqual({int(m[2]) for m in lines}, {8})
+        self.assertTrue(all(int(m[1]) <= 8 for m in lines))
+        counts = {b["belief"]: len(b["proof"]) for b in self.beliefs()}
+        seen = set()
+        for m in lines:
+            if m[4] == "nothing":
+                continue
+            for label in m[4].split(", "):
+                got = re.fullmatch(r"(\w+) \((green run|mutation (\d+) of (\d+))\)", label)
+                self.assertIsNotNone(got, label)
+                if got[3]:
+                    self.assertEqual(int(got[4]), counts[got[1]], label)
+                    self.assertLessEqual(1, int(got[3]))
+                    self.assertLessEqual(int(got[3]), int(got[4]))
+                seen.add(label)
+            self.assertLessEqual(len(m[4].split(", ")), 2, "two workers run at most two tasks")
+        want = {"alpha (green run)", "gamma (green run)", "beta (mutation 1 of 1)", "gamma (mutation 2 of 2)"}
+        want |= {f"alpha (mutation {i} of 3)" for i in (1, 2, 3)} | {"gamma (mutation 1 of 2)"}
+        self.assertEqual(seen, want)
+
+    def test_the_output_without_the_progress_lines_is_the_output_without_progress(self):
+        quiet_results, quiet = self.run_all(1000.0, held=False)
+        self.assertNotIn("progress:", quiet)
+        results, out = self.run_all(0.01, held=True)
+        self.assertEqual(self.missed, [])
+        self.assertIn("progress:", out)
+        self.assertEqual(results, quiet_results)
+        self.assertEqual([x for x in out.splitlines() if not x.startswith("progress: ")], quiet.splitlines())
+        self.assertEqual([r[:2] for r in results], [("alpha", True), ("beta", True), ("gamma", False)])
+
+    def test_the_count_of_tasks_drops_when_a_green_run_was_not_green(self):
+        results, out = self.run_all(0.01, held=True, gamma_green=False)
+        self.assertEqual([(b, ok) for b, ok, _why in results], [("alpha", True), ("beta", True), ("gamma", False)])
+        # 2 green runs and the 4 mutations of alpha and beta: gamma's 2 mutations never run. Each mutation waited
+        # for a line that names it, and set_total comes before the first mutation
+        self.assertEqual([x for x in self.missed if "mutation" in x], [])
+        self.assertEqual(int(self.lines(out)[-1][2]), 6, out)
+
+    def test_a_serial_replay_prints_the_progress_line_too(self):
+        # one job: each belief is one task; each stub replay waits (at most 10 s) for a line that names it
+        import contextlib
+        import io
+        import time
+        from unittest import mock
+
+        def run(every: float, held: bool):
+            out, missed = io.StringIO(), []
+
+            def replay(b, _root, green=None):
+                label = f"{b['belief']} (green run and {len(b['proof'])} mutation(s))"
+                end = time.monotonic() + 10
+                while held and not any(x.startswith("progress: 1 of 3" if b["belief"] == "beta" else "progress: ")
+                                       and label in x for x in out.getvalue().splitlines()):
+                    if time.monotonic() > end:
+                        missed.append(label)
+                        break
+                    time.sleep(0.005)
+                return b["belief"] != "gamma", "why"
+            with mock.patch.object(self.R, "PROGRESS_EVERY", every), mock.patch.object(self.R, "replay", replay), \
+                    contextlib.redirect_stdout(out):
+                results = self.R.replay_all(self.beliefs(), 1)
+            return [(b["belief"], ok, why) for b, ok, why in results], out.getvalue(), missed
+        quiet_results, quiet, _ = run(1000.0, held=False)
+        results, out, missed = run(0.01, held=True)
+        self.assertEqual(missed, [])
+        self.assertEqual({int(m[2]) for m in self.lines(out)}, {3})
+        self.assertIn("progress: 1 of 3 tasks done", out)
+        self.assertIn("running: beta (green run and 1 mutation(s))", out)
+        self.assertEqual(results, quiet_results)
+        self.assertEqual([r[:2] for r in results], [("alpha", True), ("beta", True), ("gamma", False)])
+        self.assertEqual([x for x in out.splitlines() if not x.startswith("progress: ")], quiet.splitlines())
+        import threading
+        self.assertEqual([t for t in threading.enumerate() if t.name == "replay-progress"], [], "closed on return")
+
+    def test_a_crash_of_the_scope_write_leaves_no_count_line(self):
+        # the release job reads a missing count line as incomplete: the scope is written before the count line
+        import contextlib
+        import io
+        from unittest import mock
+        beliefs, out = self.beliefs(), io.StringIO()
+
+        def fail(*_a, **_k):
+            raise OSError("no space left on device")
+        with mock.patch.object(self.R, "load", lambda: beliefs), \
+                mock.patch.object(self.R, "replay_all", lambda bs, _j: [(b, True, "ok") for b in bs]), \
+                mock.patch.object(self.R, "_write_scope", fail), contextlib.redirect_stdout(out):
+            with self.assertRaises(OSError):
+                self.R._main(self.R.argparse.Namespace(belief=None, list=False, jobs=1, mod=False, changed_since=None,
+                                                       scope_file="scope.json"))
+        self.assertNotIn("beliefs proven", out.getvalue())
+        self.assertIn("[OK ] alpha: ok", out.getvalue())
+
+    def test_the_selection_log_prints_a_path_that_is_no_utf_8(self):
+        import contextlib
+        import io
+        from unittest import mock
+        import replay_select
+        bad = "tests/test_caf\udce9.py"
+        beliefs = self.beliefs()
+        raw = io.BytesIO()
+        strict = io.TextIOWrapper(raw, encoding="utf-8", errors="strict")
+        picked = ([beliefs[0]], {"alpha": [f"{bad} changed"]}, "")
+        with mock.patch.object(replay_select, "changed_files", lambda *_a: [bad]), \
+                mock.patch.object(replay_select, "select", lambda *_a: picked), \
+                mock.patch.object(replay_select, "capped", lambda *_a: [f"{bad} is the mutated file of 9 controls"]), \
+                contextlib.redirect_stdout(strict):
+            chosen = self.R._selected(beliefs, "0" * 40, "Python", beliefs)
+            strict.flush()
+        self.assertEqual(chosen, [beliefs[0]])
+        text = raw.getvalue().decode("utf-8")
+        self.assertIn("tests/test_caf\\udce9.py is the mutated file of 9 controls", text)
+        self.assertIn("alpha: tests/test_caf\\udce9.py changed", text)
+        # the reason for every belief names the path too
+        raw = io.BytesIO()
+        strict = io.TextIOWrapper(raw, encoding="utf-8", errors="strict")
+        with mock.patch.object(replay_select, "changed_files", lambda *_a: [bad]), \
+                mock.patch.object(replay_select, "select", lambda *_a: ([], {}, f"{bad} is a shared test helper")), \
+                contextlib.redirect_stdout(strict):
+            self.assertEqual(self.R._selected(beliefs, "0" * 40, "Python", beliefs), beliefs)
+            strict.flush()
+        self.assertIn("every Python belief (3): tests/test_caf\\udce9.py is a shared test helper",
+                      raw.getvalue().decode("utf-8"))
+
+    def test_main_prints_the_marker_last_only_when_it_returns(self):
+        # the release job reads a log without this last line as incomplete (.gitlab-ci.yml names the same text)
+        import contextlib
+        import io
+        from unittest import mock
+        self.assertEqual(self.R.FINISHED, "replay_can_fail: main returned")
+        self.assertIn(f'= "{self.R.FINISHED}" ]', (ROOT / ".gitlab-ci.yml").read_text(encoding="utf-8"))
+        out = io.StringIO()
+        with mock.patch.object(self.R, "_main", lambda _a: print("1 of 2 beliefs proven; failures: 1") or 1), \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(self.R.main([]), 1)
+        self.assertEqual(out.getvalue().splitlines()[-1], self.R.FINISHED)
+
+        def crash(_a):
+            print("1 of 2 beliefs proven; failures: 1")
+            raise OSError("no space left on device")
+        out = io.StringIO()
+        with mock.patch.object(self.R, "_main", crash), contextlib.redirect_stdout(out):
+            with self.assertRaises(OSError):
+                self.R.main([])
+        self.assertNotIn(self.R.FINISHED, out.getvalue())
+
+    def test_the_count_and_the_labels_of_one_progress(self):
+        p = self.R._Progress(3)
+        a = p.begin("alpha (green run)")
+        b = p.begin("beta (mutation 1 of 2)")
+        self.assertEqual(p.line(), "progress: 0 of 3 tasks done after 0 s; running: alpha (green run), "
+                                   "beta (mutation 1 of 2)")
+        p.end(a)
+        p.set_total(4)
+        self.assertEqual(p.line(), "progress: 1 of 4 tasks done after 0 s; running: beta (mutation 1 of 2)")
+        p.end(b)
+        self.assertEqual(p.line(), "progress: 2 of 4 tasks done after 0 s; running: nothing")
+
+    def test_close_waits_at_most_5_s(self):
+        class Stuck:
+            timeout = "not joined"
+
+            def is_alive(self):
+                return True
+
+            def join(self, timeout=None):
+                self.timeout = timeout
+        p = self.R._Progress(1)
+        p._thread = Stuck()
+        p.close()
+        self.assertIsInstance(p._thread.timeout, (int, float))
+        self.assertLessEqual(p._thread.timeout, 5)
+        self.assertTrue(p._stop.is_set())
+
+    def test_the_thread_stops_on_close_and_on_a_stop(self):
+        import contextlib
+        import io
+        import time
+        from unittest import mock
+        for how in ("close", "stop"):
+            with self.subTest(how=how):
+                out = io.StringIO()
+                with mock.patch.object(self.R, "PROGRESS_EVERY", 0.01), contextlib.redirect_stdout(out):
+                    p = self.R._Progress(1).start()
+                    end = time.monotonic() + 10
+                    while "progress: " not in out.getvalue() and time.monotonic() < end:
+                        time.sleep(0.005)
+                    if how == "stop":
+                        self.R._STOP.set()
+                        try:
+                            p._thread.join(timeout=1)
+                            self.assertFalse(p._thread.is_alive(), "the stop signal alone ends the thread")
+                        finally:
+                            self.R._STOP.clear()
+                    t0 = time.monotonic()
+                    p.close()
+                    self.assertLess(time.monotonic() - t0, 5)
+                    self.assertFalse(p._thread.is_alive())
+                    printed = out.getvalue()
+                    time.sleep(0.05)
+                self.assertIn("progress: 0 of 1 tasks done", printed)
+                self.assertEqual(out.getvalue(), printed, "no line after the stop")
 
 
 if __name__ == "__main__":

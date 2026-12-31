@@ -18,7 +18,8 @@ _spec = importlib.util.spec_from_file_location("ci_reuse", ROOT / "scripts" / "c
 R = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(R)
 
-TEST_JOBS = ("unit", "unit_python39", "beliefs_can_fail_replay", "harness_claude", "harness_codex")
+# the replay of the Python beliefs is no test job of main since #319: main does not run it, so it records nothing
+TEST_JOBS = ("unit", "unit_python39", "harness_claude", "harness_codex")
 H, C1, C2, C3 = ("a" * 40, "b" * 40, "c" * 40, "d" * 40)
 T, U = ("1" * 40, "2" * 40)
 
@@ -109,7 +110,7 @@ class ReusableTests(unittest.TestCase):
         records["unit"] = self.rec("unit", pipeline=41)
         records["harness_codex"] = self.rec("harness_codex", tree=U)
         jobs, _ = self.run_with(pipeline(), records)
-        self.assertEqual(jobs, ["unit_python39", "beliefs_can_fail_replay", "harness_claude"])
+        self.assertEqual(jobs, ["unit_python39", "harness_claude"])
 
     def test_no_answer_and_a_red_pipeline_reuse_nothing(self):
         records = {j: self.rec(j) for j in TEST_JOBS}
@@ -123,7 +124,7 @@ class ReusableTests(unittest.TestCase):
         records["unit"] = ValueError("no json")
         jobs, _ = self.run_with(pipeline(), records)
         self.assertNotIn("unit", jobs)
-        self.assertEqual(len(jobs), 4)
+        self.assertEqual(len(jobs), len(TEST_JOBS) - 1)
 
 
 class CheckTests(unittest.TestCase):
@@ -176,12 +177,9 @@ class RecordTests(unittest.TestCase):
         cmd = [sys.executable, str(ROOT / "scripts" / "ci_reuse.py"), "record"]
         full = {"kind": "python", "full": True, "beliefs": 676, "of": 676, "sha": head}
         cases = [
-            ("beliefs_can_fail_replay", "replay-scope-python.json", full, True),
-            ("beliefs_can_fail_replay", "replay-scope-python.json", dict(full, full=False, beliefs=23), False),
-            ("beliefs_can_fail_replay", "replay-scope-python.json", dict(full, sha="e" * 40), False),
-            ("beliefs_can_fail_replay", "replay-scope-python.json", dict(full, kind="mod"), False),
-            ("beliefs_can_fail_replay", None, None, False),
             ("harness_claude", "replay-scope-mod.json", dict(full, kind="mod"), True),
+            ("harness_claude", "replay-scope-mod.json", dict(full, kind="mod", sha="e" * 40), False),
+            ("harness_claude", None, None, False),
             ("harness_claude", "replay-scope-mod.json", dict(full, kind="mod", full=False, beliefs=0), False),
             ("harness_claude", "replay-scope-python.json", full, False),
             ("unit", None, None, True),
@@ -205,8 +203,15 @@ class RecordTests(unittest.TestCase):
                             if "replay_can_fail.py" in x and not x.lstrip().startswith("#"))
                 self.assertIn(f"--scope-file {name}", line)
                 self.assertEqual("--mod" in line, kind == "mod")
-        jobs = [m.group(1) for m in re.finditer(r"^([a-z_0-9]+):\n(?:(?!^\S).*\n)*?.*replay_can_fail\.py", ci, re.M)]
-        self.assertEqual(sorted(set(jobs)), sorted(R.SCOPE_OF_JOB), "every job that replays beliefs has a scope")
+        bodies = {m.group(1): m.group(0) for m in re.finditer(r"^([a-z_0-9]+):\n(?:(?!^\S).*\n|\n(?=\s))*", ci, re.M)}
+        replays = {j for j, body in bodies.items() if re.search(r"^\s+(?!#).*replay_can_fail\.py", body, re.M)}
+        self.assertEqual(replays, {"beliefs_can_fail_replay", "beliefs_can_fail_replay_release", "harness_claude"})
+        recording = {j for j in replays if "ci_reuse.py record" in bodies[j]}
+        self.assertEqual(sorted(recording), sorted(R.SCOPE_OF_JOB), "every job that replays and records has a scope")
+        # #319: main runs no replay of the Python beliefs, so neither of its jobs records a pass or checks for one
+        for job in ("beliefs_can_fail_replay", "beliefs_can_fail_replay_release"):
+            self.assertNotIn("ci_reuse.py", bodies[job], job)
+            self.assertNotIn("*reused", bodies[job], job)
 
 
 class DecisionTests(unittest.TestCase):
