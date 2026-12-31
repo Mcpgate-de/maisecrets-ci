@@ -1608,6 +1608,36 @@ class ProgressTests(unittest.TestCase):
         self.assertEqual([x for x in out.splitlines() if not x.startswith("progress: ")], quiet.splitlines())
         self.assertEqual([r[:2] for r in results], [("alpha", True), ("beta", True), ("gamma", False)])
 
+    def test_the_count_of_tasks_drops_when_a_green_run_was_not_green(self):
+        import contextlib
+        import io
+        import re
+        import time
+        from unittest import mock
+
+        def copy(tmp, n):
+            d = Path(tmp) / f"tree-{n}"
+            d.mkdir()
+            return d
+
+        def one(_belief, _proof, _root):
+            time.sleep(0.15)
+            return True, "red under the mutation, green restored", {"x"}
+
+        def kind(bel, *_a):
+            return (self.R.NotGreen.ORDINARY, "red") if bel["belief"] == "gamma" else None
+        out = io.StringIO()
+        with mock.patch.object(self.R, "PROGRESS_EVERY", 0.02), mock.patch.object(self.R, "_tree_copy", copy), \
+                mock.patch.object(self.R, "_baseline_kind", kind), mock.patch.object(self.R, "_replay_one", one), \
+                mock.patch.object(self.R, "_baseline", lambda *_a, **_k: "red here too"), \
+                mock.patch.object(self.R, "_temp_in_tree", lambda: False), contextlib.redirect_stdout(out):
+            results = self.R.replay_all(self.beliefs(), 2)
+        self.assertEqual([(b["belief"], ok) for b, ok, _why in results],
+                         [("alpha", True), ("beta", True), ("gamma", False)])
+        totals = [int(m[2]) for m in (re.fullmatch(self.LINE, x) for x in out.getvalue().splitlines()) if m]
+        # 2 green runs and the 4 mutations of alpha and beta: gamma's 2 mutations never run
+        self.assertEqual(totals[-1], 6, out.getvalue())
+
     def test_the_count_and_the_labels_of_one_progress(self):
         p = self.R._Progress(3)
         a = p.begin("alpha (green run)")
