@@ -509,16 +509,18 @@ beliefs_can_fail_replay:
     - python scripts/replay_can_fail.py $SELECT
 
 # The full replay, once per release: the tag pipeline of a version tag, after verify_release proved the release
-# commit. Exit 1 (a belief failed) is allowed: it blocks no release and no mirror, and the pipeline shows a warning.
-# Any other end (a crash, a usage error, no final count line, a setup that failed) is exit 3 or the runner's own
-# failure, and the job is red. replay-summary.txt holds the exit code, the status (complete or incomplete), each
-# failed belief once and the count; it goes to the job log and to the artifact with the whole log and the scope. The
+# commit. Only exit 4 is allowed: the replay ended with exit 1 and its last count line names failures. It blocks no
+# release and no mirror, and the pipeline shows a warning. Exit 0 needs exit 0 and "failures: 0" on the last count
+# line; any other end is exit 3 (a crash, also after the count line, a usage error, no count line), and a setup that
+# failed keeps its own exit code: the job is red. replay-summary.txt holds the exit code, the status (complete,
+# complete-with-failures or incomplete), each failed belief once and the count; it goes to the job log and to the
+# artifact with the whole log and the scope. The
 # job opens no issue: it runs on the test runner, which gets no credential. The maintainer reads it after each release
 # (docs/REPO-STANDARDS.md). tests/test_mr_scope.py runs this script with a stub replay.
 beliefs_can_fail_replay_release:
   extends: .beliefs_replay
   allow_failure:
-    exit_codes: [1]
+    exit_codes: [4]
   rules:
     - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+$/
   needs: [verify_release]
@@ -528,8 +530,11 @@ beliefs_can_fail_replay_release:
     - |
       { rc=0; python -u scripts/replay_can_fail.py --scope-file replay-scope-python.json 2>&1 || rc=$?; echo "$rc" > replay.rc; } | tee replay.log
       rc=$(cat replay.rc)
-      count=$(grep -E '^[0-9]+ of [0-9]+ beliefs proven; failures: [0-9]+' replay.log | tail -n 1 || true)
-      if [ -n "$count" ] && { [ "$rc" = 0 ] || [ "$rc" = 1 ]; }; then state=complete; code=$rc; else state=incomplete; code=3; fi
+      count=$(grep -E '^[0-9]+ of [0-9]+ beliefs proven' replay.log | tail -n 1 || true)
+      n=$(printf '%s\n' "$count" | sed -nE 's/^[0-9]+ of [0-9]+ beliefs proven; failures: ([0-9]+) \(.*/\1/p')
+      if [ "$rc" = 0 ] && [ "$n" = 0 ]; then state=complete; code=0
+      elif [ "$rc" = 1 ] && [ -n "$n" ] && [ "$n" != 0 ]; then state=complete-with-failures; code=4
+      else state=incomplete; code=3; fi
       {
         echo "full replay of ${CI_COMMIT_TAG:-this commit}: exit $rc"
         echo "status: $state"
@@ -538,7 +543,8 @@ beliefs_can_fail_replay_release:
       } > replay-summary.txt
       cat replay-summary.txt
       exit "$code"
-  # a setup that failed, a timeout or a cancel: the script wrote no status, so the artifact says "incomplete"
+  # a setup that failed: the script wrote no status, so the artifact says "incomplete". After a cancel GitLab uploads
+  # no artifact, and after a timeout this may not run: then only the job log and its status tell
   after_script:
     - |
       if ! grep -q '^status:' replay-summary.txt 2>/dev/null; then

@@ -310,8 +310,11 @@ class RuleTests(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(self._get(name, "resource_group"), "beliefs-replay")
         release = "beliefs_can_fail_replay_release"
-        # a failed belief (exit 1) is a warning; a crash or a replay that did not finish (exit 3) is red
-        self.assertEqual(self._get(release, "allow_failure"), {"exit_codes": [1]})
+        # only a verified failed belief (exit 4) is a warning; a crash, a replay that did not finish (exit 3) or a setup
+        # that failed (pip's own exit 1, in before_script, outside the mapping of the script) is red
+        self.assertEqual(self._get(release, "allow_failure"), {"exit_codes": [4]})
+        self.assertIn("pip install", str(self._get(release, "before_script")))
+        self.assertNotIn("pip install", str(self.doc[release].get("script")))
         # it waits for verify_release alone: nothing it needs may hold the release or wait for a test job
         self.assertEqual(self._get(release, "needs"), ["verify_release"])
         self.assertNotIn("--changed-since", str(self._get(release, "script")))
@@ -396,6 +399,16 @@ class TagReplayScriptTests(unittest.TestCase):
     USAGE = ("usage: replay_can_fail.py [-h]\nreplay_can_fail.py: error: unrecognized arguments\n", 2)
     # a count line, but an exit code the replay never gives with one (a kill after the last line)
     KILLED = ("2 of 2 beliefs proven; failures: 0 (2 job(s))\n", 137)
+    # a crash after a count line without failures: the exit 1 is no failed belief
+    COUNT_THEN_CRASH = ("2 of 2 beliefs proven; failures: 0 (2 job(s))\nTraceback (most recent call last):\n"
+                        "OSError: no space left on device\n", 1)
+    # a count line without "failures:" is no count line of the replay
+    NO_FAILURES = ("2 of 2 beliefs proven\n", 0)
+    # two count lines: only the last one counts
+    TWO_COUNTS_RED = ("2 of 2 beliefs proven; failures: 0 (2 job(s))\n"
+                      "1 of 2 beliefs proven; failures: 1 (2 job(s))\n", 1)
+    TWO_COUNTS_GREEN = ("1 of 2 beliefs proven; failures: 1 (2 job(s))\n"
+                        "2 of 2 beliefs proven; failures: 0 (2 job(s))\n", 0)
 
     @classmethod
     def setUpClass(cls):
@@ -403,8 +416,11 @@ class TagReplayScriptTests(unittest.TestCase):
             import yaml
         except ImportError:
             raise unittest.SkipTest("PyYAML is not installed (CI installs PyYAML)")
-        job = yaml.safe_load(CI)["beliefs_can_fail_replay_release"]
+        doc = yaml.safe_load(CI)
+        job = doc["beliefs_can_fail_replay_release"]
         cls.script, cls.after = "\n".join(job["script"]), "\n".join(job["after_script"])
+        cls.allowed = job["allow_failure"]["exit_codes"]
+        cls.setup = "\n".join(doc[job["extends"]]["before_script"])
 
     def run_job(self, output: str, code: int, script: str | None = None):
         d = Path(tempfile.mkdtemp(prefix="maisecrets-tag-replay-"))
@@ -431,23 +447,55 @@ class TagReplayScriptTests(unittest.TestCase):
         self.assertEqual(args.split(), ["-u", "scripts/replay_can_fail.py", "--scope-file",
                                         "replay-scope-python.json"])
 
-    def test_a_red_replay_names_each_failed_belief_once_and_exits_1(self):
+    def test_a_red_replay_names_each_failed_belief_once_and_exits_4(self):
         r, summary, _args, d = self.run_job(*self.RED)
-        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertEqual(summary, "full replay of v1.2.3: exit 1\nstatus: complete\n"
+        self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
+        self.assertEqual(summary, "full replay of v1.2.3: exit 1\nstatus: complete-with-failures\n"
                                   "[FAIL] b: the owning tests stayed GREEN\n"
                                   "1 of 2 beliefs proven; failures: 1 (2 job(s))\n")
         self.assertEqual((d / "replay.log").read_text(encoding="utf-8"), self.RED[0])
 
+    def test_only_a_verified_failed_belief_is_allowed(self):
+        self.assertEqual(self.allowed, [4])
+        for name, (output, code) in (("green", self.GREEN), ("crash", self.CRASH), ("usage", self.USAGE),
+                                     ("killed", self.KILLED), ("count then crash", self.COUNT_THEN_CRASH),
+                                     ("no failures", self.NO_FAILURES)):
+            with self.subTest(name):
+                self.assertNotIn(self.run_job(output, code)[0].returncode, self.allowed)
+
+    def test_only_the_last_count_line_counts(self):
+        r, summary, _args, _d = self.run_job(*self.TWO_COUNTS_RED)
+        self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
+        self.assertEqual(summary.splitlines()[-1], "1 of 2 beliefs proven; failures: 1 (2 job(s))")
+        r, summary, _args, _d = self.run_job(*self.TWO_COUNTS_GREEN)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(summary.splitlines()[1], "status: complete")
+
     def test_a_replay_that_did_not_finish_is_incomplete_and_exits_3(self):
-        for name, (output, code) in (("crash", self.CRASH), ("usage", self.USAGE), ("killed", self.KILLED)):
+        for name, (output, code) in (("crash", self.CRASH), ("usage", self.USAGE), ("killed", self.KILLED),
+                                     ("count then crash", self.COUNT_THEN_CRASH), ("no failures", self.NO_FAILURES)):
             with self.subTest(name):
                 r, summary, _args, _d = self.run_job(output, code)
                 self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
                 lines = summary.splitlines()
                 self.assertEqual(lines[:2], [f"full replay of v1.2.3: exit {code}", "status: incomplete"])
-                if name != "killed":
+                if name in ("crash", "usage"):
                     self.assertEqual(lines[-1], "no final count line: the replay did not finish")
+
+    def test_a_setup_that_failed_ends_the_job_with_a_code_that_is_not_allowed(self):
+        # the runner runs before_script and script as one bash -eo pipefail; pip fails as it does without a network
+        d = Path(tempfile.mkdtemp(prefix="maisecrets-tag-setup-"))
+        self.addCleanup(shutil.rmtree, d, True)
+        (d / "bin").mkdir()
+        for tool, code in (("apt-get", 0), ("pip", 1), ("python", 0)):
+            (d / "bin" / tool).write_text(f"#!/bin/sh\necho {tool} >> \"{d}/ran.txt\"\nexit {code}\n", encoding="utf-8")
+            (d / "bin" / tool).chmod(0o755)
+        env = {"PATH": f"{d / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}", "CI_COMMIT_TAG": "v1.2.3"}
+        r = subprocess.run(["bash", "-eo", "pipefail", "-c", self.setup + "\n" + self.script], cwd=d, env=env,
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertNotIn(r.returncode, self.allowed)
+        self.assertNotIn("python", (d / "ran.txt").read_text(encoding="utf-8"), "the replay never started")
 
     def test_the_after_script_marks_a_job_that_never_wrote_a_status(self):
         # a setup that failed: no summary at all

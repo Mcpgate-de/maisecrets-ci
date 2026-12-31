@@ -1192,12 +1192,13 @@ def _main(args) -> int:
         for b, ok, why in results:
             if not ok:
                 print(f"failed: {b['belief']}: {why}")
+    if args.scope_file:
+        # after the run: the scope says what ran and was proven, not what was meant to run. Before the count line: a
+        # crash here leaves no count line, and the release job reads that as incomplete
+        _write_scope(args.scope_file, kind, len(beliefs), total, full=full and not failures)
     print(f"{len(beliefs) - failures} of {len(beliefs)} beliefs proven; failures: {failures} ({jobs} job(s))")
     if left:
         print(f"{len(left)} belief(s) of the mod left to --mod, which needs the claude binary (the harness_claude job)")
-    if args.scope_file:
-        # after the run: the scope says what ran and was proven, not what was meant to run
-        _write_scope(args.scope_file, kind, len(beliefs), total, full=full and not failures)
     return 1 if failures else 0
 
 
