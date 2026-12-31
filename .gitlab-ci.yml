@@ -13,7 +13,8 @@
 # mirror (the tested SHA reaches GitHub, whose Actions matrix runs Windows/macOS/Linux),
 # release (waits for that matrix to be green, then tags). Tag pipelines verify the release commit,
 # run no tests (the tree was tested on main), mirror the tag and
-# notify the claude.ai marketplace.
+# notify the claude.ai marketplace. The one exception: the full replay of the Python beliefs runs in the tag pipeline,
+# once per release, and blocks nothing (beliefs_can_fail_replay_release, #319).
 #
 # Release flow (main only, after the tests):
 #   release  derives the next version from the commit subjects since the last
@@ -175,7 +176,7 @@ reuse_mr_result:
   script:
     - rm -f reuse.json
     - apk add --no-cache git python3 >/dev/null
-    - python3 scripts/ci_reuse.py check unit unit_python39 beliefs_can_fail_replay harness_claude harness_codex || true
+    - python3 scripts/ci_reuse.py check unit unit_python39 harness_claude harness_codex || true
   artifacts:
     paths: [reuse.json]
     expire_in: 7 days
@@ -227,7 +228,8 @@ reuse_mr_result:
     # them; the pipeline on main after the release merge request runs every job on the same code
     - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME =~ /^chore\/baseline-/
       when: never
-    # the release merge request (next into main): next is protected (no push, merge only), so each of its commits came
+    # the release merge request (next of this project into main; a branch "next" of a fork is no release merge request
+    # and runs every job): next is protected (no push, merge only), so each of its commits came
     # through a merge request that ran these jobs, and the pipeline on main runs them once more on the merged tree
     # (or reuses the pass of that exact tree, scripts/ci_reuse.py) before the release job, which needs them. The
     # merge request ran them a second time on nearly the same tree,
@@ -235,6 +237,7 @@ reuse_mr_result:
     # into main (a hotfix) runs every job
     - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "main"
         && $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME == "next"
+        && $CI_MERGE_REQUEST_SOURCE_PROJECT_ID == $CI_MERGE_REQUEST_PROJECT_ID
       when: never
     # a merge request into next that changes only measurement results or the format-watch snapshot runs baseline_only
     # instead (scripts/mr_scope.py): 38 merge requests without code used 477 runner minutes in test jobs in 14 days
@@ -245,28 +248,26 @@ reuse_mr_result:
       when: never
     - when: on_success
 
-# The replay and the two harnesses in a merge request into next: only when a path they read changed. A change of
-# docs/, .github/, bench/ or the other scripts alone ran them for nothing (maintainer, 2026-11-07). The release merge
-# request into main skips them, and the pipeline on main runs them always (or reuses
-# the pass of that exact tree, scripts/ci_reuse.py): the release needs them
+# unit_free_threaded and the two harnesses in a merge request into next: only when a path they read changed. A change
+# of docs/, .github/, bench/ or the other scripts alone ran them for nothing (maintainer, 2026-11-07). The release
+# merge request into main skips them, and the pipeline on main runs them always (or reuses the pass of that exact
+# tree, scripts/ci_reuse.py): the release needs them. The replay of a merge request starts on the same paths
+# (*tested_paths, beliefs_can_fail_replay). No schedule runs them: the schedule nightly-replay ran the full replay of
+# the Python and the mod's beliefs each night on next until #319 (12 runner hours in December, no product defect).
 .tested_when_changed:
   rules:
     - if: $CI_COMMIT_TAG
       when: never
-    # The schedule nightly-replay (MAISECRETS_SCHEDULE=nightly-replay, on next, each night) runs the jobs that set
-    # NIGHTLY_REPLAY, the full replay of the Python beliefs and of the mod's: a test that lost its bite through a file
-    # the selection of a merge request did not name shows within a day, not only at the next release. Its failed
-    # pipeline is the notice.
-    - if: $CI_PIPELINE_SOURCE == "schedule" && $MAISECRETS_SCHEDULE == "nightly-replay" && $NIGHTLY_REPLAY == "true"
     - if: $CI_PIPELINE_SOURCE == "schedule"
       when: never
     - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME =~ /^chore\/baseline-/
       when: never
     - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "main"
         && $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME == "next"
+        && $CI_MERGE_REQUEST_SOURCE_PROJECT_ID == $CI_MERGE_REQUEST_PROJECT_ID
       when: never
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-      changes:
+      changes: &tested_paths
         - maisecrets/**/*
         - hooks/**/*
         - claude-mod/**/*
@@ -304,14 +305,13 @@ reuse_mr_result:
   rules:
     - if: $CI_COMMIT_TAG
       when: never
-    # the nightly-replay schedule: as in .tested_when_changed
-    - if: $CI_PIPELINE_SOURCE == "schedule" && $MAISECRETS_SCHEDULE == "nightly-replay" && $NIGHTLY_REPLAY == "true"
     - if: $CI_PIPELINE_SOURCE == "schedule"
       when: never
     - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME =~ /^chore\/baseline-/
       when: never
     - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "main"
         && $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME == "next"
+        && $CI_MERGE_REQUEST_SOURCE_PROJECT_ID == $CI_MERGE_REQUEST_PROJECT_ID
       when: never
     # a merge request into next: the tests/ part narrowed, and nothing else starts it there
     - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "next"
@@ -453,9 +453,9 @@ unit_free_threaded:
 
 # The beliefs a merge request into next replays: those whose mutated file, runner test file or own file the change
 # touches (scripts/replay_select.py, the selection M1+ of #122). Every belief runs for a change of a shared test
-# helper or test data, of the replay or of this file, on main (the release needs it) and every night on next (the
-# schedule nightly-replay). A partial run writes a scope that scripts/ci_reuse.py refuses to record, so main never
-# reuses it. No base (a fetch that fails) is every belief.
+# helper or test data (rare), and when the job cannot fetch the base (no base is every belief). A change of the
+# replay or of this file selects no belief by itself (#319). A partial run of the mod's replay writes a scope that
+# scripts/ci_reuse.py refuses to record, so main never reuses it.
 .replay_selection: &replay_selection |
   SELECT=""
   if [ "${CI_PIPELINE_SOURCE:-}" = "merge_request_event" ] && [ "${CI_MERGE_REQUEST_TARGET_BRANCH_NAME:-}" = "next" ]; then
@@ -463,25 +463,41 @@ unit_free_threaded:
     if [ -n "$BASE" ] && git fetch --quiet origin "$BASE"; then SELECT="--changed-since $BASE"; else echo "selection M1+: every belief: no base commit of the merge request here"; fi
   fi
 
-beliefs_can_fail_replay:
+# The replay of the Python beliefs runs in two places (#319, maintainer 2026-12-31: 347 runs from 2026-12-03 to
+# 2026-12-31 took 90 runner hours, 25 were red, none showed a product defect, 3 showed a test gap; the 45 full runs
+# were a change of this file in a merge request, 36 h, the nightly schedule on next, 12 h, and main, 7 h):
+#   beliefs_can_fail_replay          a merge request: the selection of its change, and it blocks the merge
+#   beliefs_can_fail_replay_release  the tag pipeline of a release: every belief, once, and it blocks nothing
+# Neither runs on main, so the release waits for no replay. One replay at a time across all pipelines
+# (resource_group): two at once put 32 workers on 20 CPUs and timed out (#317).
+.beliefs_replay:
   stage: test
-  extends: .tested_when_changed
-  # starts at once, beside the validate stage: the tests do not need its jobs (release needs every job, mirror its
-  # own list, as before)
-  needs: *needs_reuse
-  artifacts: *tested_record
-  variables:
-    NIGHTLY_REPLAY: "true"   # the schedule nightly-replay runs this job (.tested_when_changed)
+  needs: []
+  resource_group: beliefs-replay
   # every baseline and mutation of the job; a run cut at RUN_TIMEOUT gives no verdict (#276)
   timeout: 3h
   # every belief in beliefs/*.toml: the owning tests go green, the guarded code is mutated as
   # declared, the tests must go red, the file is restored. A test that stays green under the
   # mutation does not carry the control it claims (borrowed from the ai-gateway beliefs layer)
-  script:
-    - *reused
+  before_script:
     - apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends git procps >/dev/null
     # the frontmatter belief runs the YAML test: without PyYAML it skips, and a skip is no evidence
     - pip install --quiet --disable-pip-version-check pyyaml==6.0.3
+
+beliefs_can_fail_replay:
+  extends: .beliefs_replay
+  # a merge request only (no rule names main, a tag or a schedule), on the paths of .tested_when_changed; not the
+  # release merge request (next into main) and not a baseline. A hotfix into main replays every belief (the selection
+  # serves a merge request into next)
+  rules:
+    - if: $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME =~ /^chore\/baseline-/
+      when: never
+    - if: $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "main" && $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME == "next"
+        && $CI_MERGE_REQUEST_SOURCE_PROJECT_ID == $CI_MERGE_REQUEST_PROJECT_ID
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes: *tested_paths
+  script:
     # a report, no gate: the mission parts this merge request touches (scripts/mission_touch.py); the base is the
     # target branch tip, as in baseline_only, because a merged-results pipeline tests the merge commit
     - |
@@ -490,8 +506,57 @@ beliefs_can_fail_replay:
         python scripts/mission_touch.py "$BASE" HEAD || echo "mission_touch.py failed"
       fi
     - *replay_selection
-    - python scripts/replay_can_fail.py $SELECT --scope-file replay-scope-python.json
-    - python scripts/ci_reuse.py record
+    - python scripts/replay_can_fail.py $SELECT
+
+# The full replay, once per release: the tag pipeline of a version tag, after verify_release proved the release
+# commit. Only exit 4 is allowed: the replay ended with exit 1, its last count line names failures, and the log ends
+# with the marker of main(). It blocks no release and no mirror, and the pipeline shows a warning. Exit 0 needs exit
+# 0, "failures: 0" on the last count line and the marker; any other end is exit 3 (a crash, also after the count line, a usage error, no count line), and a setup that
+# failed keeps its own exit code: the job is red. replay-summary.txt holds the exit code, the status (complete,
+# complete-with-failures or incomplete), each failed belief once and the count; it goes to the job log and to the
+# artifact with the whole log and the scope. The
+# job opens no issue: it runs on the test runner, which gets no credential. The maintainer reads it after each release
+# (docs/REPO-STANDARDS.md). tests/test_mr_scope.py runs this script with a stub replay.
+beliefs_can_fail_replay_release:
+  extends: .beliefs_replay
+  allow_failure:
+    exit_codes: [4]
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+$/
+  needs: [verify_release]
+  script:
+    # the log goes to the job log as it runs (with a progress line about every minute) and to replay.log; the exit
+    # code of the replay, not of tee, decides the job (`|| rc=$?`: the runner's errexit would end the group first)
+    - |
+      { rc=0; python -u scripts/replay_can_fail.py --scope-file replay-scope-python.json 2>&1 || rc=$?; echo "$rc" > replay.rc; } | tee replay.log
+      rc=$(cat replay.rc)
+      count=$(grep -E '^[0-9]+ of [0-9]+ beliefs proven' replay.log | tail -n 1 || true)
+      n=$(printf '%s\n' "$count" | sed -nE 's/^[0-9]+ of [0-9]+ beliefs proven; failures: ([0-9]+) \(.*/\1/p')
+      # the marker that main() prints last when it returns: without it the run crashed, also after a count line
+      if [ "$(tail -n 1 replay.log)" = "replay_can_fail: main returned" ]; then fin=yes; else fin=no; fi
+      if [ "$fin" = yes ] && [ "$rc" = 0 ] && [ "$n" = 0 ]; then state=complete; code=0
+      elif [ "$fin" = yes ] && [ "$rc" = 1 ] && [ -n "$n" ] && [ "$n" != 0 ]; then state=complete-with-failures; code=4
+      else state=incomplete; code=3; fi
+      {
+        echo "full replay of ${CI_COMMIT_TAG:-this commit}: exit $rc"
+        echo "status: $state"
+        grep -E '^\[FAIL\] ' replay.log || true
+        echo "${count:-no final count line: the replay did not finish}"
+      } > replay-summary.txt
+      cat replay-summary.txt
+      exit "$code"
+  # a setup that failed: the script wrote no status, so the artifact says "incomplete". After a cancel GitLab uploads
+  # no artifact, and after a timeout this may not run: then only the job log and its status tell
+  after_script:
+    - |
+      if ! grep -q '^status:' replay-summary.txt 2>/dev/null; then
+        echo "status: incomplete (the replay did not finish)" >> replay-summary.txt
+        cat replay-summary.txt
+      fi
+  artifacts:
+    when: always
+    paths: [replay.log, replay-summary.txt, replay-scope-python.json]
+    expire_in: 90 days
 
 # The hook harness: a real Claude Code / Codex binary, a fake upstream, every request body
 # scanned for the marker. Both run with an empty HOME and a dummy key: the fake upstream
@@ -508,7 +573,6 @@ harness_claude:
     CLAUDE_CODE_VERSION: "2.1.330"   # 2.1.300 checks updatedInput like model input, 2.1.301 narrows a mod .catch; the entry needs command.run's isTextDisplayOnly
     ANTHROPIC_API_KEY: "sk-ant-dummy-for-the-fake-upstream-000000000000"
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
-    NIGHTLY_REPLAY: "true"   # the schedule nightly-replay runs this job (.harness_when_changed)
   script:
     - *reused
     - npm install --global --no-fund --no-audit "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
@@ -705,8 +769,8 @@ format_watch:
   interruptible: false
   allow_failure: false
   rules:
-    # the release-codex schedule runs release_codex alone, the nightly-replay schedule the replay (and renovate only
-    # if it sets RENOVATE_RUN, which it does not)
+    # the release-codex schedule runs release_codex alone, the nightly-replay schedule nothing since #319 (and
+    # renovate only if it sets RENOVATE_RUN, which it does not)
     - if: $CI_PIPELINE_SOURCE == "schedule" && $MAISECRETS_SCHEDULE =~ /^(release-codex|nightly-replay)$/
       when: never
     - if: $CI_PIPELINE_SOURCE == "schedule"
@@ -759,8 +823,8 @@ coverage_drift:
   stage: validate
   interruptible: false
   rules:
-    # the release-codex schedule runs release_codex alone, the nightly-replay schedule the replay (and renovate only
-    # if it sets RENOVATE_RUN, which it does not)
+    # the release-codex schedule runs release_codex alone, the nightly-replay schedule nothing since #319 (and
+    # renovate only if it sets RENOVATE_RUN, which it does not)
     - if: $CI_PIPELINE_SOURCE == "schedule" && $MAISECRETS_SCHEDULE =~ /^(release-codex|nightly-replay)$/
       when: never
     - if: $CI_PIPELINE_SOURCE == "schedule"
@@ -787,8 +851,8 @@ format_intake:
   stage: validate
   interruptible: false
   rules:
-    # the release-codex schedule runs release_codex alone, the nightly-replay schedule the replay (and renovate only
-    # if it sets RENOVATE_RUN, which it does not)
+    # the release-codex schedule runs release_codex alone, the nightly-replay schedule nothing since #319 (and
+    # renovate only if it sets RENOVATE_RUN, which it does not)
     - if: $CI_PIPELINE_SOURCE == "schedule" && $MAISECRETS_SCHEDULE =~ /^(release-codex|nightly-replay)$/
       when: never
     - if: $CI_PIPELINE_SOURCE == "schedule"
@@ -843,7 +907,8 @@ release:
   rules:
     # not on the release commit itself (pushed with ci.skip anyway), not on tags, not on schedules
     - if: $CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_MESSAGE !~ /^chore\(release\):/
-  needs: [manifests, plugin_validate, commit_format, no_secrets_in_tree, lint, tree_types, unit, unit_python39, beliefs_can_fail_replay, harness_claude, harness_codex, unit_free_threaded, mirror]
+  # no replay of the beliefs: it runs after the tag, in the tag pipeline, and blocks nothing (#319)
+  needs: [manifests, plugin_validate, commit_format, no_secrets_in_tree, lint, tree_types, unit, unit_python39, harness_claude, harness_codex, unit_free_threaded, mirror]
   variables:
     GIT_DEPTH: "0"
   script:
