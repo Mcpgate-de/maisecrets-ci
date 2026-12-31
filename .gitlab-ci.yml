@@ -482,11 +482,10 @@ unit_free_threaded:
 
 beliefs_can_fail_replay:
   extends: .beliefs_replay
-  # a merge request only, on the paths of .tested_when_changed; not the release merge request (next into main) and
-  # not a baseline. A hotfix into main replays every belief (the selection serves a merge request into next)
+  # a merge request only (no rule names main, a tag or a schedule), on the paths of .tested_when_changed; not the
+  # release merge request (next into main) and not a baseline. A hotfix into main replays every belief (the selection
+  # serves a merge request into next)
   rules:
-    - if: $CI_PIPELINE_SOURCE != "merge_request_event"
-      when: never
     - if: $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME =~ /^chore\/baseline-/
       when: never
     - if: $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "main" && $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME == "next"

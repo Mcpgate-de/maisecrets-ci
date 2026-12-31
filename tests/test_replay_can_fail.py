@@ -1664,7 +1664,8 @@ class ProgressTests(unittest.TestCase):
                     if how == "stop":
                         self.R._STOP.set()
                         try:
-                            p._thread.join(timeout=5)
+                            p._thread.join(timeout=1)
+                            self.assertFalse(p._thread.is_alive(), "the stop signal alone ends the thread")
                         finally:
                             self.R._STOP.clear()
                     t0 = time.monotonic()

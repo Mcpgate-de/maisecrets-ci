@@ -207,9 +207,8 @@ class ListingManifestTests(unittest.TestCase):
         self.assertIn("extends: .tested_before_the_tag", jobs["unit"])
         self.assertIn("extends: .tested_when_changed", jobs["unit_free_threaded"])
         # the replay of a merge request: its own rules, never on main, a tag or a schedule (#319)
-        self.assertIn('- if: $CI_PIPELINE_SOURCE != "merge_request_event"\n      when: never',
+        self.assertIn('- if: $CI_PIPELINE_SOURCE == "merge_request_event"\n      changes: *tested_paths',
                       jobs["beliefs_can_fail_replay"])
-        self.assertIn("changes: *tested_paths", jobs["beliefs_can_fail_replay"])
         # the harnesses: the same rules, a narrower tests/ part (tests/test_harness_rule.py compares them)
         for name in ("harness_claude", "harness_codex"):
             self.assertIn("extends: .harness_when_changed", jobs[name], name)
