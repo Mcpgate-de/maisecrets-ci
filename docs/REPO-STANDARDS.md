@@ -52,8 +52,10 @@ and OpenAI plugin directories.
 - The replay of the beliefs (#319). A merge request replays the beliefs that its change can touch
   (`scripts/replay_select.py`), also when it changes `.gitlab-ci.yml` or the replay itself, and a failed belief blocks
   the merge. The full replay of the Python beliefs runs once after each release, in the tag pipeline
-  (`beliefs_can_fail_replay_release`). It is allowed to fail, so it blocks no release, and it writes its summary to
-  the job log and to the artifact `replay-summary.txt`; the release checklist reads it. `main` and the schedules run
+  (`beliefs_can_fail_replay_release`). A failed belief (exit 1) is a warning, so it blocks no release; a replay that
+  did not finish fails the job (exit 3). Its summary (exit code, `status: complete` or `incomplete`, each failed belief,
+  the count) is in the job log and in the artifact `replay-summary.txt`. The maintainer reads the job after each
+  release, and a red or incomplete result becomes an issue before the next release. `main` and the schedules run
   no replay of the Python beliefs (the mod's beliefs still replay in `harness_claude` on `main`). One replay runs at a
   time across all pipelines (`resource_group: beliefs-replay`): two at once put 32 workers on 20 CPUs and timed out
   (#317). Why: from 2026-12-03 to 2026-12-31 the job ran 347 times for 90 runner hours; 25 runs were red, none for a

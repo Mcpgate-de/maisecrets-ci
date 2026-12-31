@@ -7,7 +7,9 @@ Run: python3 -m unittest tests.test_mr_scope -v
 """
 from __future__ import annotations
 
+import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -308,11 +310,14 @@ class RuleTests(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(self._get(name, "resource_group"), "beliefs-replay")
         release = "beliefs_can_fail_replay_release"
-        self.assertIs(self._get(release, "allow_failure"), True)
+        # a failed belief (exit 1) is a warning; a crash or a replay that did not finish (exit 3) is red
+        self.assertEqual(self._get(release, "allow_failure"), {"exit_codes": [1]})
+        # it waits for verify_release alone: nothing it needs may hold the release or wait for a test job
+        self.assertEqual(self._get(release, "needs"), ["verify_release"])
         self.assertNotIn("--changed-since", str(self._get(release, "script")))
         self.assertIn("replay-summary.txt", self._get(release, "artifacts")["paths"])
         self.assertEqual(self._get(release, "artifacts").get("when"), "always")
-        self.assertIsNot(self._get("beliefs_can_fail_replay", "allow_failure"), True, "a merge request's replay blocks")
+        self.assertIsNone(self._get("beliefs_can_fail_replay", "allow_failure"), "a merge request's replay blocks")
         # nothing waits for a replay: not the release, not the mirror, not any job of the tag pipeline
         for name, job in self.doc.items():
             needs = job.get("needs") if isinstance(job, dict) else None
@@ -373,6 +378,87 @@ class RuleTests(unittest.TestCase):
         self.assertIn('BASE="${CI_MERGE_REQUEST_TARGET_BRANCH_SHA:-$CI_MERGE_REQUEST_DIFF_BASE_SHA}"', job)
         self.assertLess(job.index('git fetch --quiet origin "$BASE"'), job.index('git cat-file -e "$BASE^{commit}"'))
         self.assertLess(job.index('git cat-file -e "$BASE^{commit}"'), job.index('mr_scope.py check "$BASE"'))
+
+
+@unittest.skipIf(os.name == "nt" or not shutil.which("bash"), "the job script is a bash script of the runner")
+class TagReplayScriptTests(unittest.TestCase):
+    """The script and after_script of beliefs_can_fail_replay_release, run as the runner runs them (bash -eo
+    pipefail), with a stub in place of the replay: the exit code and replay-summary.txt for each way it can end."""
+
+    GREEN = ("[OK ] a: red under the mutation, green restored\n"
+             "2 of 2 beliefs proven; failures: 0 (2 job(s))\n", 0)
+    # a parallel run prints a failed belief twice: its result line and a "failed:" line at the end
+    RED = ("[FAIL] b: the owning tests stayed GREEN\nprogress: 1 of 2 tasks done after 60 s; running: a (green run)\n"
+           "[OK ] a: red under the mutation, green restored\nfailed: b: the owning tests stayed GREEN\n"
+           "1 of 2 beliefs proven; failures: 1 (2 job(s))\n", 1)
+    CRASH = ("[OK ] a: red under the mutation, green restored\nTraceback (most recent call last):\n"
+             "RuntimeError: no copy of the tree is left to replay in\n", 1)
+    USAGE = ("usage: replay_can_fail.py [-h]\nreplay_can_fail.py: error: unrecognized arguments\n", 2)
+    # a count line, but an exit code the replay never gives with one (a kill after the last line)
+    KILLED = ("2 of 2 beliefs proven; failures: 0 (2 job(s))\n", 137)
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            import yaml
+        except ImportError:
+            raise unittest.SkipTest("PyYAML is not installed (CI installs PyYAML)")
+        job = yaml.safe_load(CI)["beliefs_can_fail_replay_release"]
+        cls.script, cls.after = "\n".join(job["script"]), "\n".join(job["after_script"])
+
+    def run_job(self, output: str, code: int, script: str | None = None):
+        d = Path(tempfile.mkdtemp(prefix="maisecrets-tag-replay-"))
+        self.addCleanup(shutil.rmtree, d, True)
+        (d / "bin").mkdir()
+        (d / "out.txt").write_text(output, encoding="utf-8")
+        stub = d / "bin" / "python"
+        stub.write_text(f'#!/bin/sh\necho "$@" > "{d}/args.txt"\ncat "{d}/out.txt"\nexit {code}\n', encoding="utf-8")
+        stub.chmod(0o755)
+        env = {"PATH": f"{d / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}", "CI_COMMIT_TAG": "v1.2.3"}
+        r = subprocess.run(["bash", "-eo", "pipefail", "-c", self.script if script is None else script], cwd=d,
+                           env=env, capture_output=True, text=True, timeout=60)
+        summary = (d / "replay-summary.txt").read_text(encoding="utf-8") if (d / "replay-summary.txt").exists() else ""
+        args = (d / "args.txt").read_text(encoding="utf-8") if (d / "args.txt").exists() else ""
+        return r, summary, args, d
+
+    def test_a_green_replay_is_complete_and_exits_0(self):
+        r, summary, args, _d = self.run_job(*self.GREEN)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(summary, "full replay of v1.2.3: exit 0\nstatus: complete\n"
+                                  "2 of 2 beliefs proven; failures: 0 (2 job(s))\n")
+        self.assertIn(summary, r.stdout, "the summary goes to the job log")
+        self.assertIn("2 of 2 beliefs proven", r.stdout, "the whole log goes to the job log as it runs")
+        self.assertEqual(args.split(), ["-u", "scripts/replay_can_fail.py", "--scope-file",
+                                        "replay-scope-python.json"])
+
+    def test_a_red_replay_names_each_failed_belief_once_and_exits_1(self):
+        r, summary, _args, d = self.run_job(*self.RED)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(summary, "full replay of v1.2.3: exit 1\nstatus: complete\n"
+                                  "[FAIL] b: the owning tests stayed GREEN\n"
+                                  "1 of 2 beliefs proven; failures: 1 (2 job(s))\n")
+        self.assertEqual((d / "replay.log").read_text(encoding="utf-8"), self.RED[0])
+
+    def test_a_replay_that_did_not_finish_is_incomplete_and_exits_3(self):
+        for name, (output, code) in (("crash", self.CRASH), ("usage", self.USAGE), ("killed", self.KILLED)):
+            with self.subTest(name):
+                r, summary, _args, _d = self.run_job(output, code)
+                self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+                lines = summary.splitlines()
+                self.assertEqual(lines[:2], [f"full replay of v1.2.3: exit {code}", "status: incomplete"])
+                if name != "killed":
+                    self.assertEqual(lines[-1], "no final count line: the replay did not finish")
+
+    def test_the_after_script_marks_a_job_that_never_wrote_a_status(self):
+        # a setup that failed: no summary at all
+        _r, summary, _args, _d = self.run_job("", 0, script=self.after)
+        self.assertEqual(summary, "status: incomplete (the replay did not finish)\n")
+        # after a finished script it changes nothing
+        r, summary, _args, d = self.run_job(*self.GREEN)
+        r2 = subprocess.run(["bash", "-eo", "pipefail", "-c", self.after], cwd=d, capture_output=True, text=True,
+                            timeout=60)
+        self.assertEqual(r2.returncode, 0)
+        self.assertEqual((d / "replay-summary.txt").read_text(encoding="utf-8"), summary)
 
 
 class ReaderTests(unittest.TestCase):

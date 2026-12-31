@@ -509,13 +509,16 @@ beliefs_can_fail_replay:
     - python scripts/replay_can_fail.py $SELECT
 
 # The full replay, once per release: the tag pipeline of a version tag, after verify_release proved the release
-# commit. allow_failure: a red replay blocks no release and no mirror, and the pipeline shows it as a warning. The
-# summary (each failed belief and the count) goes to the job log and to replay-summary.txt; the whole log and the
-# scope go to the artifact. The job opens no issue: it runs on the test runner, which gets no credential, and the
-# release checklist reads it.
+# commit. Exit 1 (a belief failed) is allowed: it blocks no release and no mirror, and the pipeline shows a warning.
+# Any other end (a crash, a usage error, no final count line, a setup that failed) is exit 3 or the runner's own
+# failure, and the job is red. replay-summary.txt holds the exit code, the status (complete or incomplete), each
+# failed belief once and the count; it goes to the job log and to the artifact with the whole log and the scope. The
+# job opens no issue: it runs on the test runner, which gets no credential. The maintainer reads it after each release
+# (docs/REPO-STANDARDS.md). tests/test_mr_scope.py runs this script with a stub replay.
 beliefs_can_fail_replay_release:
   extends: .beliefs_replay
-  allow_failure: true
+  allow_failure:
+    exit_codes: [1]
   rules:
     - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+$/
   needs: [verify_release]
@@ -524,11 +527,24 @@ beliefs_can_fail_replay_release:
     # code of the replay, not of tee, decides the job (`|| rc=$?`: the runner's errexit would end the group first)
     - |
       { rc=0; python -u scripts/replay_can_fail.py --scope-file replay-scope-python.json 2>&1 || rc=$?; echo "$rc" > replay.rc; } | tee replay.log
-      status=$(cat replay.rc)
-      grep -E '^(\[FAIL\]|failed: |[0-9]+ of [0-9]+ beliefs proven)' replay.log > replay-summary.txt || true
-      echo "summary of the full replay of $CI_COMMIT_TAG (exit $status):"
+      rc=$(cat replay.rc)
+      count=$(grep -E '^[0-9]+ of [0-9]+ beliefs proven; failures: [0-9]+' replay.log | tail -n 1 || true)
+      if [ -n "$count" ] && { [ "$rc" = 0 ] || [ "$rc" = 1 ]; }; then state=complete; code=$rc; else state=incomplete; code=3; fi
+      {
+        echo "full replay of ${CI_COMMIT_TAG:-this commit}: exit $rc"
+        echo "status: $state"
+        grep -E '^\[FAIL\] ' replay.log || true
+        echo "${count:-no final count line: the replay did not finish}"
+      } > replay-summary.txt
       cat replay-summary.txt
-      exit "$status"
+      exit "$code"
+  # a setup that failed, a timeout or a cancel: the script wrote no status, so the artifact says "incomplete"
+  after_script:
+    - |
+      if ! grep -q '^status:' replay-summary.txt 2>/dev/null; then
+        echo "status: incomplete (the replay did not finish)" >> replay-summary.txt
+        cat replay-summary.txt
+      fi
   artifacts:
     when: always
     paths: [replay.log, replay-summary.txt, replay-scope-python.json]
