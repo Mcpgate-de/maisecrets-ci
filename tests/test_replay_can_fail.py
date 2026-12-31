@@ -1644,6 +1644,81 @@ class ProgressTests(unittest.TestCase):
         self.assertEqual([x for x in self.missed if "mutation" in x], [])
         self.assertEqual(int(self.lines(out)[-1][2]), 6, out)
 
+    def test_a_serial_replay_prints_the_progress_line_too(self):
+        # one job: each belief is one task; each stub replay waits (at most 10 s) for a line that names it
+        import contextlib
+        import io
+        import time
+        from unittest import mock
+
+        def run(every: float, held: bool):
+            out, missed = io.StringIO(), []
+
+            def replay(b, _root, green=None):
+                label = f"{b['belief']} (green run and {len(b['proof'])} mutation(s))"
+                end = time.monotonic() + 10
+                while held and not any(x.startswith("progress: 1 of 3" if b["belief"] == "beta" else "progress: ")
+                                       and label in x for x in out.getvalue().splitlines()):
+                    if time.monotonic() > end:
+                        missed.append(label)
+                        break
+                    time.sleep(0.005)
+                return b["belief"] != "gamma", "why"
+            with mock.patch.object(self.R, "PROGRESS_EVERY", every), mock.patch.object(self.R, "replay", replay), \
+                    contextlib.redirect_stdout(out):
+                results = self.R.replay_all(self.beliefs(), 1)
+            return [(b["belief"], ok, why) for b, ok, why in results], out.getvalue(), missed
+        quiet_results, quiet, _ = run(1000.0, held=False)
+        results, out, missed = run(0.01, held=True)
+        self.assertEqual(missed, [])
+        self.assertEqual({int(m[2]) for m in self.lines(out)}, {3})
+        self.assertIn("progress: 1 of 3 tasks done", out)
+        self.assertIn("running: beta (green run and 1 mutation(s))", out)
+        self.assertEqual(results, quiet_results)
+        self.assertEqual([r[:2] for r in results], [("alpha", True), ("beta", True), ("gamma", False)])
+        self.assertEqual([x for x in out.splitlines() if not x.startswith("progress: ")], quiet.splitlines())
+        import threading
+        self.assertEqual([t for t in threading.enumerate() if t.name == "replay-progress"], [], "closed on return")
+
+    def test_a_crash_of_the_scope_write_leaves_no_count_line(self):
+        # the release job reads a missing count line as incomplete: the scope is written before the count line
+        import contextlib
+        import io
+        from unittest import mock
+        beliefs, out = self.beliefs(), io.StringIO()
+
+        def fail(*_a, **_k):
+            raise OSError("no space left on device")
+        with mock.patch.object(self.R, "load", lambda: beliefs), \
+                mock.patch.object(self.R, "replay_all", lambda bs, _j: [(b, True, "ok") for b in bs]), \
+                mock.patch.object(self.R, "_write_scope", fail), contextlib.redirect_stdout(out):
+            with self.assertRaises(OSError):
+                self.R._main(self.R.argparse.Namespace(belief=None, list=False, jobs=1, mod=False, changed_since=None,
+                                                       scope_file="scope.json"))
+        self.assertNotIn("beliefs proven", out.getvalue())
+        self.assertIn("[OK ] alpha: ok", out.getvalue())
+
+    def test_the_selection_log_prints_a_path_that_is_no_utf_8(self):
+        import contextlib
+        import io
+        from unittest import mock
+        import replay_select
+        bad = "tests/test_caf\udce9.py"
+        beliefs = self.beliefs()
+        raw = io.BytesIO()
+        strict = io.TextIOWrapper(raw, encoding="utf-8", errors="strict")
+        picked = ([beliefs[0]], {"alpha": [f"{bad} changed"]}, "")
+        with mock.patch.object(replay_select, "changed_files", lambda *_a: [bad]), \
+                mock.patch.object(replay_select, "select", lambda *_a: picked), \
+                mock.patch.object(replay_select, "capped", lambda *_a: [f"{bad} is the mutated file of 9 controls"]), \
+                contextlib.redirect_stdout(strict):
+            chosen = self.R._selected(beliefs, "0" * 40, "Python", beliefs)
+            strict.flush()
+        self.assertEqual(chosen, [beliefs[0]])
+        text = raw.getvalue().decode("utf-8")
+        self.assertIn("tests/test_caf\\udce9.py is the mutated file of 9 controls", text)
+        self.assertIn("alpha: tests/test_caf\\udce9.py changed", text)
+
     def test_the_count_and_the_labels_of_one_progress(self):
         p = self.R._Progress(3)
         a = p.begin("alpha (green run)")

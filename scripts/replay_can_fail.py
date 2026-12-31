@@ -940,7 +940,17 @@ def replay_all(beliefs: list[dict], jobs: int) -> list[tuple[dict, bool, str]]:
             print("the temporary folder is inside this tree; the replay runs here, one mutation after the other",
                   file=sys.stderr, flush=True)
         green = _green_suite(ROOT) if many_mod else None
-        return [(b, *replay(b, ROOT, green=green)) for b in beliefs]
+        progress, out = _Progress(len(beliefs)).start(), []   # here a task is a whole belief
+        try:
+            for b in beliefs:
+                key = progress.begin(f"{b['belief']} (green run and {len(proofs_of(b))} mutation(s))")
+                try:
+                    out.append((b, *replay(b, ROOT, green=green)))
+                finally:
+                    progress.end(key)
+        finally:
+            progress.close()
+        return out
     import itertools
     import queue
     import tempfile
@@ -1107,10 +1117,12 @@ def _selected(beliefs: list[dict], base: str, kind: str, population: list[dict])
         return beliefs
     print(f"selection M1+: {len(chosen)} of {len(beliefs)} {kind} beliefs; {len(changed)} file(s) changed since "
           f"{base[:12]}")
+    def safe(text: str) -> str:   # a path that is no UTF-8 (a surrogate) prints escaped, also on a strict stdout
+        return text.encode("utf-8", "backslashreplace").decode("utf-8")
     for line in replay_select.capped(population, set(changed)):
-        print(f"  {line}")
+        print(safe(f"  {line}"))
     for b in chosen:
-        print(f"  {b['belief']}: {'; '.join(why[b['belief']])}")
+        print(safe(f"  {b['belief']}: {'; '.join(why[b['belief']])}"))
     # at once: a job that is cancelled or times out keeps its log only up to the last flush
     sys.stdout.flush()
     return chosen
