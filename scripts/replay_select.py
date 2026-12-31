@@ -38,6 +38,7 @@ ran every belief of the mod (the scope file, replay_can_fail.py --scope-file).
 from __future__ import annotations
 
 import ast
+import os
 import subprocess
 from pathlib import Path
 
@@ -50,10 +51,11 @@ MAX_CONTROLS_PER_FILE = 5
 
 def changed_files(base: str, root: Path) -> list[str]:
     """The paths that differ between ``base`` and HEAD, both sides of a rename. Raises on any git failure: the caller
-    then replays every belief."""
-    out = subprocess.run(["git", "diff", "--name-only", "--no-renames", base, "HEAD"], cwd=root,
-                         capture_output=True, text=True, check=True, timeout=120).stdout
-    return [line for line in out.splitlines() if line]
+    then replays every belief. -z: without it git quotes a path with a byte outside ASCII ("tests/caf\\303\\251.py"),
+    and the quoted form matches no belief and no rule (Gate A, #319)."""
+    out = subprocess.run(["git", "diff", "--name-only", "--no-renames", "-z", base, "HEAD"], cwd=root,
+                         capture_output=True, check=True, timeout=120).stdout
+    return [os.fsdecode(p) for p in out.split(b"\0") if p]
 
 
 def is_test_module(path: str) -> bool:
