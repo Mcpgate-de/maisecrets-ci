@@ -49,6 +49,16 @@ and OpenAI plugin directories.
   GitLab for its last pipeline (green, on that commit, a merge request ref) and reads the record of each job from
   that ref. A job ends at once only when the record names the job, the commit, the tree and that pipeline. A
   missing or odd answer is no reuse, and the job runs its tests. Release, mirror and notify do not change.
+- The replay of the beliefs (#319). A merge request replays the beliefs that its change can touch
+  (`scripts/replay_select.py`), also when it changes `.gitlab-ci.yml` or the replay itself, and a failed belief blocks
+  the merge. The full replay of the Python beliefs runs once after each release, in the tag pipeline
+  (`beliefs_can_fail_replay_release`). It is allowed to fail, so it blocks no release, and it writes its summary to
+  the job log and to the artifact `replay-summary.txt`; the release checklist reads it. `main` and the schedules run
+  no replay of the Python beliefs (the mod's beliefs still replay in `harness_claude` on `main`). One replay runs at a
+  time across all pipelines (`resource_group: beliefs-replay`): two at once put 32 workers on 20 CPUs and timed out
+  (#317). Why: from 2026-12-03 to 2026-12-31 the job ran 347 times for 90 runner hours; 25 runs were red, none for a
+  product defect, 3 for a test gap. The 45 full runs took 36 hours for a change of `.gitlab-ci.yml` in a merge request,
+  12 hours on the nightly schedule and 7 hours on `main`.
 - Release gate: the `release` job waits until the GitHub Actions matrix
   (Windows, macOS; Linux runs on GitLab) is green for the tested SHA on the public mirror
   (`scripts/wait_for_github_checks.py`, public API, no token). Windows was
