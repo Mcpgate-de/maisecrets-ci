@@ -390,10 +390,14 @@ class TagReplayScriptTests(unittest.TestCase):
 
     GREEN = ("[OK ] a: red under the mutation, green restored\n"
              "2 of 2 beliefs proven; failures: 0 (2 job(s))\n", 0)
-    # a parallel run prints a failed belief twice: its result line and a "failed:" line at the end
+    # a parallel run prints a failed belief twice: its result line and a "failed:" line at the end; the line of the
+    # mod's beliefs follows the count line, as in the real run
     RED = ("[FAIL] b: the owning tests stayed GREEN\nprogress: 1 of 2 tasks done after 60 s; running: a (green run)\n"
            "[OK ] a: red under the mutation, green restored\nfailed: b: the owning tests stayed GREEN\n"
-           "1 of 2 beliefs proven; failures: 1 (2 job(s))\n", 1)
+           "1 of 2 beliefs proven; failures: 1 (2 job(s))\n"
+           "3 belief(s) of the mod left to --mod, which needs the claude binary (the harness_claude job)\n", 1)
+    RED_2 = "[FAIL] a: the owning tests stayed GREEN\n[FAIL] b: the owning tests stayed GREEN\n" \
+            "0 of 2 beliefs proven; failures: 2 (2 job(s))\n"
     CRASH = ("[OK ] a: red under the mutation, green restored\nTraceback (most recent call last):\n"
              "RuntimeError: no copy of the tree is left to replay in\n", 1)
     USAGE = ("usage: replay_can_fail.py [-h]\nreplay_can_fail.py: error: unrecognized arguments\n", 2)
@@ -462,6 +466,16 @@ class TagReplayScriptTests(unittest.TestCase):
                 r, summary, _args, _d = self.run_job(self.RED[0], code)
                 self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
                 self.assertIn("status: incomplete", summary)
+
+    def test_a_kill_after_a_red_count_line_is_incomplete(self):
+        r, summary, _args, _d = self.run_job(self.RED_2, 137)
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertEqual(summary.splitlines()[:2], ["full replay of v1.2.3: exit 137", "status: incomplete"])
+
+    def test_exit_0_after_a_red_count_line_is_incomplete(self):
+        r, summary, _args, _d = self.run_job(self.RED_2, 0)
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertEqual(summary.splitlines()[:2], ["full replay of v1.2.3: exit 0", "status: incomplete"])
 
     def test_only_a_verified_failed_belief_is_allowed(self):
         self.assertEqual(self.allowed, [4])
