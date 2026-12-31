@@ -509,9 +509,9 @@ beliefs_can_fail_replay:
     - python scripts/replay_can_fail.py $SELECT
 
 # The full replay, once per release: the tag pipeline of a version tag, after verify_release proved the release
-# commit. Only exit 4 is allowed: the replay ended with exit 1 and its last count line names failures. It blocks no
-# release and no mirror, and the pipeline shows a warning. Exit 0 needs exit 0 and "failures: 0" on the last count
-# line; any other end is exit 3 (a crash, also after the count line, a usage error, no count line), and a setup that
+# commit. Only exit 4 is allowed: the replay ended with exit 1, its last count line names failures, and the log ends
+# with the marker of main(). It blocks no release and no mirror, and the pipeline shows a warning. Exit 0 needs exit
+# 0, "failures: 0" on the last count line and the marker; any other end is exit 3 (a crash, also after the count line, a usage error, no count line), and a setup that
 # failed keeps its own exit code: the job is red. replay-summary.txt holds the exit code, the status (complete,
 # complete-with-failures or incomplete), each failed belief once and the count; it goes to the job log and to the
 # artifact with the whole log and the scope. The
@@ -532,8 +532,10 @@ beliefs_can_fail_replay_release:
       rc=$(cat replay.rc)
       count=$(grep -E '^[0-9]+ of [0-9]+ beliefs proven' replay.log | tail -n 1 || true)
       n=$(printf '%s\n' "$count" | sed -nE 's/^[0-9]+ of [0-9]+ beliefs proven; failures: ([0-9]+) \(.*/\1/p')
-      if [ "$rc" = 0 ] && [ "$n" = 0 ]; then state=complete; code=0
-      elif [ "$rc" = 1 ] && [ -n "$n" ] && [ "$n" != 0 ]; then state=complete-with-failures; code=4
+      # the marker that main() prints last when it returns: without it the run crashed, also after a count line
+      if [ "$(tail -n 1 replay.log)" = "replay_can_fail: main returned" ]; then fin=yes; else fin=no; fi
+      if [ "$fin" = yes ] && [ "$rc" = 0 ] && [ "$n" = 0 ]; then state=complete; code=0
+      elif [ "$fin" = yes ] && [ "$rc" = 1 ] && [ -n "$n" ] && [ "$n" != 0 ]; then state=complete-with-failures; code=4
       else state=incomplete; code=3; fi
       {
         echo "full replay of ${CI_COMMIT_TAG:-this commit}: exit $rc"

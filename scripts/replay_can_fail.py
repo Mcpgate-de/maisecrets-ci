@@ -858,6 +858,7 @@ def _resolve(belief: dict, results: list[tuple[str, object]]) -> tuple[bool, str
 # seconds between two progress lines while the pool of replay_all runs (#319): a full run takes hours, and a job log
 # without a line for that long cannot tell a slow replay from a hung one
 PROGRESS_EVERY = 60.0
+FINISHED = "replay_can_fail: main returned"
 
 
 class _Progress:
@@ -1112,13 +1113,14 @@ def _selected(beliefs: list[dict], base: str, kind: str, population: list[dict])
               flush=True)
         return beliefs
     chosen, why, every = replay_select.select(beliefs, changed, ROOT, population)
+
+    def safe(text: str) -> str:   # a path that is no UTF-8 (a surrogate) prints escaped, also on a strict stdout
+        return text.encode("utf-8", "backslashreplace").decode("utf-8")
     if every:
-        print(f"selection M1+: every {kind} belief ({len(beliefs)}): {every}", flush=True)
+        print(safe(f"selection M1+: every {kind} belief ({len(beliefs)}): {every}"), flush=True)
         return beliefs
     print(f"selection M1+: {len(chosen)} of {len(beliefs)} {kind} beliefs; {len(changed)} file(s) changed since "
           f"{base[:12]}")
-    def safe(text: str) -> str:   # a path that is no UTF-8 (a surrogate) prints escaped, also on a strict stdout
-        return text.encode("utf-8", "backslashreplace").decode("utf-8")
     for line in replay_select.capped(population, set(changed)):
         print(safe(f"  {line}"))
     for b in chosen:
@@ -1156,10 +1158,15 @@ def main(argv: list[str]) -> int:
         for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
             previous[sig] = signal.signal(sig, _on_signal)
     try:
-        return _main(args)
+        rc = _main(args)
     finally:
         for sig, handler in previous.items():
             signal.signal(sig, handler)
+    # the last line of a run that returned (FINISHED): the release job reads a log without it as incomplete. A
+    # --list replays nothing and stays a plain list
+    if not args.list:
+        print(FINISHED, flush=True)
+    return rc
 
 
 def _main(args) -> int:

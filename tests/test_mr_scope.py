@@ -388,16 +388,19 @@ class TagReplayScriptTests(unittest.TestCase):
     """The script and after_script of beliefs_can_fail_replay_release, run as the runner runs them (bash -eo
     pipefail), with a stub in place of the replay: the exit code and replay-summary.txt for each way it can end."""
 
+    # the last line of a run whose main() returned (replay_can_fail.FINISHED; tests/test_replay_can_fail.py checks that
+    # this file's job script names the same text)
+    END = "replay_can_fail: main returned\n"
     GREEN = ("[OK ] a: red under the mutation, green restored\n"
-             "2 of 2 beliefs proven; failures: 0 (2 job(s))\n", 0)
+             "2 of 2 beliefs proven; failures: 0 (2 job(s))\n" + END, 0)
     # a parallel run prints a failed belief twice: its result line and a "failed:" line at the end; the line of the
     # mod's beliefs follows the count line, as in the real run
     RED = ("[FAIL] b: the owning tests stayed GREEN\nprogress: 1 of 2 tasks done after 60 s; running: a (green run)\n"
            "[OK ] a: red under the mutation, green restored\nfailed: b: the owning tests stayed GREEN\n"
            "1 of 2 beliefs proven; failures: 1 (2 job(s))\n"
-           "3 belief(s) of the mod left to --mod, which needs the claude binary (the harness_claude job)\n", 1)
+           "3 belief(s) of the mod left to --mod, which needs the claude binary (the harness_claude job)\n" + END, 1)
     RED_2 = "[FAIL] a: the owning tests stayed GREEN\n[FAIL] b: the owning tests stayed GREEN\n" \
-            "0 of 2 beliefs proven; failures: 2 (2 job(s))\n"
+            "0 of 2 beliefs proven; failures: 2 (2 job(s))\n" + END
     CRASH = ("[OK ] a: red under the mutation, green restored\nTraceback (most recent call last):\n"
              "RuntimeError: no copy of the tree is left to replay in\n", 1)
     USAGE = ("usage: replay_can_fail.py [-h]\nreplay_can_fail.py: error: unrecognized arguments\n", 2)
@@ -407,12 +410,12 @@ class TagReplayScriptTests(unittest.TestCase):
     COUNT_THEN_CRASH = ("2 of 2 beliefs proven; failures: 0 (2 job(s))\nTraceback (most recent call last):\n"
                         "OSError: no space left on device\n", 1)
     # a count line without "failures:" is no count line of the replay
-    NO_FAILURES = ("2 of 2 beliefs proven\n", 0)
+    NO_FAILURES = ("2 of 2 beliefs proven\n" + END, 0)
     # two count lines: only the last one counts
     TWO_COUNTS_RED = ("2 of 2 beliefs proven; failures: 0 (2 job(s))\n"
-                      "1 of 2 beliefs proven; failures: 1 (2 job(s))\n", 1)
+                      "1 of 2 beliefs proven; failures: 1 (2 job(s))\n" + END, 1)
     TWO_COUNTS_GREEN = ("1 of 2 beliefs proven; failures: 1 (2 job(s))\n"
-                        "2 of 2 beliefs proven; failures: 0 (2 job(s))\n", 0)
+                        "2 of 2 beliefs proven; failures: 0 (2 job(s))\n" + END, 0)
 
     @classmethod
     def setUpClass(cls):
@@ -471,6 +474,23 @@ class TagReplayScriptTests(unittest.TestCase):
         r, summary, _args, _d = self.run_job(self.RED_2, 137)
         self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
         self.assertEqual(summary.splitlines()[:2], ["full replay of v1.2.3: exit 137", "status: incomplete"])
+
+    def test_a_complete_outcome_needs_the_marker_as_the_last_line(self):
+        red_count = "[FAIL] b: the owning tests stayed GREEN\n1 of 2 beliefs proven; failures: 1 (2 job(s))\n"
+        crash = "Traceback (most recent call last):\nOSError: no space left on device\n"
+        # a diagnostic prints a multiline proof path verbatim: a count-shaped line and even the marker text
+        diag = "[FAIL] b: anchor not found in a\n1 of 2 beliefs proven; failures: 1 (2 job(s))\n" + self.END
+        green = self.GREEN[0].replace(self.END, "")
+        for name, output, code, want in (("red with the marker", red_count + self.END, 1, 4),
+                                         ("red, then a crash", red_count + crash, 1, 3),
+                                         ("a count-shaped diagnostic, then a crash", diag + crash, 1, 3),
+                                         ("green with the marker", self.GREEN[0], 0, 0),
+                                         ("green without the marker", green, 0, 3)):
+            with self.subTest(name):
+                r, summary, _args, _d = self.run_job(output, code)
+                self.assertEqual(r.returncode, want, r.stdout + r.stderr)
+                if want == 3:
+                    self.assertIn("status: incomplete", summary)
 
     def test_exit_0_after_a_red_count_line_is_incomplete(self):
         r, summary, _args, _d = self.run_job(self.RED_2, 0)

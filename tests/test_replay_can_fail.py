@@ -1460,7 +1460,9 @@ class OneBeliefManyWorkersTests(unittest.TestCase):
         for belief in (self.belief("nothing", "a-off b-off"), self.belief("a-off", "b-off")):
             rc1, out1 = self.cli(belief, 1)
             with self.subTest(replace=[p["replace"] for p in belief["proof"]]):
-                self.assertEqual(len(out1.splitlines()), 2, out1)
+                # the result line, the count line and the marker of main()
+                self.assertEqual(len(out1.splitlines()), 3, out1)
+                self.assertEqual(out1.splitlines()[-1], self.R.FINISHED)
                 self.assertEqual(self.cli(belief, 2), (rc1, out1.replace("(1 job(s))", "(2 job(s))")))
 
     def test_a_later_mutation_that_raises_does_not_hide_an_earlier_failure(self):
@@ -1718,6 +1720,38 @@ class ProgressTests(unittest.TestCase):
         text = raw.getvalue().decode("utf-8")
         self.assertIn("tests/test_caf\\udce9.py is the mutated file of 9 controls", text)
         self.assertIn("alpha: tests/test_caf\\udce9.py changed", text)
+        # the reason for every belief names the path too
+        raw = io.BytesIO()
+        strict = io.TextIOWrapper(raw, encoding="utf-8", errors="strict")
+        with mock.patch.object(replay_select, "changed_files", lambda *_a: [bad]), \
+                mock.patch.object(replay_select, "select", lambda *_a: ([], {}, f"{bad} is a shared test helper")), \
+                contextlib.redirect_stdout(strict):
+            self.assertEqual(self.R._selected(beliefs, "0" * 40, "Python", beliefs), beliefs)
+            strict.flush()
+        self.assertIn("every Python belief (3): tests/test_caf\\udce9.py is a shared test helper",
+                      raw.getvalue().decode("utf-8"))
+
+    def test_main_prints_the_marker_last_only_when_it_returns(self):
+        # the release job reads a log without this last line as incomplete (.gitlab-ci.yml names the same text)
+        import contextlib
+        import io
+        from unittest import mock
+        self.assertEqual(self.R.FINISHED, "replay_can_fail: main returned")
+        self.assertIn(f'= "{self.R.FINISHED}" ]', (ROOT / ".gitlab-ci.yml").read_text(encoding="utf-8"))
+        out = io.StringIO()
+        with mock.patch.object(self.R, "_main", lambda _a: print("1 of 2 beliefs proven; failures: 1") or 1), \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(self.R.main([]), 1)
+        self.assertEqual(out.getvalue().splitlines()[-1], self.R.FINISHED)
+
+        def crash(_a):
+            print("1 of 2 beliefs proven; failures: 1")
+            raise OSError("no space left on device")
+        out = io.StringIO()
+        with mock.patch.object(self.R, "_main", crash), contextlib.redirect_stdout(out):
+            with self.assertRaises(OSError):
+                self.R.main([])
+        self.assertNotIn(self.R.FINISHED, out.getvalue())
 
     def test_the_count_and_the_labels_of_one_progress(self):
         p = self.R._Progress(3)
