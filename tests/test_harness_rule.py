@@ -455,12 +455,14 @@ class HarnessRuleTests(unittest.TestCase):
         self.assertEqual(wrong, {})
 
     def test_every_path_that_replays_every_belief_starts_the_harness(self):
-        # replay_select replays every belief, the 39 of the mod too, for a test helper or test data and for the files
-        # of the replay: harness_claude must run for each of them
+        # replay_select replays every belief, the 39 of the mod too, for a test helper or test data: harness_claude
+        # must run for each of them. The files of the replay and of its job select none by themselves since #319
         belief = {"belief": "x", "runner": ["tests/mod.test.ts::t"], "proof": {"file": "claude-mod/maisecrets-mod.mjs"}}
-        every = [p for p in candidates() + sorted(RS.ALL_FILES) if RS.select([belief], [p], ROOT)[2]]
+        replay = [".gitlab-ci.yml", "scripts/replay_can_fail.py", "scripts/_run_tests_json.py",
+                  "scripts/replay_select.py"]
+        every = [p for p in candidates() + replay if RS.select([belief], [p], ROOT)[2]]
         self.assertIn("tests/_isolate.py", every)
-        self.assertIn(".gitlab-ci.yml", every)
+        self.assertEqual([p for p in replay if p in every], [])
         self.assertEqual([p for p in every if not any(S.glob_match(g, p) for g in self.globs)], [])
 
     def test_the_scan_finds_the_known_reads(self):

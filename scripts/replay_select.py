@@ -13,36 +13,33 @@ A belief is replayed when the change touches a file the belief names:
   more than MAX_CONTROLS_PER_FILE controls mutate (C1 counted) expands no control (maisecrets/hooks.py: about 460
   more beliefs). The log names each such file.
 
-Every belief is replayed when the change touches the replay itself or its job (ALL_FILES), or a file under tests/
-that is no test module (not tests/test_*.py, not *.test.ts): a shared test helper or test data. A test module that
-another test file imports counts as a runner test file of the beliefs of that file too. Which test imports
-or reads such a file the source does not say for sure (an import by a string, a relative import, a file a helper
-reads, a deleted helper), and in the 50 merge requests before 2026-11-30 one changed such a file (tests/_isolate.py,
-which nearly every test imports). A belief of the mod (runners tests/*.test.ts, run by `claude plugin test`, which
-runs every *.test.ts at once) is replayed when the change touches claude-mod/ or a *.test.ts file, its own file, or
-a mutated file of another belief of its control (the control rule above, with its limits).
+Every belief is replayed when the change touches a file under tests/ that is no test module (not tests/test_*.py,
+not *.test.ts): a shared test helper or test data. A test module that another test file imports counts as a runner
+test file of the beliefs of that file too. Which test imports or reads such a file the source does not say for
+sure (an import by a string, a relative import, a file a helper reads, a deleted helper), and in the 50 merge
+requests before 2026-11-30 one changed such a file (tests/_isolate.py, which nearly every test imports). A belief
+of the mod (runners tests/*.test.ts, run by `claude plugin test`, which runs every *.test.ts at once) is replayed
+when the change touches claude-mod/ or a *.test.ts file, its own file, or a mutated file of another belief of its
+control (the control rule above, with its limits).
+
+A change of the replay itself or of its job (scripts/replay_can_fail.py, scripts/_run_tests_json.py, this file,
+.gitlab-ci.yml) selects no belief by itself (#319). It replayed every belief in the merge request before: 36 of the
+90 runner hours of the replay job from 2026-12-03 to 2026-12-31, and no such run found a product defect.
 
 What the selection lets through: a test that loses its bite through a change in another file, for example a new
-guard earlier in another module. The full replay catches it on main, which a release needs, and every night on next
-(the schedule nightly-replay). In the 6 weeks before 2026-11-30 each of the 7 beliefs that lost their bite was in a
-merge request that changed its mutated file (#122).
+guard earlier in another module, or a change of the replay. The full replay catches it once after each release, in
+the tag pipeline (the job beliefs_can_fail_replay_release, which blocks nothing and reports its result). In the 6 weeks
+before 2026-11-30 each of the 7 beliefs that lost their bite was in a merge request that changed its mutated file
+(#122).
 
-A partial replay is no pass of the tree: scripts/ci_reuse.py records a replay job only when the replay ran every
-belief of its kind (the scope file, replay_can_fail.py --scope-file).
+A partial replay is no pass of the tree: scripts/ci_reuse.py records the mod's replay (harness_claude) only when it
+ran every belief of the mod (the scope file, replay_can_fail.py --scope-file).
 """
 from __future__ import annotations
 
 import ast
 import subprocess
 from pathlib import Path
-
-# a change of one of these runs every belief: the replay, its test runner, this selection and the job definition
-ALL_FILES = frozenset({
-    "scripts/replay_can_fail.py",
-    "scripts/_run_tests_json.py",
-    "scripts/replay_select.py",
-    ".gitlab-ci.yml",
-})
 
 # a changed mutated file selects every belief of its control (#310), except C1: 223 beliefs, about 90 minutes
 CONTROLS_NOT_EXPANDED = frozenset({"C1"})
@@ -192,12 +189,9 @@ def touched_controls(population: list[dict], changed: set[str]) -> dict[str, str
 def select(beliefs: list[dict], changed: list[str], root: Path,
            population: list[dict] | None = None) -> tuple[list[dict], dict[str, list[str]], str]:
     """(the beliefs to replay, the reasons by belief, the reason for every belief or ""). Every belief when the change
-    touches ALL_FILES or a file under tests/ that is no test module. ``population`` (default: ``beliefs``) holds every
+    touches a file under tests/ that is no test module. ``population`` (default: ``beliefs``) holds every
     belief whose mutated file can touch a control; the replay passes the Python and the mod beliefs both."""
     ch = set(changed)
-    every = sorted(ch & ALL_FILES)
-    if every:
-        return list(beliefs), {}, f"{every[0]} changed (the replay or its job)"
     shared = sorted(p for p in ch if p.startswith("tests/") and not is_test_module(p))
     if shared:
         return list(beliefs), {}, f"{shared[0]} changed (a test helper or test data: any test may use it)"

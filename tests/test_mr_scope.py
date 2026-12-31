@@ -275,14 +275,56 @@ class RuleTests(unittest.TestCase):
 
     def test_main_tags_schedules_and_the_release_merge_request_stay_as_they_were(self):
         main = {"CI_PIPELINE_SOURCE": "push", "CI_COMMIT_BRANCH": "main"}
-        self.assertEqual(self.jobs(main, [CODE]), self.LONG - {"windows_macos"})
-        self.assertEqual(self.jobs(main, [RESULT]), self.LONG - {"windows_macos"})
-        self.assertEqual(self.jobs({"CI_PIPELINE_SOURCE": "push", "CI_COMMIT_TAG": "v1.2.3"}, [CODE]), set())
+        # main runs no replay of the Python beliefs (#319): the release does not wait for it
+        self.assertEqual(self.jobs(main, [CODE]), self.LONG - {"windows_macos", "beliefs_can_fail_replay"})
+        self.assertEqual(self.jobs(main, [RESULT]), self.LONG - {"windows_macos", "beliefs_can_fail_replay"})
+        # a version tag runs the full replay once, and nothing else of the test stage
+        self.assertEqual(self.jobs({"CI_PIPELINE_SOURCE": "push", "CI_COMMIT_TAG": "v1.2.3"}, [CODE]),
+                         {"beliefs_can_fail_replay_release"})
+        self.assertEqual(self.jobs({"CI_PIPELINE_SOURCE": "push", "CI_COMMIT_TAG": "v1.2.3-rc1"}, [CODE]), set())
         self.assertEqual(self.jobs({"CI_PIPELINE_SOURCE": "schedule"}, [CODE]), set())
+        # the schedule nightly-replay replays nothing since #319
+        self.assertEqual(self.jobs({"CI_PIPELINE_SOURCE": "schedule", "MAISECRETS_SCHEDULE": "nightly-replay",
+                                    "NIGHTLY_REPLAY": "true"}, [CODE]), set())
         self.assertEqual(self.mr([CODE, RESULT, ".gitlab-ci.yml"], target="main", source="next"), {"windows_macos"})
         # a hotfix into main: every job
         self.assertEqual(self.mr([".gitlab-ci.yml"], target="main", source="fix/x"), self.LONG)
         self.assertEqual(self.mr([RESULT], target="main", source="fix/x"), self.SUITES | {"windows_macos"})
+
+    def test_the_full_replay_runs_once_per_release_and_blocks_nothing(self):
+        # #319: the replay of a merge request is the selection, also for a change of this file; the full replay runs in
+        # the tag pipeline, allowed to fail, and one replay runs at a time across the pipelines (#317)
+        names = {n for n, job in self.doc.items() if isinstance(job, dict) and not n.startswith(".")
+                 and "replay_can_fail.py" in str(self._get(n, "script")) and "--mod" not in str(self._get(n, "script"))}
+        self.assertEqual(names, {"beliefs_can_fail_replay", "beliefs_can_fail_replay_release"})
+        for name in names:
+            with self.subTest(name):
+                self.assertEqual(self._get(name, "resource_group"), "beliefs-replay")
+        release = "beliefs_can_fail_replay_release"
+        self.assertIs(self._get(release, "allow_failure"), True)
+        self.assertNotIn("--changed-since", str(self._get(release, "script")))
+        self.assertIn("replay-summary.txt", self._get(release, "artifacts")["paths"])
+        self.assertEqual(self._get(release, "artifacts").get("when"), "always")
+        self.assertIsNot(self._get("beliefs_can_fail_replay", "allow_failure"), True, "a merge request's replay blocks")
+        # nothing waits for a replay: not the release, not the mirror, not any job of the tag pipeline
+        for name, job in self.doc.items():
+            needs = job.get("needs") if isinstance(job, dict) else None
+            text = str(needs or "")
+            with self.subTest(needs_of=name):
+                self.assertNotIn("beliefs_can_fail_replay", text)
+        # a merge request into next that changes this file or the replay runs the selection, not every belief
+        script = "\n".join(self._get("beliefs_can_fail_replay", "script"))
+        job = CI[CI.index("\nbeliefs_can_fail_replay:"):CI.index("\nbeliefs_can_fail_replay_release:")]
+        self.assertIn("*replay_selection", job)
+        self.assertIn("$SELECT", script)
+        import replay_select
+        belief = {"belief": "x", "control": "C9", "runner": ["tests/test_x.py::T::t"],
+                  "proof": {"file": "maisecrets/x.py"}}
+        for path in (".gitlab-ci.yml", "scripts/replay_can_fail.py", "scripts/replay_select.py",
+                     "scripts/_run_tests_json.py"):
+            with self.subTest(path=path):
+                self.assertIn("beliefs_can_fail_replay", self.mr([path]))
+                self.assertEqual(replay_select.select([belief], [path], ROOT), ([], {}, ""))
 
     def test_the_wait_of_the_matrix_has_the_rules_of_the_push_each_one_delayed(self):
         # windows_macos_wait (#122) must run in exactly the pipelines of windows_macos, or a merge request merges

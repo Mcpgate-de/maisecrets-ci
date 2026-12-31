@@ -60,15 +60,22 @@ class SelectionTests(unittest.TestCase):
     def test_a_change_no_belief_names_selects_none(self):
         self.assertEqual(self.chosen("maisecrets/other.py", "docs/TESTING.md", "tests/test_c.py")[0], [])
 
-    def test_the_replay_its_job_a_test_helper_and_test_data_run_every_belief(self):
-        every = ["scripts/replay_can_fail.py", "scripts/_run_tests_json.py", "scripts/replay_select.py",
-                 ".gitlab-ci.yml"]
-        self.assertEqual(sorted(S.ALL_FILES), sorted(every))
+    def test_the_replay_and_its_job_select_no_belief_by_themselves(self):
+        # #319: a change of the replay or of .gitlab-ci.yml replayed every belief in the merge request (36 runner hours
+        # in December, no product defect); the full replay runs once after each release instead
+        self.assertFalse(hasattr(S, "ALL_FILES"))
+        for path in ("scripts/replay_can_fail.py", "scripts/_run_tests_json.py", "scripts/replay_select.py",
+                     ".gitlab-ci.yml"):
+            with self.subTest(path):
+                self.assertEqual(self.chosen(path), ([], {}, ""))
+                self.assertEqual(self.chosen(path, "maisecrets/a.py")[0], ["a"])
+
+    def test_a_test_helper_and_test_data_run_every_belief(self):
         # a helper imported by a string, a relative import, a deleted helper, data a helper reads: the source does not
         # say for sure which test uses them
         shared = ["tests/_isolate.py", "tests/conformance/cases.py", "tests/client_payloads/one.json",
                   "tests/client_tools.json"]
-        for path in every + shared:
+        for path in shared:
             with self.subTest(path):
                 picked, why, reason = self.chosen(path)
                 self.assertEqual(picked, ["a", "b", "m"])
@@ -300,10 +307,14 @@ class RealBeliefsTests(unittest.TestCase):
         # the job runs in a merge request only when a path of .tested_when_changed changed: a belief's file outside it
         # would never be selected (Gate A, 2026-11-30: scripts/replay_select.py was missing)
         ci = (ROOT / ".gitlab-ci.yml").read_text(encoding="utf-8")
-        block = ci.split("\n.tested_when_changed:\n", 1)[1].split("changes:\n", 1)[1].split("    - if:", 1)[0]
+        # the paths of .tested_when_changed, which the replay of a merge request names too (*tested_paths)
+        block = ci.split("\n.tested_when_changed:\n", 1)[1].split("changes: &tested_paths\n", 1)[1]
+        block = block.split("    - if:", 1)[0]
+        job = ci.split("\nbeliefs_can_fail_replay:\n", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("changes: *tested_paths", job)
         globs = [line.strip()[2:] for line in block.splitlines() if line.strip().startswith("- ")]
         self.assertGreater(len(globs), 5)
-        paths = set(S.ALL_FILES)
+        paths = {"scripts/replay_can_fail.py", "scripts/_run_tests_json.py", "scripts/replay_select.py"}
         for b in self.beliefs:
             paths |= {p["file"] for p in self.proofs_of(b)} | {t.partition("::")[0] for t in b["runner"]}
             paths.add(f"beliefs/{b['belief']}.toml")

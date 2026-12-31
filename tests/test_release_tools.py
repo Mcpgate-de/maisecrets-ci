@@ -205,8 +205,11 @@ class ListingManifestTests(unittest.TestCase):
             elif name:
                 jobs[name] += line + "\n"
         self.assertIn("extends: .tested_before_the_tag", jobs["unit"])
-        for name in ("beliefs_can_fail_replay", "unit_free_threaded"):
-            self.assertIn("extends: .tested_when_changed", jobs[name], name)
+        self.assertIn("extends: .tested_when_changed", jobs["unit_free_threaded"])
+        # the replay of a merge request: its own rules, never on main, a tag or a schedule (#319)
+        self.assertIn('- if: $CI_PIPELINE_SOURCE != "merge_request_event"\n      when: never',
+                      jobs["beliefs_can_fail_replay"])
+        self.assertIn("changes: *tested_paths", jobs["beliefs_can_fail_replay"])
         # the harnesses: the same rules, a narrower tests/ part (tests/test_harness_rule.py compares them)
         for name in ("harness_claude", "harness_codex"):
             self.assertIn("extends: .harness_when_changed", jobs[name], name)
@@ -217,9 +220,11 @@ class ListingManifestTests(unittest.TestCase):
                           '        && $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME == "next"\n      when: never',
                           jobs[template], template)
         release = jobs["release"]
-        for name in ("unit", "unit_python39", "beliefs_can_fail_replay", "harness_claude", "harness_codex",
-                     "unit_free_threaded"):
-            self.assertRegex(next(x for x in release.splitlines() if x.strip().startswith("needs:")), rf"\b{name}\b")
+        release_needs = next(x for x in release.splitlines() if x.strip().startswith("needs:"))
+        for name in ("unit", "unit_python39", "harness_claude", "harness_codex", "unit_free_threaded"):
+            self.assertRegex(release_needs, rf"\b{name}\b")
+        # the full replay runs after the tag and blocks nothing: the release does not wait for it (#319)
+        self.assertNotIn("beliefs_can_fail_replay", release_needs)
         for name in ("mirror_tag", "notify_marketplace"):
             needs = next(line for line in jobs[name].splitlines() if line.strip().startswith("needs:"))
             for skipped in ("unit", "harness_claude", "harness_codex", "beliefs_can_fail_replay"):
