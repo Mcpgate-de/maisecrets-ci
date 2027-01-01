@@ -8,4 +8,4 @@ runner = ["tests/test_literal_values.py::AwsSessionTokenTests::test_the_session_
 [proof]
 file = "maisecrets/detection/own_rules.py"
 find = '''"regex": r"(?i)(?<![\w-])x-amz-security-token'''
-replace = '''"regex": r"(?!)(?i)(?<![\w-])x-amz-security-token'''
+replace = '''"regex": r"(?i)(?!)(?<![\w-])x-amz-security-token'''

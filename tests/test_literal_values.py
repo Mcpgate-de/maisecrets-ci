@@ -413,6 +413,10 @@ class AwsSessionTokenTests(unittest.TestCase):
                            (f"curl 'https://b/o?x-amz-signature={sig}&x-amz-expires=60'", sig),
                            (f'<a href="https://b/o?X-Amz-Expires=60&amp;X-Amz-Signature={sig}">', sig),
                            (f"https%3A%2F%2Fb%2Fo%3FX-Amz-Expires%3D60%26X-Amz-Signature={sig}", sig),
+                           (f"redirect=https%3A%2F%2Fb%2Fo%3FX-Amz-Signature%3D{sig}%26X-Amz-Expires%3D60", sig),
+                           (f"u=https%253A%252F%252Fb%252Fo%253Fa%253D1%2526X-Amz-Signature%253D{sig}", sig),
+                           (f'{{"url": "https://b/o?X-Amz-Expires=60\\u0026X-Amz-Signature={sig}"}}', sig),
+                           (f"https://b/o?X-Amz-Signature={sig.upper()}", sig.upper()),
                            (f"https://storage.googleapis.com/b/o?X-Goog-Algorithm=GOOG4-RSA-SHA256"
                             f"&X-Goog-Signature={goog}", goog)):
             with self.subTest(text=text[:30]):
@@ -429,9 +433,12 @@ class AwsSessionTokenTests(unittest.TestCase):
                      f"X-Amz-Signature={sig}",                                  # no query: a log field, a doc
                      f"https://b/o?X-Amz-Signature={sig[:40]}",                  # too short for a SigV4 signature
                      f"https://b/o?X-Amz-Signature={sig}g",                      # no boundary after the hex
+                     f"https://b/o?X-Amz-Signature={sig}a",                      # 65 hex: no SigV4 signature
+                     f"https://b/obj;X-Amz-Signature={sig}",                     # a path parameter, no query
                      "https://b/o?X-Amz-Signature=${SIGNATURE}"):
             with self.subTest(text=text[:30]):
-                self.assertEqual([x for x, _ in kinds(text) if x == "presigned-url-signature"], [])
+                self.assertEqual([v for _, v in kinds(text) if sig[:20] in v or sig in v], [],
+                                 "no rule takes the value")
 
     def test_a_reference_prose_and_the_other_parameters_stay_text(self):
         k = key(16)
