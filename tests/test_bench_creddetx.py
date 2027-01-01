@@ -217,7 +217,7 @@ class CredDetXTests(unittest.TestCase):
 
         def scan(cases):
             seen.append(tempfile.gettempdir())
-            os.kill(os.getpid(), signal.SIGTERM)
+            signal.raise_signal(signal.SIGTERM)    # os.kill ends the process on Windows without a handler
             return [[] for _ in cases], {}
         stub = types.SimpleNamespace(SCOPE=("secret.",), describe=lambda: {}, scan=scan)
         before = set(os.listdir(tempfile.gettempdir()))
