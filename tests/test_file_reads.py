@@ -822,9 +822,12 @@ class CleanDirs(_Work):
         def ps(chain):
             lines = [f"{pid} {ppid} {name}" for pid, ppid, name in chain]
             return mock.Mock(stdout="\n".join(lines) + "\n")
-        top = [(me, parent, "python3"), (parent, 50, "bash"), (50, 40, "claude"), (40, 1, "-zsh")]
-        nested = [(me, parent, "python3"), (parent, 50, "bash"), (50, 45, "/usr/local/bin/claude"), (45, 40, "bash"),
-                  (40, 30, "claude"), (30, 1, "login")]
+        # the made-up processes above the parent get ids above both real ones: in a container the real ids are small
+        # (11 to 35 for the first test files), and a fixed id such as 40 was the real parent there
+        b = max(me, parent) + 1000
+        top = [(me, parent, "python3"), (parent, b + 50, "bash"), (b + 50, b + 40, "claude"), (b + 40, 1, "-zsh")]
+        nested = [(me, parent, "python3"), (parent, b + 50, "bash"), (b + 50, b + 45, "/usr/local/bin/claude"),
+                  (b + 45, b + 40, "bash"), (b + 40, b + 30, "claude"), (b + 30, 1, "login")]
         with mock.patch.object(subprocess, "run", return_value=ps(top)):
             self.assertFalse(file_reads.nested_client())
         with mock.patch.object(subprocess, "run", return_value=ps(nested)):
