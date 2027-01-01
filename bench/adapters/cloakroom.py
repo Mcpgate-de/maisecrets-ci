@@ -13,9 +13,12 @@ The worker runs offline: HF_HUB_OFFLINE and TRANSFORMERS_OFFLINE are set, the ke
 CLOAKROOM_HOME is an empty folder of the run, removed with it. A case whose scan raises counts as "nothing found", and
 the timing names how many did (1.7.1 in full mode raised IndexError on 3 of 764 CredDetX texts).
 
-Kinds map to the classes of Benchmark V1. SECRET and PASSWORD are secrets (1.7.1 emits only SECRET for them). URL
-and DATE have no class there and are left out, as for Presidio; the other kinds map to their PII class or to
-pii.other. The mapping is part of the configuration."""
+Kinds map to the classes of Benchmark V1. Only SECRET and PASSWORD are secrets (1.7.1 emits only SECRET for them).
+URL and DATE have no class there and are left out, as for Presidio; the other kinds map to their PII class or to
+pii.other. The mapping is part of the configuration. The scope is secrets and PII, as for the maisecrets adapter, so
+bench/score.py counts a true secret as found when any finding covers it; `family_right` counts those found by a
+secret finding (ghissues dev, rules mode: 2,724 of 2,727), and ghissues' `precision_secret_findings` counts only the
+secret findings as wrong on a false candidate."""
 from __future__ import annotations
 
 import os
