@@ -472,10 +472,20 @@ A placeholder turns back into its value only here:
     `ssh -G aux01 | grep ^hostname` shows it.
   - Jump hosts (`ProxyJump` in `~/.ssh/config`) and connection sharing are
     off on this route: the sandbox proxy is the only way out.
-  - The sandbox has no terminal and limits writes. Use a key without a
-    passphrase prompt or an agent, and connect once outside the sandbox so
-    the host key is in `~/.ssh/known_hosts`. `sudo ssh` drops the proxy
-    variables and fails.
+  - The sandbox has no terminal and limits writes. Connect once outside the
+    sandbox so the host key is in `~/.ssh/known_hosts`. `sudo ssh` drops the
+    proxy variables and fails.
+  - From Claude Code 2.1.341 the sandbox hides the SSH logins by default.
+    `~/.ssh/config` and the private keys are unreadable, and the agent
+    socket is refused (`Operation not permitted`). Only `known_hosts` and
+    the `*.pub` files stay readable. An alias from `~/.ssh/config` then
+    fails with "Could not resolve hostname", and the key with "Permission
+    denied (publickey)". To open one key again, add the config and the key
+    file to `sandbox.filesystem.allowRead`, for example
+    `"filesystem": {"allowRead": ["~/.ssh/config", "~/.ssh/id_ed25519"]}`.
+    Use a key file without a passphrase. A key in the Secure Enclave
+    (`ssh-keychain.dylib`) fails in the sandbox with "device not found",
+    also with `allowRead`. Measured on macOS with Claude Code 2.1.358.
   - The remote command itself can pass the value on. The sandbox limits
     where the connection goes, not what the remote side does with the value.
 
