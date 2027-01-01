@@ -237,6 +237,21 @@ class DetectorTests(unittest.TestCase):
                 self.assertEqual(self.found(f"{label}: {value}", ("en",)), [value])
                 self.assertEqual(self.found(f"{label}: {value}", ("en", "de")), [value])
 
+    def test_an_azure_devops_pat_name_is_a_label_and_another_pat_name_is_none(self):
+        value = fake_value()
+        for text in (f"AZURE_DEVOPS_EXT_PAT={value}", f"AZURE_DEVOPS_PAT: {value}", f'{{"ado-pat": "{value}"}}',
+                     f"export ADO_PAT='{value}'", f"azdo.build.pat = {value}", f"MY_VSTS_PAT={value}",
+                     f"azuredevops_pat={value}", f"ADO_PAT_VALUE={value}"):
+            with self.subTest(text):
+                self.assertEqual(self.found(text, ("en",)), [value])
+        # a name, a word that starts with pat, a name of a file, a date or an id, a word that ends in ado, and
+        # three words before pat
+        for text in (f"Pat: {value}", f"ado pat: {value}", f"ADO_PATTERN={value}", f"ADO_PATH={value}",
+                     f"ADO_PAT_FILE={value}", f"AZURE_DEVOPS_PAT_EXPIRES={value}", f"ado_pat_id: {value}",
+                     f"TORNADO_PAT={value}", f"ADO_SPAT: {value}", f"ADO_A_B_C_PAT={value}", f"MY_PAT={value}"):
+            with self.subTest(text):
+                self.assertEqual(self.found(text, ("en",)), [])
+
     def test_a_label_of_another_language_than_the_system_is_a_label_by_default(self):
         # since 0.8.2 the config of this computer turns every label file on: a German system (the pinned test
         # locale) reads a Dutch, Polish, Swedish or Portuguese password label, in a tool result and in a prompt
