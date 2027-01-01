@@ -212,7 +212,8 @@ class WordPassTests(unittest.TestCase):
         self.assertEqual(asked, [prefilter.WORDS_SHORT, prefilter.WORDS_SHORT + 1])
 
     def test_the_pass_grows_linearly_with_a_text_full_of_gate_words(self):
-        # the worst cases of the benchmark: a token head again and again, and a gate word every 4 characters
+        # the worst cases of the benchmark: a token head again and again, and a gate word every 4 characters; the
+        # small text is one piece, the large one eight
         det = detector()
         det.findings("x", channel="tool")
         with det.activate():
@@ -222,7 +223,8 @@ class WordPassTests(unittest.TestCase):
             def make(n, unit=unit):
                 return (unit * (n // len(unit) + 1))[:n]
             with self.subTest(unit=unit[:6]):
-                assert_linear(self, lambda s: index.rules(s, s.lower(), time.monotonic() + 60), make, 120_000)
+                assert_linear(self, lambda s: index.rules(s, s.lower(), time.monotonic() + 60), make,
+                              8 * prefilter._WORDS_CHUNK)
 
 
 if __name__ == "__main__":
