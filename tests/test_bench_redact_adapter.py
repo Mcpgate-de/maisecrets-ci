@@ -62,6 +62,10 @@ def _record(rev: str = redact.COMMIT, modified: str = "false", path: str = redac
     return redact._MAGIC + bytes([8, flags]) + b"\0" * 16 + var(8) + b"go1.27.5" + var(len(mod) + longer) + mod
 
 
+# the stand-in is a sh script, which Windows cannot start; the parser and the build record are tested there too
+_STARTS_A_STAND_IN = unittest.skipIf(os.name == "nt", "the stand-in for the binary is a sh script")
+
+
 class RedactAdapter(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp(prefix="bench-redact-test-")
@@ -92,6 +96,7 @@ class RedactAdapter(unittest.TestCase):
         """A stand-in that reads its input, prints `out` as it is and `err` to stderr, with exit code 0."""
         self.write(f"import sys\nsys.stdin.read()\nsys.stdout.write({out!r})\nsys.stderr.buffer.write({err!r})\n")
 
+    @_STARTS_A_STAND_IN
     def test_the_spans_map_back_to_their_cases_in_code_points_and_an_empty_case_is_not_sent(self):
         cases = [_case("\U0001F600 KEY \u00f6"), _case(""), _case("no hit"), _case("KEY and KEY")]
         found, timing = redact.scan(cases)
@@ -143,6 +148,7 @@ class RedactAdapter(unittest.TestCase):
                 with self.assertRaises(_proc.AdapterError):
                     redact.scan([_case("KEY")])
 
+    @_STARTS_A_STAND_IN
     def test_scan_runs_the_copy_that_describe_checked(self):
         d = redact.describe()
         self.write("import sys\nsys.exit(9)\n")                       # the file changes after the description
@@ -153,6 +159,7 @@ class RedactAdapter(unittest.TestCase):
         self.assertEqual(found, [[(0, 3, "secret", "redact")]])
         self.assertEqual(d["binary"], os.path.realpath(self.bin))
 
+    @_STARTS_A_STAND_IN
     def test_malformed_output_is_an_error_that_shows_no_case_value(self):
         cases = [_case("a " + _FIXTURE), _case("b")]
         row1 = '{"id": "c1", "spans": []}\n'
@@ -186,6 +193,7 @@ class RedactAdapter(unittest.TestCase):
         with self.assertRaises(_proc.AdapterError):
             redact.parse([_case("ab")], '{"id": "c0", "spans": [{"start": false, "end": 1}]}\n')
 
+    @_STARTS_A_STAND_IN
     def test_a_byte_that_is_not_utf8_in_the_output_is_no_decode_error(self):
         self.write("import sys\nsys.stdin.read()\nsys.stdout.buffer.write(b'\\xff\\n')\n")
         with self.assertRaises(_proc.AdapterError):                  # not JSON, not a UnicodeDecodeError
@@ -200,12 +208,14 @@ class RedactAdapter(unittest.TestCase):
                     redact.scan([_case(text)])
                 run.assert_not_called()
 
+    @_STARTS_A_STAND_IN
     def test_a_failing_tool_is_an_error_that_shows_no_case_value(self):
         self.write("import sys\nsys.stderr.write(sys.stdin.read()); sys.exit(3)\n")
         with self.assertRaises(_proc.AdapterError) as cm:
             redact.scan([_case(_FIXTURE)])
         self.assertNotIn(_FIXTURE, str(cm.exception))
 
+    @_STARTS_A_STAND_IN
     def test_the_case_ids_never_reach_the_tool(self):
         seen = os.path.join(self.dir, "seen.jsonl")
         self.write(f"import sys, json\nrows = sys.stdin.read()\n"
