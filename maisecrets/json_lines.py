@@ -429,7 +429,8 @@ _META_KEYS = frozenset(("timestamp", "type", "payload"))
 _META_PAYLOAD_KEYS = frozenset((
     "id", "session_id", "timestamp", "cwd", "originator", "cli_version", "source", "model_provider",
     "base_instructions", "dynamic_tools", "history_mode", "account_scoped", "context_window",
-    "runtime_workspace_roots"))
+    "runtime_workspace_roots", "history_base"))
+_HISTORY_MODES = _LazyRx(r"legacy|paginated")       # Codex drops the whole line when this enum is unreadable
 _DYNAMIC_FIELDS = frozenset(("type", "name", "description", "inputSchema", "outputSchema", "deferLoading", "tools",
                              "namespace", "exposeToContext"))
 _DYNAMIC_TYPES = _LazyRx(r"function|namespace")
@@ -444,6 +445,7 @@ def _session_meta(k: _Keep, rec: dict) -> None:
     if not isinstance(pl, dict):
         return
     k.keys_of(("payload",), pl, only=_META_PAYLOAD_KEYS)
+    k.value(("payload",), pl, "history_mode", _HISTORY_MODES)
     if isinstance(pl.get("dynamic_tools"), list):
         for i, d in enumerate(pl["dynamic_tools"]):
             _dynamic_tool(k, ("payload", "dynamic_tools", i), d)
@@ -463,7 +465,7 @@ def _dynamic_tool(k: _Keep, p: tuple, d) -> None:
             _schema(k, p + (key,), d[key])
     if d.get("type") == "namespace" and isinstance(d.get("tools"), list):
         for i, sub in enumerate(d["tools"]):
-            if isinstance(sub, dict) and sub.get("type") != "namespace":
+            if isinstance(sub, dict) and sub.get("type") == "function":
                 _dynamic_tool(k, p + ("tools", i), sub)
 
 
