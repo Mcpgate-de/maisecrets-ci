@@ -643,6 +643,10 @@ BETTERLEAKS_SKIP_UNSUPPORTED = True
 # The rule loaders, rule_specs and pass_specs, and the tables only they read, live in rule_loading.py. The core imports
 # each of their names: `core.<name>` stays the same object. Each loader reads core at call time, so a patch of a core
 # name still acts.
+if "_ranked" in globals() and __package__ + ".rule_loading" in sys.modules:
+    # a reload of this module: rule_loading runs again too, so its tables start over as before the move
+    import importlib
+    importlib.reload(sys.modules[__package__ + ".rule_loading"])
 from .rule_loading import (  # noqa: E402,F401
     _load_own_secret_rules, betterleaks_config, _load_betterleaks, _combine_drops, ENTITY_TYPE, PRESIDIO_SKIP,
     PRESIDIO_VALIDATOR, PRESIDIO_ALWAYS_CONTEXT, PRESIDIO_DIGIT_BOUNDED, PRESIDIO_LABEL_CONSUMED,
@@ -654,7 +658,7 @@ from .rule_loading import (  # noqa: E402,F401
     _ESCAPED_QUOTE_SKIP, _load_detect_secrets, _keyword_regex, _load_prefixes, _load_literal, _own_regex, _load_own,
     _user_rules, _rule_sources, _ranked, rule_specs, pass_specs, _patches_of, _upstream_rules,
 )
-# imports that only the moved code used: they stay, so each core.<name> of before stays
+# imports that only the moved code reads (as core.<name>, at call time): they stay for it
 json, warnings, _label_consumed, _presidio_regex, _word_tuple
 
 # A card number that passes Luhn is masked in a tool result without a card word nearby (0.6.24). Measured on the four

@@ -132,9 +132,12 @@ corrections of Presidio's patterns), `deadline.py` (the deadline of a scan and
 address: `_free_company_numbers`, `_VAT_GAP_RE` and the other constants of that check). `core.py` imports each of their
 names, so `core.<name>` is the same object; of `company_numbers.py` it imports only `_free_company_numbers` and
 `COMPANY_NUMBER_TYPES`. `Detector` inherits `label_names_a_number` from `label_number.py`. A patch of such a name on the core does not reach the functions of the part:
-patch the module that defines the name. The rule loaders, `rule_specs`, `pass_specs` and the tables only they read
-(`REGIONAL_RULES`, the `PRESIDIO_*` sets of the loader) are in `rule_loading.py`; `core.py` imports each of their names,
-and each loader reads `core.py` at call time, so there a patch of the core name still acts.
+patch the module that defines the name. `rule_loading.py` follows the opposite rule. It holds the rule loaders,
+`rule_specs`, `pass_specs` and the tables only they read (`REGIONAL_RULES`, the `PRESIDIO_*` sets of the loader).
+`core.py` imports each of their names, and each loader reads every name through `core.py` at call time. So patch the
+core name (`core.RULES_DIR`, `core.PRESIDIO_SKIP`, `core._load_betterleaks`, `core.json`): a patch of a name in
+`rule_loading.py` does not reach the loaders. A reload of `core.py` reloads `rule_loading.py`.
+`tests/test_rule_loading.py` holds these rules.
 
 ## A label that names a number: `label_names_a_number` (since 0.8.30)
 

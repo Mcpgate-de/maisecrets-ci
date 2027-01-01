@@ -4,19 +4,12 @@ Each loader reads the rules of one source (betterleaks, the own JSON rules, Pres
 detect-secrets, the prefixes, the literal and the own rules, the rules of your own); `_rule_sources` and `_ranked` put
 them in the order of the registry, and `rule_specs` and `pass_specs` describe them. The names of core.py stay
 importable from there; core.py imports this module, and each function here reads core.py at call time, so a patch of a
-core name (core.RULES_DIR, core._load_betterleaks, core.PRESIDIO_SKIP, ...) still acts.
+core name (core.RULES_DIR, core._load_betterleaks, core.PRESIDIO_SKIP, core.json, ...) still acts. A patch of a name
+of this module does not: patch core. A reload of core reloads this module (core.py).
 """
 from __future__ import annotations
 
-import json
-import re
-import warnings
-from typing import TYPE_CHECKING
-
 from .wordlists import word_tuple as _word_tuple
-
-if TYPE_CHECKING:
-    from .core import Rule
 
 
 def _load_own_secret_rules() -> list[Rule]:
@@ -25,10 +18,10 @@ def _load_own_secret_rules() -> list[Rule]:
     scan() are tuned, and the token forms the betterleaks rules miss (etsy, jfrog, a bare Fly.io token, a labelled
     Atlassian token, a legacy Vault token, …). They run after betterleaks, so they only fill its gaps."""
     from . import core
-    cfg = json.loads((core.RULES_DIR / "own_secret_rules.json").read_text(encoding="utf-8"))
+    cfg = core.json.loads((core.RULES_DIR / "own_secret_rules.json").read_text(encoding="utf-8"))
     rules: list[Rule] = []
     for r in cfg["rules"]:
-        allow: list[tuple[re.Pattern[str], str]] = []
+        allow: list[tuple[core.re.Pattern[str], str]] = []
         stop: list[str] = []
         for al in r.get("allowlists", []) or []:
             # as in gitleaks: no regexTarget means the secret, "match" the whole match, "line" the line
@@ -52,11 +45,11 @@ def betterleaks_config() -> dict:
     from . import core
     whole = core.RULES_DIR / "betterleaks.json"
     if whole.is_file():
-        return json.loads(whole.read_text(encoding="utf-8"))
+        return core.json.loads(whole.read_text(encoding="utf-8"))
     cfg: dict = {}
     n = 1
     while (core.RULES_DIR / f"betterleaks.part{n}.json").is_file():
-        part = json.loads((core.RULES_DIR / f"betterleaks.part{n}.json").read_text(encoding="utf-8"))
+        part = core.json.loads((core.RULES_DIR / f"betterleaks.part{n}.json").read_text(encoding="utf-8"))
         rules = cfg.get("rules", []) + part.pop("rules", [])
         cfg = {**part, **cfg, "rules": rules}
         n += 1
@@ -72,8 +65,8 @@ def _load_betterleaks() -> list[Rule]:
     cannot read leaves its rule out."""
     from . import core
     from . import rule_filter
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")   # "possible nested set" in some regexes
+    with core.warnings.catch_warnings():
+        core.warnings.simplefilter("ignore")   # "possible nested set" in some regexes
         cfg = core.betterleaks_config()
         global_drop = (rule_filter.compile_filter(core._patched_global_filter(cfg["filter"])) if cfg.get("filter")
                        else None)
@@ -261,7 +254,7 @@ def presidio_region(rec_id: str) -> str:
 
 def _load_presidio(regions: tuple[str, ...] = DEFAULT_PII_REGIONS) -> list[Rule]:
     from . import core
-    data = json.loads((core.RULES_DIR / "presidio.json").read_text(encoding="utf-8"))
+    data = core.json.loads((core.RULES_DIR / "presidio.json").read_text(encoding="utf-8"))
     out: list[Rule] = []
     for rec in data["recognizers"]:
         region = core.presidio_region(rec["id"])     # once, here: the rule carries it from now on
@@ -317,7 +310,7 @@ _ESCAPED_QUOTE_SKIP = "(?:\\\\(?=[\"']))?"
 
 def _load_detect_secrets(languages: tuple[str, ...] = ("en",)) -> list[Rule]:
     from . import core
-    data = json.loads((core.RULES_DIR / "detect_secrets.json").read_text(encoding="utf-8"))
+    data = core.json.loads((core.RULES_DIR / "detect_secrets.json").read_text(encoding="utf-8"))
     from .regions import load_labels
     labels = [lab for lang in languages for lab in load_labels(lang)]
     # Chinese and Japanese write the fullwidth colon (密码：<value>, パスワード：<value>; Linux-PAM's zh_CN prompt is
@@ -328,7 +321,7 @@ def _load_detect_secrets(languages: tuple[str, ...] = ("en",)) -> list[Rule]:
     denylist = "|".join(data["denylist"])
     out: list[Rule] = []
     for r in data["rules"]:
-        flags = re.IGNORECASE if r.get("ignorecase") else 0
+        flags = core.re.IGNORECASE if r.get("ignorecase") else 0
         rx = core._keyword_regex(r["regex"], denylist, labels, flags, cjk)
         if labels:
             rx = core._LabelSubset(rx, labels, lambda labs, r=r, flags=flags: core._keyword_regex(
@@ -384,7 +377,7 @@ def _load_prefixes() -> list[Rule]:
     shipped = core.RULES_DIR / "prefixes.json"
     if shipped.is_file():
         return [core.Rule(id=d["id"], type="SECRET", regex=core._Lazy(d["regex"]))
-                for d in json.loads(shipped.read_text(encoding="utf-8"))]
+                for d in core.json.loads(shipped.read_text(encoding="utf-8"))]
     out: list[Rule] = []
     for line in (core.RULES_DIR / "prefixes.txt").read_text(encoding="utf-8").splitlines():
         rule = core.prefix_line(line)
@@ -568,11 +561,15 @@ def _upstream_rules() -> dict:
                                         ("presidio", "presidio.json", "recognizers", "PRESIDIO_VERSION",
                                          "LICENSE-presidio")):
         v = version(ver)
-        cfg = core.betterleaks_config() if file == "betterleaks.json" else json.loads((core.RULES_DIR / file).read_text(
-            encoding="utf-8"))
+        cfg = core.betterleaks_config() if file == "betterleaks.json" else core.json.loads(
+            (core.RULES_DIR / file).read_text(encoding="utf-8"))
         for r in cfg[key]:
             if "id" in r:
                 out[(source, r["id"])] = Upstream(source, v, r["id"], canonical_sha256(r), lic)
         for r in (core._with_kept(cfg[key])[len(cfg[key]):] if source == "betterleaks" else ()):   # removed upstream
             out[(source, r["id"])] = Upstream(source, core.KEPT_FROM, r["id"], canonical_sha256(r), lic)
     return out
+
+
+# last, so core.py finds every name above when this import starts it: typing.get_type_hints reads Rule here
+from .core import Rule  # noqa: E402,F401

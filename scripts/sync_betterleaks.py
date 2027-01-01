@@ -3,9 +3,9 @@
 
 Usage: scripts/sync_betterleaks.py v1.9.0
 Writes maisecrets/detection/rules/betterleaks.toml, betterleaks.json, LICENSE-betterleaks and BETTERLEAKS_VERSION.
-The rules are consumed as data by maisecrets/detection/core.py; no betterleaks binary is used. betterleaks is the
-successor
-of gitleaks by the same maintainers (gitleaks takes security patches only since v8.30.1, Mcpgate-de/maisecrets#18).
+The rules are consumed as data by maisecrets/detection/rule_loading.py; no betterleaks binary is used. betterleaks is
+the successor of gitleaks by the same maintainers (gitleaks takes security patches only since v8.30.1,
+Mcpgate-de/maisecrets#18).
 
 The files are written as upstream ships them. maisecrets' corrections to single rules (a keyword the prefilter
 lacks, a regex that rejects a real token, a filter that is a program) live in BETTERLEAKS_PATCHES in
