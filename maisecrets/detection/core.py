@@ -575,7 +575,6 @@ def _literal_matches(rule_id: str, text: str, channel: str = "prompt"):
 
 VALIDATORS = {
     "random_hex": _random_hex,
-    "hex_token": _pv.hex_token_ok,   # an Auth Token after its SID (#322)
     "pat_hex": _pat_hex,
     "ds_value": _ds_value_ok,
     "apikey_value": _apikey_value_ok,
@@ -2484,7 +2483,7 @@ def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: 
             if _pv.no_person_value(secret, rule.type) \
                     or _pv.public_identifier(secret, rule.type, rule.id, text, start, end) \
                     or is_public_test_value(as_published, rule.type) and not labelled:
-                # a public id after a key or id label or none (a password or auth label keeps it: public_values.py), or
+                # a public id whose own key names the public field (an allow list: public_values.py), or
                 # a documented test card, key or number that a shape rule found. A published key that a label assigns
                 # (PROD_PASSWORD=<the Stripe docs key>) is used as a credential and stays a hit: being public does not
                 # make the same bytes no secret there (review of 0.6.12). The label rules run first, so no later rule

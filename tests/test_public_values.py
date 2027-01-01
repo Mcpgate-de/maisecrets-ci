@@ -79,15 +79,18 @@ class PublicIdentifierTests(unittest.TestCase):
             return [(m.type, text[m.start:m.end]) for m in detect.scan(text, channel=channel)]
 
     def test_a_publishable_key_is_no_secret(self):
-        for text in ("STRIPE_PUBLISHABLE_KEY=" + self.PK, "stripe key: " + self.PK_TEST,
-                     'stripe: api_key = "' + self.PK + '"', '{"publishableKey": "' + self.PK + '"}'):
+        # only where the key of its own field names the public field
+        for text in ("STRIPE_PUBLISHABLE_KEY=" + self.PK,
+                     'export NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY="' + self.PK_TEST + '"', "STRIPE_PK=" + self.PK,
+                     '  - stripe-publishable-key: ' + self.PK,
+                     '{"publishableKey": "' + self.PK + '"}  // stripe'):
             for channel in ("tool", "prompt"):
                 with self.subTest(text=text[:16], channel=channel):
                     self.assertEqual(self.values(text, channel), [])
 
     def test_a_pk_key_without_its_provider_stays_a_secret(self):
         # betterleaks' condition: another service may use pk_test_ for a secret
-        for text in ('api_key = "' + self.PK + '"', "key: " + self.PK_TEST):
+        for text in ('api_key = "' + self.PK + '"', "key: " + self.PK_TEST, '{"publishableKey": "' + self.PK + '"}'):
             for channel in ("tool", "prompt"):
                 with self.subTest(text=text[:10], channel=channel):
                     self.assertEqual([t for t, _ in self.values(text, channel)], ["SECRET"])
@@ -104,6 +107,12 @@ class PublicIdentifierTests(unittest.TestCase):
             for text in ("stripe twilio\nuser,password\nbob," + v + "\n", "stripe twilio login bob / " + v):
                 with self.subTest(v=v[:4], text=text[:20]):
                     self.assertIn(("SECRET", v), self.values(text, "tool"))
+        # a public key name with a credential word in it
+        for text in ("STRIPE_PUBLISHABLE_KEY_PASSWORD=" + self.PK, '{"stripePkSecret": "' + self.PK + '"}',
+                     "publishable_token: " + self.PK + " # stripe"):
+            for channel in ("tool", "prompt"):
+                with self.subTest(text=text[:20], channel=channel):
+                    self.assertIn(("SECRET", self.PK), self.values(text, channel))
         text = "stripe\n| user | password |\n|---|---|\n| bob | " + self.PK + " |"
         self.assertIn(("SECRET", self.PK), self.values(text, "tool"), "a password column")
 
@@ -113,14 +122,15 @@ class PublicIdentifierTests(unittest.TestCase):
             return any(m.start <= a and a + len(v) <= m.end for m in detect.scan(text, channel=channel))
 
     def test_every_unclear_label_keeps_the_hit(self):
-        # round 3 of the review: a credential word anywhere on the value's line, no label on its line, or a label
-        # more than 200 characters back keeps the base hit
+        # a hit stays unless the line up to the value is one key that names the public field
         long = "MY_SERVICE_PASSWORD_FOR_THE_CHECKOUT_AND_THE_MOBILE_APP_IN_EU_REGIONS_KEYS="
         self.assertEqual(len(long), 75)
         for v in (self.PK, self.SID):
             for form in ("token:\t", "secret:\t", "private_key:\t", "credential=\t", "auth_token\t=\t", "token:\n    ",
                          '{"token,api_key": "', "\n" + long, "secret:\n    ", '{"secretKey": "x", "publishableKey": "',
-                         "word " * 42 + "api_key: "):   # the line start 224 characters back
+                         "word " * 42 + "api_key: ", "\ntoken:\n  &ref ", "\ntoken: !tag ", "\nsigning_key: ",
+                         "\nstripe: {publishableKey: ", "\nSTRIPE_PUBLISHABLE_SECRET=", "\nTWILIO_ACCOUNT_SID_TOKEN=",
+                         "\nsid_auth: ", "\n" + "x" * 90 + " publishable_key="):
                 text = "stripe twilio " + form + v
                 for channel in ("tool", "prompt"):
                     with self.subTest(v=v[:4], form=form[:16], channel=channel):
@@ -131,13 +141,18 @@ class PublicIdentifierTests(unittest.TestCase):
         pk_camel = "pk" + "_test_" + "stripe" + "Kt9Zr4Lm8Np3Vw7Yc"   # the word inside the value, a camel edge after it
         for text, v in (("api_key=" + pk_stripe, pk_stripe), ("api_key=" + pk_camel, pk_camel),
                         ("stripey_vendor api_key=" + self.PK, self.PK),
-                        ("wood api_key=" + self.PK, self.PK)):
+                        ("wood api_key=" + self.PK, self.PK),
+                        ('{"publishableKey": "' + self.PK + '"}  // stripey', self.PK),
+                        ("stripe publishable key: " + self.PK, self.PK),   # prose: the key is "key"
+                        ("api_key=" + self.PK + " # stripe", self.PK)):
             for channel in ("tool", "prompt"):
                 with self.subTest(text=text[:14], channel=channel):
                     self.assertTrue(self.masked(text, v, channel))
-        for text, v in (("STRIPE_PUBLISHABLE_KEY=" + self.PK, self.PK), ("stripe publishable key: " + self.PK, self.PK),
-                        ("api_key=" + self.PK + " # stripe", self.PK), ("TWILIO_ACCOUNT_SID=" + self.SID, self.SID),
-                        ('{"accountSid": "' + self.SID + '"}', self.SID)):
+        for text, v in (("STRIPE_PUBLISHABLE_KEY=" + self.PK, self.PK),
+                        ("publishable_key=" + self.PK + " # stripe", self.PK),
+                        ("TWILIO_ACCOUNT_SID=" + self.SID, self.SID), ("  sid: " + self.SID, self.SID),
+                        ('{"accountSid": "' + self.SID + '"}', self.SID),
+                        ("twilio_sid = '" + self.SID + "'", self.SID)):
             for channel in ("tool", "prompt"):
                 with self.subTest(text=text[:14], channel=channel):
                     self.assertFalse(self.masked(text, v, channel))
@@ -169,7 +184,7 @@ class PublicIdentifierTests(unittest.TestCase):
 
     def test_a_secret_or_restricted_key_beside_it_stays_a_secret(self):
         for key in (self.SK, self.RK, self.SK_TEST):
-            text = '{"publishableKey": "' + self.PK + '", "secretKey": "' + key + '"}'
+            text = '{\n  "stripePublishableKey": "' + self.PK + '",\n  "secretKey": "' + key + '"\n}'
             for channel in ("tool", "prompt"):
                 with self.subTest(key=key[:8], channel=channel):
                     self.assertEqual(self.values(text, channel), [("SECRET", key)])
@@ -182,7 +197,7 @@ class PublicIdentifierTests(unittest.TestCase):
                     self.assertEqual(self.values("stripe api_key = " + key, channel), [("SECRET", key)])
 
     def test_a_twilio_account_sid_is_no_secret_and_its_auth_token_is(self):
-        for text in ("twilio sid " + self.SID, 'client = Client("' + self.SID + '")', "api_key: " + self.SID):
+        for text in ("twilio sid " + self.SID, 'client = Client("' + self.SID + '")', "sid: " + self.SID):
             with self.subTest(text=text[:12]):
                 self.assertEqual(self.values(text, "tool"), [])
         for text in ("TWILIO_ACCOUNT_SID=" + self.SID + "\nTWILIO_AUTH_TOKEN=" + self.HEX32,
@@ -199,19 +214,51 @@ class PublicIdentifierTests(unittest.TestCase):
                     self.assertEqual(self.values(text, channel), [("SECRET", self.HEX32)])
         self.assertEqual(self.values("twilio key: " + self.HEX32, "tool"), [("SECRET", self.HEX32)], "a bare token")
         for token in (self.HEX32, self.HEX32.upper(), "12345678" + self.HEX32[8:]):   # an inner run is no fixture
-            for sid in (self.SID, "AC" + self.SID[2:].upper()):
-                text = "twilio " + sid + "-" + token
+            for sid, sep in ((self.SID, "-"), ("AC" + self.SID[2:].upper(), "-"), (self.SID, ":")):
+                text = "twilio " + sid + sep + token
                 for channel in ("tool", "prompt"):
                     with self.subTest(token=token[:4], sid=sid[2:4], channel=channel):
                         self.assertIn(("SECRET", token), self.values(text, channel))
-        for counted in ("0123456789abcdef" * 2, "fedcba9876543210" * 2, "ab" * 16):
-            with self.subTest(counted=counted[:4]):
-                self.assertEqual(self.values("twilio " + self.SID + "-" + counted, "tool"), [], "a counted fixture")
+        for counted in ("0123456789abcdef" * 2, "fedcba9876543210" * 2, "ab" * 16, "12" * 16):   # masked as in base
+            for sep in ("-", ":"):
+                with self.subTest(counted=counted[:4], sep=sep):
+                    self.assertEqual(self.values("twilio " + self.SID + sep + counted, "tool"), [("SECRET", counted)])
+
+    def test_any_tail_after_a_labelled_sid_stays_a_secret(self):
+        # the removed SID rule masked any tail glued by _ or - after a twilio or sid label; the tail rule keeps that
+        tails = (self.HEX32, self.HEX32[:31], self.HEX32 + "a", self.HEX32 * 2, "Zr4Lm8Np3Vw7YcDs6Fg1Jk0Qa2XeHx9T",
+                 "12" * 16, self.HEX32.upper())
+        for label in ("twilio ", "account_sid=", "sid "):
+            for sep in ("_", "-", "__", "--", "_-", "-_"):
+                for tail in tails:
+                    text = label + self.SID + sep + tail
+                    for channel in ("tool", "prompt"):
+                        with self.subTest(label=label, sep=sep, tail=tail[:3] + str(len(tail)), channel=channel):
+                            self.assertTrue(self.masked(text, tail, channel))
+                            self.assertFalse(self.masked(text, self.SID, channel), "the SID stays public")
 
     def test_the_bounds_of_the_public_ids(self):
-        def pid(v, typ="SECRET", rule="generic-api-key"):
-            text = "stripe key: " + v
-            return public_values.public_identifier(v, typ, rule, text, 12, len(text))
+        def pid(v, typ="SECRET", rule="generic-api-key", key="STRIPE_PUBLISHABLE_KEY="):
+            text = key + v
+            return public_values.public_identifier(v, typ, rule, text, len(key), len(text))
+        self.assertTrue(pid(self.SID, key="sid: "))
+        self.assertFalse(pid(self.SID, key="sid: x "), "a key right before the value")
+        self.assertFalse(pid(self.SID), "a SID under a pk key")
+        self.assertFalse(pid(self.PK, key="TWILIO_ACCOUNT_SID="), "a pk key under a SID key")
+        self.assertFalse(pid(self.PK, key="x" * 101 + " STRIPE_PK="), "the line starts more than 100 characters back")
+        self.assertFalse(pid(self.PK, key=" " * 120 + "STRIPE_PK="), "the same for an indent")
+        self.assertFalse(pid(self.PK, key="stripe_publishable_key: !tag "), "a YAML tag")
+        self.assertFalse(pid(self.SID, key="sid: &ref "), "a YAML anchor")
+        for key in ("session_sid: ", "sid_key=", "twilio_sid_list: "):
+            self.assertFalse(pid(self.SID, key=key), "sid is the whole key, not a part")
+        text = "pk=" + self.PK + " # stripe"
+        end = 3 + len(self.PK)
+        self.assertFalse(public_values.public_identifier(self.PK, "SECRET", "generic-api-key", text, 3, end),
+                         "pk alone names no provider")
+        pk_camel = "pk" + "_test_" + "stripe" + "Kt9Zr4Lm8Np3Vw7Yc"
+        self.assertFalse(pid(pk_camel, "SECRET", "generic-api-key", "publishable_key="),
+                         "the provider word inside the value")
+        self.assertTrue(pid(self.PK, key="x" * 60 + "\nSTRIPE_PK="))
         self.assertTrue(pid('"' + self.PK + '"'), "quotes around the value")
         self.assertFalse(pid(self.PK, "PHONE"), "a SECRET check only")
         self.assertFalse(pid(self.PK, rule="user:mine"), "a rule of your own")
@@ -219,8 +266,8 @@ class PublicIdentifierTests(unittest.TestCase):
         self.assertFalse(pid(self.SK))
         for sep in ("/", "_", "-"):
             self.assertFalse(pid(self.PK + sep + self.SK), "the whole value, not a part")
-        self.assertFalse(pid("AC" + self.SID[2:].upper()), "a SID has lower-case hex")
-        self.assertFalse(pid(self.SID + "0"))
+        self.assertFalse(pid("AC" + self.SID[2:].upper(), key="sid: "), "a SID has lower-case hex")
+        self.assertFalse(pid(self.SID + "0", key="sid: "))
 
 
 if __name__ == "__main__":

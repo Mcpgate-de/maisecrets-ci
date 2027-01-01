@@ -34,18 +34,28 @@ def no_person_value(value: str, typ: str) -> bool:
 
 
 # Ids that their vendor documents as public (#322): a publishable key (pk_live_/pk_test_: Stripe, Clerk, Paystack) goes
-# into browser code, and a Twilio Account SID names the account; its Auth Token is the secret. sk_ and rk_ stay hits
+# into browser code, and a Twilio Account SID names the account; its Auth Token is the secret. sk_ and rk_ stay hits.
+# A hit is dropped only when the key name of its own field names the public field (an allow list); any other case
+# keeps it
 _PK_RE = LazyRx(r"pk_(?:live|test)_[A-Za-z0-9]{10,247}")
 _SID_RE = LazyRx(r"AC[0-9a-f]{32}")
-# pk_ is public only near its provider's name, outside the value and as a whole word (camel case counts:
-# publishableKey), as in betterleaks' generic-api-key filter: other services use pk_test_ for a secret
-_PK_PROVIDER_RE = LazyRx(r"(?i)stripe|woo|wcm|paystack|clerk|magic|revert|publishable")
-# only the generic key rules: a person's own rule and a password, auth or login rule (label-mysql-p, ds-basic-auth, a
-# password column) assign a credential, and the value stays a hit there
+# only the generic key rules: a person's own rule and a password, auth or login rule keep their hit
 _KEY_RULE_RE = LazyRx(r"generic-api-key|ds-keyword-|label-secret-literal|label-weak-key|label-prose-key")
-# a credential word anywhere on the line before the value keeps the hit
-_CREDENTIAL_LABEL_RE = LazyRx(r"(?i)pass|pwd|secret|token|bearer|basic|auth|credential|private|kennwort")
-_LINE_BACK = 200
+# the line up to the value is one field: key=, key: or "key": (after an indent, export, a { or [ or a YAML -), then at
+# most a quote. Another field, a tag or anchor, a value on the next line: no match
+_KEY_BEFORE_RE = LazyRx(r"[ \t]*(?:export[ \t]+)?(?:[{\[-][ \t]*)?[\"']?([A-Za-z][A-Za-z0-9_.-]{0,60})[\"']?[ \t]*[:=]"
+                        r"[ \t]*[\"'`]?$")
+_CREDENTIAL_WORD_RE = LazyRx(r"pass|pwd|secret|token|bearer|basic|auth|credential|private|sign|kennwort")
+_SID_KEYS = frozenset({"sid", "account_sid", "twilio_sid", "twilio_account_sid"})
+# pk_ is public only with its provider's name, as in betterleaks' generic-api-key filter: other services use pk_test_
+# for a secret. The word is a part of the key name or a whole word outside the value on its line
+_PROVIDERS = frozenset({"stripe", "woo", "wcm", "paystack", "clerk", "magic", "revert"})
+_PK_PROVIDER_RE = LazyRx(r"(?i)stripe|woo|wcm|paystack|clerk|magic|revert")
+
+
+def _key_parts(key: str) -> list:
+    """STRIPE_PUBLISHABLE_KEY, publishableKey, stripe-pk: the lower-case parts of a key name."""
+    return [p for p in re.split(r"[_.-]+", re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", key).lower()) if p]
 
 
 def _whole_word(text: str, a: int, b: int) -> bool:
@@ -60,30 +70,33 @@ def _whole_word(text: str, a: int, b: int) -> bool:
 
 
 def public_identifier(value: str, typ: str, rule_id: str = "", text: str = "", start: int = 0, end: int = 0) -> bool:
-    """A SECRET hit whose whole value is a public id, after a key or id label on its own line that names no credential
-    (and for pk_ a provider word beside it): core.py drops it. Every unclear case keeps the hit."""
+    """A SECRET hit whose whole value is a public id and whose own key names the public field (STRIPE_PUBLISHABLE_KEY,
+    accountSid): core.py drops it. Every other case keeps the hit."""
     if typ != "SECRET" or not _KEY_RULE_RE.match(rule_id):
         return False
     v = value.strip("\"'` ")
     pk = _PK_RE.fullmatch(v) is not None
     if not pk and _SID_RE.fullmatch(v) is None:
         return False
-    nl = text.rfind("\n", max(0, start - _LINE_BACK), start)
-    if nl < 0 and start > _LINE_BACK:
-        return False   # a line start too far back
+    if v != value:
+        start += value.index(v)
+    a = max(0, start - 100)
+    nl = text.rfind("\n", a, start)
+    if nl < 0 and a > 0:
+        return False   # the line starts more than 100 characters back
     line = nl + 1
-    label = text[line:start]
-    if not any(c.isalpha() for c in label) or _CREDENTIAL_LABEL_RE.search(label):
-        return False   # no label on the value's line, or a credential word on it
+    m = _KEY_BEFORE_RE.match(text, line, start)
+    if not m:
+        return False   # the line up to the value is no single key
+    parts = _key_parts(m.group(1))
+    if _CREDENTIAL_WORD_RE.search("_".join(parts)):
+        return False
     if not pk:
+        return "_".join(parts) in _SID_KEYS
+    if "publishable" not in parts and not ("pk" in parts and _PROVIDERS.intersection(parts)):
+        return False
+    if _PROVIDERS.intersection(parts):
         return True
     line_end = text.find("\n", end, end + 50)
     return _whole_word(text, max(line, start - 150), start) or \
         _whole_word(text, end, line_end if line_end >= 0 else min(len(text), end + 50))
-
-
-def hex_token_ok(v: str) -> bool:
-    """32 hex digits that are no fixture: one or two digits repeated, or the whole token a run up or down."""
-    low = v.lower()
-    return len(low) == 32 and all(c in "0123456789abcdef" for c in low) and len(set(low)) > 2 \
-        and low not in "0123456789abcdef" * 3 and low not in "fedcba9876543210" * 3

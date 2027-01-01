@@ -367,8 +367,12 @@ OWN_RULES: list[dict] = [
     # such as seed, mnemonic or wallet in the 200 characters before it or on its line; 15 and more (5 to 8 bits) stand
     # alone
     {"id": "crypto-seed-phrase", "type": "SECRET", "regex": r"(?!)"},
-    # a Twilio Auth Token glued to its Account SID (SID:token, SID_token): the token is the secret, the SID a public id
-    {"id": "twilio-sid-joined-token", "type": "SECRET", "secret_group": 1, "validator": "hex_token",
+    # what is glued to a Twilio Account SID is the secret, the SID a public id (#322): after a twilio or sid label any
+    # tail after _ or - (the removed SID rule masked it); without a label a 32-hex Auth Token after _ - or :
+    {"id": "twilio-sid-tail-labelled", "type": "SECRET", "secret_group": 1,
+     "regex": r"(?i:twilio|account_?sid|(?<![a-z])sid(?![a-z]))[^\n]{0,40}?(?<![A-Za-z0-9])AC[0-9a-fA-F]{32}[_-]+"
+              r"([A-Za-z0-9][A-Za-z0-9_-]*)"},
+    {"id": "twilio-sid-joined-token", "type": "SECRET", "secret_group": 1,
      "regex": r"(?<![A-Za-z0-9])AC[0-9a-fA-F]{32}[_:-]([0-9a-fA-F]{32})(?![A-Za-z0-9])"},
     {"id": "auth-scheme-apikey", "type": "SECRET", "secret_group": 1, "validator": "apikey_value",
      "regex": r"(?i:authorization)[\"']?\]?[ \t]*[:=][ \t]*[\"'`]?ApiKey[ \t]+([A-Za-z0-9+/_-]{8,1024}={0,2})"
