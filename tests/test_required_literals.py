@@ -160,6 +160,8 @@ class RequiredLiteralTests(unittest.TestCase):
         # rule loop asks lacks_required of each rule the pass keeps; `without` turns both off
         skipped = sum(prefilter.lacks_required(r.need, t, core._lower(t)) for t in texts for r in self.gated)
         self.assertGreater(skipped, 1000, "premise: the gate skips rules on these texts")
+        short = sum(prefilter.lacks_required(r.short_need, t, core._lower(t)) for t in texts for r in self.short)
+        self.assertGreater(short, 1000, "premise: the short literals skip rules on these texts")
         with_gate = [[(m.start, m.end, m.kind) for m in self.det.findings(t, channel="tool")] for t in texts]
         with _without_gate():
             without = [[(m.start, m.end, m.kind) for m in self.det.findings(t, channel="tool")] for t in texts]

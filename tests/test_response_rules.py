@@ -67,7 +67,8 @@ class ResponseRulesTests(unittest.TestCase):
             known: dict = {}
             plain = tuple(r for r in order if not hasattr(r, "keywords") or (
                 not (r.keywords and not prefilter.any_keyword(r.keywords, low, known))
-                and not prefilter.lacks_prefix(r.prefix, t, low) and not prefilter.lacks_required(r.need, t, low)))
+                and not prefilter.lacks_prefix(r.prefix, t, low)
+                and not prefilter.lacks_required(r.need or r.short_need, t, low)))
             self.assertEqual(prefilter.rules_for(order, t, low), plain)
             checked += 1
         self.assertGreater(checked, 100, "premise: the corpora are there")

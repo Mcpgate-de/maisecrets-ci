@@ -32,7 +32,7 @@ from maisecrets.detection import NO_REFERENCES, NO_SOURCES, Active, Detector, Ho
     prefilter  # noqa: E402
 from maisecrets.detection.regions import REGION_LANGUAGE, label_languages_available  # noqa: E402
 
-ODD = {"s": "ſ", "k": "K", "i": "ı", "I": "İ", "u": "µ"}
+ODD = {"s": "\u017f", "k": "\u212a", "i": "\u0131", "I": "\u0130", "u": "\u00b5"}   # long s, Kelvin sign, ...
 
 
 def luhn_card(rng: random.Random, head: str = "4") -> str:
@@ -158,6 +158,52 @@ class WordPassTests(unittest.TestCase):
                 self.assertLessEqual(len(index.shared), 8)
         self.assertIs(det._word_index[1], index, "one index for the order")
 
+    def test_threads_that_miss_the_cache_together_keep_it_under_its_cap(self):
+        det = detector()
+        det.findings("x", channel="tool")
+        with det.activate():
+            order = core._in_scan_order(core.rules())
+            index = prefilter.WordIndex(order)
+        words = sorted(w[0] for w in index.low.by_gram.values())[:60]
+        texts = [f"{words[i]} and {words[i + 1]}" for i in range(0, len(words) - 1, 2)]
+        n = 6
+        start, errors, sizes = threading.Barrier(n), [], []
+        real = prefilter.WordIndex._passing
+
+        def slow(*a):   # every thread reaches the insert at once
+            got = real(*a)
+            time.sleep(0.001)
+            return got
+
+        class Slow(dict):   # a thread switch between the cap check and the insert
+            def __len__(self):
+                n = dict.__len__(self)
+                time.sleep(0.001)
+                return n
+        index.lists, index.shared = Slow(), Slow()
+
+        def run(k):
+            try:
+                start.wait()
+                for t in texts[k::2] + texts:
+                    low = core._lower(t)
+                    if list(index.rules(t, low)) != plain(order, t, low):
+                        errors.append(t)
+                    sizes.append(len(index.lists))
+            except Exception as e:  # noqa: BLE001
+                errors.append(e)
+        with unittest.mock.patch.object(prefilter, "WORDS_KEPT", 2), \
+                unittest.mock.patch.object(prefilter.WordIndex, "_passing", slow):
+            threads = [threading.Thread(target=run, args=(k,)) for k in range(n)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+        self.assertEqual(errors, [])
+        self.assertGreater(len(texts), 20, "premise: many found sets")
+        self.assertLessEqual(max(sizes), 2, "the cache grew past its cap")
+        self.assertLessEqual(len(index.shared), 2)
+
     def test_two_detectors_never_share_an_index(self):
         small, wide = detector(), detector(("generic", "de"), ("en", "de"))
         value = "Zq7x" * 2
@@ -191,21 +237,66 @@ class WordPassTests(unittest.TestCase):
         det.findings("x", channel="tool")
         with det.activate():
             order = core._in_scan_order(core.rules())
-        text = "word " * 30000
+        text = "word " * 20000      # 100,000 characters: two pieces, below the Gates of GATES_MIN
+        self.assertTrue(prefilter._WORDS_CHUNK < len(text) < prefilter.GATES_MIN)
         self.assertIsNone(prefilter.word_order(det, order, text, text, time.monotonic() - 1))
-        with self.assertRaises(ScanIncomplete):
-            det.findings(text, channel="tool", deadline=time.monotonic() - 1)
         short = "password: x"
-        self.assertIsNotNone(prefilter.word_order(det, order, short, short, time.monotonic() - 1),
-                             "a short text is one piece: the loop looks at the deadline")
-        # the rule pass itself stops when the deadline passed during the word pass: the loop walks every rule and
-        # stops at the first
+        self.assertIsNone(prefilter.word_order(det, order, short, short, time.monotonic() - 1))
+        searched = []
+
+        class Counted(str):
+            def __contains__(self, w):
+                searched.append(w)
+                return str.__contains__(self, w)
+        self.assertIsNone(det._word_index[1].low.found(Counted(short), time.monotonic() - 1))
+        self.assertEqual(searched, [], "a deadline that passed before the pass: no search")
+        # the rule pass itself takes the word pass and stops: the loop walks every rule and stops at the first
+        asked = []
+        real = prefilter.word_order
         token = core._deadline.set_for(time.monotonic() - 1)
         try:
-            with det.activate(), self.assertRaises(ScanIncomplete):
+            with unittest.mock.patch.object(prefilter, "word_order", lambda *a, **k: asked.append(a[4]) or real(
+                    *a, **k)), det.activate(), self.assertRaises(ScanIncomplete):
                 core._scan(text, None, channel="tool")
         finally:
             core._deadline.reset(token)
+        self.assertEqual(len(asked), 1, "the scan took the word pass")
+        self.assertIsNotNone(asked[0], "with the deadline")
+        with self.assertRaises(ScanIncomplete):
+            det.findings(text, channel="tool", deadline=time.monotonic() - 1)
+
+    def test_a_deadline_during_the_searches_of_the_whole_text_stops_them(self):
+        det = detector()
+        det.findings("x", channel="tool")
+        real = prefilter.word_order
+        searched = []
+
+        class Counted(str):
+            def __contains__(self, w):
+                searched.append(w)
+                return str.__contains__(self, w)
+        def counted(d, order, text, low, until=None):
+            return real(d, order, text, Counted(low), until)
+        # every gate word of the order in a text of two pieces: many searches of the whole text after the pass
+        with det.activate():
+            low_words = prefilter.WordIndex(core._in_scan_order(core.rules())).low
+        words = sorted({w for v in low_words.by_gram.values() for w in v})
+        short, group = len(low_words.short), max(map(len, low_words.by_gram.values()))
+        text = " ".join(words) + " " + "z" * (prefilter._WORDS_CHUNK + 100)
+        self.assertLess(len(text), prefilter.GATES_MIN)
+
+        def clock():   # the deadline 5.0 passes after the second search of a candidate word
+            return 10.0 if len(searched) >= short + 2 else 0.0
+        token = core._deadline.set_for(5.0)
+        try:
+            with unittest.mock.patch.object(prefilter, "word_order", counted), \
+                    unittest.mock.patch.object(time, "monotonic", clock), det.activate(), \
+                    self.assertRaises(ScanIncomplete):
+                core._scan(text, None, channel="tool")
+        finally:
+            core._deadline.reset(token)
+        self.assertGreater(len(words), 100, "premise: many candidate words")
+        self.assertLessEqual(len(searched), short + 2 + group, "searches of the whole text ran on past the deadline")
 
     def test_the_pass_stops_within_a_piece_of_the_deadline(self):
         det = detector()
@@ -219,7 +310,7 @@ class WordPassTests(unittest.TestCase):
                 read.append(1)
                 return frozenset.intersection(self, *a)
         index.low.grams = Counted(index.low.grams)
-        clock = iter([0.0] + [10.0] * 1000)      # the deadline 5.0 passes after the first look
+        clock = iter([0.0, 0.0] + [10.0] * 1000)   # the deadline 5.0 passes after the first piece
         text = "word " * (4 * prefilter._WORDS_CHUNK)
         with unittest.mock.patch.object(prefilter.time, "monotonic", lambda: next(clock)):
             self.assertIsNone(index.rules(text, text, 5.0))

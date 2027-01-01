@@ -13,6 +13,7 @@ import contextvars
 import hashlib
 import json
 import re
+import threading
 import time
 from pathlib import Path
 
@@ -339,7 +340,10 @@ class _Words:
         self.grams = frozenset(self.by_gram)
 
     def found(self, s: str, until) -> frozenset | None:
-        """The words that stand in s, or None when the deadline `until` passed."""
+        """The words that stand in s, or None when the deadline `until` passed: it is asked before the pass, after each
+        piece and between the searches of the whole string."""
+        if until is not None and time.monotonic() > until:
+            return None
         got = [w for w in self.short if w in s]
         n, grams = len(s), self.grams
         if n <= _WORDS_CHUNK:
@@ -353,8 +357,10 @@ class _Words:
                 seen |= grams.intersection(zip(piece, piece[1:], piece[2:]))
         by = self.by_gram
         for g in seen:
+            if until is not None and time.monotonic() > until:
+                return None
             got += [w for w in by[g] if w in s]
-        if until is not None and n > _WORDS_CHUNK and time.monotonic() > until:
+        if until is not None and time.monotonic() > until:
             return None
         return frozenset(got)
 
@@ -362,7 +368,7 @@ class _Words:
 class WordIndex:
     """The gate words of a scan order, and per set of words found in a text the rules of the order that pass their
     keyword, literal and required-literal gates. The steps that are no rule and the rules of your own always stay."""
-    __slots__ = ("order", "low", "case", "lists", "shared")
+    __slots__ = ("order", "low", "case", "lists", "shared", "_lock")
 
     def __init__(self, order) -> None:
         self.order = order
@@ -379,6 +385,7 @@ class WordIndex:
         self.low, self.case = _Words(low), _Words(case)
         self.lists: dict = {}    # (words in the lower case, words in the text, ASCII) -> the rules
         self.shared: dict = {}   # one tuple for each list of rules: many found sets give the same list
+        self._lock = threading.Lock()   # a new list goes in whole: threads never hold more than WORDS_KEPT
 
     def rules(self, text: str, low: str, until=None) -> tuple | None:
         """The rules of the order for this text, or None when the deadline passed during the pass."""
@@ -389,11 +396,15 @@ class WordIndex:
         key = (a, b, text.isascii())
         got = self.lists.get(key)
         if got is None:
-            got = self._passing(a, b, key[2])
-            if len(self.lists) >= WORDS_KEPT:
-                self.lists.clear()
-                self.shared.clear()
-            self.lists[key] = got
+            ids = self._passing(a, b, key[2])
+            with self._lock:
+                if len(self.lists) >= WORDS_KEPT:
+                    self.lists.clear()
+                    self.shared.clear()
+                got = self.shared.get(ids)
+                if got is None:
+                    got = self.shared[ids] = tuple(self.order[i] for i in ids)
+                self.lists[key] = got
         return got
 
     def _passing(self, in_low: frozenset, in_text: frozenset, ascii_: bool) -> tuple:
@@ -413,11 +424,7 @@ class WordIndex:
             if lits and ascii_ and not any(not x or x in in_low for x in lits):
                 continue
             keep.append(i)
-        ids = tuple(keep)
-        got = self.shared.get(ids)
-        if got is None:
-            got = self.shared[ids] = tuple(self.order[i] for i in ids)
-        return got
+        return tuple(keep)
 
 
 def word_order(det, order: tuple, text: str, low: str, until=None) -> tuple | None:
@@ -444,7 +451,8 @@ def rules_for(order: tuple, joined: str, low: str) -> tuple:
         need, icase = rule.prefix or NONE
         if need and (not known[need.lower()] if icase else need not in joined):
             continue
-        if rule.need and joined.isascii() and not any(known[x] for x in rule.need):
+        lits = rule.need or getattr(rule, "short_need", ())
+        if lits and joined.isascii() and not any(known[x] for x in lits):
             continue
         out.append(rule)
     return tuple(out)
