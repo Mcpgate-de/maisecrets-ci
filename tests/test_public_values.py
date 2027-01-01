@@ -123,6 +123,22 @@ class PublicIdentifierTests(unittest.TestCase):
                     with self.subTest(word=word, text=text[:12], channel=channel):
                         self.assertTrue(self.masked(text, v, channel))
 
+    def test_a_value_that_holds_more_than_the_id_keeps_the_hit(self):
+        for text, v in (('{"accountSid": "' + self.SID + '.prod01"}', self.SID),
+                        ('{"accountSid": "' + self.SID + '/Calls"}', self.SID),
+                        ('{"accountSid": "' + self.SID + ' 9f3a2b"}', self.SID),
+                        ('STRIPE_PUBLISHABLE_KEY="' + self.PK + ' backup"', self.PK),
+                        ("'TWILIO_ACCOUNT_SID\"=" + self.SID, self.SID),
+                        ("'STRIPE_PUBLISHABLE_KEY\"=" + self.PK, self.PK)):
+            for channel in ("tool", "prompt"):
+                with self.subTest(text=text[:20], channel=channel):
+                    self.assertTrue(self.masked(text, v, channel))
+        for text in ('{"accountSid": "' + self.SID + '"}', "TWILIO_ACCOUNT_SID=" + self.SID + "  # main",
+                     '"STRIPE_PUBLISHABLE_KEY": "' + self.PK + '",'):
+            for channel in ("tool", "prompt"):
+                with self.subTest(text=text[:20], channel=channel):
+                    self.assertEqual(self.values(text, channel), [])
+
     def test_a_provider_word_outside_the_key_does_not_count(self):
         for text in ("EXAMPLECO_PUBLISHABLE_KEY=" + self.PK + " # migrated from Stripe",
                      '{"publishableKey": "' + self.PK + '", "legacyProvider": "stripe"}',
@@ -278,11 +294,30 @@ class PublicIdentifierTests(unittest.TestCase):
         self.assertTrue(pid(self.SID, key="DEV_TWILIO_ACCOUNT_SID="), "a prefix")
         self.assertFalse(pid(self.PK, key="app, STRIPE_PK="), "other text before the key")
         self.assertFalse(pid(self.SID, key="password: sid="), "another field before the key")
-        for tail in ("_x", "-x", ":x", "x"):
+        for tail in ("_x", "-x", ":x", "x", ".x", "/x"):
             text = "sid: " + self.SID + tail
             self.assertFalse(public_values.public_identifier(self.SID, "SECRET", sid_rule, text, 5, 39), tail)
-        self.assertTrue(public_values.public_identifier(self.SID, "SECRET", sid_rule, "sid: " + self.SID + ": x",
-                                                        5, 39), "a colon and a space glue nothing")
+        self.assertFalse(public_values.public_identifier(self.SID, "SECRET", sid_rule, "sid: " + self.SID + ": x",
+                                                         5, 39), "a colon ends no value")
+        for tail in ("", " # note", "\r\n", ",", "}", "]", ";", "\tx"):   # the end of a bare value
+            self.assertTrue(public_values.public_identifier(self.SID, "SECRET", sid_rule, "sid: " + self.SID + tail,
+                                                            5, 39), repr(tail))
+        for key, tail in (('"sid": "', '"}'), ("sid: '", "' # x"), ("sid=`", "`")):   # a closing quote that matches
+            text = key + self.SID + tail
+            self.assertTrue(public_values.public_identifier(self.SID, "SECRET", sid_rule, text, len(key),
+                                                            len(key) + 34), key)
+        for key, tail in (('"sid": "', '.x"'), ('"sid": "', '/x"'), ('"sid": "', ' x"'), ('"sid": "', "'"),
+                          ('"sid": "', ""), ("sid: '", '"')):   # more than the id inside the quotes
+            text = key + self.SID + tail
+            self.assertFalse(public_values.public_identifier(self.SID, "SECRET", sid_rule, text, len(key),
+                                                             len(key) + 34), key + tail)
+        for key in ("'TWILIO_ACCOUNT_SID\"=", "'TWILIO_ACCOUNT_SID=", "TWILIO_ACCOUNT_SID'=", '"sid\': ',
+                    "'STRIPE_PUBLISHABLE_KEY\"="):   # key quotes must match
+            v = self.PK if "STRIPE" in key else self.SID
+            self.assertFalse(pid(v, key=key), key)
+        self.assertTrue(pid(self.SID, key="'TWILIO_ACCOUNT_SID'="), "matching quotes")
+        self.assertTrue(pid(self.PK, key="x\n" + " " * 90 + "STRIPE_PK="), "the line starts 100 characters back")
+        self.assertFalse(pid(self.PK, key="x\n" + " " * 91 + "STRIPE_PK="), "the line starts 101 back")
         self.assertFalse(pid(self.SID, key="sid: x "), "a key right before the value")
         self.assertFalse(pid(self.SID), "a SID under a pk key")
         self.assertFalse(pid(self.PK, key="TWILIO_ACCOUNT_SID="), "a pk key under a SID key")

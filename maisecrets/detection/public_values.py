@@ -43,15 +43,17 @@ _SID_RE = LazyRx(r"AC[0-9a-f]{32}")
 _KEY_RULE_RE = LazyRx(r"generic-api-key|ds-keyword-|label-secret-literal|label-weak-key|label-prose-key")
 _SID_RULE = "twilio-account-sid-labelled"
 # the line up to the value is one field: key=, key: or "key": (after an indent, export, a { or [ or a YAML -), then at
-# most a quote. Another field, a tag or anchor, a value on the next line: no match
-_KEY_BEFORE_RE = LazyRx(r"[ \t]*(?:export[ \t]+)?(?:[{\[-][ \t]*)?[\"']?([A-Za-z][A-Za-z0-9_.-]{0,60})[\"']?[ \t]*[:=]"
-                        r"[ \t]*[\"'`]?$")
+# most the value's opening quote. Another field, a tag or anchor, a value on the next line: no match
+_KEY = r"([A-Za-z][A-Za-z0-9_.-]{0,60})"
+_KEY_BEFORE_RE = LazyRx(r"[ \t]*(?:export[ \t]+)?(?:[{\[-][ \t]*)?(?:\"" + _KEY + r"\"|'" + _KEY + r"'|" + _KEY +
+                        r")[ \t]*[:=][ \t]*([\"'`]?)$")
+# after the id (and its closing quote): the end of the value. SID_token, SID:token, <id>.x, "<id> x" keep the hit
+_VALUE_END_RE = LazyRx(r"[\r\n \t,}\];#]|\Z")
 _PK_PROVIDERS = frozenset({"stripe", "clerk", "paystack", "magic"})
 _PK_EXTRA = frozenset({"next", "public", "vite", "react", "app", "expo", "nuxt", "gatsby", "key", "live", "test",
                        "prod", "production", "dev", "staging"})
 _SID_PREFIX = frozenset({"next", "public", "vite", "react", "app", "prod", "dev", "test", "live"})
 _SID_KEYS = frozenset({("sid",), ("account", "sid"), ("twilio", "sid"), ("twilio", "account", "sid")})
-_GLUED_RE = LazyRx(r":?[A-Za-z0-9_-]")   # SID_token, SID-token, SID:token
 
 
 def _key_parts(key: str) -> list:
@@ -70,8 +72,8 @@ def _public_key(parts: list, pk: bool) -> bool:
 
 
 def public_identifier(value: str, typ: str, rule_id: str = "", text: str = "", start: int = 0, end: int = 0) -> bool:
-    """A SECRET hit whose whole value is a public id, with nothing glued after it, under a key made of allowed parts
-    alone: core.py drops it. Every other case keeps the hit."""
+    """A SECRET hit whose value is a public id and nothing more, under a key made of allowed parts alone: core.py
+    drops it. Every other case keeps the hit."""
     if typ != "SECRET" or not (_KEY_RULE_RE.match(rule_id) or rule_id == _SID_RULE):
         return False
     v = value.strip("\"'` ")
@@ -80,11 +82,18 @@ def public_identifier(value: str, typ: str, rule_id: str = "", text: str = "", s
         return False
     if v != value:
         start += value.index(v)
-    if _GLUED_RE.match(text, start + len(v)):
-        return False   # a tail glued to it: the hit stays as before (core.py extends it over a token tail)
-    a = max(0, start - 100)
+    a = max(0, start - 101)
     nl = text.rfind("\n", a, start)
     if nl < 0 and a > 0:
         return False   # the line starts more than 100 characters back
     m = _KEY_BEFORE_RE.match(text, nl + 1, start)
-    return m is not None and _public_key(_key_parts(m.group(1)), pk)
+    if m is None:
+        return False
+    after = start + len(v)
+    if m.group(4):
+        if not text.startswith(m.group(4), after):
+            return False   # the quoted value holds more than the id
+        after += 1
+    if not _VALUE_END_RE.match(text, after):
+        return False   # a tail glued to it: the hit stays as before (core.py extends it over a token tail)
+    return _public_key(_key_parts(m.group(1) or m.group(2) or m.group(3)), pk)
