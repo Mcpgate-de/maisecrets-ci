@@ -46,6 +46,8 @@ def _uvarint(data: bytes, pos: int):
         pos += 1
         x |= (c & 0x7F) << shift
         if c < 0x80:
+            if x > len(data) - pos:
+                raise _err("the build record of the binary is cut off")
             return x, pos
         shift += 7
     raise _err("the build record of the binary is cut off")
@@ -72,7 +74,7 @@ def build_record(data: bytes) -> dict | None:
     if len(mod) < 33 or mod[-17:-16] != b"\n":                  # 16 sentinel bytes on each side, as Go checks
         return None
     rec = {"settings": {}, "path": None}
-    for line in mod[16:-16].decode("utf-8", "replace").splitlines():
+    for line in mod[16:-16].decode("utf-8", "replace").split("\n"):
         key, _, rest = line.partition("\t")
         if key == "path":
             rec["path"] = rest
@@ -87,10 +89,10 @@ def build_record(data: bytes) -> dict | None:
 def build_commit(data: bytes):
     """The pinned commit when the build record proves it; None when the binary has no record; else an error."""
     rec = build_record(data)
+    if rec is not None and rec["path"] != PACKAGE:
+        raise _err(f"the binary is not {PACKAGE}")
     if rec is None or "vcs.revision" not in rec["settings"]:
         return None
-    if rec["path"] != PACKAGE:
-        raise _err(f"the binary is not {PACKAGE}")
     if rec["settings"]["vcs.revision"] != COMMIT:
         raise _err(f"the binary was built from another commit, {COMMIT[:12]} is pinned")
     if rec["settings"].get("vcs.modified") != "false":
@@ -129,8 +131,8 @@ def describe() -> dict:
     return {"scanner": NAME, "version": short if checked else f"{short} (not checked)", "commit": snap["commit"],
             "binary": snap["path"], "binary_sha256": snap["sha256"],
             "configuration": ("`compare/cmd/evaluate -creddetx`, built from source at the commit, cases on stdin"
-                              if checked else f"`evaluate -creddetx` of a binary without a Go build record (expected "
-                                              f"source {short}, not checked), cases on stdin"),
+                              if checked else f"`evaluate -creddetx` of a binary without commit data in its Go build "
+                                              f"record (expected source {short}, not checked), cases on stdin"),
             "detectors": "the redact engine at the commit" if checked else "the redact engine of the binary",
             "network": False, "network_guard": _filescan.network_guard(), "region": "none", "scope": list(SCOPE)}
 
@@ -196,8 +198,12 @@ def scan(cases):
             home = os.path.join(tmp, "home")
             os.mkdir(home)
             t = time.perf_counter()
-            p = _proc.run(_filescan.offline([snap["copy"], "-creddetx"]), NAME, env=_proc.minimal_env(home),
-                          cwd=tmp, stdin_text=rows)
+            try:
+                p = _proc.run(_filescan.offline([snap["copy"], "-creddetx"]), NAME, env=_proc.minimal_env(home),
+                              cwd=tmp, stdin_text=rows)
+            except OSError as e:          # such as a temp folder mounted noexec
+                raise _err(f"its copy in the temp folder does not start ({type(e).__name__}); set TMPDIR to a "
+                           f"folder that allows programs") from None
             seconds = time.perf_counter() - t
         finally:
             shutil.rmtree(tmp, ignore_errors=True)

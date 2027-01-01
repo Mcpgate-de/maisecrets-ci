@@ -40,7 +40,8 @@ def _case(text: str) -> dict:
     return {"id": "x", "text": text, "channel": "tool", "context": {}, "spans": []}
 
 
-def _record(rev: str = redact.COMMIT, modified: str = "false", path: str = redact.PACKAGE, extra: str = "") -> bytes:
+def _record(rev: str = redact.COMMIT, modified: str = "false", path: str = redact.PACKAGE, extra: str = "",
+            flags: int = 2, newline: bool = True, longer: int = 0) -> bytes:
     """A build record as Go writes it into a binary (debug/buildinfo): the magic at a 16-byte boundary, pointer size,
     flags 2 (strings inline), then the Go version and the module text between 16 sentinel bytes, each with its length
     as a varint."""
@@ -49,7 +50,8 @@ def _record(rev: str = redact.COMMIT, modified: str = "false", path: str = redac
         lines += f"build\tvcs.revision={rev}\n"
     if modified:
         lines += f"build\tvcs.modified={modified}\n"
-    mod = bytes.fromhex("3077af0c9274080241e1c107e6d618e6") + (lines + extra).encode() + \
+    text = (lines + extra) if newline else (lines + extra).rstrip("\n")
+    mod = bytes.fromhex("3077af0c9274080241e1c107e6d618e6") + text.encode() + \
         bytes.fromhex("f932433186182072008242104116d8f2")
 
     def var(n: int) -> bytes:
@@ -57,7 +59,7 @@ def _record(rev: str = redact.COMMIT, modified: str = "false", path: str = redac
         while n >= 0x80:
             out, n = out + bytes([n & 0x7F | 0x80]), n >> 7
         return out + bytes([n])
-    return redact._MAGIC + bytes([8, 2]) + b"\0" * 16 + var(8) + b"go1.27.5" + var(len(mod)) + mod
+    return redact._MAGIC + bytes([8, flags]) + b"\0" * 16 + var(8) + b"go1.27.5" + var(len(mod) + longer) + mod
 
 
 class RedactAdapter(unittest.TestCase):
@@ -112,7 +114,10 @@ class RedactAdapter(unittest.TestCase):
         # no record; a record without a revision; loose bytes that look like one but are no record; a record that is
         # not at a 16-byte boundary
         loose = b"\tvcs.revision=" + redact.COMMIT.encode() + b"\n\tvcs.modified=false\n"
-        for rec in (b"", _record(rev="", modified=""), loose, b"#" + _record()):
+        # Go reads no record from: flags without inline strings, a header cut off at the end of the file, a module text
+        # without its newline before the end sentinel
+        for rec in (b"", _record(rev="", modified=""), loose, b"#" + _record(), _record(flags=0),
+                    redact._MAGIC + b"\x08", _record(newline=False)):
             with self.subTest(rec=rec):
                 self.write(_STANDIN, record=rec)
                 d = redact.describe()
@@ -126,7 +131,10 @@ class RedactAdapter(unittest.TestCase):
         for rec in (_record(rev="0" * 40), _record(rev=redact.COMMIT + "0"), _record(modified="true"),
                     _record(modified=""), _record(path="example.com/other"), two,
                     _record(extra="build\tvcs.revision=" + "1" * 40 + "\n"),
-                    _record(extra="build\tvcs.revision=" + redact.COMMIT + "\n")):     # a setting twice
+                    _record(extra="build\tvcs.revision=" + redact.COMMIT + "\n"),     # a setting twice
+                    _record(rev="", modified="", path="example.com/other"),          # another package, no commit data
+                    _record(longer=1000),                                            # a length past the end of the file
+                    redact._MAGIC + bytes([8, 2]) + b"\0" * 16 + b"\x80" * 12):      # a length that never ends
             with self.subTest(rec=rec):
                 self.write(_STANDIN, record=rec)
                 with self.assertRaises(_proc.AdapterError):
