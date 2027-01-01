@@ -424,7 +424,7 @@ def _classify(rec) -> _Keep:
 
 # the keys of a Codex session_meta line and of its payload (measured for a plain thread of Codex 0.179; a
 # forked or agent thread may write more, which stay content); any other key, and every value but the
-# kind, the time and the dynamic tools' structure, is content
+# kind and the dynamic tools' structure, is content
 _META_KEYS = frozenset(("timestamp", "type", "payload"))
 _META_PAYLOAD_KEYS = frozenset((
     "id", "session_id", "timestamp", "cwd", "originator", "cli_version", "source", "model_provider",
@@ -440,7 +440,6 @@ def _session_meta(k: _Keep, rec: dict) -> None:
     sends them as written (#274)."""
     k.keys_of((), rec, only=_META_KEYS)
     k.value((), rec, "type", _ID)
-    k.value((), rec, "timestamp", _ID)
     pl = rec.get("payload")
     if not isinstance(pl, dict):
         return
