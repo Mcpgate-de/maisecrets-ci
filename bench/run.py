@@ -125,6 +125,9 @@ def timing_summary(timing: dict, n_bytes: int) -> dict:
     out = {"api": timing.get("api"), "cold_start_ms": round(1000 * (timing.get("cold_start_s") or 0), 1),
            "median_ms": round(1000 * statistics.median(t), 3), "p95_ms": round(1000 * t[int(0.95 * (len(t) - 1))], 3),
            "total_s": round(total, 2), "kb_per_s": round(n_bytes / 1024 / total, 1) if total else None}
+    for k in ("errors", "backend"):     # what a worker reports beside the times (bench/adapters/cloakroom.py)
+        if timing.get(k):
+            out[k] = timing[k]
     if "ner" in timing:     # the NER experiment's layer alone (bench/adapters/maisecrets_ner.py)
         out["ner"] = {**timing["ner"], **timing_summary({"times_s": timing["ner_times_s"],
                                                          "cold_start_s": timing["ner"].get("cold_start_s")}, n_bytes)}

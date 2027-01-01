@@ -1,6 +1,6 @@
 """The Cloakroom adapter (shanjeevrajendran/cloakroom, Apache-2.0), version 1.7.1 from PyPI. It runs in a new process
 of the Python that BENCH_CLOAKROOM_PYTHON names (an environment with `cloakroom==1.7.1`; for the full mode also its
-extras `model,torch` and the model, requirements/cloakroom.txt).
+extras `model,torch` and the model exported to ONNX, requirements/cloakroom.txt).
 
 Each case is one `cloakroom.engine.fresh(text, mode)`: what the text itself shows, with nothing remembered and
 nothing stored. It calls Cloakroom's `detect()` without a vault, known values or working folders, so no keyring, file,
@@ -9,9 +9,13 @@ the person's allowlist and checks that read the working folder. BENCH_CLOAKROOM_
 default, its rules only) or `full` (rules and the model perplexity-ai/PII-Tracer, Cloakroom's default; slow on a CPU,
 about 4 s per CredDetX text on 8 cores).
 
-The worker runs offline: HF_HUB_OFFLINE and TRANSFORMERS_OFFLINE are set, the keyring backend is the null backend and
-CLOAKROOM_HOME is an empty folder of the run, removed with it. A case whose scan raises counts as "nothing found", and
-the timing names how many did (1.7.1 in full mode raised IndexError on 3 of 764 CredDetX texts).
+The full mode runs the ONNX backend (CLOAKROOM_BACKEND=onnx) on the model in the folder that BENCH_CLOAKROOM_ONNX_DIR
+names (Cloakroom's `export-onnx` output: model-fp32.onnx and tokenizer.json); the description pins the sha256 of the
+model file, and the worker reports the backend it loaded. On macOS the worker runs under sandbox-exec with the network
+denied; elsewhere HF_HUB_OFFLINE, TRANSFORMERS_OFFLINE and the null keyring backend are the only guard (the
+description says which). CLOAKROOM_HOME is an empty folder of the run, removed with it. A case whose scan raises
+counts as "nothing found"; the result keeps the count per exception type (1.7.1 in full mode raised IndexError on 3
+of 764 CredDetX texts), and a run in which every scanned text raised is an error.
 
 Kinds map to the classes of Benchmark V1. Only SECRET and PASSWORD are secrets (1.7.1 emits only SECRET for them).
 URL and DATE have no class there and are left out, as for Presidio; the other kinds map to their PII class or to
@@ -24,12 +28,13 @@ from __future__ import annotations
 import os
 import sys
 
-from bench.adapters import _proc
+from bench.adapters import _filescan, _proc
 
 NAME = "cloakroom"
 SCOPE = ("secret.", "pii.")
 VERSION = "1.7.1"
 MODES = ("rules", "full")
+_SNAPSHOT: dict = {}                 # the configuration that describe() read: scan() refuses another one
 
 _WORKER = r'''
 import json, os, sys, time
@@ -38,6 +43,8 @@ os.mkdir(home)
 os.environ.update({"HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "CLOAKROOM_HOME": home,
                    "PYTHON_KEYRING_BACKEND": "keyring.backends.null.Keyring"})
 mode = sys.argv[3]
+if mode == "full":
+    os.environ.update({"CLOAKROOM_BACKEND": "onnx", "CLOAKROOM_ONNX": "fp32", "CLOAKROOM_ONNX_DIR": sys.argv[4]})
 t0 = time.perf_counter()
 from importlib.metadata import version
 from cloakroom import engine
@@ -47,11 +54,12 @@ CLS = {"SECRET": "secret", "PASSWORD": "secret", "EMAIL": "pii.email", "PHONE": 
        "ADDRESS": "pii.address", "CARD": "pii.card", "SSN": "pii.national_id", "IBAN": "pii.iban",
        "BANK": "pii.bank_account", "ACCOUNT": "pii.other", "USERNAME": "pii.other"}
 DROPPED = {"URL", "DATE"}
-first, times, seen, errors = None, [], set(), {}
+first, times, seen, errors, scanned = None, [], set(), {}, 0
 with open(sys.argv[1], encoding="utf-8") as fin, open(sys.argv[2], "w", encoding="utf-8") as fout:
     for line in fin:
         text = json.loads(line)["text"] or ""
         t = time.perf_counter()
+        scanned += bool(text)
         try:
             found = list(engine.fresh(text, mode)) if text else []
         except Exception as e:
@@ -68,7 +76,8 @@ with open(sys.argv[1], encoding="utf-8") as fin, open(sys.argv[2], "w", encoding
             out.append([start, end, CLS.get(kind, "pii.other"), str(source)])
         fout.write(json.dumps(out) + "\n")
 json.dump({"api": "cloakroom.engine.fresh(text, %r)" % mode, "version": version("cloakroom"), "mode": mode,
-           "kinds_seen": sorted(seen), "errors": errors, "cold_start_s": first, "times_s": times}, sys.stdout)
+           "backend": getattr(engine, "BACKEND", None), "kinds_seen": sorted(seen), "errors": errors,
+           "scanned": scanned, "cold_start_s": first, "times_s": times}, sys.stdout)
 '''
 
 
@@ -83,19 +92,51 @@ def _mode() -> str:
     return mode
 
 
-def describe() -> dict:
+def _onnx_dir() -> str:
+    d = os.environ.get("BENCH_CLOAKROOM_ONNX_DIR") or ""
+    if not (d and os.path.isfile(os.path.join(d, "model-fp32.onnx"))
+            and os.path.isfile(os.path.join(d, "tokenizer.json"))):
+        raise _proc.AdapterError(f"{NAME}: the full mode needs BENCH_CLOAKROOM_ONNX_DIR, a folder with "
+                                 "model-fp32.onnx and tokenizer.json (cloakroom export-onnx)")
+    return os.path.realpath(d)
+
+
+def _config() -> dict:
+    """One reading of the environment for describe() and scan(): a run names the configuration it ran."""
     mode = _mode()
-    ident = _proc.identity(_python(), "cloakroom", version=VERSION)
-    detectors = "Cloakroom's rules" + (" and the model perplexity-ai/PII-Tracer" if mode == "full" else "")
-    return {"scanner": NAME, "version": ident["version"], "commit": ident["commit"], "mode": mode,
-            "configuration": f"cloakroom.engine.fresh(text, {mode!r}): nothing remembered, nothing stored, offline; "
-                             "SECRET and PASSWORD as secret, URL and DATE left out",
-            "detectors": detectors, "network": False,
-            "dependencies": "cloakroom==1.7.1" + ("[model,torch], CPU PyTorch" if mode == "full" else "")
-                            + " (bench/adapters/requirements/cloakroom.txt)",
-            "region": "en", "scope": list(SCOPE), "python": _python(), "python_version": ident["python_version"],
-            "installed": _proc.installed(_python())}
+    return {"python": _python(), "mode": mode, "onnx_dir": _onnx_dir() if mode == "full" else None}
+
+
+def describe() -> dict:
+    cfg = _SNAPSHOT["cfg"] = _config()
+    mode = cfg["mode"]
+    ident = _proc.identity(cfg["python"], "cloakroom", version=VERSION)
+    detectors = "Cloakroom's rules" + (" and the model perplexity-ai/PII-Tracer (ONNX fp32)" if mode == "full" else "")
+    out = {"scanner": NAME, "version": ident["version"], "commit": ident["commit"], "mode": mode,
+           "configuration": f"cloakroom.engine.fresh(text, {mode!r}): nothing remembered, nothing stored, offline; "
+                            "SECRET and PASSWORD as secret, URL and DATE left out",
+           "detectors": detectors, "network": False, "network_guard": _filescan.network_guard(),
+           "dependencies": "cloakroom==1.7.1" + ("[model,torch], CPU PyTorch, onnxruntime" if mode == "full" else "")
+                           + " (bench/adapters/requirements/cloakroom.txt)",
+           "region": "en", "scope": list(SCOPE), "python": cfg["python"], "python_version": ident["python_version"],
+           "installed": _proc.installed(cfg["python"])}
+    if mode == "full":
+        out["model_sha256"] = _filescan.sha256_file(os.path.join(cfg["onnx_dir"], "model-fp32.onnx"))
+    return out
 
 
 def scan(cases):
-    return _proc.run_worker(NAME, _python(), _WORKER, cases, fields=("text",), argv=(_mode(),))
+    cfg = _SNAPSHOT.get("cfg") or _config()
+    if cfg != _config():
+        raise _proc.AdapterError(f"{NAME}: the configuration changed after describe()")
+    argv = (cfg["mode"],) + ((cfg["onnx_dir"],) if cfg["mode"] == "full" else ())
+    found, timing = _proc.run_worker(NAME, cfg["python"], _WORKER, cases, fields=("text",), argv=argv,
+                                     wrap=_filescan.offline)
+    if timing.get("version") != VERSION or timing.get("mode") != cfg["mode"]:
+        raise _proc.AdapterError(f"{NAME}: the worker ran {timing.get('version')} in mode {timing.get('mode')}, "
+                                 f"not {VERSION} in mode {cfg['mode']}")
+    if cfg["mode"] == "full" and timing.get("backend") != "onnx":
+        raise _proc.AdapterError(f"{NAME}: the full mode loaded the backend {timing.get('backend')}, not onnx")
+    if timing.get("scanned") and sum((timing.get("errors") or {}).values()) >= timing["scanned"]:
+        raise _proc.AdapterError(f"{NAME}: every scanned text raised ({timing['errors']})")
+    return found, timing

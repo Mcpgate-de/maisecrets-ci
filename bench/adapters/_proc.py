@@ -106,8 +106,9 @@ def check(name: str, cases: list, found: list) -> list:
 
 
 def run_worker(name: str, python: str, worker_src: str, cases: list, fields=("text", "path"), argv=(),
-               extra_env: dict | None = None):
-    """Write the cases, run the worker (`python -I worker.py IN OUT [argv]`), read and check its findings."""
+               extra_env: dict | None = None, wrap=None):
+    """Write the cases, run the worker (`python -I worker.py IN OUT [argv]`), read and check its findings. `wrap`
+    takes the command and gives the one to run (bench/adapters/_filescan.py offline: sandbox-exec on macOS)."""
     tmp = tempfile.mkdtemp(prefix=f"bench-{name}-")
     try:
         home = os.path.join(tmp, "home")
@@ -120,7 +121,8 @@ def run_worker(name: str, python: str, worker_src: str, cases: list, fields=("te
                 if not safe_path(c.get("path")):
                     raise AdapterError(f"{name}: a case path is absolute or leaves its folder")
                 f.write(json.dumps({k: c.get(k) for k in fields}) + "\n")
-        p = run([python, "-I", worker, inp, out, *argv], name, env=minimal_env(home, extra_env), cwd=tmp)
+        cmd = [python, "-I", worker, inp, out, *argv]
+        p = run(wrap(cmd) if wrap else cmd, name, env=minimal_env(home, extra_env), cwd=tmp)
         if p.returncode:
             raise AdapterError(f"{name}: the worker failed with exit code {p.returncode} (its stderr is not shown: "
                                f"it can hold a case value)")
