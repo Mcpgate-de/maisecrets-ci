@@ -1,7 +1,7 @@
 # Effect: a word here makes maisecrets find MORE. Add one when a value is missed.
 # Format: one entry per line, lower case; a comment line opens a block; each block sorted.
 # a word near a Swiss AHV number without dots that names it.
-# Read as _CH_AHV_CONTEXT in maisecrets/detection/core.py.
+# Read as _CH_AHV_CONTEXT in maisecrets/detection/rule_loading.py.
 ahv
 ahv-nr
 ahv-nummer

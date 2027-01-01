@@ -21,7 +21,7 @@ replace = '''token)s?(?:[ \t]+(?:is|was))?[ \t]*[:,(]?[ \t]+'''
 
 [[proof]]
 path = "the vendored keyword rules keep their always-true lookahead"
-file = "maisecrets/detection/core.py"
+file = "maisecrets/detection/rule_loading.py"
 find = '''    regex = regex.replace("(?=[^\\v\\'\\\"]*)", "", 1)
 '''
 replace = ""
@@ -85,9 +85,9 @@ replace = '''    return bool(re.search(re.escape(value) + "(?i:" + _PACKAGE_EXT 
 
 [[proof]]
 path = "the rule that starts with its quote runs the vendored regex at each backtick"
-file = "maisecrets/detection/core.py"
-find = '''    return _QuoteFirst(regex, flags) if regex.startswith(_QuoteFirst.PREFIX) else _Lazy(regex, flags)'''
-replace = '''    return _Lazy(regex, flags)'''
+file = "maisecrets/detection/rule_loading.py"
+find = '''    return core._QuoteFirst(regex, flags) if regex.startswith(core._QuoteFirst.PREFIX) else core._Lazy(regex, flags)'''
+replace = '''    return core._Lazy(regex, flags)'''
 
 [[proof]]
 path = "the rule with a semicolon reads every backtick as a backtick"

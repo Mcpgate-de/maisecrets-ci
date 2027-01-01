@@ -29,6 +29,7 @@ DETECTOR = ("maisecrets/__init__.py", "maisecrets/detection/__init__.py", "maise
             "maisecrets/detection/export_cells.py", "maisecrets/detection/timing.py",
             "maisecrets/detection/osc_titles.py", "maisecrets/detection/copy_scan.py",
             "maisecrets/detection/term_claims.py", "maisecrets/detection/rule_of_your_own.py",
+            "maisecrets/detection/rule_loading.py",
             "maisecrets/detection/late_rules.py", "maisecrets/detection/enclosing.py",
             "maisecrets/detection/pem_matches.py",
             "maisecrets/detection/line_ends.py", "maisecrets/detection/aside.py",

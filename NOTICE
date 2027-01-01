@@ -14,7 +14,7 @@ This product includes PII detection patterns derived from Microsoft Presidio
 (maisecrets/detection/rules/presidio.json: regexes, scores and context words of its
 pattern recognizers), Copyright (c) Microsoft Corporation, MIT License (see
 maisecrets/detection/rules/LICENSE-presidio). The checksum validators for the generic
-and German entities in maisecrets/detection/core.py are ports of Presidio's, verified
+and German entities in maisecrets/detection/value_checks.py are ports of Presidio's, verified
 by scripts/check_validators_against_presidio.py.
 
 This product includes regular expressions derived from Yelp detect-secrets
@@ -55,7 +55,8 @@ or are written from each provider's own documentation or its published code (the
 code" and "0.7.11, provider code, round 2": SDKs, servers and token libraries, read for the
 token format only). The regular expressions are rewritten here in the form of the files above.
 
-The remaining rules in maisecrets/detection/core.py (OWN_RULES, REGIONAL_RULES), maisecrets/detection/checksums.py
+The remaining rules in maisecrets/detection/own_rules.py (OWN_RULES), maisecrets/detection/rule_loading.py
+(REGIONAL_RULES), maisecrets/detection/checksums.py
 and the display rules in maisecrets/pii_display.py are written for this project.
 
 Parts of the detection are adapted from a public fork of maisecrets on GitHub (Apache License
@@ -63,7 +64,7 @@ Parts of the detection are adapted from a public fork of maisecrets on GitHub (A
 languages, the IBAN forms with hyphens and in lower case, the context rule for a bare German VAT ID,
 the normaliser of maisecrets/detection/normalise.py (changed: five of its stages, one module, scanned
 only around the changed lines and in the tool channel only), the design of the country rules
-(REGIONAL_RULES in maisecrets/detection/core.py) and the checksums of the AHV number, the Swiss UID and the
+(REGIONAL_RULES in maisecrets/detection/rule_loading.py) and the checksums of the AHV number, the Swiss UID and the
 codice fiscale in maisecrets/detection/checksums.py. The formats of the Telegram bot token, the Discord bot
 token and the Mailchimp API key follow Yelp detect-secrets (Apache License 2.0, see
 maisecrets/detection/rules/LICENSE-detect-secrets); the regular expressions are written here.
