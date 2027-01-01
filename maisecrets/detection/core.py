@@ -468,8 +468,9 @@ def _label_class(label: str) -> tuple:
         toks = _norm_label(label)
         full = "_".join(toks)
         before = toks[:-1]
-        # an AWS signature or the key id in a SigV4 scope is no secret value of its own
-        # (the session token, x-amz-security-token, is a secret: the rule label-aws-session-token takes it)
+        # an AWS signature or the key id in a SigV4 scope is no secret value of its own (the session token,
+        # x-amz-security-token, is a secret: label-aws-session-token; so is the signature in the query of a presigned
+        # URL: presigned-url-signature)
         amz = (full.startswith("x_amz") and full != "x_amz_security_token") or bool(
             toks and toks[-1] in ("credential", "signature"))
         named = bool(full) and not amz

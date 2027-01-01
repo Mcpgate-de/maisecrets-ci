@@ -277,12 +277,17 @@ OWN_RULES: list[dict] = [
     {"id": "paseto-token", "type": "SECRET",
      "regex": r"(?<![\w.])v[1-4]\.(?:local|public)\.[A-Za-z0-9_-]{30,}(?:\.[A-Za-z0-9_-]+)?"},
     # the STS session token of temporary AWS credentials: a presigned URL carries it as the query parameter
-    # X-Amz-Security-Token (percent-encoded), a request as the header of that name. The other X-Amz- parameters (the
-    # key id in X-Amz-Credential, X-Amz-Signature, X-Amz-Date) stay text; the session token grants access until it
-    # expires. 100 to 4096 characters: real tokens have several hundred
+    # X-Amz-Security-Token (percent-encoded), a request as the header of that name. The key id in X-Amz-Credential and
+    # X-Amz-Date stay text (X-Amz-Signature of a presigned URL: the rule below); the session token grants access until
+    # it expires. 100 to 4096 characters: real tokens have several hundred
     {"id": "label-aws-session-token", "type": "SECRET", "secret_group": 1,
      "regex": r"(?i)(?<![\w-])x-amz-security-token(?:[\"']?[ \t]*[:=][ \t]*[\"']?)([A-Za-z0-9%+/=_-]{100,4096})"
               r"(?![A-Za-z0-9%+/=_-])"},
+    # the signature in the query of a presigned URL (AWS SigV4 X-Amz-Signature, 64 hex; Google Cloud Storage V4
+    # X-Goog-Signature, 64 to 1024 hex): whoever holds the URL can read or write the object until it expires. The
+    # signature of a signed request (`Signature=` in an Authorization header) is good for one request and stays text
+    {"id": "presigned-url-signature", "type": "SECRET", "secret_group": 1,
+     "regex": r"(?i)(?:[?&;]|%26)x-(?:amz|goog)-signature=([0-9a-f]{64,1024})(?![0-9A-Za-z])"},
     # Elasticsearch's API key in an Authorization header: `Authorization: ApiKey <base64 of id:key>`, as a header
     # line, in curl -H, or as the key of a header object (`authorization: 'ApiKey <value>'`). Only after the header
     # name: prose names the scheme ("send ApiKey followed by …", Gate B of 0.6.16)

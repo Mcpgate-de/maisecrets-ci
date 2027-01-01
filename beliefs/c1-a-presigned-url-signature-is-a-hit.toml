@@ -1,0 +1,11 @@
+# c1-a-presigned-url-signature-is-a-hit: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c1-a-presigned-url-signature-is-a-hit"
+control = "C1"
+serves = ["M1.3"]
+statement = "The hex signature in the query of a presigned URL (X-Amz-Signature, X-Goog-Signature after ?, &, &amp; or %26) is a secret hit; the key id in X-Amz-Credential stays text."
+runner = ["tests/test_literal_values.py::AwsSessionTokenTests::test_the_signature_of_a_presigned_url_is_a_hit_in_each_query_form"]
+
+[proof]
+file = "maisecrets/detection/own_rules.py"
+find = '''"regex": r"(?i)(?:[?&;]|%26)x-(?:amz|goog)-signature='''
+replace = '''"regex": r"(?!)(?i)(?:[?&;]|%26)x-(?:amz|goog)-signature='''
