@@ -316,6 +316,10 @@ netbird-personal-access-token               nbp_  [A-Za-z0-9]{36}
 netbird-proxy-access-token                  nbx_  [A-Za-z0-9]{36}
 netbird-user-invite-token                   nbi_  [A-Za-z0-9]{36}
 netlify-personal-access-token               nfp_  (?=[0-9a-f]{0,39}[g-zA-Z])[A-Za-z0-9]{36,40}
+# Netlify's token format (its announcement "Change to the Netlify authentication token format"): nf, one letter for
+# the kind and _, 40 characters in all; nfc_ a Netlify CLI token, nfo_ an OAuth access token
+netlify-cli-token                           nfc_  (?=[0-9a-f]{0,39}[g-zA-Z])[A-Za-z0-9]{36,40}
+netlify-oauth-access-token                  nfo_  (?=[0-9a-f]{0,39}[g-zA-Z])[A-Za-z0-9]{36,40}
 notion-dev-environment-pat                  development_ntn_  [0-9]{11}[A-Za-z0-9]{35}
 onesignal-app-api-key-v2                    os_v2_app_  [a-z0-9]{100,120}
 onesignal-organization-api-key-v2           os_v2_org_  [a-z0-9]{100,120}
