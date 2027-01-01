@@ -23,6 +23,7 @@ import importlib
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -54,10 +55,14 @@ def _sha256(path: Path) -> str:
 
 
 def _outside_checkout(path: Path) -> Path:
-    """The folder resolved; one inside this checkout is refused: the set must never land in the repository."""
+    """The folder resolved; one inside this checkout or any git working tree is refused: the set must never land in a
+    repository. The folders are compared by identity, so a path in another case (macOS) is refused too."""
     path = path.resolve()
-    if path == ROOT or ROOT in path.parents:
-        raise SystemExit(f"{path}: inside this checkout; keep CredDetX outside the repository")
+    for d in (path, *path.parents):
+        if not d.exists():
+            continue
+        if os.path.samefile(d, ROOT) or (d / ".git").exists():
+            raise SystemExit(f"{path}: inside a git working tree; keep CredDetX outside every repository")
     return path
 
 
@@ -65,8 +70,13 @@ def _get(rel: str, dest: Path, want: str) -> None:
     """Download one file of the revision; it takes its place only when its sha256 is `want`."""
     dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.with_name(dest.name + ".part")
-    with urllib.request.urlopen(f"{URL}/resolve/{REVISION}/{rel}", timeout=120) as r, open(part, "wb") as f:
-        shutil.copyfileobj(r, f)
+    try:
+        with urllib.request.urlopen(f"{URL}/resolve/{REVISION}/{rel}", timeout=120) as r, open(part, "wb") as f:
+            shutil.copyfileobj(r, f)
+    except BaseException:
+        if part.exists():
+            part.unlink()
+        raise
     if _sha256(part) != want:
         part.unlink()
         raise SystemExit(f"{rel}: the download is not the file of revision {REVISION[:12]}")
@@ -152,8 +162,8 @@ def _totals(v):
     """Numbers only, in dicts and short lists (a confidence interval): no text or id of the set reaches --out."""
     if isinstance(v, bool) or v is None or isinstance(v, (int, float)):
         return v
-    if isinstance(v, dict):
-        kept = {str(k): _totals(x) for k, x in v.items()}
+    if isinstance(v, dict):    # a key is a field name of the scorer or the adapter; a long key may be a text or an id
+        kept = {str(k): _totals(x) for k, x in v.items() if len(str(k)) <= 40 and "/" not in str(k)}
         return {k: x for k, x in kept.items() if x is not _DROP}
     if isinstance(v, list) and len(v) <= 4 and all(isinstance(x, (int, float)) for x in v):
         return list(v)
@@ -198,6 +208,11 @@ def run(a) -> dict:
     if a.scanner in ("maisecrets_ner", "maisecrets_remote") and os.environ.get("BENCH_NER_SIDECAR"):
         raise SystemExit("BENCH_NER_SIDECAR is set: it would keep spans of the set; unset it for CredDetX")
     tmp = Path(tempfile.mkdtemp(prefix="creddetx-"))
+    old_term = signal.getsignal(signal.SIGTERM)
+
+    def _stop(signum, frame):
+        raise SystemExit(f"stopped by signal {signum}")
+    signal.signal(signal.SIGTERM, _stop)     # a SIGTERM runs the cleanup below: the copy of the set goes
     try:
         snap = snapshot(data, tmp)
         selected = cases(snap, a.split, a.every)
@@ -215,6 +230,7 @@ def run(a) -> dict:
         scores = {"secret": score(snap, a.split, selected, predictions(selected, found, True), tmp, "secret"),
                   "all": score(snap, a.split, selected, predictions(selected, found, False), tmp, "all")}
     finally:
+        signal.signal(signal.SIGTERM, old_term)
         _remove(tmp)
     ids = hashlib.sha256("\n".join(sorted(c["id"] for c in selected)).encode()).hexdigest()
     timing = timing if isinstance(timing, dict) else {}

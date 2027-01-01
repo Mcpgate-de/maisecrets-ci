@@ -77,7 +77,7 @@ class CloakroomAdapterTests(unittest.TestCase):
         cls.py, cls.tmp = _venv()
         cls.onnx = os.path.join(cls.tmp, "onnx")
         os.mkdir(cls.onnx)
-        for n in ("model-fp32.onnx", "tokenizer.json"):
+        for n in ("model-fp32.onnx", "tokenizer.json", "decoder.json"):
             Path(cls.onnx, n).write_text("stand-in " + n, encoding="utf-8")
 
     def setUp(self):
@@ -153,7 +153,12 @@ class CloakroomAdapterTests(unittest.TestCase):
         half = os.path.join(self.tmp, "half")
         os.makedirs(half, exist_ok=True)
         shutil.copy(os.path.join(self.onnx, "model-fp32.onnx"), half)    # a folder without its tokenizer
-        for folder in (self.tmp, half):
+        shutil.copy(os.path.join(self.onnx, "tokenizer.json"), os.path.join(self.tmp, "nodecoder.json"))
+        nodec = os.path.join(self.tmp, "nodec")
+        os.makedirs(nodec, exist_ok=True)
+        for n in ("model-fp32.onnx", "tokenizer.json"):                   # and one without its decoder
+            shutil.copy(os.path.join(self.onnx, n), nodec)
+        for folder in (self.tmp, half, nodec):
             with self.env(BENCH_CLOAKROOM_MODE="full", BENCH_CLOAKROOM_ONNX_DIR=folder):
                 with self.assertRaisesRegex(_proc.AdapterError, "BENCH_CLOAKROOM_ONNX_DIR"):
                     cloakroom.describe()
@@ -199,8 +204,8 @@ class CloakroomAdapterTests(unittest.TestCase):
         import hashlib
         want = hashlib.sha256(Path(self.onnx, "model-fp32.onnx").read_bytes()).hexdigest()
         self.assertEqual(d["model_sha256"], want)
-        tok = hashlib.sha256(Path(self.onnx, "tokenizer.json").read_bytes()).hexdigest()
-        self.assertEqual(d["tokenizer_sha256"], tok)
+        for n, key in (("tokenizer.json", "tokenizer_sha256"), ("decoder.json", "decoder_sha256")):
+            self.assertEqual(d[key], hashlib.sha256(Path(self.onnx, n).read_bytes()).hexdigest())
         self.assertIn(d["network_guard"], ("sandbox-exec, network denied", "the tool's offline flags only"))
         other, tmp = _venv("1.7.2")
         try:

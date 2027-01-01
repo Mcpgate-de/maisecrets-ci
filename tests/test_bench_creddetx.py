@@ -177,9 +177,64 @@ class CredDetXTests(unittest.TestCase):
         got = []
         with mock.patch.object(creddetx, "_get", lambda *a: got.append(a)):
             for target in (creddetx.ROOT, creddetx.ROOT / "bench" / "cdx"):
-                with self.assertRaisesRegex(SystemExit, "inside this checkout"):
+                with self.assertRaisesRegex(SystemExit, "inside a git working tree"):
                     creddetx.fetch(target)
         self.assertEqual(got, [])
+
+    def test_fetch_refuses_any_git_working_tree_and_a_checkout_path_in_another_case(self):
+        other = self.tmp / "clone"
+        (other / ".git").mkdir(parents=True)
+        got = []
+        with mock.patch.object(creddetx, "_get", lambda *a: got.append(a)):
+            with self.assertRaisesRegex(SystemExit, "inside a git working tree"):
+                creddetx.fetch(other / "data" / "cdx")
+            upper = Path(str(creddetx.ROOT).upper()) / "bench"
+            if upper.exists():          # a file system that ignores case (macOS)
+                with self.assertRaisesRegex(SystemExit, "inside a git working tree"):
+                    creddetx.fetch(upper)
+        self.assertEqual(got, [])
+
+    def test_an_interrupted_download_leaves_no_part_file(self):
+        dest = self.tmp / "d" / "score.py"
+
+        class Broken:
+            def read(self, n=-1):
+                raise TimeoutError("stand-in")
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+        with mock.patch.object(creddetx.urllib.request, "urlopen", lambda *a, **k: Broken()):
+            with self.assertRaises(TimeoutError):
+                creddetx._get("score.py", dest, "0" * 64)
+        self.assertEqual(list(dest.parent.iterdir()), [])
+
+    def test_a_sigterm_during_the_scan_still_deletes_the_copy_of_the_set(self):
+        import signal
+        seen = []
+
+        def scan(cases):
+            seen.append(tempfile.gettempdir())
+            os.kill(os.getpid(), signal.SIGTERM)
+            return [[] for _ in cases], {}
+        stub = types.SimpleNamespace(SCOPE=("secret.",), describe=lambda: {}, scan=scan)
+        before = set(os.listdir(tempfile.gettempdir()))
+        with mock.patch.object(creddetx.importlib, "import_module", lambda n: stub):
+            with self.assertRaisesRegex(SystemExit, "stopped by signal"):
+                creddetx.main(["run", "--scanner", "cloakroom", "--data", str(self.src)])
+        left = {n for n in set(os.listdir(tempfile.gettempdir())) - before if n.startswith("creddetx-")}
+        self.assertEqual((seen != [], left), (True, set()))
+        self.assertIs(signal.getsignal(signal.SIGTERM), signal.SIG_DFL)
+
+    def test_totals_keep_numbers_and_drop_text_leaves_and_text_keys(self):
+        got = creddetx._totals({"recall": 0.5, "note": "test KEY 1", "ci95": [0.1, 0.2], "n": 3, "ok": True,
+                                "by_id": {"t1/long-id-of-a-text-of-the-set-with-more-than-forty-chars": 1,
+                                          "data/test.jsonl": 2, "hard": 0.25},
+                                "examples": ["test KEY 1"], "nested": {"text": "x", "rate": 0.1}})
+        self.assertEqual(got, {"recall": 0.5, "ci95": [0.1, 0.2], "n": 3, "ok": True, "by_id": {"hard": 0.25},
+                               "nested": {"rate": 0.1}})
 
     def test_a_download_with_the_wrong_bytes_takes_no_place(self):
         dest = self.tmp / "d" / "score.py"

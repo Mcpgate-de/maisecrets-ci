@@ -11,9 +11,9 @@ folder. BENCH_CLOAKROOM_MODE picks the mode: `rules` (the default, its rules onl
 perplexity-ai/PII-Tracer, Cloakroom's default; slow on a CPU, about 4 s per CredDetX text on 8 cores).
 
 The full mode runs the ONNX backend (CLOAKROOM_BACKEND=onnx) on the model in the folder that BENCH_CLOAKROOM_ONNX_DIR
-names (Cloakroom's `export-onnx` output: model-fp32.onnx and tokenizer.json); the description pins the sha256 of the
-model file, and the worker reports the backend it loaded. On macOS the worker runs under sandbox-exec with the network
-denied; elsewhere HF_HUB_OFFLINE, TRANSFORMERS_OFFLINE and the null keyring backend are the only guard (the
+names (Cloakroom's `export-onnx` output: model-fp32.onnx, tokenizer.json, decoder.json); the description pins the
+sha256 of each, and the worker reports the backend it loaded. On macOS the worker runs under sandbox-exec with the
+network denied; elsewhere HF_HUB_OFFLINE, TRANSFORMERS_OFFLINE and the null keyring backend are the only guard (the
 description says which). CLOAKROOM_HOME is an empty folder of the run, removed with it. A case whose scan raises
 counts as "nothing found"; the result keeps the count per exception type (1.7.1 in full mode raised IndexError on 3
 of 764 CredDetX texts), and a run in which every scanned text raised is an error.
@@ -35,6 +35,7 @@ NAME = "cloakroom"
 SCOPE = ("secret.", "pii.")
 VERSION = "1.7.1"
 MODES = ("rules", "full")
+ONNX_FILES = ("model-fp32.onnx", "tokenizer.json", "decoder.json")
 _SNAPSHOT: dict = {}                 # the configuration that describe() read: scan() refuses another one
 
 _WORKER = r'''
@@ -95,10 +96,9 @@ def _mode() -> str:
 
 def _onnx_dir() -> str:
     d = os.environ.get("BENCH_CLOAKROOM_ONNX_DIR") or ""
-    if not (d and os.path.isfile(os.path.join(d, "model-fp32.onnx"))
-            and os.path.isfile(os.path.join(d, "tokenizer.json"))):
+    if not (d and all(os.path.isfile(os.path.join(d, n)) for n in ONNX_FILES)):
         raise _proc.AdapterError(f"{NAME}: the full mode needs BENCH_CLOAKROOM_ONNX_DIR, a folder with "
-                                 "model-fp32.onnx and tokenizer.json (cloakroom export-onnx)")
+                                 f"{', '.join(ONNX_FILES)} (cloakroom export-onnx)")
     return os.path.realpath(d)
 
 
@@ -122,8 +122,8 @@ def describe() -> dict:
            "region": "en", "scope": list(SCOPE), "python": cfg["python"], "python_version": ident["python_version"],
            "installed": _proc.installed(cfg["python"])}
     if mode == "full":
-        out["model_sha256"] = _filescan.sha256_file(os.path.join(cfg["onnx_dir"], "model-fp32.onnx"))
-        out["tokenizer_sha256"] = _filescan.sha256_file(os.path.join(cfg["onnx_dir"], "tokenizer.json"))
+        for n in ONNX_FILES:    # the network, its tokenizer, and the labels and biases of its decoder
+            out[n.split("-")[0].split(".")[0] + "_sha256"] = _filescan.sha256_file(os.path.join(cfg["onnx_dir"], n))
     return out
 
 
