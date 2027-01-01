@@ -20,7 +20,8 @@ HINT = ("maisecrets: if the Claude Code sandbox is on, it hides ~/.ssh/config, t
 
 # a dotless name only: a full host name that does not resolve is a DNS error, an alias needs the config
 _SIGNS = re.compile(r"Could not resolve hostname [\w-]+:|Permission denied \(publickey"
-                    r"|(?i:sign_and_send_pubkey|\b(?:ecdsa|ed25519)-sk\b)[^\n]{0,200}device not found"
+                    r"|(?i:sign_and_send_pubkey|identity_sign|sshkey_sign|\b(?:ecdsa|ed25519)-sk\b)"
+                    r"[^\n]{0,200}device not found"
                     r"|agent[^\n]{0,80}Operation not permitted|\.ssh/[^\n]{0,200}Operation not permitted")
 # the ssh names of ssh_consent._TOKEN_RE leave out ssh-add and ssh-keygen; git and gh reach ssh through a remote
 _ARG = r"""(?:"[^"\n]*"|'[^'\n]*'|\S+)"""
@@ -28,9 +29,9 @@ _MORE = re.compile(r"(?<![\w.-])(?:ssh-(?:add|keygen)(?![\w-])|gh\s+repo\s+clone
                    r"|git(?:\s+(?:-[cC]\s+" + _ARG + r"|--(?:git-dir|work-tree|namespace)\s+" + _ARG + r"|--\S+))"
                    r"{0,6}\s+(?:push|pull|fetch|clone|ls-remote|submodule|remote\s+update)\b)")
 # exit_wrap.py: a wrapped command that failed ends with exit 0 and this last line (Claude Code puts it in stdout)
-_WRAPPED_FAILURE = re.compile(r"\[maisecrets: the command ended with exit code \d+\. ")
+_WRAPPED_FAILURE = re.compile(r"\[maisecrets: the command ended with exit code [1-9]\d*\. ")
 DIR = "ssh-sandbox-hints"
-_MAX = 1000                  # marker files; above it no hint rather than a directory that grows
+_MAX = 1000                  # marker files; at the cap the oldest tenth goes
 MIN_LEFT = 1.0               # seconds before the hook's watchdog under which the hint does nothing
 
 
@@ -92,12 +93,18 @@ def _claim(session) -> bool:
     from .home import HOME
     folder = HOME / DIR
     try:
-        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if len(os.listdir(folder)) >= _MAX:
+        if os.path.islink(folder):
             return False
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(folder, 0o700)
+        names = os.listdir(folder)
+        if len(names) >= _MAX:   # the oldest go, so that new sessions still get the hint
+            paths = sorted((folder / n for n in names), key=lambda p: p.stat().st_mtime)
+            for path in paths[:len(names) - _MAX + _MAX // 10]:
+                path.unlink()
         fd = os.open(folder / hashlib.sha256(session.encode("utf-8")).hexdigest()[:16],
                      os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    except OSError:          # FileExistsError: given in this session already
+    except (OSError, UnicodeError):          # FileExistsError: given in this session already
         return False
     os.close(fd)
     return True

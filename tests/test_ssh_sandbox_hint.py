@@ -200,10 +200,65 @@ class TheHintCostsNothingTests(unittest.TestCase):
         with mock.patch("maisecrets.vault.hook_window", return_value=(time.monotonic(), 10.0)):
             self.assertTrue(_has_hint(_failed("ssh buildbox uptime", SIGNS["alias"], _session())))
 
-    def test_a_full_marker_folder_gives_no_hint(self):
-        _failed("ssh buildbox uptime", SIGNS["alias"], _session())        # at least one marker
-        with mock.patch.object(ssh_sandbox, "_MAX", len(_markers())):
-            self.assertFalse(_has_hint(_failed("ssh buildbox uptime", SIGNS["alias"], _session())))
+    def test_a_full_marker_folder_drops_the_oldest_and_a_new_session_gets_the_hint(self):
+        MARKERS.mkdir(mode=0o700, parents=True, exist_ok=True)
+        old = time.time() - 30 * 86400
+        count = 1000 - len(_markers())
+        for i in range(count):
+            path = MARKERS / f"old{i:05d}"
+            path.write_text("")
+            os.utime(path, (old + i, old + i))
+        self.assertGreaterEqual(len(_markers()), 1000)
+        self.assertTrue(_has_hint(_failed("ssh buildbox uptime", SIGNS["alias"], _session())))
+        self.assertLess(len(_markers()), 1000)
+        self.assertIn(f"old{count - 1:05d}", _markers(), "only the oldest go")
+        self.assertNotIn("old00000", _markers())
+
+    @unittest.skipIf(os.name == "nt", "Windows has no POSIX file modes")
+    def test_the_marker_is_private_and_not_the_session_id(self):
+        session = _session()
+        self.assertTrue(_has_hint(_failed("ssh buildbox uptime", SIGNS["alias"], session)))
+        self.assertEqual(MARKERS.stat().st_mode & 0o777, 0o700)
+        self.assertNotIn(session, _markers())
+        name = ssh_sandbox.hashlib.sha256(session.encode()).hexdigest()[:16]
+        self.assertEqual((MARKERS / name).stat().st_mode & 0o777, 0o600)
+
+    @unittest.skipIf(os.name == "nt", "Windows has no POSIX file modes")
+    def test_a_folder_with_other_rights_is_made_private(self):
+        MARKERS.mkdir(parents=True, exist_ok=True)
+        MARKERS.chmod(0o755)
+        self.assertTrue(_has_hint(_failed("ssh buildbox uptime", SIGNS["alias"], _session())))
+        self.assertEqual(MARKERS.stat().st_mode & 0o777, 0o700)
+
+    @unittest.skipIf(os.name == "nt", "a symbolic link needs a right on Windows")
+    def test_a_marker_folder_that_is_a_link_gives_no_hint(self):
+        target = Path(HOME, "ssh-sandbox-target")
+        target.mkdir(exist_ok=True)
+        link = Path(HOME, "ssh-sandbox-link")
+        link.symlink_to(target, target_is_directory=True)
+        try:
+            with mock.patch.object(ssh_sandbox, "DIR", link.name):
+                self.assertFalse(ssh_sandbox._claim(_session()))
+            self.assertEqual(os.listdir(target), [])
+        finally:
+            link.unlink()
+            target.rmdir()
+
+    def test_a_session_id_that_cannot_be_encoded_gives_no_hint(self):
+        self.assertFalse(ssh_sandbox._claim("ssh-sandbox-\ud800"))
+
+    def test_a_wrapped_line_with_exit_code_0_gives_no_hint(self):
+        line = WRAPPED.replace("exit code 255", "exit code 0")
+        self.assertFalse(_has_hint(_ran("ssh buildbox uptime", SIGNS["publickey"] + line, _session())))
+        line = WRAPPED.replace("exit code 255", "exit code 10")
+        self.assertTrue(_has_hint(_ran("ssh buildbox uptime", SIGNS["publickey"] + line, _session())))
+
+    def test_the_secure_enclave_line_of_2_1_358_alone_gives_the_hint(self):
+        for line in ("sign_and_send_pubkey: signing failed for ECDSA \"key\": identity_sign: sshkey_sign: "
+                     "device not found",
+                     "identity_sign: device not found", "sshkey_sign: device not found"):
+            with self.subTest(line=line):
+                self.assertTrue(_has_hint(_failed("ssh buildbox uptime", line, _session())))
 
 
 if __name__ == "__main__":
