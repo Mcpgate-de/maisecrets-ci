@@ -115,7 +115,7 @@ _TOOL_KINDS = frozenset(("tool_use", "server_tool_use", "mcp_tool_use", "functio
 _TOP_IDS = ("type", "subtype", "uuid", "parentUuid", "logicalParentUuid", "sessionId", "agentId", "requestId",
             "promptId", "timestamp", "version", "shapeHash")
 _RECORD_KINDS = frozenset(("user", "assistant", "attachment", "system", "api-request", "api-request-blob",
-                           "api-request-shape", "tools-used", "response_item", "compacted", "session_meta"))
+                           "api-request-shape", "tools-used", "response_item", "compacted"))
 _RESULT_KINDS = frozenset(("tool_result", "mcp_tool_result", "web_search_tool_result", "web_fetch_tool_result",
                            "code_execution_tool_result", "bash_code_execution_tool_result",
                            "text_editor_code_execution_tool_result", "tool_search_tool_result"))
@@ -375,6 +375,9 @@ def _payload(k: _Keep, p: tuple, pl) -> None:
 def _classify(rec) -> _Keep:
     """The places of a decoded record that are the client's structure, by the kind of the record and its parts."""
     k = _Keep()
+    if isinstance(rec, dict) and rec.get("type") == "session_meta":
+        _session_meta(k, rec)
+        return k
     if not isinstance(rec, dict) or rec.get("type") not in _RECORD_KINDS:
         return k                                     # a record of another kind is content, its keys and ids too
     k.keys_of((), rec)
@@ -416,33 +419,52 @@ def _classify(rec) -> _Keep:
         if isinstance(pl.get("replacement_history"), list):
             for i, item in enumerate(pl["replacement_history"]):
                 _payload(k, ("payload", "replacement_history", i), item)
-    if kind == "session_meta" and isinstance(rec.get("payload"), dict):
-        # Codex restores an app server's dynamic tools from here on resume and sends them as written (#274)
-        pl = rec["payload"]
-        k.keys_of(("payload",), pl)
-        if isinstance(pl.get("dynamic_tools"), list):
-            for i, d in enumerate(pl["dynamic_tools"]):
-                _dynamic_tool(k, ("payload", "dynamic_tools", i), d)
     return k
 
 
-_DYNAMIC_FIELDS = frozenset(("type", "name", "description", "inputSchema", "outputSchema", "deferLoading", "tools"))
+# the keys of a Codex session_meta line and of its payload (Codex 0.179); any other key, and every value but the
+# kind, the time and the dynamic tools' structure, is content
+_META_KEYS = frozenset(("timestamp", "type", "payload"))
+_META_PAYLOAD_KEYS = frozenset((
+    "id", "session_id", "timestamp", "cwd", "originator", "cli_version", "source", "model_provider",
+    "base_instructions", "dynamic_tools", "history_mode", "account_scoped", "context_window",
+    "runtime_workspace_roots"))
+_DYNAMIC_FIELDS = frozenset(("type", "name", "description", "inputSchema", "outputSchema", "deferLoading", "tools",
+                             "namespace", "exposeToContext"))
+_DYNAMIC_TYPES = _LazyRx(r"function|namespace")
 
 
-def _dynamic_tool(k: _Keep, p: tuple, d) -> None:
-    """A Codex dynamic tool (DynamicToolSpec, camelCase): its fields, name and type, its schemas; a namespace's
-    tools; its description is content."""
+def _session_meta(k: _Keep, rec: dict) -> None:
+    """The first line of a Codex rollout: Codex restores an app server's dynamic tools from it on resume and
+    sends them as written (#274)."""
+    k.keys_of((), rec, only=_META_KEYS)
+    k.value((), rec, "type", _ID)
+    k.value((), rec, "timestamp", _ID)
+    pl = rec.get("payload")
+    if not isinstance(pl, dict):
+        return
+    k.keys_of(("payload",), pl, only=_META_PAYLOAD_KEYS)
+    if isinstance(pl.get("dynamic_tools"), list):
+        for i, d in enumerate(pl["dynamic_tools"]):
+            _dynamic_tool(k, ("payload", "dynamic_tools", i), d, True)
+
+
+def _dynamic_tool(k: _Keep, p: tuple, d, top: bool) -> None:
+    """A Codex dynamic tool (camelCase): its field keys, name, type and schemas; a top-level namespace's functions;
+    the namespace string of the older flat form. Its description is content."""
     if not isinstance(d, dict):
         return
     k.keys_of(p, d, only=_DYNAMIC_FIELDS)
     k.value(p, d, "name", _TOOL_NAME)
-    k.value(p, d, "type", _ID)
+    k.value(p, d, "type", _DYNAMIC_TYPES)
+    k.value(p, d, "namespace", _TOOL_NAME)
     for key in ("inputSchema", "outputSchema"):
         if isinstance(d.get(key), dict):
             _schema(k, p + (key,), d[key])
-    if d.get("type") == "namespace" and isinstance(d.get("tools"), list):
+    if top and d.get("type") == "namespace" and isinstance(d.get("tools"), list):
         for i, sub in enumerate(d["tools"]):
-            _dynamic_tool(k, p + ("tools", i), sub)
+            if isinstance(sub, dict) and sub.get("type") != "namespace":
+                _dynamic_tool(k, p + ("tools", i), sub, False)
 
 
 _TWICE = object()

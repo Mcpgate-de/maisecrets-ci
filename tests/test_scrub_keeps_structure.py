@@ -277,6 +277,27 @@ class ScrubKeepsTheStructureTests(unittest.TestCase):
             {"type": "namespace", "name": "n", "description": "d", "tools": []}]}}
         self.assertEqual(rec, json.loads(self.scrub([rec], words + [TOOL])[0]))
 
+    def test_a_codex_session_meta_keeps_the_namespace_of_the_older_flat_form(self):
+        rec = {"type": "session_meta", "payload": {"dynamic_tools": [
+            {"name": "lookup", "namespace": TOOL, "description": "Read", "inputSchema": {"type": "object"},
+             "exposeToContext": True}]}}
+        tool = json.loads(self.scrub([rec], [TOOL, "exposeToContext"])[0])["payload"]["dynamic_tools"][0]
+        self.assertEqual((TOOL, "****", True), (tool["namespace"], tool["description"], tool["exposeToContext"]))
+
+    def test_a_codex_session_meta_keeps_only_its_known_places(self):
+        mark = "Zq7" + "Vw3Kp9Lx"
+        rec = {"type": "session_meta", mark: True, "requestId": mark, "payload": {
+            mark: mark, "dynamic_tools": [
+                {"type": mark, "name": "a", "description": "d"},
+                {"type": "namespace", "name": "n", "description": "d", "tools": [
+                    {"type": "namespace", "name": mark, "description": "d", "tools": [
+                        {"type": "function", "name": mark, "description": "d"}]}]}]}}
+        line = self.scrub([rec], [mark])[0]
+        self.assertNotIn(mark, line)
+        out = json.loads(line)
+        self.assertEqual(("namespace", "n"), (out["payload"]["dynamic_tools"][1]["type"],
+                                              out["payload"]["dynamic_tools"][1]["name"]))
+
     def test_an_all_digit_value_keeps_a_tool_name_and_is_masked_in_the_output(self):
         digits = "31415926"
         call = {"type": "response_item", "payload": {"type": "function_call", "name": digits, "call_id": "c3",
