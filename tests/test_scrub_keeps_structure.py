@@ -269,10 +269,11 @@ class ScrubKeepsTheStructureTests(unittest.TestCase):
 
     def test_a_codex_session_meta_keeps_the_structure_words_of_its_dynamic_tools(self):
         out = {"type": "object", "properties": {"Read": {"type": "string"}}, "required": ["Read"]}
-        words = ["description", "inputSchema", "source", "dynamic_tools", "function", "namespace"]
+        words = ["description", "inputSchema", "outputSchema", "deferLoading", "tools", "source", "dynamic_tools",
+                 "function", "namespace"]
         rec = {"type": "session_meta", "payload": {"source": "cli", "dynamic_tools": [
             {"type": "function", "name": "a", "description": "d", "inputSchema": {"type": "object"},
-             "outputSchema": out},
+             "outputSchema": out, "deferLoading": True},
             {"type": "namespace", "name": "n", "description": "d", "tools": []}]}}
         self.assertEqual(rec, json.loads(self.scrub([rec], words + [TOOL])[0]))
 
