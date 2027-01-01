@@ -270,8 +270,9 @@ class ScrubKeepsTheStructureTests(unittest.TestCase):
     def test_a_codex_session_meta_keeps_the_structure_words_of_its_dynamic_tools(self):
         out = {"type": "object", "properties": {"Read": {"type": "string"}}, "required": ["Read"]}
         words = ["description", "inputSchema", "outputSchema", "deferLoading", "tools", "source", "dynamic_tools",
-                 "function", "namespace"]
-        rec = {"type": "session_meta", "payload": {"source": "cli", "dynamic_tools": [
+                 "function", "namespace", "name", "type", "payload", "timestamp", "session_meta"]
+        rec = {"timestamp": "2027-01-01T00:00:00Z", "type": "session_meta", "payload": {
+            "source": "cli", "dynamic_tools": [
             {"type": "function", "name": "a", "description": "d", "inputSchema": {"type": "object"},
              "outputSchema": out, "deferLoading": True},
             {"type": "namespace", "name": "n", "description": "d", "tools": []}]}}
@@ -281,7 +282,7 @@ class ScrubKeepsTheStructureTests(unittest.TestCase):
         rec = {"type": "session_meta", "payload": {"dynamic_tools": [
             {"name": "lookup", "namespace": TOOL, "description": "Read", "inputSchema": {"type": "object"},
              "exposeToContext": True}]}}
-        tool = json.loads(self.scrub([rec], [TOOL, "exposeToContext"])[0])["payload"]["dynamic_tools"][0]
+        tool = json.loads(self.scrub([rec], [TOOL, "exposeToContext", "namespace"])[0])["payload"]["dynamic_tools"][0]
         self.assertEqual((TOOL, "****", True), (tool["namespace"], tool["description"], tool["exposeToContext"]))
 
     def test_a_codex_session_meta_keeps_only_its_known_places(self):
@@ -292,7 +293,7 @@ class ScrubKeepsTheStructureTests(unittest.TestCase):
                 {"type": "namespace", "name": "n", "description": "d", "tools": [
                     {"type": "namespace", "name": mark, "description": "d", "tools": [
                         {"type": "function", "name": mark, "description": "d"}]}]}]}}
-        line = self.scrub([rec], [mark])[0]
+        line = self.scrub([rec], [mark, "namespace"])[0]
         self.assertNotIn(mark, line)
         out = json.loads(line)
         self.assertEqual(("namespace", "n"), (out["payload"]["dynamic_tools"][1]["type"],

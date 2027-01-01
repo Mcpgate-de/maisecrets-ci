@@ -422,7 +422,8 @@ def _classify(rec) -> _Keep:
     return k
 
 
-# the keys of a Codex session_meta line and of its payload (Codex 0.179); any other key, and every value but the
+# the keys of a Codex session_meta line and of its payload (measured for a plain thread of Codex 0.179; a
+# forked or agent thread may write more, which stay content); any other key, and every value but the
 # kind, the time and the dynamic tools' structure, is content
 _META_KEYS = frozenset(("timestamp", "type", "payload"))
 _META_PAYLOAD_KEYS = frozenset((
