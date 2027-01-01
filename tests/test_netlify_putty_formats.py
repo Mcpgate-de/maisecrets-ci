@@ -75,7 +75,7 @@ class PuttyKeyFile(unittest.TestCase):
         self.assertEqual(got, [private.replace("\n", " \n  ")])
 
     def test_an_encrypted_file_is_found_too(self):
-        text, private = _ppk(600, encryption="aes256-cbc")
+        text, private = _ppk(608, encryption="aes256-cbc")   # whole AES blocks of 16 bytes
         self.assertIn(("putty-private-key", private), _hits(text))
 
     def test_the_prompt_channel_finds_it(self):
