@@ -99,6 +99,11 @@ def parsed_literal(regex) -> tuple:
 # re.IGNORECASE does, so a text whose lower case holds none of them cannot hold a match; any other text runs the rule
 # (dotless i and long s fold to i and s only under the regex)
 _MAX_ALTS, _MAX_CLASS, _MIN_LEN = 64, 4, 3
+# a rule that gets no such literal gets one of 1 character or more if the pattern names one (`@` of an e-mail address,
+# `::` of an IPv6 address): 15 of the 21 rules that ran on every text (#324)
+_SHORT = (256, 1)      # (most alternatives, shortest literal)
+_SHORT_COUNT = 16      # a short gate of more literals than this spares little
+_LIMITS = (_MAX_ALTS, _MIN_LEN)
 
 
 def _parser():
@@ -111,9 +116,9 @@ def _parser():
     return parser, constants
 
 
-def _alternatives(items, C, repeats) -> set | None:
+def _alternatives(items, C, repeats, lim=_LIMITS) -> set | None:
     """Every string an all-literal piece can be, or None when it is not all-literal (a class of at most _MAX_CLASS
-    literals counts)."""
+    literals counts). `lim`: (most alternatives, shortest literal)."""
     cur = {""}
     for op, av in items:
         if op is C.LITERAL:
@@ -125,37 +130,37 @@ def _alternatives(items, C, repeats) -> set | None:
         elif op is C.AT:
             continue
         elif op is C.SUBPATTERN:
-            sub = _alternatives(av[3], C, repeats)
+            sub = _alternatives(av[3], C, repeats, lim)
             if sub is None:
                 return None
             cur = {c + x for c in cur for x in sub}
         elif op is C.BRANCH:
             alts: set = set()
             for b in av[1]:
-                sub = _alternatives(b, C, repeats)
+                sub = _alternatives(b, C, repeats, lim)
                 if sub is None:
                     return None
                 alts |= sub
             cur = {c + x for c in cur for x in alts}
         elif op in repeats and av[0] == av[1] and av[0] >= 1:
-            sub = _alternatives(av[2], C, repeats)
+            sub = _alternatives(av[2], C, repeats, lim)
             if sub is None:
                 return None
             for _ in range(av[0]):
                 cur = {c + x for c in cur for x in sub}
         else:
             return None
-        if len(cur) > _MAX_ALTS:
+        if len(cur) > lim[0]:
             return None
     return cur
 
 
-def _strong(x: str) -> bool:
+def _strong(x: str, lim=_LIMITS) -> bool:
     """A literal rare enough to gate on: 3 characters, or 2 that are not ASCII (密码, 암호)."""
-    return len(x) >= _MIN_LEN or (len(x) >= 2 and not x.isascii())
+    return len(x) >= lim[1] or (len(x) >= 2 and not x.isascii())
 
 
-def _required(items, C, repeats) -> set | None:
+def _required(items, C, repeats, lim=_LIMITS) -> set | None:
     """A set of strings one of which every match contains, or None. A zero-width item continues a literal run; the
     content of a positive lookaround stands in the text too."""
     cands: list = []
@@ -168,34 +173,34 @@ def _required(items, C, repeats) -> set | None:
         run = {""}
 
     for op, av in items:
-        alts = _alternatives([(op, av)], C, repeats)
+        alts = _alternatives([(op, av)], C, repeats, lim)
         if alts is not None:
             new = {c + x for c in run for x in alts}
-            if len(new) <= _MAX_ALTS:
+            if len(new) <= lim[0]:
                 run = new
                 continue
         if op is C.AT or op is C.ASSERT_NOT:
             continue
         if op is C.ASSERT:
-            s = _required(av[1], C, repeats)
+            s = _required(av[1], C, repeats, lim)
             if s:
                 cands.append(s)
             continue
         flush()
         s = None
         if op is C.SUBPATTERN:
-            s = _required(av[3], C, repeats)
+            s = _required(av[3], C, repeats, lim)
         elif op is C.BRANCH:
-            parts = [_required(b, C, repeats) for b in av[1]]
+            parts = [_required(b, C, repeats, lim) for b in av[1]]
             s = set().union(*parts) if all(parts) else None
         elif op in repeats:
-            s = _required(av[2], C, repeats) if av[0] >= 1 else None
+            s = _required(av[2], C, repeats, lim) if av[0] >= 1 else None
         elif op is getattr(C, "ATOMIC_GROUP", object()):
-            s = _required(av, C, repeats)
+            s = _required(av, C, repeats, lim)
         if s:
             cands.append(s)
     flush()
-    usable = [s for s in cands if s and len(s) <= _MAX_ALTS and all(_strong(x) for x in s)]
+    usable = [s for s in cands if s and len(s) <= lim[0] and all(_strong(x, lim) for x in s)]
     return max(usable, key=lambda s: (min(len(x) for x in s), -len(s))) if usable else None
 
 
@@ -204,17 +209,26 @@ def _folds_to_ascii(ch: str) -> bool:
     return any(re.fullmatch(re.escape(ch), a, re.IGNORECASE) for a in "abcdefghijklmnopqrstuvwxyz")
 
 
-def parsed_required(regex) -> tuple:
+def parsed_required(regex, lim=_LIMITS) -> tuple:
     """required_literals by parsing the pattern: the reference of the file and the way for a pattern it lacks."""
     parser, C = _parser()
     repeats = tuple(getattr(C, n) for n in ("MAX_REPEAT", "MIN_REPEAT", "POSSESSIVE_REPEAT") if hasattr(C, n))
     try:
-        found = _required(parser.parse(regex.pattern, regex.flags), C, repeats)
+        found = _required(parser.parse(regex.pattern, regex.flags), C, repeats, lim)
     except Exception:  # noqa: BLE001 - a pattern the parser cannot read gets no gate
         return ()
     if not found or any(_folds_to_ascii(ch) for x in found for ch in x if not ch.isascii()):
         return ()
     return tuple(sorted({x.lower() for x in found}))
+
+
+def parsed_need(regex) -> tuple:
+    """parsed_required, else the short literals of _SHORT (at most _SHORT_COUNT of them), else ()."""
+    got = parsed_required(regex)
+    if got:
+        return got
+    got = parsed_required(regex, _SHORT)
+    return got if len(got) <= _SHORT_COUNT else ()
 
 
 def required_literals(rule, source: str) -> tuple:
@@ -227,7 +241,7 @@ def required_literals(rule, source: str) -> tuple:
     hit = _known().get(literal_key(pattern, regex.flags))
     if isinstance(hit, list) and len(hit) == 3 and isinstance(hit[2], list):
         return tuple(hit[2])
-    return parsed_required(regex)
+    return parsed_need(regex)
 
 
 def lacks_required(need: tuple, text: str, low: str) -> bool:
@@ -285,75 +299,123 @@ class _Grams(dict):
         return hit
 
 
-DIGITS = frozenset("0123456789")
-
-
-def alphabet_of(text: str, low: str) -> frozenset:
-    """The characters of a text and of its lower case, with all ten digits when it holds one: the numbers of a series
-    share one alphabet."""
-    chars = set(text)
-    chars.update(low)
-    if not chars.isdisjoint(DIGITS):
-        chars.update(DIGITS)
-    return frozenset(chars)
-
-
 # the rules that fire without a context word in the tool channel (core.CARD_ALONE_IN_TOOL is this set)
 CARD_ALONE_IN_TOOL = frozenset({"credit-card"})
 
 
-def rules_for_alphabet(order: tuple, alphabet: frozenset, alone: frozenset = frozenset()) -> tuple:
-    """The rules of `order` that can fire in some text of this alphabet: the checks of the scan (core._scan) asked of
-    the characters instead of a text. A keyword, a literal, a required literal or a context word with a character
-    outside the alphabet is in no such text, so a rule that needs one cannot fire there; the scan still checks the
-    rest. A gateway scans each number of a metric series apart ("values: 1794412212320"): 2,680 points walked all
-    rules each (ai-gateway, 2026-11-11)."""
-    def can(word: str) -> bool:
-        return alphabet.issuperset(word)
-    out = []
-    for rule in order:
-        if not hasattr(rule, "keywords"):
-            out.append(rule)
-            continue
-        if rule.keywords and not any(can(k) for k in rule.keywords):
-            continue
-        need, icase = rule.prefix or NONE
-        if need and not can(need.lower() if icase else need):
-            continue
-        if rule.need and not any(can(x) for x in rule.need):
-            continue
-        # a rule that cannot fire without a context word (core._scan), unless it may fire alone in some channel
-        if (rule.context and (rule.require_context or rule.score < 0.5) and rule.id not in alone
-                and not any(can(c) for c in rule.context)):
-            continue
-        out.append(rule)
-    return tuple(out)
+# ------------------------------------------------------------------------------- the word pass --
+# The rule loop asked each rule's keywords, literal and required literals of the text: some 450 searches of a log line
+# (#324). One pass finds which of all those gate words stand in the text, and the rules whose gates they pass are kept
+# per set of found words. The loop still asks each gate, so the pass only spares the rules a gate would refuse
+WORDS_SHORT = 4096   # up to this length any scan takes the pass; above it only a scan of every rule (core._scan_steps)
+# found sets kept per detector; at the cap the lists start again. 32,000 log lines of 16 systems gave 1,185 sets
+# (1.8 MB); 2,048 sets of random gate words held 12 to 25 MB
+WORDS_KEPT = 2048
+_WORDS_CHUNK = 65536  # a long text is read in pieces of this many characters, with a look at the deadline after each
 
 
-# a short text walks only the rules its alphabet allows. The list of an alphabet is built the second time the alphabet
-# comes, so a response of short texts that all differ pays one set per text
-ALPHABET_TEXT_MAX = 512
-_ALPHABET_ORDERS_MAX = 256
+class _Words:
+    """One set of words and which of them stand in a string: a word stands only where its first three letters do."""
+    __slots__ = ("short", "by_gram", "grams")
+
+    def __init__(self, words) -> None:
+        self.short = tuple(sorted(w for w in words if len(w) < 3))   # asked one by one
+        by: dict = {}
+        for w in words:
+            if len(w) >= 3:
+                by.setdefault(tuple(w[:3]), []).append(w)
+        self.by_gram = {k: tuple(v) for k, v in by.items()}
+        self.grams = frozenset(self.by_gram)
+
+    def found(self, s: str, until) -> frozenset | None:
+        """The words that stand in s, or None when the deadline `until` passed."""
+        got = [w for w in self.short if w in s]
+        n, grams = len(s), self.grams
+        if n <= _WORDS_CHUNK:
+            seen = grams.intersection(zip(s, s[1:], s[2:]))
+        else:
+            seen = set()
+            for pos in range(0, n, _WORDS_CHUNK):
+                if until is not None and time.monotonic() > until:
+                    return None
+                piece = s[pos:pos + _WORDS_CHUNK + 2]
+                seen |= grams.intersection(zip(piece, piece[1:], piece[2:]))
+        by = self.by_gram
+        for g in seen:
+            got += [w for w in by[g] if w in s]
+        if until is not None and n > _WORDS_CHUNK and time.monotonic() > until:
+            return None
+        return frozenset(got)
 
 
-def alphabet_order(det, order: tuple, text: str, low: str) -> tuple:
-    """The rules of a scan order for this text: for a short one, rules_for_alphabet of its alphabet, kept on the
-    detector `det` per order and alphabet."""
-    if len(text) > ALPHABET_TEXT_MAX:
-        return order
-    if det._alphabet_orders[0] is not order:
-        det._alphabet_orders = (order, {})
-    known = det._alphabet_orders[1]
-    key = alphabet_of(text, low)
-    got = known.get(key)
-    if got is None:                     # the first time: note the alphabet, scan with every rule
-        if len(known) >= _ALPHABET_ORDERS_MAX:
-            known.clear()
-        known[key] = False
-        return order
-    if got is False:
-        got = known[key] = rules_for_alphabet(order, key, CARD_ALONE_IN_TOOL)
-    return got
+class WordIndex:
+    """The gate words of a scan order, and per set of words found in a text the rules of the order that pass their
+    keyword, literal and required-literal gates. The steps that are no rule and the rules of your own always stay."""
+    __slots__ = ("order", "low", "case", "lists", "shared")
+
+    def __init__(self, order) -> None:
+        self.order = order
+        low, case = set(), set()
+        for rule in order:
+            # a rule of your own keeps its own questions, as in _Vocab
+            if not hasattr(rule, "keywords") or _registry.runs_after_personal(rule):
+                continue
+            low.update(k for k in rule.keywords or () if k)
+            need, icase = rule.prefix or NONE
+            if need:
+                (low if icase else case).add(need.lower() if icase else need)
+            low.update(x for x in rule.need or () if x)
+        self.low, self.case = _Words(low), _Words(case)
+        self.lists: dict = {}    # (words in the lower case, words in the text, ASCII) -> the rules
+        self.shared: dict = {}   # one tuple for each list of rules: many found sets give the same list
+
+    def rules(self, text: str, low: str, until=None) -> tuple | None:
+        """The rules of the order for this text, or None when the deadline passed during the pass."""
+        a = self.low.found(low, until)
+        b = None if a is None else self.case.found(text, until)
+        if b is None:
+            return None
+        key = (a, b, text.isascii())
+        got = self.lists.get(key)
+        if got is None:
+            got = self._passing(a, b, key[2])
+            if len(self.lists) >= WORDS_KEPT:
+                self.lists.clear()
+                self.shared.clear()
+            self.lists[key] = got
+        return got
+
+    def _passing(self, in_low: frozenset, in_text: frozenset, ascii_: bool) -> tuple:
+        """The gates of core._scan_steps asked of the found words: a word is a substring of the text exactly when it
+        is in the found set (a keyword or required literal of no character stands in every text)."""
+        keep = []
+        for i, rule in enumerate(self.order):
+            if not hasattr(rule, "keywords") or _registry.runs_after_personal(rule):
+                keep.append(i)
+                continue
+            if rule.keywords and not any(not k or k in in_low for k in rule.keywords):
+                continue
+            need, icase = rule.prefix or NONE
+            if need and (need.lower() not in in_low if icase else need not in in_text):
+                continue
+            if rule.need and ascii_ and not any(not x or x in in_low for x in rule.need):
+                continue
+            keep.append(i)
+        ids = tuple(keep)
+        got = self.shared.get(ids)
+        if got is None:
+            got = self.shared[ids] = tuple(self.order[i] for i in ids)
+        return got
+
+
+def word_order(det, order: tuple, text: str, low: str, until=None) -> tuple | None:
+    """The rules of `order` (the detector's whole scan order) whose gates the words of the text pass, or None when the
+    deadline `until` passed (the loop then stops at its first rule, as before). The index is built once per detector
+    and order: a detector of another configuration has its own rules and so its own index."""
+    got = det._word_index
+    if got[0] is not order:
+        got = det._word_index = (order, WordIndex(order))
+    return got[1].rules(text, low, until)
 
 
 def rules_for(order: tuple, joined: str, low: str) -> tuple:

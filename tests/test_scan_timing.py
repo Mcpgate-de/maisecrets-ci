@@ -594,15 +594,18 @@ class SlowestRuleTests(unittest.TestCase):
         self.assertGreaterEqual(rec.slowest_rule_ms, 120.0)
 
     def test_the_work_before_the_first_rule_is_no_step(self):
-        real = core._prefilter.alphabet_order
+        real = core._prefilter.word_order
+        called = []
 
         def slow(*a, **kw):
+            called.append(1)
             time.sleep(0.2)
             return real(*a, **kw)
         for channel in ("tool", "prompt"):
-            with mock.patch.object(core._prefilter, "alphabet_order", slow), scan_timing() as rec:
+            with mock.patch.object(core._prefilter, "word_order", slow), scan_timing() as rec:
                 self.d.findings(self.t, channel=channel)
             self.assertLessEqual(rec.slowest_rule_ms, rec.rules_ms - 150.0, channel)
+        self.assertTrue(called, "premise: the scan takes the word pass")
 
     def test_a_scan_cut_in_a_slow_step_names_that_step(self):
         self.refs.pause = 0.3

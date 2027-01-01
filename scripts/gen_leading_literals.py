@@ -38,7 +38,7 @@ def wanted() -> dict:
             lit, icase = prefilter.parsed_literal(r.regex)
             entry = [lit, bool(icase) if lit else False]
             if not lit:      # the literals one of which every match holds (prefilter.required_literals)
-                entry.append(list(prefilter.parsed_required(r.regex)))
+                entry.append(list(prefilter.parsed_need(r.regex)))
             out[prefilter.literal_key(pattern, r.regex.flags)] = entry
     return dict(sorted(out.items()))
 

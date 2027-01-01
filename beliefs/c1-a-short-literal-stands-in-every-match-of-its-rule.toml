@@ -1,0 +1,35 @@
+# c1-a-short-literal-stands-in-every-match-of-its-rule: an invariant belief. Each mutation must turn at least one owning test red, and each owning test must be red under at least one mutation.
+belief = "c1-a-short-literal-stands-in-every-match-of-its-rule"
+kind = "invariant"
+control = "C1"
+serves = ["M1.3"]
+statement = "Since #324 a built-in rule that had no gate gets the literals of 1 character or more one of which every match of it holds (prefilter.parsed_need: `@` of an e-mail address, `+` of a phone number); every match built from the rule's pattern, with its letters in either case, holds one of them in its lower case, and beside a character that is not ASCII the rule always runs."
+runner = ["tests/test_required_literals.py::RequiredLiteralTests::test_every_generated_match_of_a_short_gate_holds_its_literal"]
+
+[[proof]]
+path = "a literal longer than the one the pattern names"
+file = "maisecrets/detection/rules/leading_literals.json"
+find = '''"bdae1fe67a81f9b69834f266": [
+"",
+false,
+[
+"+"'''
+replace = '''"bdae1fe67a81f9b69834f266": [
+"",
+false,
+[
+"+1"'''
+
+[[proof]]
+path = "the two colons of an IPv6 address as three"
+file = "maisecrets/detection/rules/leading_literals.json"
+find = '''"e06e113771282d19ae2d2833": [
+"",
+false,
+[
+"::"'''
+replace = '''"e06e113771282d19ae2d2833": [
+"",
+false,
+[
+":::"'''

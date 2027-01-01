@@ -1,0 +1,31 @@
+# c1-the-word-pass-keeps-the-rules-the-gates-pass: an invariant belief. Each mutation must turn at least one owning test red, and each owning test must be red under at least one mutation.
+belief = "c1-the-word-pass-keeps-the-rules-the-gates-pass"
+kind = "invariant"
+control = "C1"
+serves = ["M1.3"]
+statement = "Since #324 one pass over a text finds which gate words (keywords, literals, required literals) stand in it, and the rule loop walks only the rules whose gates they pass (prefilter.word_order): on every corpus text, in every script, with letters that fold only under re.IGNORECASE, and on long texts read in pieces, the pass keeps exactly the rules that the plain searches of the loop keep."
+runner = ["tests/test_word_pass.py::WordPassTests::test_the_pass_keeps_exactly_the_rules_the_gates_pass"]
+
+[[proof]]
+path = "a required literal also skips a text that is not ASCII"
+file = "maisecrets/detection/prefilter.py"
+find = '''            if rule.need and ascii_ and not any(not x or x in in_low for x in rule.need):'''
+replace = '''            if rule.need and not any(not x or x in in_low for x in rule.need):'''
+
+[[proof]]
+path = "a literal with case is looked for in the lower case"
+file = "maisecrets/detection/prefilter.py"
+find = '''            if need and (need.lower() not in in_low if icase else need not in in_text):'''
+replace = '''            if need and need.lower() not in in_low:'''
+
+[[proof]]
+path = "the words of one or two characters are not looked for"
+file = "maisecrets/detection/prefilter.py"
+find = '''        got = [w for w in self.short if w in s]'''
+replace = '''        got = []'''
+
+[[proof]]
+path = "a word across the end of a piece of a long text is lost"
+file = "maisecrets/detection/prefilter.py"
+find = '''                piece = s[pos:pos + _WORDS_CHUNK + 2]'''
+replace = '''                piece = s[pos:pos + _WORDS_CHUNK]'''
