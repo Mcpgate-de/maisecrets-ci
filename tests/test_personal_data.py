@@ -201,26 +201,6 @@ class HomeUserTests(unittest.TestCase):
         self.assertEqual(values("C:\\Users\\SarahMiller\\project\\main.py"), [("user-in-home-path", "SarahMiller")])
         self.assertEqual(values("/Users/Shared/data"), [])
 
-    def test_a_home_after_an_absolute_path_a_drive_or_a_host_is_a_home(self):
-        for text in ("cat /home/jdoe/.bashrc", "/var/home/jdoe/notes", "/export/home/jdoe/x", "file:///home/jdoe/x.txt",
-                     "/mnt/c/Users/jdoe/Desktop", "scp a.txt build:/home/jdoe/in/", '{"cwd": "/home/jdoe/app"}',
-                     "C:/Users/jdoe/AppData", "-v /home/jdoe/data:/data", "(/Users/jdoe/src)",
-                     '"/Volumes/Team Share/home/jdoe/work"', "/var/team:blue/home/jdoe/work",
-                     "file://localhost/home/jdoe/work", "file:///mnt/c/Users/jdoe/src",
-                     "/" + "d" * 240 + "/home/jdoe/work", "x " + "d" * 240 + "/home/jdoe/work",
-                     "file:///C:/Users/jdoe/project/app.py", "ssh://git@gitserver/home/jdoe/repos/x.git",
-                     "sftp://server/home/jdoe/", "smb://nas/Users/jdoe/docs", "vscode-remote://ssh-remote+box/home/jdoe/x",
-                     "gcc -I/home/jdoe/proj/include", "docker run -v/home/jdoe/data:/data"):
-            with self.subTest(text=text):
-                self.assertEqual(values(text), [("user-in-home-path", "jdoe")])
-
-    def test_a_project_folder_named_home_or_users_and_a_web_path_hold_no_login(self):
-        for text in ("app/home/HomeScreen/index.ts:3:", "components/home/Header/x.tsx", "./Users/Profile/Card.tsx",
-                     "lib/home/utils/a.py:7:", "~/home/notes/x", "https://example.com/home/abc/page",
-                     "https://api.example.org/Users/Search/1", "src/Users/UserList/index.ts"):
-            with self.subTest(text=text):
-                self.assertEqual([v for v in values(text) if v[0] == "user-in-home-path"], [])
-
     def test_service_accounts_templates_and_the_own_home_stay_text(self):
         for text in ("/home/runner/work/app/app", "/Users/Shared/data", "C:\\Users\\Public\\Documents\\x",
                      "/home/appuser/app/main.py", "/home/nonroot/.cache", "/home/seluser/Downloads/x",

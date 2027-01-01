@@ -713,8 +713,9 @@ Four sources, one scanner (`maisecrets/detection/core.py`):
   characters. The key id in `X-Amz-Credential` and the date stay text.
 - The signature in the query of a presigned URL (`presigned-url-signature`): the hex value of
   `X-Amz-Signature` (AWS SigV4, 64 characters) or `X-Goog-Signature` (Google Cloud Storage V4,
-  64 to 1024 characters) after `?`, `&`, `&amp;` or `%26`. Whoever holds the URL can read or
-  write the object until it expires. The signature of a signed request (`Signature=` in an
+  64 to 1024 characters) after `?`, `&`, `&amp;` or a JSON `\u0026`, also in a URL that is
+  percent-encoded once or twice. Whoever holds the URL can read or write the object until it
+  expires. The signature of a signed request (`Signature=` in an
   `Authorization` header) is good for that one request and stays text, and so does the value
   after a bare `X-Amz-Signature=` outside a query.
 - Four token formats with a public prefix that the vendored rulesets lack (0.6.16): the third
@@ -790,8 +791,7 @@ Four sources, one scanner (`maisecrets/detection/core.py`):
   (`DOB`, `Geburtsdatum`, `né le`, `fecha de nacimiento`; not after `born`), an ID number of five
   digits and more after an ID label (`MRN`, `passport no`, `DL`, `SIN`, `TFN`, `NIR`, `tax id`,
   `account number`), the user in `user:password@host` and in another person's home path
-  (`/home/<user>/`, `C:\Users\<user>\`; service accounts and your own user name stay text, and so does a
-  project folder of that name in a relative path or a web URL, `src/home/…`, `https://host/Users/…`), a
+  (`/home/<user>/`, `C:\Users\<user>\`; service accounts and your own user name stay text), a
   street address with its postcode in the form of an active region (US, UK, IN; DE, AT, CH; FR,
   BE, LU; PT, BR, ES, IT; an address next to a company, office or landmark word stays text; when a
   legal form such as `GmbH`, `AG`, `Ltd` or `Inc` ends the company's name right before the address,

@@ -85,41 +85,6 @@ _BIRTH_RE = _LazyRx(r"(?i)(?:\bd\.?o\.?b\b|date[ _-]?of[ _-]?birth|birth[ _-]?da
 # ------------------------------------------------------------------------------------- user in a URL or path --
 _URL_USER_RE = _LazyRx(r"://([^:/?#\s@\[\]]{1,64}):[^@\s/]{1,128}@")
 _HOME_USER_RE = _LazyRx(r"(?:/home/|/Users/|[A-Za-z]:\\\\?Users\\\\?)([A-Za-z][A-Za-z0-9._-]{1,31})(?=[/\\])")
-# the characters of a path or a URL authority (user@host, ssh-remote+box), for the scan back from /home/ or /Users/
-_PATH_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.~%/:@+-")
-
-
-def _home_of_a_person(text: str, at: int) -> bool:
-    """Whether the /home/ or /Users/ at `at` starts a home folder. A relative path (src/home/, ./Users/) or the host
-    of a web URL (http, https, ws, wss) before it names a project folder. Everything else stays a home: an absolute
-    path (also with a space or a colon in a folder name), a path after an option (-I), any other URL scheme (file,
-    ssh, sftp, smb), `host:` (scp), `C:`, and a path longer than the scan."""
-    if at == 0 or text[at] != "/":
-        return True                      # C:\\Users\\ carries its drive
-    lo = max(0, at - 200)
-    i = at
-    while i > lo and text[i - 1] in _PATH_CHARS:
-        i -= 1
-    if i == lo and lo > 0:
-        return True                      # a path longer than the scan: a home, as before
-    before = text[i:at]
-    if "://" in before:                  # only the path of a web URL is a project folder: ssh://, sftp://, smb://,
-        scheme, rest = before.split("://", 1)    # file:// and vscode-remote:// point at a home on a machine
-        return scheme.lower() not in ("http", "https", "ws", "wss") or rest == ""
-    if before == "" or before.startswith(("/", "-")):
-        return True                      # an absolute path, or one glued to an option: -I/home/…, -v/home/…
-    if ":" in before:
-        tail = before.rsplit(":", 1)[1]
-        if tail == "" or tail.startswith("/"):
-            return True                  # host:/…, build:, C:
-    if i >= 2 and text[i - 1] == " " and text[i - 2] in _PATH_CHARS:
-        j = i - 1                        # a folder name with a space: /Volumes/Team Share/home/
-        while j > lo and text[j - 1] in _PATH_CHARS:
-            j -= 1
-        return text[j:i - 1].startswith("/")
-    return False
-
-
 # service accounts and the words of documentation: no person
 SERVICE_USERS = _words("usernames/service-accounts")
 # a user name that a tool or an image creates, not a person: appuser, app_user, mambauser, seluser, pwuser, user1
@@ -2693,7 +2658,7 @@ def _hits(text: str, channel: str, regions: tuple, company: list | None = None) 
                 return out
             u = m.group(1).lower()
             # the person's own home: the client tells the model the working directory, so masking it protects nothing
-            if _service_user(u) or u == own or not _home_of_a_person(text, m.start()):
+            if _service_user(u) or u == own:
                 continue
             out.append((m.start(1), m.end(1), "user-in-home-path", USERNAME))
     if _deadline.passed():
