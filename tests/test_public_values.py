@@ -107,12 +107,40 @@ class PublicIdentifierTests(unittest.TestCase):
         text = "stripe\n| user | password |\n|---|---|\n| bob | " + self.PK + " |"
         self.assertIn(("SECRET", self.PK), self.values(text, "tool"), "a password column")
 
-    def test_a_password_in_an_earlier_field_does_not_keep_a_publishable_key(self):
-        text = '{"secretKey": "' + self.SK + '", "publishableKey": "' + self.PK + '"}'
-        for channel in ("tool", "prompt"):
-            with self.subTest(channel=channel):
-                self.assertEqual(self.values(text, channel), [("SECRET", self.SK)])
-        self.assertEqual(self.values('{"token_count": 1, "publishableKey": "' + self.PK + '"}', "tool"), [])
+    def masked(self, text: str, v: str, channel: str) -> bool:
+        a = text.index(v)
+        with detect.Detector(regions=regions.Active(regions=("generic",), languages=("en",), source="test")).activate():
+            return any(m.start <= a and a + len(v) <= m.end for m in detect.scan(text, channel=channel))
+
+    def test_every_unclear_label_keeps_the_hit(self):
+        # round 3 of the review: a credential word anywhere on the value's line, no label on its line, or a label
+        # more than 200 characters back keeps the base hit
+        long = "MY_SERVICE_PASSWORD_FOR_THE_CHECKOUT_AND_THE_MOBILE_APP_IN_EU_REGIONS_KEYS="
+        self.assertEqual(len(long), 75)
+        for v in (self.PK, self.SID):
+            for form in ("token:\t", "secret:\t", "private_key:\t", "credential=\t", "auth_token\t=\t", "token:\n    ",
+                         '{"token,api_key": "', "\n" + long, "secret:\n    ", '{"secretKey": "x", "publishableKey": "',
+                         "word " * 42 + "api_key: "):   # the line start 224 characters back
+                text = "stripe twilio " + form + v
+                for channel in ("tool", "prompt"):
+                    with self.subTest(v=v[:4], form=form[:16], channel=channel):
+                        self.assertTrue(self.masked(text, v, channel))
+
+    def test_a_provider_word_counts_only_outside_the_value_and_whole(self):
+        pk_stripe = "pk" + "_test_" + "51HxQ2bKt9Zr4Lm8Np3V" + "stripe"
+        pk_camel = "pk" + "_test_" + "stripe" + "Kt9Zr4Lm8Np3Vw7Yc"   # the word inside the value, a camel edge after it
+        for text, v in (("api_key=" + pk_stripe, pk_stripe), ("api_key=" + pk_camel, pk_camel),
+                        ("stripey_vendor api_key=" + self.PK, self.PK),
+                        ("wood api_key=" + self.PK, self.PK)):
+            for channel in ("tool", "prompt"):
+                with self.subTest(text=text[:14], channel=channel):
+                    self.assertTrue(self.masked(text, v, channel))
+        for text, v in (("STRIPE_PUBLISHABLE_KEY=" + self.PK, self.PK), ("stripe publishable key: " + self.PK, self.PK),
+                        ("api_key=" + self.PK + " # stripe", self.PK), ("TWILIO_ACCOUNT_SID=" + self.SID, self.SID),
+                        ('{"accountSid": "' + self.SID + '"}', self.SID)):
+            for channel in ("tool", "prompt"):
+                with self.subTest(text=text[:14], channel=channel):
+                    self.assertFalse(self.masked(text, v, channel))
 
     def test_a_rule_of_your_own_keeps_a_public_id(self):
         from maisecrets import detection
@@ -170,8 +198,15 @@ class PublicIdentifierTests(unittest.TestCase):
                 with self.subTest(sep=sep, channel=channel):
                     self.assertEqual(self.values(text, channel), [("SECRET", self.HEX32)])
         self.assertEqual(self.values("twilio key: " + self.HEX32, "tool"), [("SECRET", self.HEX32)], "a bare token")
-        counted = "0123456789abcdef" * 2
-        self.assertEqual(self.values("twilio " + self.SID + "-" + counted, "tool"), [], "a counted fixture")
+        for token in (self.HEX32, self.HEX32.upper(), "12345678" + self.HEX32[8:]):   # an inner run is no fixture
+            for sid in (self.SID, "AC" + self.SID[2:].upper()):
+                text = "twilio " + sid + "-" + token
+                for channel in ("tool", "prompt"):
+                    with self.subTest(token=token[:4], sid=sid[2:4], channel=channel):
+                        self.assertIn(("SECRET", token), self.values(text, channel))
+        for counted in ("0123456789abcdef" * 2, "fedcba9876543210" * 2, "ab" * 16):
+            with self.subTest(counted=counted[:4]):
+                self.assertEqual(self.values("twilio " + self.SID + "-" + counted, "tool"), [], "a counted fixture")
 
     def test_the_bounds_of_the_public_ids(self):
         def pid(v, typ="SECRET", rule="generic-api-key"):

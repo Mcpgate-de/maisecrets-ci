@@ -575,6 +575,7 @@ def _literal_matches(rule_id: str, text: str, channel: str = "prompt"):
 
 VALIDATORS = {
     "random_hex": _random_hex,
+    "hex_token": _pv.hex_token_ok,   # an Auth Token after its SID (#322)
     "pat_hex": _pat_hex,
     "ds_value": _ds_value_ok,
     "apikey_value": _apikey_value_ok,
