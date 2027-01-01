@@ -85,6 +85,24 @@ _BIRTH_RE = _LazyRx(r"(?i)(?:\bd\.?o\.?b\b|date[ _-]?of[ _-]?birth|birth[ _-]?da
 # ------------------------------------------------------------------------------------- user in a URL or path --
 _URL_USER_RE = _LazyRx(r"://([^:/?#\s@\[\]]{1,64}):[^@\s/]{1,128}@")
 _HOME_USER_RE = _LazyRx(r"(?:/home/|/Users/|[A-Za-z]:\\\\?Users\\\\?)([A-Za-z][A-Za-z0-9._-]{1,31})(?=[/\\])")
+# the path before /home/ or /Users/: a relative one (src/home/, ./Users/) or a web URL (https://host/home/) names a
+# project folder, no login; an absolute one (/var/home/, /export/home/) and file:// are still a home
+_PATH_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.~%/:-")
+
+
+def _home_of_a_person(text: str, at: int) -> bool:
+    """Whether the /home/ or /Users/ at `at` starts a home folder: nothing of a path before it, an absolute path,
+    file://, or a WSL drive (/mnt/c/Users/)."""
+    if at == 0 or text[at] not in "/":
+        return True                      # C:\Users\ carries its drive
+    i, lo = at, max(0, at - 200)
+    while i > lo and text[i - 1] in _PATH_CHARS:
+        i -= 1
+    before = text[i:at]
+    token = before.rsplit(":", 1)[-1] if "://" not in before else before
+    if "://" in token:
+        return token.endswith("file://") or token.split("://", 1)[1] == ""
+    return token == "" or token.startswith("/")
 # service accounts and the words of documentation: no person
 SERVICE_USERS = _words("usernames/service-accounts")
 # a user name that a tool or an image creates, not a person: appuser, app_user, mambauser, seluser, pwuser, user1
@@ -2658,7 +2676,7 @@ def _hits(text: str, channel: str, regions: tuple, company: list | None = None) 
                 return out
             u = m.group(1).lower()
             # the person's own home: the client tells the model the working directory, so masking it protects nothing
-            if _service_user(u) or u == own:
+            if _service_user(u) or u == own or not _home_of_a_person(text, m.start()):
                 continue
             out.append((m.start(1), m.end(1), "user-in-home-path", USERNAME))
     if _deadline.passed():

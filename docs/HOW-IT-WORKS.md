@@ -790,7 +790,8 @@ Four sources, one scanner (`maisecrets/detection/core.py`):
   (`DOB`, `Geburtsdatum`, `né le`, `fecha de nacimiento`; not after `born`), an ID number of five
   digits and more after an ID label (`MRN`, `passport no`, `DL`, `SIN`, `TFN`, `NIR`, `tax id`,
   `account number`), the user in `user:password@host` and in another person's home path
-  (`/home/<user>/`, `C:\Users\<user>\`; service accounts and your own user name stay text), a
+  (`/home/<user>/`, `C:\Users\<user>\`; service accounts and your own user name stay text, and so does a
+  project folder of that name in a relative path or a web URL, `src/home/…`, `https://host/Users/…`), a
   street address with its postcode in the form of an active region (US, UK, IN; DE, AT, CH; FR,
   BE, LU; PT, BR, ES, IT; an address next to a company, office or landmark word stays text; when a
   legal form such as `GmbH`, `AG`, `Ltd` or `Inc` ends the company's name right before the address,

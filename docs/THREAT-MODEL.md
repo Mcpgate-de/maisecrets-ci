@@ -142,6 +142,12 @@ Five goals hold over every path, each with its own tests and a mutation per path
   the values and names their placeholders; and the person sees a line about it. The model has seen the value.
   An EXIT trap in `$CLAUDE_ENV_FILE` turns the failure into a success with `[exit code N]`, so `PostToolUse`
   redacts the output; its costs and the open question are in Mcpgate-de/maisecrets#24.
+- **The person's own login name.** maisecrets leaves the own user name readable in a home path (`/home/<you>/`,
+  `/Users/<you>/`, `C:\Users\<you>\`) and masks the login of another person there. The own name shows which
+  user works with which paths, projects and scripts. Masking it would not hide it from the provider: the client
+  sends the working directory in its own context, outside any hook, and the provider knows the account from the
+  login. It would also cost a placeholder in most tool calls, because most paths hold it
+  ([HOW-IT-WORKS.md](HOW-IT-WORKS.md), personal data; [KNOWN-GAPS.md](KNOWN-GAPS.md), text without a placeholder).
 - **A3, a process of the same user.** The macOS keychain item's ACL trusts
   `/usr/bin/security`, so any `security find-generic-password` reads it. The
   Windows PasswordVault cannot be locked and roams through the Microsoft
