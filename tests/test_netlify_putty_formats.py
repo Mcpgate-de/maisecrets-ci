@@ -70,9 +70,10 @@ class PuttyKeyFile(unittest.TestCase):
 
     def test_an_indented_file_with_blanks_at_the_line_ends_is_found(self):
         text, private = _ppk(1201)
-        indented = "\n".join("  " + x + " " for x in text.split("\n") if x) + "\n"
-        got = [v for k, v in _hits(indented) if k == "putty-private-key"]
-        self.assertEqual(got, [private.replace("\n", " \n  ")])
+        for indent, blank, nl in (("  ", " ", "\n"), ("\t", "\t", "\r\n"), (" \t", " \t", "\n")):
+            indented = nl.join(indent + x + blank for x in text.split("\n") if x) + nl
+            got = [v for k, v in _hits(indented) if k == "putty-private-key"]
+            self.assertEqual(got, [private.replace("\n", blank + nl + indent)], repr((indent, blank, nl)))
 
     def test_an_encrypted_file_is_found_too(self):
         text, private = _ppk(608, encryption="aes256-cbc")   # whole AES blocks of 16 bytes
