@@ -422,15 +422,16 @@ def _classify(rec) -> _Keep:
     return k
 
 
-# the keys of a Codex session_meta line and of its payload (measured for a plain thread of Codex 0.179; a
-# forked or agent thread may write more, which stay content); any other key, and every value but the
-# kind and the dynamic tools' structure, is content
+# the keys of a Codex session_meta line and of its payload (measured for a plain thread of Codex 0.179, and
+# history_base from its source; a forked or agent thread may write more, which stay content); any other key,
+# and every value but the kind, the history mode and the dynamic tools' structure, is content
 _META_KEYS = frozenset(("timestamp", "type", "payload"))
 _META_PAYLOAD_KEYS = frozenset((
     "id", "session_id", "timestamp", "cwd", "originator", "cli_version", "source", "model_provider",
     "base_instructions", "dynamic_tools", "history_mode", "account_scoped", "context_window",
     "runtime_workspace_roots", "history_base"))
 _HISTORY_MODES = _LazyRx(r"legacy|paginated")       # Codex drops the whole line when this enum is unreadable
+_HISTORY_BASE_KEYS = frozenset(("thread_id", "end_ordinal_exclusive", "end_byte_offset"))   # all required
 _DYNAMIC_FIELDS = frozenset(("type", "name", "description", "inputSchema", "outputSchema", "deferLoading", "tools",
                              "namespace", "exposeToContext"))
 _DYNAMIC_TYPES = _LazyRx(r"function|namespace")
@@ -446,9 +447,12 @@ def _session_meta(k: _Keep, rec: dict) -> None:
         return
     k.keys_of(("payload",), pl, only=_META_PAYLOAD_KEYS)
     k.value(("payload",), pl, "history_mode", _HISTORY_MODES)
+    k.keys_of(("payload", "history_base"), pl.get("history_base"), only=_HISTORY_BASE_KEYS)
     if isinstance(pl.get("dynamic_tools"), list):
         for i, d in enumerate(pl["dynamic_tools"]):
-            _dynamic_tool(k, ("payload", "dynamic_tools", i), d)
+            # the two typed forms, and the older flat form, which has no type
+            if isinstance(d, dict) and d.get("type", "function") in ("function", "namespace"):
+                _dynamic_tool(k, ("payload", "dynamic_tools", i), d)
 
 
 def _dynamic_tool(k: _Keep, p: tuple, d) -> None:

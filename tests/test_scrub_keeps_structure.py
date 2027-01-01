@@ -286,13 +286,17 @@ class ScrubKeepsTheStructureTests(unittest.TestCase):
         self.assertEqual((TOOL, "****", True), (tool["namespace"], tool["description"], tool["exposeToContext"]))
 
     def test_a_codex_session_meta_keeps_its_history_mode_readable(self):
-        rec = {"type": "session_meta", "payload": {"history_mode": "paginated", "history_base": {"x": 1},
-                                                   "dynamic_tools": [{"type": "function", "name": TOOL}]}}
-        pl = json.loads(self.scrub([rec], ["paginated", "history_base", TOOL])[0])["payload"]
-        self.assertEqual(("paginated", {"x": 1}, TOOL), (pl["history_mode"], pl["history_base"],
-                                                         pl["dynamic_tools"][0]["name"]))
-        other = {"type": "session_meta", "payload": {"history_mode": "paginated-Zq7Vw3Kp"}}
-        self.assertNotIn("Zq7Vw3Kp", self.scrub([other], ["Zq7Vw3Kp"])[0])
+        base = {"thread_id": "t1", "end_ordinal_exclusive": 5, "end_byte_offset": 9}
+        for mode in ("paginated", "legacy"):
+            rec = {"type": "session_meta", "payload": {"history_mode": mode, "history_base": base,
+                                                       "dynamic_tools": [{"type": "function", "name": TOOL}]}}
+            pl = json.loads(self.scrub([rec], [mode, "history_base", "thread_id", "end_byte_offset", TOOL])[0])[
+                "payload"]
+            self.assertEqual((mode, base, TOOL), (pl["history_mode"], pl["history_base"],
+                                                  pl["dynamic_tools"][0]["name"]))
+        for other in ("paginated-Zq7Vw3Kp", "Zqvwkplx"):
+            rec = {"type": "session_meta", "payload": {"history_mode": other}}
+            self.assertNotIn(other, self.scrub([rec], [other])[0])
 
     def test_a_codex_session_meta_keeps_only_its_known_places(self):
         mark = "Zq7" + "Vw3Kp9Lx"
@@ -303,7 +307,8 @@ class ScrubKeepsTheStructureTests(unittest.TestCase):
                     {"type": "namespace", "name": mark, "description": "d", "tools": [
                         {"type": "function", "name": mark, "description": "d"}]},
                     {"type": "custom", "name": mark, "description": "d"},
-                    {"name": mark, "description": "d"}]}]}}
+                    {"name": mark, "description": "d"}]},
+                {"type": "custom", "name": mark, "inputSchema": {"properties": {mark: {}}, "required": [mark]}}]}}
         line = self.scrub([rec], [mark, "namespace"])[0]
         self.assertNotIn(mark, line)
         out = json.loads(line)
