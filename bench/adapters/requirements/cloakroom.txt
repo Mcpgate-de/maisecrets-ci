@@ -1,0 +1,8 @@
+# Cloakroom 1.7.1 (Apache-2.0) from PyPI for bench/adapters/cloakroom.py. The rules mode (BENCH_CLOAKROOM_MODE=rules,
+# the default) needs only this line. The full mode also needs the extras and the model, fetched once with a network:
+#   pip install torch --index-url https://download.pytorch.org/whl/cpu
+#   pip install "cloakroom[model,torch]==1.7.1" keyrings.alt
+# then the model perplexity-ai/PII-Tracer at the revision Cloakroom pins, exported once to ONNX fp32 with Cloakroom's
+# own export step (CLOAKROOM_BACKEND=onnx on a CPU). The scan itself runs offline; the result names every installed
+# distribution ("installed" in its description).
+cloakroom==1.7.1
