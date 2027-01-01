@@ -204,8 +204,11 @@ class RequiredLiteralTests(unittest.TestCase):
         self.assertEqual(short.get("phone"), ("+",))
         self.assertTrue(all(len(n) <= prefilter._SHORT_COUNT for n in short.values()))
         self.assertEqual(prefilter.parsed_need(re.compile(r"[a-z]+\d+")), (), "no literal at all: no gate")
+        self.assertEqual(prefilter.parsed_need(re.compile(r"[a-z]+@[a-z]+")), ("@",))
         self.assertEqual(prefilter.parsed_need(re.compile(r"[a-z]+(?:" + "|".join(
-            chr(65 + i) for i in range(17)) + ")")), (), "more short literals than _SHORT_COUNT: no gate")
+            chr(65 + i) * 2 for i in range(16)) + ")")), tuple(chr(97 + i) * 2 for i in range(16)))
+        self.assertEqual(prefilter.parsed_need(re.compile(r"[a-z]+(?:" + "|".join(
+            chr(65 + i) * 2 for i in range(17)) + ")")), (), "more short literals than _SHORT_COUNT: no gate")
 
     def test_every_generated_match_of_a_short_gate_holds_its_literal(self):
         # a proof per rule on data the corpora lack: matches built from the parsed pattern, with each letter in either

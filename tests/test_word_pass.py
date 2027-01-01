@@ -197,6 +197,32 @@ class WordPassTests(unittest.TestCase):
         short = "password: x"
         self.assertIsNotNone(prefilter.word_order(det, order, short, short, time.monotonic() - 1),
                              "a short text is one piece: the loop looks at the deadline")
+        # the rule pass itself stops when the deadline passed during the word pass: the loop walks every rule and
+        # stops at the first
+        token = core._deadline.set_for(time.monotonic() - 1)
+        try:
+            with det.activate(), self.assertRaises(ScanIncomplete):
+                core._scan(text, None, channel="tool")
+        finally:
+            core._deadline.reset(token)
+
+    def test_the_pass_stops_within_a_piece_of_the_deadline(self):
+        det = detector()
+        det.findings("x", channel="tool")
+        with det.activate():
+            index = prefilter.WordIndex(core._in_scan_order(core.rules()))
+        read = []
+
+        class Counted(frozenset):
+            def intersection(self, *a):
+                read.append(1)
+                return frozenset.intersection(self, *a)
+        index.low.grams = Counted(index.low.grams)
+        clock = iter([0.0] + [10.0] * 1000)      # the deadline 5.0 passes after the first look
+        text = "word " * (4 * prefilter._WORDS_CHUNK)
+        with unittest.mock.patch.object(prefilter.time, "monotonic", lambda: next(clock)):
+            self.assertIsNone(index.rules(text, text, 5.0))
+        self.assertEqual(len(read), 1, "the pass read on past the deadline")
 
     def test_a_long_text_of_a_scan_of_chosen_rules_walks_every_rule(self):
         det = detector()
