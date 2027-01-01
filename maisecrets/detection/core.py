@@ -224,6 +224,7 @@ class Rule:
     phase: int = 0                     # registry.PHASES: 1 the built-in rules, 3 the rules of your own; set by rules()
     prefix: tuple = _NO_PREFIX         # the literal every match starts with (prefilter.py); set by rules()
     need: tuple = ()                   # prefilter.required_literals; set by rules()
+    short_need: tuple = ()             # prefilter.short_literals, for a rule with no other gate; set by rules()
 
 
 # ----------------------------------------------------- value checks that read the detector --
@@ -1191,7 +1192,7 @@ class Detector(_LabelNumbers):
         self._allow = None                  # (exact values, rule ids) of the allow list
         self._shape_ids = None              # the ids of the shape rules of the list (is_fixture)
         self._order = (None, ())            # a rule list and its scan order (_in_scan_order)
-        self._alphabet_orders = (None, {})  # prefilter.alphabet_order
+        self._word_index = (None, None)     # prefilter.word_order: an order and its WordIndex
         self._gate_words = (None, None)     # prefilter.gates: an order and its gate words
         self._label_class = {}              # the class of each label, under the label words of the languages
         self._pw_last_on = None             # the password label words of the languages (_pw_words)
@@ -2225,11 +2226,17 @@ def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: 
         if lap:
             lap(None, time.monotonic())
     until = _deadline.current()
-    order = rule_list if rule_list is not None else (
-        _response_rules(text) or _prefilter.alphabet_order(_det(), _in_scan_order(rules()), text, low))
+    order = rule_list if rule_list is not None else _response_rules(text)
     # a long text: every gate word in one pass (#129); a scan of chosen rules or of a caller's own list asks as before
     gates = None if enabled is not None or rule_list is not None or len(text) < _prefilter.GATES_MIN else \
         _prefilter.gates(_det(), _in_scan_order(rules()), text, low, until)
+    if rule_list is None and not order:
+        order = _in_scan_order(rules())
+        # the rules whose gate words stand in the text (#324); a text that has its Gates, and a long text of a scan of
+        # chosen rules, walk every rule as before
+        if gates is None and (len(text) <= _prefilter.WORDS_SHORT or (enabled is None
+                                                                        and len(text) < _prefilter.GATES_MIN)):
+            order = _prefilter.word_order(_det(), order, text, low, until) or order
     # keyword -> whether the text holds it: the 652 keywords of the rules are 519 texts
     keywords_in: dict = {} if gates is None else gates.keywords
     for rule in order:
@@ -2266,7 +2273,7 @@ def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: 
             continue
         if _lacks_prefix(rule.prefix, text, low) if gates is None else gates.lacks_prefix(rule.prefix, text, low):
             continue
-        if _lacks_required(rule.need, text, low):
+        if _lacks_required(rule.need or rule.short_need, text, low):
             continue
         # a rule that cannot fire without a context word need not run its regex without one
         alone = channel == "tool" and rule.id in CARD_ALONE_IN_TOOL
