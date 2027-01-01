@@ -26,11 +26,14 @@ _ALNUM = string.ascii_letters + string.digits
 
 
 def classic() -> str:
-    return "".join(_RND.choice("abcdefghijklmnopqrstuvwxyz234567") for _ in range(52))
+    # the digits 0, 1, 8 and 9 too: the form is documented nowhere as base32
+    return "".join(_RND.choice(string.ascii_lowercase + string.digits) for _ in range(49)) + "019"
 
 
-def current() -> str:
-    return "".join(_RND.choice(_ALNUM) for _ in range(76)) + "AZDO" + "".join(_RND.choice(_ALNUM) for _ in range(4))
+def current(before: int = 76) -> str:
+    """AZDO after the 76th character, or after the 75th: Microsoft Learn counts "positions 76 through 80"."""
+    return ("".join(_RND.choice(_ALNUM) for _ in range(before)) + "AZDO"
+            + "".join(_RND.choice(_ALNUM) for _ in range(80 - before)))
 
 
 def hits(text: str) -> list[tuple[str, str]]:
@@ -39,12 +42,13 @@ def hits(text: str) -> list[tuple[str, str]]:
 
 class AzureDevOpsPatTests(unittest.TestCase):
     def test_a_token_after_an_azure_devops_name_is_masked(self):
-        for tok in (classic(), current()):
+        for tok in (classic(), current(), current(75)):
             for text in (f"AZURE_DEVOPS_EXT_PAT={tok}", f"export AZURE_DEVOPS_PAT='{tok}'", f'{{"ado-pat": "{tok}"}}',
                          f"ADO_PAT: {tok}", f"azdo.build.pat = {tok}", f"MY_VSTS_PAT={tok}", f"azuredevops_pat={tok}",
                          f"ADO_BUILD_RELEASE_PAT={tok}", f"AzureDevOpsPat: {tok}", f"adoBuildPat={tok}",
                          f"ado.pat: {tok}", f"AZURE_DEVOPS_EXT_PAT:\n  {tok}\n", f"GITEA_ADO_PAT={tok}",
-                         f'{{\\"ADO_PAT\\": \\"{tok}\\"}}'):
+                         f'{{\\"ADO_PAT\\": \\"{tok}\\"}}', f"AzureDevOpsPAT={tok}",
+                         f"export ADO_PAT={tok}|cat", f"export ADO_PAT={tok}>out.log", f"ADO_PAT={tok}<in.txt"):
                 with self.subTest(text=text[:30], length=len(tok)):
                     self.assertIn(("azure-devops-pat-label", tok), hits(text))
 
@@ -67,21 +71,28 @@ class AzureDevOpsPatTests(unittest.TestCase):
         tok = classic()
         for text in (f"ADO_PAT={tok[:51]}", f"ADO_PAT={tok}a", f"ADO_PAT={tok.upper()}", f"ADO_PAT={current()}x",
                      "export ADO_PAT=\nBUILD_PROFILE=release-catalog-v2", "ADO_PAT = BUILD_PROFILE_2026",
-                     f"ADO_PAT={tok}/more"):
+                     f"ADO_PAT={tok}/more", f"ADO_PAT={current()[:83]}",
+                     f"ADO_PAT={current().replace('AZDO', 'TEST')}", f"ADO_PAT={current().replace('AZDO', 'azdo')}",
+                     f"ADO_PAT={current(70)}"):
             with self.subTest(text=text[:20]):
                 self.assertNotIn("azure-devops-pat-label", [k for k, _v in hits(text)])
 
     def test_a_long_run_of_near_names_scans_in_linear_time(self):
+        import re
         import time
-        def cost(n: int) -> float:
-            text = "ADO_BUILD_" * n + "PA"
-            t0 = time.perf_counter()
-            detect.findings(text, channel="tool")
-            return time.perf_counter() - t0
-        cost(100)
-        small, large = min(cost(2000) for _ in range(3)), min(cost(8000) for _ in range(3))
-        self.assertLess(large, small * 4 * 3 + 0.05)   # 4 times the text: linear with room for noise
+        from maisecrets.detection.own_rules import OWN_RULES
+        rx = re.compile(next(d["regex"] for d in OWN_RULES if d["id"] == "azure-devops-pat-label"))
 
+        def cost(size: int) -> float:
+            text = ("ADO_BUILD_" * (size // 10))[:size] + "PA"
+            best = 1e9
+            for _ in range(3):
+                t0 = time.perf_counter()
+                list(rx.finditer(text))
+                best = min(best, time.perf_counter() - t0)
+            return best
+        small, large = cost(250_000), cost(1_000_000)
+        self.assertLess(large, small * 8)   # 4 times the text: linear gives 4, quadratic 16
 
 if __name__ == "__main__":
     unittest.main()
