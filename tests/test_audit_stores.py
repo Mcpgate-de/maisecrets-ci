@@ -438,17 +438,22 @@ def _pem(seed: int) -> str:
     return f"{dashes}BEGIN {kind}{dashes}\n{lines}\n{dashes}END {kind}{dashes}"
 
 
+_VALUE_RND = __import__("random").Random(325)
+
+
 def _value() -> str:
-    """A random password-like value that names no test word, and whose paragraph makes a cut of _cut before it. It
-    holds a digit: the detector may take a value of letters alone after a password label for a word (#325: about one
-    value in 1,500 without this check, in both modes and with no edge)."""
-    import secrets
+    """A password-like value that names no test word, whose paragraph makes a cut of _cut before it, and that the
+    detector finds whole after a password label with no edge near it. The tests judge the edges and the stores, not the
+    detector: a draw the detector takes for a word (letters alone, a repeated run) made the edge test fail by chance
+    (#325). A fixed seed gives each run the same values."""
     import string
     import zlib
+    from maisecrets.detection import core
     while True:
-        v = "Kv" + "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(18))
-        if (any(c.isdigit() for c in v) and not at._TEST_WORD_RE.search("-" + v)
-                and zlib.crc32(v[:64].encode()) % 8 == 0):
+        v = "Kv" + "".join(_VALUE_RND.choice(string.ascii_letters + string.digits) for _ in range(18))
+        if at._TEST_WORD_RE.search("-" + v) or zlib.crc32(v[:64].encode()) % 8:
+            continue
+        if [m.value for m in core.scan("aa bbb DB_PASSWORD=" + v + " ff\n", None, "tool")] == [v]:
             return v
 
 
