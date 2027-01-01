@@ -244,6 +244,77 @@ class ScrubKeepsTheStructureTests(unittest.TestCase):
         self.assertEqual((TOOL, "**** a file", [TOOL]),
                          (tool["name"], tool["description"], list(tool["parameters"]["properties"])))
 
+    def test_a_codex_session_meta_keeps_its_dynamic_tools(self):
+        # Codex 0.179 restores these on resume and sends them as written: a masked name went out as `****` (#274)
+        schema = {"type": "object", "properties": {TOOL: {"type": "string", "description": "Read this"}},
+                  "required": [TOOL]}
+        rec = {"timestamp": "2027-01-01T00:00:00Z", "type": "session_meta", "payload": {
+            "id": "t1", "cwd": "/tmp/Read", "base_instructions": {"text": "Read the rules."},
+            "dynamic_tools": [
+                {"type": "function", "name": TOOL, "description": "Read a file", "inputSchema": schema,
+                 "outputSchema": None, "deferLoading": False},
+                {"type": "namespace", "name": "ns", "description": "Read group", "tools": [
+                    {"type": "function", "name": TOOL, "description": "Read it", "inputSchema": schema}]},
+                {"type": "function", "name": "x", "description": "d", "inputSchema": schema, TOOL: TOOL}]}}
+        pl = json.loads(self.scrub([rec], [TOOL])[0])["payload"]
+        one, ns, extra = pl["dynamic_tools"]
+        self.assertEqual((TOOL, "**** a file", [TOOL], [TOOL], "**** this"),
+                         (one["name"], one["description"], list(one["inputSchema"]["properties"]),
+                          one["inputSchema"]["required"], one["inputSchema"]["properties"][TOOL]["description"]))
+        self.assertEqual((TOOL, "**** it", "**** group"), (ns["tools"][0]["name"], ns["tools"][0]["description"],
+                                                            ns["description"]))
+        self.assertEqual({"****": "****"}, {k: v for k, v in extra.items() if k not in ("type", "name",
+                                                                                        "description", "inputSchema")})
+        self.assertEqual(("/tmp/****", "**** the rules."), (pl["cwd"], pl["base_instructions"]["text"]))
+
+    def test_a_codex_session_meta_keeps_the_structure_words_of_its_dynamic_tools(self):
+        out = {"type": "object", "properties": {"Read": {"type": "string"}}, "required": ["Read"]}
+        words = ["description", "inputSchema", "outputSchema", "deferLoading", "tools", "source", "dynamic_tools",
+                 "function", "namespace", "name", "type", "payload", "timestamp", "session_meta"]
+        rec = {"timestamp": "2027-01-01T00:00:00Z", "type": "session_meta", "payload": {
+            "source": "cli", "dynamic_tools": [
+            {"type": "function", "name": "a", "description": "d", "inputSchema": {"type": "object"},
+             "outputSchema": out, "deferLoading": True},
+            {"type": "namespace", "name": "n", "description": "d", "tools": []}]}}
+        self.assertEqual(rec, json.loads(self.scrub([rec], words + [TOOL])[0]))
+
+    def test_a_codex_session_meta_keeps_the_namespace_of_the_older_flat_form(self):
+        rec = {"type": "session_meta", "payload": {"dynamic_tools": [
+            {"name": "lookup", "namespace": TOOL, "description": "Read", "inputSchema": {"type": "object"},
+             "exposeToContext": True}]}}
+        tool = json.loads(self.scrub([rec], [TOOL, "exposeToContext", "namespace"])[0])["payload"]["dynamic_tools"][0]
+        self.assertEqual((TOOL, "****", True), (tool["namespace"], tool["description"], tool["exposeToContext"]))
+
+    def test_a_codex_session_meta_keeps_its_history_mode_readable(self):
+        base = {"thread_id": "t1", "end_ordinal_exclusive": 5, "end_byte_offset": 9}
+        for mode in ("paginated", "legacy"):
+            rec = {"type": "session_meta", "payload": {"history_mode": mode, "history_base": base,
+                                                       "dynamic_tools": [{"type": "function", "name": TOOL}]}}
+            pl = json.loads(self.scrub([rec], [mode, "history_base", "thread_id", "end_byte_offset", TOOL])[0])[
+                "payload"]
+            self.assertEqual((mode, base, TOOL), (pl["history_mode"], pl["history_base"],
+                                                  pl["dynamic_tools"][0]["name"]))
+        for other in ("paginated-Zq7Vw3Kp", "Zqvwkplx"):
+            rec = {"type": "session_meta", "payload": {"history_mode": other}}
+            self.assertNotIn(other, self.scrub([rec], [other])[0])
+
+    def test_a_codex_session_meta_keeps_only_its_known_places(self):
+        mark = "Zq7" + "Vw3Kp9Lx"
+        rec = {"type": "session_meta", mark: True, "requestId": mark, "payload": {
+            mark: mark, "dynamic_tools": [
+                {"type": mark, "name": "a", "description": "d"},
+                {"type": "namespace", "name": "n", "description": "d", "tools": [
+                    {"type": "namespace", "name": mark, "description": "d", "tools": [
+                        {"type": "function", "name": mark, "description": "d"}]},
+                    {"type": "custom", "name": mark, "description": "d"},
+                    {"name": mark, "description": "d"}]},
+                {"type": "custom", "name": mark, "inputSchema": {"properties": {mark: {}}, "required": [mark]}}]}}
+        line = self.scrub([rec], [mark, "namespace"])[0]
+        self.assertNotIn(mark, line)
+        out = json.loads(line)
+        self.assertEqual(("namespace", "n"), (out["payload"]["dynamic_tools"][1]["type"],
+                                              out["payload"]["dynamic_tools"][1]["name"]))
+
     def test_an_all_digit_value_keeps_a_tool_name_and_is_masked_in_the_output(self):
         digits = "31415926"
         call = {"type": "response_item", "payload": {"type": "function_call", "name": digits, "call_id": "c3",

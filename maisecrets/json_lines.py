@@ -63,7 +63,8 @@ def _mask_digits_in_strings(data: bytes, digits: list[bytes]) -> tuple[bytes, in
 # in the content of a record. Each line is decoded whole first (a key twice makes it no valid record), the decoded
 # record says which of its places are the client's structure (_classify, with the kind of the record and of each
 # part known, whatever the order of the keys), and only then are the bytes of each string sorted. The places were
-# measured in Claude Code 2.1.341 and Codex 0.175 transcripts; every other place is content, its keys too.
+# measured in Claude Code 2.1.341 and Codex 0.175 transcripts (session_meta in
+# Codex 0.179); every other place is content, its keys too.
 
 # one JSON string (its inner bytes in group 1, the closing quote in group 2), or one sign
 _TOKEN_RE = _LazyRx(rb'"((?:[^"\\\x00-\x1f]|\\["\\/bfnrt]|\\u[0-9a-fA-F]{4})*)("?)|[{}\[\]:,]')
@@ -374,6 +375,9 @@ def _payload(k: _Keep, p: tuple, pl) -> None:
 def _classify(rec) -> _Keep:
     """The places of a decoded record that are the client's structure, by the kind of the record and its parts."""
     k = _Keep()
+    if isinstance(rec, dict) and rec.get("type") == "session_meta":
+        _session_meta(k, rec)
+        return k
     if not isinstance(rec, dict) or rec.get("type") not in _RECORD_KINDS:
         return k                                     # a record of another kind is content, its keys and ids too
     k.keys_of((), rec)
@@ -416,6 +420,56 @@ def _classify(rec) -> _Keep:
             for i, item in enumerate(pl["replacement_history"]):
                 _payload(k, ("payload", "replacement_history", i), item)
     return k
+
+
+# the keys of a Codex session_meta line and of its payload (measured for a plain thread of Codex 0.179, and
+# history_base from its source; a forked or agent thread may write more, which stay content); any other key,
+# and every value but the kind, the history mode and the dynamic tools' structure, is content
+_META_KEYS = frozenset(("timestamp", "type", "payload"))
+_META_PAYLOAD_KEYS = frozenset((
+    "id", "session_id", "timestamp", "cwd", "originator", "cli_version", "source", "model_provider",
+    "base_instructions", "dynamic_tools", "history_mode", "account_scoped", "context_window",
+    "runtime_workspace_roots", "history_base"))
+_HISTORY_MODES = _LazyRx(r"legacy|paginated")       # Codex drops the whole line when this enum is unreadable
+_HISTORY_BASE_KEYS = frozenset(("thread_id", "end_ordinal_exclusive", "end_byte_offset"))   # all required
+_DYNAMIC_FIELDS = frozenset(("type", "name", "description", "inputSchema", "outputSchema", "deferLoading", "tools",
+                             "namespace", "exposeToContext"))
+
+
+def _session_meta(k: _Keep, rec: dict) -> None:
+    """The first line of a Codex rollout: Codex restores an app server's dynamic tools from it on resume and
+    sends them as written (#274)."""
+    k.keys_of((), rec, only=_META_KEYS)
+    k.value((), rec, "type", _ID)
+    pl = rec.get("payload")
+    if not isinstance(pl, dict):
+        return
+    k.keys_of(("payload",), pl, only=_META_PAYLOAD_KEYS)
+    k.value(("payload",), pl, "history_mode", _HISTORY_MODES)
+    k.keys_of(("payload", "history_base"), pl.get("history_base"), only=_HISTORY_BASE_KEYS)
+    if isinstance(pl.get("dynamic_tools"), list):
+        for i, d in enumerate(pl["dynamic_tools"]):
+            # the two typed forms, and the older flat form, which has no type
+            if isinstance(d, dict) and d.get("type", "function") in ("function", "namespace"):
+                _dynamic_tool(k, ("payload", "dynamic_tools", i), d)
+
+
+def _dynamic_tool(k: _Keep, p: tuple, d) -> None:
+    """A Codex dynamic tool (camelCase): its field keys, name, type and schemas; a namespace's functions;
+    the namespace string of the older flat form. Its description is content. A namespace holds functions only."""
+    if not isinstance(d, dict):
+        return
+    k.keys_of(p, d, only=_DYNAMIC_FIELDS)
+    k.value(p, d, "name", _TOOL_NAME)
+    k.value(p, d, "type", _ID)          # the callers pass only the forms Codex reads
+    k.value(p, d, "namespace", _TOOL_NAME)
+    for key in ("inputSchema", "outputSchema"):
+        if isinstance(d.get(key), dict):
+            _schema(k, p + (key,), d[key])
+    if d.get("type") == "namespace" and isinstance(d.get("tools"), list):
+        for i, sub in enumerate(d["tools"]):
+            if isinstance(sub, dict) and sub.get("type") == "function":
+                _dynamic_tool(k, p + ("tools", i), sub)
 
 
 _TWICE = object()
