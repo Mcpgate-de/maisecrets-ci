@@ -817,7 +817,9 @@ class CleanDirs(_Work):
         self.assertEqual(decision(self.pre(file_path=self.pdf)), "deny")
 
     def test_a_nested_client_is_seen_in_the_process_chain(self):
-        me, parent = os.getpid(), os.getppid()
+        # the whole chain is made up, the own pid too: built on the real pids, it failed in a container, where a test
+        # process has a small pid (a fixed id such as 40 was its parent) or pid 1 (the walk stops there)
+        me, parent = 4000, 3999
 
         def ps(chain):
             lines = [f"{pid} {ppid} {name}" for pid, ppid, name in chain]
@@ -825,6 +827,9 @@ class CleanDirs(_Work):
         top = [(me, parent, "python3"), (parent, 50, "bash"), (50, 40, "claude"), (40, 1, "-zsh")]
         nested = [(me, parent, "python3"), (parent, 50, "bash"), (50, 45, "/usr/local/bin/claude"), (45, 40, "bash"),
                   (40, 30, "claude"), (30, 1, "login")]
+        own = mock.patch.object(os, "getpid", return_value=me)
+        own.start()
+        self.addCleanup(own.stop)
         with mock.patch.object(subprocess, "run", return_value=ps(top)):
             self.assertFalse(file_reads.nested_client())
         with mock.patch.object(subprocess, "run", return_value=ps(nested)):
