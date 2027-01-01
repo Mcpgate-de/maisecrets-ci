@@ -82,8 +82,11 @@ def decode_sites(path: Path) -> list[str]:
 class EncodedCodeTests(unittest.TestCase):
     def test_the_detection_core_decodes_nothing(self):
         """core.py is the largest file the directory reads. A decode there is a refusal; a check that needs the
-        bytes of a base64 run uses value_checks (_b64_head), whose decode the directory accepted before !731."""
-        self.assertEqual(decode_sites(ROOT / "maisecrets" / "detection" / "core.py"), [])
+        bytes of a base64 run uses value_checks (_b64_head), whose decode the directory accepted before !731.
+        The modules moved out of core.py are held to the same rule."""
+        for name in ("core.py", "rule_loading.py", "own_rules.py"):
+            with self.subTest(name):
+                self.assertEqual(decode_sites(ROOT / "maisecrets" / "detection" / name), [])
 
     def test_the_finder_sees_a_decode(self):
         """The premise: decode_sites finds each form, so an empty list above is no blind spot."""
