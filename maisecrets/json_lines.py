@@ -434,7 +434,6 @@ _HISTORY_MODES = _LazyRx(r"legacy|paginated")       # Codex drops the whole line
 _HISTORY_BASE_KEYS = frozenset(("thread_id", "end_ordinal_exclusive", "end_byte_offset"))   # all required
 _DYNAMIC_FIELDS = frozenset(("type", "name", "description", "inputSchema", "outputSchema", "deferLoading", "tools",
                              "namespace", "exposeToContext"))
-_DYNAMIC_TYPES = _LazyRx(r"function|namespace")
 
 
 def _session_meta(k: _Keep, rec: dict) -> None:
@@ -462,7 +461,7 @@ def _dynamic_tool(k: _Keep, p: tuple, d) -> None:
         return
     k.keys_of(p, d, only=_DYNAMIC_FIELDS)
     k.value(p, d, "name", _TOOL_NAME)
-    k.value(p, d, "type", _DYNAMIC_TYPES)
+    k.value(p, d, "type", _ID)          # the callers pass only the forms Codex reads
     k.value(p, d, "namespace", _TOOL_NAME)
     for key in ("inputSchema", "outputSchema"):
         if isinstance(d.get(key), dict):
