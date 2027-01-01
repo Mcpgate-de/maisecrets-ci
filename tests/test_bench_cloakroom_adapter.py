@@ -199,6 +199,8 @@ class CloakroomAdapterTests(unittest.TestCase):
         import hashlib
         want = hashlib.sha256(Path(self.onnx, "model-fp32.onnx").read_bytes()).hexdigest()
         self.assertEqual(d["model_sha256"], want)
+        tok = hashlib.sha256(Path(self.onnx, "tokenizer.json").read_bytes()).hexdigest()
+        self.assertEqual(d["tokenizer_sha256"], tok)
         self.assertIn(d["network_guard"], ("sandbox-exec, network denied", "the tool's offline flags only"))
         other, tmp = _venv("1.7.2")
         try:

@@ -3,11 +3,12 @@ of the Python that BENCH_CLOAKROOM_PYTHON names (an environment with `cloakroom=
 extras `model,torch` and the model exported to ONNX, requirements/cloakroom.txt).
 
 Each case is one `cloakroom.engine.fresh(text, mode)`: what the text itself shows, with nothing remembered and
-nothing stored. It calls Cloakroom's `detect()` without a vault, known values or working folders, so no keyring, file,
-network or git call happens. This measures Cloakroom's detector, not the product: the hook adds remembered values,
-the person's allowlist and checks that read the working folder. BENCH_CLOAKROOM_MODE picks the mode: `rules` (the
-default, its rules only) or `full` (rules and the model perplexity-ai/PII-Tracer, Cloakroom's default; slow on a CPU,
-about 4 s per CredDetX text on 8 cores).
+nothing stored. It calls Cloakroom's `detect()` without a vault, known values or working folders, so Cloakroom's own
+code asks for no keyring, no stored value and no working folder; only the guard below keeps the network away. `network`
+in the description is what the adapter asks for, `network_guard` what enforces it. This measures Cloakroom's
+detector, not the product: the hook adds remembered values, the person's allowlist and checks that read the working
+folder. BENCH_CLOAKROOM_MODE picks the mode: `rules` (the default, its rules only) or `full` (rules and the model
+perplexity-ai/PII-Tracer, Cloakroom's default; slow on a CPU, about 4 s per CredDetX text on 8 cores).
 
 The full mode runs the ONNX backend (CLOAKROOM_BACKEND=onnx) on the model in the folder that BENCH_CLOAKROOM_ONNX_DIR
 names (Cloakroom's `export-onnx` output: model-fp32.onnx and tokenizer.json); the description pins the sha256 of the
@@ -122,6 +123,7 @@ def describe() -> dict:
            "installed": _proc.installed(cfg["python"])}
     if mode == "full":
         out["model_sha256"] = _filescan.sha256_file(os.path.join(cfg["onnx_dir"], "model-fp32.onnx"))
+        out["tokenizer_sha256"] = _filescan.sha256_file(os.path.join(cfg["onnx_dir"], "tokenizer.json"))
     return out
 
 

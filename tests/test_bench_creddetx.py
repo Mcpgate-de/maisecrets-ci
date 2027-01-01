@@ -55,7 +55,12 @@ def _make_set(root: Path) -> str:
     for rel, data in files.items():
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
         (root / rel).write_bytes(data)
-    sums = "".join(f"{_sha(data)}  {rel}\n" for rel, data in sorted(files.items())).encode()
+    return _make_checksums(root)
+
+
+def _make_checksums(root: Path) -> str:
+    rels = ("data/dev.jsonl", "data/test.jsonl", "score.py")
+    sums = "".join(f"{_sha((root / rel).read_bytes())}  {rel}\n" for rel in sorted(rels)).encode()
     (root / "checksums.sha256").write_bytes(sums)
     return _sha(sums)
 
@@ -88,8 +93,10 @@ class CredDetXTests(unittest.TestCase):
     def fetch(self, dest: Path):
         got = []
 
-        def get(rel, path):
+        def get(rel, path, want):
             got.append(rel)
+            self.assertEqual(want, _sha(self.src.joinpath(rel).read_bytes()) if rel != "checksums.sha256"
+                             else self.pin)
             path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(self.src / rel, path)
         with mock.patch.object(creddetx, "_get", get):
@@ -165,6 +172,89 @@ class CredDetXTests(unittest.TestCase):
             self.assertEqual(seen[tag][0], seen[tag][1])
         self.assertEqual(seen["secret"][2], ["secret"])
         self.assertEqual(seen["all"][2], ["pii.email", "secret"])
+
+    def test_fetch_refuses_a_folder_inside_the_checkout_before_any_download(self):
+        got = []
+        with mock.patch.object(creddetx, "_get", lambda *a: got.append(a)):
+            for target in (creddetx.ROOT, creddetx.ROOT / "bench" / "cdx"):
+                with self.assertRaisesRegex(SystemExit, "inside this checkout"):
+                    creddetx.fetch(target)
+        self.assertEqual(got, [])
+
+    def test_a_download_with_the_wrong_bytes_takes_no_place(self):
+        dest = self.tmp / "d" / "score.py"
+
+        class Body:
+            def __init__(self, data):
+                self.data = data
+
+            def read(self, n=-1):
+                d, self.data = self.data, b""
+                return d
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+        with mock.patch.object(creddetx.urllib.request, "urlopen", lambda *a, **k: Body(b"other bytes")):
+            with self.assertRaisesRegex(SystemExit, "not the file of revision"):
+                creddetx._get("score.py", dest, _sha(b"right bytes"))
+        self.assertEqual(sorted(p.name for p in dest.parent.iterdir()), [])
+        with mock.patch.object(creddetx.urllib.request, "urlopen", lambda *a, **k: Body(b"right bytes")):
+            creddetx._get("score.py", dest, _sha(b"right bytes"))
+        self.assertEqual(dest.read_bytes(), b"right bytes")
+
+    def test_a_relative_data_folder_works(self):
+        old = os.getcwd()
+        os.chdir(self.tmp)
+        try:
+            rc, _calls = self.run_cli("--data", "src", "--every", "4")
+        finally:
+            os.chdir(old)
+        self.assertEqual(rc, 0)
+
+    def test_refusals_before_a_scan_every_zero_an_empty_sample_and_a_ner_sidecar(self):
+        with self.assertRaisesRegex(SystemExit, "--every must be 1"):
+            self.run_cli("--data", str(self.src), "--every", "0")
+        with self.assertRaisesRegex(SystemExit, "no text of dev in the sample"):
+            self.run_cli("--data", str(self.src), "--split", "dev", "--every", "100000")
+        for scanner in ("maisecrets_ner", "maisecrets_remote"):
+            with mock.patch.dict(os.environ, {"BENCH_NER_SIDECAR": str(self.tmp / "side.jsonl")}):
+                with self.assertRaisesRegex(SystemExit, "BENCH_NER_SIDECAR"):
+                    creddetx.main(["run", "--scanner", scanner, "--data", str(self.src)])
+        self.assertFalse((self.tmp / "side.jsonl").exists())
+
+    def test_text_nested_in_the_scorer_output_or_the_timing_never_reaches_the_result(self):
+        score = (self.src / "score.py").read_text(encoding="utf-8").replace(
+            '"spans": spans}', '"spans": spans, "examples": ["test KEY 1"], "ids": gold}')
+        (self.src / "score.py").write_text(score, encoding="utf-8")
+        _make_checksums(self.src)
+        pin = _sha((self.src / "checksums.sha256").read_bytes())
+        out = self.tmp / "res.json"
+        with mock.patch.object(creddetx, "CHECKSUMS_SHA256", pin):
+            self.run_cli("--data", str(self.src), "--out", str(out))
+        text = out.read_text(encoding="utf-8")
+        self.assertNotIn("test KEY", text)
+        self.assertNotIn('"t1"', text)
+        res = json.loads(text)
+        self.assertEqual(res["scores"]["all"]["overlap"]["spans"], 80)
+        self.assertNotIn("examples", res["scores"]["all"]["overlap"])
+
+    def test_the_run_reads_a_checked_private_copy_and_fails_when_its_folder_stays(self):
+        seen = []
+        real = creddetx.cases
+
+        def spy(data, split, every=1):
+            seen.append(Path(data))
+            return real(data, split, every)
+        with mock.patch.object(creddetx, "cases", spy):
+            self.run_cli("--data", str(self.src), "--every", "4")
+        self.assertNotEqual(seen[0], self.src)
+        self.assertFalse(seen[0].exists(), "the copy is deleted after the run")
+        with mock.patch.object(creddetx.shutil, "rmtree", lambda *a, **k: None):
+            with self.assertRaisesRegex(SystemExit, "could not be deleted"):
+                self.run_cli("--data", str(self.src), "--every", "4")
 
     def test_a_scanner_that_returns_the_wrong_count_is_an_error(self):
         bad = types.SimpleNamespace(SCOPE=("secret.",), describe=lambda: {}, scan=lambda cases: ([[]], {}))

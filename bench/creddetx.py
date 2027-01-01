@@ -53,43 +53,75 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def _get(rel: str, dest: Path) -> None:
+def _outside_checkout(path: Path) -> Path:
+    """The folder resolved; one inside this checkout is refused: the set must never land in the repository."""
+    path = path.resolve()
+    if path == ROOT or ROOT in path.parents:
+        raise SystemExit(f"{path}: inside this checkout; keep CredDetX outside the repository")
+    return path
+
+
+def _get(rel: str, dest: Path, want: str) -> None:
+    """Download one file of the revision; it takes its place only when its sha256 is `want`."""
     dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.with_name(dest.name + ".part")
     with urllib.request.urlopen(f"{URL}/resolve/{REVISION}/{rel}", timeout=120) as r, open(part, "wb") as f:
         shutil.copyfileobj(r, f)
+    if _sha256(part) != want:
+        part.unlink()
+        raise SystemExit(f"{rel}: the download is not the file of revision {REVISION[:12]}")
     os.replace(part, dest)
 
 
-def checksums(data: Path) -> dict:
-    """The set's checksums.sha256, when its own hash is the pinned one: {path: sha256}."""
-    path = data / "checksums.sha256"
-    if _sha256(path) != CHECKSUMS_SHA256:
-        raise SystemExit(f"{path}: not the checksums of revision {REVISION[:12]}")
+def _parse_checksums(raw: bytes, where: str) -> dict:
+    """{path: sha256} of the set's checksums.sha256, read from the bytes whose hash was checked."""
+    if hashlib.sha256(raw).hexdigest() != CHECKSUMS_SHA256:
+        raise SystemExit(f"{where}: not the checksums of revision {REVISION[:12]}")
     out = {}
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in raw.decode("utf-8").splitlines():
         if line.strip():
             digest, rel = line.split(None, 1)
             out[rel.strip()] = digest
     return out
 
 
-def verify(data: Path) -> None:
+def checksums(data: Path) -> dict:
+    path = data / "checksums.sha256"
+    return _parse_checksums(path.read_bytes(), str(path))
+
+
+def verify(data: Path) -> dict:
     sums = checksums(data)
     for rel in FILES:
         if rel not in sums:
             raise SystemExit(f"{rel}: not in checksums.sha256")
         if not (data / rel).is_file() or _sha256(data / rel) != sums[rel]:
             raise SystemExit(f"{data / rel}: missing or not the file of revision {REVISION[:12]} (run fetch)")
+    return sums
 
 
 def fetch(data: Path) -> None:
-    _get("checksums.sha256", data / "checksums.sha256")
+    data = _outside_checkout(data)
+    _get("checksums.sha256", data / "checksums.sha256", CHECKSUMS_SHA256)
     sums = checksums(data)
     for rel in FILES:
-        if not ((data / rel).is_file() and _sha256(data / rel) == sums.get(rel)):
-            _get(rel, data / rel)
+        if rel not in sums:
+            raise SystemExit(f"{rel}: not in checksums.sha256")
+        if not ((data / rel).is_file() and _sha256(data / rel) == sums[rel]):
+            _get(rel, data / rel, sums[rel])
     verify(data)
+
+
+def snapshot(data: Path, tmp: Path) -> Path:
+    """A private copy of the checked files: the scanner, the gold and the scorer read the same bytes."""
+    sums = verify(data)
+    snap = tmp / "set"
+    for rel in FILES:
+        (snap / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(data / rel, snap / rel)
+        if _sha256(snap / rel) != sums[rel]:
+            raise SystemExit(f"{data / rel}: changed while it was copied")
+    return snap
 
 
 def cases(data: Path, split: str, every: int = 1) -> list:
@@ -113,6 +145,21 @@ def predictions(selected: list, found: list, secret_only: bool) -> list:
     return rows
 
 
+_DROP = object()
+
+
+def _totals(v):
+    """Numbers only, in dicts and short lists (a confidence interval): no text or id of the set reaches --out."""
+    if isinstance(v, bool) or v is None or isinstance(v, (int, float)):
+        return v
+    if isinstance(v, dict):
+        kept = {str(k): _totals(x) for k, x in v.items()}
+        return {k: x for k, x in kept.items() if x is not _DROP}
+    if isinstance(v, list) and len(v) <= 4 and all(isinstance(x, (int, float)) for x in v):
+        return list(v)
+    return _DROP
+
+
 def score(data: Path, split: str, selected: list, rows: list, tmp: Path, tag: str) -> dict:
     """The authors' score.py on the texts of the run (a sample gets a gold file of its texts only)."""
     ids = {c["id"] for c in selected}
@@ -132,30 +179,48 @@ def score(data: Path, split: str, selected: list, rows: list, tmp: Path, tag: st
     if p.returncode:
         raise SystemExit(f"score.py failed (exit code {p.returncode})")
     res = json.loads(out.read_text(encoding="utf-8"))
-    return {k: res[k] for k in KEEP if k in res}
+    kept = {k: _totals(res[k]) for k in KEEP if k in res and k != "policy"}
+    kept = {k: v for k, v in kept.items() if v is not _DROP}
+    kept["policy"] = POLICY if res.get("policy") == POLICY else "?"
+    return kept
+
+
+def _remove(tmp: Path) -> None:
+    shutil.rmtree(tmp, ignore_errors=True)
+    if tmp.exists():
+        raise SystemExit(f"{tmp}: could not be deleted; it holds texts of the set, delete it by hand")
 
 
 def run(a) -> dict:
-    verify(a.data)
-    selected = cases(a.data, a.split, a.every)
-    adapter = importlib.import_module(f"bench.adapters.{a.scanner}")
-    if a.scanner in ("maisecrets", "maisecrets_ner", "maisecrets_remote"):
-        desc = adapter.describe(a.maisecrets.resolve(), a.regions)
-        found, timing = adapter.scan(selected, a.maisecrets.resolve(), a.regions)
-    else:
-        desc = adapter.describe()
-        found, timing = adapter.scan(selected)
-    if len(found) != len(selected):
-        raise SystemExit(f"{a.scanner}: {len(found)} results for {len(selected)} texts")
+    data = a.data.resolve()
+    if a.every < 1:
+        raise SystemExit("--every must be 1 or more")
+    if a.scanner in ("maisecrets_ner", "maisecrets_remote") and os.environ.get("BENCH_NER_SIDECAR"):
+        raise SystemExit("BENCH_NER_SIDECAR is set: it would keep spans of the set; unset it for CredDetX")
     tmp = Path(tempfile.mkdtemp(prefix="creddetx-"))
     try:
-        scores = {"secret": score(a.data, a.split, selected, predictions(selected, found, True), tmp, "secret"),
-                  "all": score(a.data, a.split, selected, predictions(selected, found, False), tmp, "all")}
+        snap = snapshot(data, tmp)
+        selected = cases(snap, a.split, a.every)
+        if not selected:
+            raise SystemExit(f"no text of {a.split} in the sample (--every {a.every})")
+        adapter = importlib.import_module(f"bench.adapters.{a.scanner}")
+        if a.scanner in ("maisecrets", "maisecrets_ner", "maisecrets_remote"):
+            desc = adapter.describe(a.maisecrets.resolve(), a.regions)
+            found, timing = adapter.scan(selected, a.maisecrets.resolve(), a.regions)
+        else:
+            desc = adapter.describe()
+            found, timing = adapter.scan(selected)
+        if len(found) != len(selected):
+            raise SystemExit(f"{a.scanner}: {len(found)} results for {len(selected)} texts")
+        scores = {"secret": score(snap, a.split, selected, predictions(selected, found, True), tmp, "secret"),
+                  "all": score(snap, a.split, selected, predictions(selected, found, False), tmp, "all")}
     finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+        _remove(tmp)
     ids = hashlib.sha256("\n".join(sorted(c["id"] for c in selected)).encode()).hexdigest()
-    times = timing.get("times_s") if isinstance(timing, dict) else None
-    timing = {k: v for k, v in (timing or {}).items() if k != "times_s"}
+    timing = timing if isinstance(timing, dict) else {}
+    times = timing.get("times_s")
+    kept = _totals({k: v for k, v in timing.items() if k != "api"})
+    timing = {"api": str(timing.get("api", "")), **(kept if isinstance(kept, dict) else {})}
     if times:
         timing["total_s"] = round(sum(times), 2)
     return {"source": {"name": NAME, "url": URL, "revision": REVISION, "licence": LICENCE},
