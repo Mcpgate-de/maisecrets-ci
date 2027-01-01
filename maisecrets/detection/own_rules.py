@@ -483,17 +483,6 @@ OWN_RULES: list[dict] = [
               r"\\{0,5}[\"']([0-9a-f]{40})\\{0,5}[\"']"
               r"(?=(?:[ \t\r\n]|\\{1,5}[nrt])*,(?:[ \t\r\n]|\\{1,5}[nrt])*\\{0,5}[\"']token_last_eight\\{0,5}[\"']"
               r"(?:[ \t\r\n]|\\{1,5}[nrt])*:)"},
-    # an Azure DevOps personal access token after its name (AZURE_DEVOPS_EXT_PAT, ADO_PAT, AzureDevOpsPat): it has no
-    # prefix, 52 lower-case letters and digits, or 84 letters and digits with AZDO after the 76th (or 75th) since 2024
-    # (Microsoft Learn, "PAT format", counts "positions 76 through 80"). The value must have that shape,
-    # so a Gitea token (40 hex) or the next assignment after an empty one stays with its own rule or clear
-    {"id": "azure-devops-pat-label", "type": "SECRET", "secret_group": 1,
-     "regex": r"(?<![A-Za-z0-9])(?i:azure[_.-]?devops|azdo|vsts|ado)(?:[_.-][A-Za-z0-9]{1,24}|[A-Z][a-z0-9]{1,23}){0,2}"
-              r"(?:[_.-](?i:pat)|(?<=[a-z0-9])(?:Pat|PAT))"
-              r"(?:\\{0,5}[\"'`]|[ \t\r\n]|\\{1,5}[nrt]){0,6}(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)"
-              r"(?:\\{0,5}[\"'`]|[ \t\r\n=]|\\{1,5}[nrt]){0,12}"
-              r"([a-z0-9]{52}|[A-Za-z0-9]{75}(?:[A-Za-z0-9]AZDO|AZDO[A-Za-z0-9])[A-Za-z0-9]{4})"
-              r"(?:\\{0,5}['\"`]|[\s;&|<>]|\\{1,5}[nrt]|$|(?<!['\"`])[.,:!?)](?=\s|$)(?!\s*['\"`]))"},
 ]
 
 

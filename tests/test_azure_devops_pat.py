@@ -1,7 +1,8 @@
 """An Azure DevOps personal access token after its name (own rule azure-devops-pat-label).
 
-The token has no prefix: 52 characters of lower-case base32, or 84 letters and digits (the form since 2024). The rule
-needs the name and that shape. Every value is generated at run time, so no literal sits in the tree.
+The token has no prefix: 52 lower-case letters and digits, or 84 letters and digits with AZDO near the end (the form
+since 2024). The rule needs the name and that shape, and runs after the keyword rules (own_secret_rules.json).
+Every value is generated at run time, so no literal sits in the tree.
 
 Run: python3 -m unittest tests.test_azure_devops_pat -v
 """
@@ -27,7 +28,7 @@ _ALNUM = string.ascii_letters + string.digits
 
 def classic() -> str:
     # the digits 0, 1, 8 and 9 too: the form is documented nowhere as base32
-    return "".join(_RND.choice(string.ascii_lowercase + string.digits) for _ in range(49)) + "019"
+    return "".join(_RND.choice(string.ascii_lowercase + string.digits) for _ in range(48)) + "0189"
 
 
 def current(before: int = 76) -> str:
@@ -64,8 +65,8 @@ class AzureDevOpsPatTests(unittest.TestCase):
                 self.assertNotIn("azure-devops-pat-label", [k for k, _v in hits(text)])
 
     def test_a_value_of_another_shape_is_left_to_the_other_rules(self):
-        # a Gitea token (40 hex) keeps its own rule; a value of 51 or 53 base32 characters, an upper-case one and the
-        # next assignment after an empty one get no hit of this rule
+        # a Gitea token (40 hex) keeps its own rule; a value of 51 or 53 characters, an upper-case one, the next
+        # assignment after an empty one, and an 84-character value without AZDO at its place get no hit of this rule
         hex40 = "".join(_RND.choice("0123456789abcdef") for _ in range(40))
         self.assertIn(("gitea-access-token-label", hex40), hits(f"GITEA_ADO_PAT={hex40}\n"))
         tok = classic()
@@ -77,11 +78,24 @@ class AzureDevOpsPatTests(unittest.TestCase):
             with self.subTest(text=text[:20]):
                 self.assertNotIn("azure-devops-pat-label", [k for k, _v in hits(text)])
 
+    def test_a_password_value_that_holds_such_a_name_keeps_its_whole_span(self):
+        """Gate B of 6b98ab31: before the keyword rules, the rule took only the token, the keyword rule's hit over the
+        whole value then overlapped and was dropped, and the rest of the value was shown."""
+        tok, tail = classic(), "Zq" + "".join(_RND.choice(_ALNUM) for _ in range(10))
+        for text in (f'password="vsts_pat={tok};{tail}"', f'api_key = "ado_pat={tok} {tail}"',
+                     f"password=ado_pat:{tok};{tail}", f'password="ado_pat={tok} {tail}"'):
+            with self.subTest(text=text[:20]):
+                spans = [(m.start, m.end) for m in detect.findings(text, channel="tool")]
+                for part in (tok, tail):
+                    a = text.index(part)
+                    self.assertTrue(any(s <= a and a + len(part) <= e for s, e in spans), (part == tok, spans))
+
     def test_a_long_run_of_near_names_scans_in_linear_time(self):
+        import json
         import re
         import time
-        from maisecrets.detection.own_rules import OWN_RULES
-        rx = re.compile(next(d["regex"] for d in OWN_RULES if d["id"] == "azure-devops-pat-label"))
+        rules = json.loads((ROOT / "maisecrets/detection/rules/own_secret_rules.json").read_text(encoding="utf-8"))
+        rx = re.compile(next(d["regex"] for d in rules["rules"] if d["id"] == "azure-devops-pat-label"))
 
         def cost(size: int) -> float:
             text = ("ADO_BUILD_" * (size // 10))[:size] + "PA"
