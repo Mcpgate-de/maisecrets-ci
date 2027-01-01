@@ -439,13 +439,16 @@ def _pem(seed: int) -> str:
 
 
 def _value() -> str:
-    """A random password-like value that names no test word, and whose paragraph makes a cut of _cut before it."""
+    """A random password-like value that names no test word, and whose paragraph makes a cut of _cut before it. It
+    holds a digit: the detector may take a value of letters alone after a password label for a word (#325: about one
+    value in 1,500 without this check, in both modes and with no edge)."""
     import secrets
     import string
     import zlib
     while True:
         v = "Kv" + "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(18))
-        if not at._TEST_WORD_RE.search("-" + v) and zlib.crc32(v[:64].encode()) % 8 == 0:
+        if (any(c.isdigit() for c in v) and not at._TEST_WORD_RE.search("-" + v)
+                and zlib.crc32(v[:64].encode()) % 8 == 0):
             return v
 
 
