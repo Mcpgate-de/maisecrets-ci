@@ -2480,7 +2480,10 @@ def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: 
             labelled = rule.type == "SECRET" and form != "shape"
             # a seed phrase is compared in one form: its words with one space between them
             as_published = " ".join(_WORD_RE_ANY.findall(secret)) if "seed-phrase" in filters else secret
-            if _pv.no_person_value(secret, rule.type) or is_public_test_value(as_published, rule.type) and not labelled:
+            if _pv.no_person_value(secret, rule.type) \
+                    or _pv.public_identifier(secret, rule.type, rule.id, text, start, end) \
+                    or is_public_test_value(as_published, rule.type) and not labelled:
+                # a public id whose own key names the public field (an allow list: public_values.py), or
                 # a documented test card, key or number that a shape rule found. A published key that a label assigns
                 # (PROD_PASSWORD=<the Stripe docs key>) is used as a credential and stays a hit: being public does not
                 # make the same bytes no secret there (review of 0.6.12). The label rules run first, so no later rule

@@ -374,10 +374,10 @@ class SlackTokenTests(unittest.TestCase):
 
 
 class TwilioTests(unittest.TestCase):
-    def test_a_twilio_account_sid_needs_its_name(self):
+    def test_a_twilio_account_sid_is_no_secret(self):
         sid = J(["AC", "3f9a1c0e7b52d8461e9fa0c37b5d2e84"])
-        self.assertEqual([m.kind for m in scan("TWILIO_ACCOUNT_SID=" + sid, "prompt")],
-                         ["twilio-account-sid-labelled"])
+        # #322: Twilio documents the SID as an id; the Auth Token is the secret (tests/test_public_values.py)
+        self.assertEqual(scan("TWILIO_ACCOUNT_SID=" + sid, "prompt"), [])
         self.assertEqual([m.kind for m in scan("digest " + sid, "prompt")], [])
         counted = J(["AC", "0123456789abcdef", "0123456789abcdef"])
         self.assertEqual(scan("account_sid " + counted, "prompt"), [])
