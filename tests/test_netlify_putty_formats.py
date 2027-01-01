@@ -60,12 +60,19 @@ class NetlifyTokens(unittest.TestCase):
 
 class PuttyKeyFile(unittest.TestCase):
     def test_the_private_lines_are_one_hit_and_the_labels_stay(self):
-        for key_bytes in (48, 600, 1200):
+        # every padding and every last line length: 33 to 102 bytes, and a last line of 4 padded characters (1201)
+        for key_bytes in (*range(33, 103), 600, 1200, 1201, 1202):
             for nl in ("\n", "\r\n"):
                 text, private = _ppk(key_bytes, nl)
                 got = [v for k, v in _hits(text) if k == "putty-private-key"]
                 self.assertEqual(got, [private], f"{key_bytes} bytes, {nl!r}")
                 self.assertNotIn("Private-Lines", got[0])
+
+    def test_an_indented_file_with_blanks_at_the_line_ends_is_found(self):
+        text, private = _ppk(1201)
+        indented = "\n".join("  " + x + " " for x in text.split("\n") if x) + "\n"
+        got = [v for k, v in _hits(indented) if k == "putty-private-key"]
+        self.assertEqual(got, [private.replace("\n", " \n  ")])
 
     def test_an_encrypted_file_is_found_too(self):
         text, private = _ppk(600, encryption="aes256-cbc")

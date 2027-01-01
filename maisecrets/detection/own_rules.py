@@ -331,10 +331,15 @@ OWN_RULES: list[dict] = [
     {"id": "asana-personal-access-token", "type": "SECRET",
      "regex": r"(?<![A-Za-z0-9/])[12]/[0-9]{13,16}(?:/[0-9]{13,16})?:[a-f0-9]{32}(?![A-Za-z0-9])"},
     # a PuTTY key file (.ppk, the PuTTY manual, appendix C): the base64 lines after "Private-Lines: N" are the private
-    # key, encrypted only when the file has a passphrase. The lines are the value; the label stays
+    # key, encrypted only when the file has a passphrase. The lines are the value; the label stays. Each line ends at a
+    # line end, the last one may be short and padded; an indent and blanks at a line end are allowed (a YAML block).
+    # Not found: the file inside a JSON string (its line ends escaped)
     {"id": "putty-private-key", "type": "SECRET", "secret_group": 1,
-     "regex": r"(?m)^Private-Lines:[ \t]*[0-9]{1,4}\r?\n((?=[A-Za-z0-9+/]{40})[A-Za-z0-9+/]{4,64}={0,2}"
-              r"(?:\r?\n[A-Za-z0-9+/]{4,64}={0,2}(?=\r?$))*)(?=\r?$)"},
+     "regex": r"(?m)^[ \t]*Private-Lines:[ \t]*[0-9]{1,4}[ \t]*\r?\n[ \t]*((?=[A-Za-z0-9+/]{40})"
+              r"(?:[A-Za-z0-9+/]{4}){0,15}(?:[A-Za-z0-9+/]{4}|[A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{2}==)"
+              r"(?:[ \t]*\r?\n[ \t]*(?:[A-Za-z0-9+/]{4}){0,15}"
+              r"(?:[A-Za-z0-9+/]{4}|[A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{2}==))*)"
+              r"(?=[ \t]*\r?$)"},
     # 0.9.6, a second survey: formats with no literal start of 4 characters. Infisical's service token of hex ids
     # (its docs), a Bitwarden Secrets Manager access token (0., a UUID, the client secret and the key), a Convex
     # deploy key (the deployment, | and its base64 JSON), a DeepSeek key (sk- and 32 hex digits), and an RSA key or a
