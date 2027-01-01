@@ -63,5 +63,56 @@ class PublicValueTests(unittest.TestCase):
         self.assertFalse(nv("8004127790", "PHONE"), "ten digits without the NANP grouping")
 
 
+class PublicIdentifierTests(unittest.TestCase):
+    """#322: a publishable key and a Twilio Account SID are public by their vendor's documentation; the secret keys
+    and the Auth Token next to them stay hits."""
+    PK = "pk" + "_live_" + "51HxQ2bKt9Zr4Lm8Np3Vw7Yc" + "Ds6Fg1Jk0Qa2Xe"
+    PK_TEST = "pk" + "_test_" + "51HxQ2bKt9Zr4Lm8Np3Vw7Yc"
+    SK = "sk" + "_live_" + "51HxQ2bKt9Zr4Lm8Np3Vw7Yc" + "Ds6Fg1Jk0Qa2Xe"
+    RK = "rk" + "_live_" + "51HxQ2bKt9Zr4Lm8Np3Vw7Yc" + "Ds6Fg1Jk0Qa2Xe"
+    SK_TEST = "sk" + "_test_" + "51HxQ2bKt9Zr4Lm8Np3Vw7Yc"
+    SID = "AC" + "3f9a1c7e2b8d4f6a" + "0c5e9b1d7f3a8c2e"
+    HEX32 = "9c2e7a1f4b8d3e6a" + "0f5c1b9d7e2a4c8f"
+
+    def values(self, text: str, channel: str) -> list:
+        with detect.Detector(regions=regions.Active(regions=("generic",), languages=("en",), source="test")).activate():
+            return [(m.type, text[m.start:m.end]) for m in detect.scan(text, channel=channel)]
+
+    def test_a_publishable_key_is_no_secret(self):
+        for text in ("STRIPE_PUBLISHABLE_KEY=" + self.PK, "stripe key: " + self.PK_TEST, 'api_key = "' + self.PK + '"',
+                     '{"publishableKey": "' + self.PK + '"}', "password: " + self.PK):
+            for channel in ("tool", "prompt"):
+                with self.subTest(text=text[:16], channel=channel):
+                    self.assertEqual(self.values(text, channel), [])
+
+    def test_a_secret_or_restricted_key_beside_it_stays_a_secret(self):
+        for key in (self.SK, self.RK, self.SK_TEST):
+            text = '{"publishableKey": "' + self.PK + '", "secretKey": "' + key + '"}'
+            for channel in ("tool", "prompt"):
+                with self.subTest(key=key[:8], channel=channel):
+                    self.assertEqual(self.values(text, channel), [("SECRET", key)])
+        self.assertEqual(self.values("stripe: " + self.RK, "tool"), [("SECRET", self.RK)])
+
+    def test_a_twilio_account_sid_is_no_secret_and_its_auth_token_is(self):
+        for text in ("twilio sid " + self.SID, 'client = Client("' + self.SID + '")', "api_key: " + self.SID):
+            with self.subTest(text=text[:12]):
+                self.assertEqual(self.values(text, "tool"), [])
+        for text in ("TWILIO_ACCOUNT_SID=" + self.SID + "\nTWILIO_AUTH_TOKEN=" + self.HEX32,
+                     '{"account_sid": "' + self.SID + '", "auth_token": "' + self.HEX32 + '"}'):
+            for channel in ("tool", "prompt"):
+                with self.subTest(text=text[:12], channel=channel):
+                    self.assertEqual(self.values(text, channel), [("SECRET", self.HEX32)])
+
+    def test_the_bounds_of_the_public_ids(self):
+        pid = public_values.public_identifier
+        self.assertTrue(pid('"' + self.PK + '"', "SECRET"), "quotes around the value")
+        self.assertFalse(pid(self.PK, "PHONE"), "a SECRET check only")
+        self.assertFalse(pid("pk" + "_live_" + "abc123def", "SECRET"), "nine characters are too short")
+        self.assertFalse(pid(self.SK, "SECRET"))
+        self.assertFalse(pid(self.PK + "/" + self.SK, "SECRET"), "the whole value, not a part")
+        self.assertFalse(pid("AC" + self.SID[2:].upper(), "SECRET"), "a SID has lower-case hex")
+        self.assertFalse(pid(self.SID + "0", "SECRET"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -31,3 +31,13 @@ def no_person_value(value: str, typ: str) -> bool:
         from .core import _pii_regions_cached
         return "in" not in _pii_regions_cached()
     return False
+
+
+# Ids that their vendor documents as public (#322): a publishable key (pk_live_/pk_test_: Stripe, Clerk, Paystack) goes
+# into browser code, and a Twilio Account SID names the account; its Auth Token is the secret. sk_ and rk_ stay hits
+_PUBLIC_ID_RE = LazyRx(r"pk_(?:live|test)_[A-Za-z0-9]{10,247}|AC[0-9a-f]{32}")
+
+
+def public_identifier(value: str, typ: str) -> bool:
+    """A SECRET hit whose whole value is a public id: core.py drops it, whichever rule found it."""
+    return typ == "SECRET" and _PUBLIC_ID_RE.fullmatch(value.strip("\"'` ")) is not None
