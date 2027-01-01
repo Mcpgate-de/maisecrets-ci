@@ -114,7 +114,7 @@ _TOOL_KINDS = frozenset(("tool_use", "server_tool_use", "mcp_tool_use", "functio
 _TOP_IDS = ("type", "subtype", "uuid", "parentUuid", "logicalParentUuid", "sessionId", "agentId", "requestId",
             "promptId", "timestamp", "version", "shapeHash")
 _RECORD_KINDS = frozenset(("user", "assistant", "attachment", "system", "api-request", "api-request-blob",
-                           "api-request-shape", "tools-used", "response_item", "compacted"))
+                           "api-request-shape", "tools-used", "response_item", "compacted", "session_meta"))
 _RESULT_KINDS = frozenset(("tool_result", "mcp_tool_result", "web_search_tool_result", "web_fetch_tool_result",
                            "code_execution_tool_result", "bash_code_execution_tool_result",
                            "text_editor_code_execution_tool_result", "tool_search_tool_result"))
@@ -415,7 +415,33 @@ def _classify(rec) -> _Keep:
         if isinstance(pl.get("replacement_history"), list):
             for i, item in enumerate(pl["replacement_history"]):
                 _payload(k, ("payload", "replacement_history", i), item)
+    if kind == "session_meta" and isinstance(rec.get("payload"), dict):
+        # Codex restores an app server's dynamic tools from here on resume and sends them as written (#274)
+        pl = rec["payload"]
+        k.keys_of(("payload",), pl)
+        if isinstance(pl.get("dynamic_tools"), list):
+            for i, d in enumerate(pl["dynamic_tools"]):
+                _dynamic_tool(k, ("payload", "dynamic_tools", i), d)
     return k
+
+
+_DYNAMIC_FIELDS = frozenset(("type", "name", "description", "inputSchema", "outputSchema", "deferLoading", "tools"))
+
+
+def _dynamic_tool(k: _Keep, p: tuple, d) -> None:
+    """A Codex dynamic tool (DynamicToolSpec, camelCase): its fields, name and type, its schemas; a namespace's
+    tools; its description is content."""
+    if not isinstance(d, dict):
+        return
+    k.keys_of(p, d, only=_DYNAMIC_FIELDS)
+    k.value(p, d, "name", _TOOL_NAME)
+    k.value(p, d, "type", _ID)
+    for key in ("inputSchema", "outputSchema"):
+        if isinstance(d.get(key), dict):
+            _schema(k, p + (key,), d[key])
+    if d.get("type") == "namespace" and isinstance(d.get("tools"), list):
+        for i, sub in enumerate(d["tools"]):
+            _dynamic_tool(k, p + ("tools", i), sub)
 
 
 _TWICE = object()

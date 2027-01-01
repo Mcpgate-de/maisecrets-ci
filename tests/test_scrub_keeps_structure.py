@@ -244,6 +244,29 @@ class ScrubKeepsTheStructureTests(unittest.TestCase):
         self.assertEqual((TOOL, "**** a file", [TOOL]),
                          (tool["name"], tool["description"], list(tool["parameters"]["properties"])))
 
+    def test_a_codex_session_meta_keeps_its_dynamic_tools(self):
+        # Codex 0.179 restores these on resume and sends them as written: a masked name went out as `****` (#274)
+        schema = {"type": "object", "properties": {TOOL: {"type": "string", "description": "Read this"}},
+                  "required": [TOOL]}
+        rec = {"timestamp": "2027-01-01T00:00:00Z", "type": "session_meta", "payload": {
+            "id": "t1", "cwd": "/tmp/Read", "base_instructions": {"text": "Read the rules."},
+            "dynamic_tools": [
+                {"type": "function", "name": TOOL, "description": "Read a file", "inputSchema": schema,
+                 "outputSchema": None, "deferLoading": False},
+                {"type": "namespace", "name": "ns", "description": "Read group", "tools": [
+                    {"type": "function", "name": TOOL, "description": "Read it", "inputSchema": schema}]},
+                {"type": "function", "name": "x", "description": "d", "inputSchema": schema, TOOL: TOOL}]}}
+        pl = json.loads(self.scrub([rec], [TOOL])[0])["payload"]
+        one, ns, extra = pl["dynamic_tools"]
+        self.assertEqual((TOOL, "**** a file", [TOOL], [TOOL], "**** this"),
+                         (one["name"], one["description"], list(one["inputSchema"]["properties"]),
+                          one["inputSchema"]["required"], one["inputSchema"]["properties"][TOOL]["description"]))
+        self.assertEqual((TOOL, "**** it", "**** group"), (ns["tools"][0]["name"], ns["tools"][0]["description"],
+                                                            ns["description"]))
+        self.assertEqual({"****": "****"}, {k: v for k, v in extra.items() if k not in ("type", "name",
+                                                                                        "description", "inputSchema")})
+        self.assertEqual(("/tmp/****", "**** the rules."), (pl["cwd"], pl["base_instructions"]["text"]))
+
     def test_an_all_digit_value_keeps_a_tool_name_and_is_masked_in_the_output(self):
         digits = "31415926"
         call = {"type": "response_item", "payload": {"type": "function_call", "name": digits, "call_id": "c3",
