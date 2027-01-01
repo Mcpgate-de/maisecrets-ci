@@ -2733,6 +2733,17 @@ def _with_lesson(payload: dict, result: dict, event: str) -> dict:
         return result
 
 
+def _with_sandbox_hint(payload: dict, result: dict, event: str, failed: bool) -> dict:
+    """#184: an ssh failure with a sign of the Claude Code sandbox; the same line for the model and the person."""
+    try:
+        from . import ssh_sandbox
+        text = ssh_sandbox.hint(payload, failed, client_of(payload) == "codex")
+        return _with_notice(_with_context(result, event, text), text) if text else result
+    except Exception as exc:  # noqa: BLE001 - a hint that fails must not change the output
+        _debug(f"ssh sandbox hint: {type(exc).__name__}")
+        return result
+
+
 def _file_read_hint(payload: dict) -> str | None:
     from . import file_reads
     if not file_reads.kind_of_response(payload.get("tool_name") or "", payload.get("tool_response")):
@@ -2812,7 +2823,7 @@ def _post_tool_guarded_rest(payload: dict) -> dict:
         result = _tw.with_unchecked_names(payload, result)
     except Exception as exc:  # noqa: BLE001 - a line that fails must not change the output
         _debug(f"post-tool unchecked names: {type(exc).__name__}")
-    result = _with_lesson(payload, result, "PostToolUse")
+    result = _with_sandbox_hint(payload, _with_lesson(payload, result, "PostToolUse"), "PostToolUse", False)
     try:
         return _with_hint(payload, result)
     except Exception as exc:  # noqa: BLE001 - a hint that fails must not withhold the output
@@ -2887,6 +2898,7 @@ def _post_tool_failure_observed(payload: dict) -> dict:
     _commit_destinations(payload)        # a failed call had the value: its destination counts
     _commit_ssh_files(payload)           # a failed call ran too: the files its question named are accepted
     result = _with_lesson(payload, post_tool_failure(payload), "PostToolUseFailure")
+    result = _with_sandbox_hint(payload, result, "PostToolUseFailure", True)
     try:
         # its pattern break gets its hint here, not on a later call (codex review of 0.6.8). Only this hint: the
         # ssh_consent hint is for a write that ran (C22)
