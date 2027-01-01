@@ -486,7 +486,7 @@ A placeholder turns back into its value only here:
     Use a key file without a passphrase. A key in the Secure Enclave
     (`ssh-keychain.dylib`) fails in the sandbox with "device not found",
     also with `allowRead`. Measured on macOS with Claude Code 2.1.358.
-    `allowRead` opens the files, not the agent socket. After the first such
+    The agent socket was not measured with `allowRead`. After the first such
     ssh failure in a session, maisecrets names this cause.
   - The remote command itself can pass the value on. The sandbox limits
     where the connection goes, not what the remote side does with the value.

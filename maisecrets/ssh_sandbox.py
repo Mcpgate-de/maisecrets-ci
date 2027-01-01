@@ -16,7 +16,7 @@ import time
 
 HINT = ("maisecrets: if the Claude Code sandbox is on, it hides ~/.ssh/config, the private keys and the ssh agent, "
         "which can cause this ssh error. Add the config and the key file to sandbox.filesystem.allowRead to open the "
-        "files; the agent and a Secure Enclave key stay blocked in the sandbox.")
+        "files. A Secure Enclave key does not work in the sandbox.")
 
 # a dotless name only: a full host name that does not resolve is a DNS error, an alias needs the config
 _SIGNS = re.compile(r"Could not resolve hostname [\w-]+:|Permission denied \(publickey"
