@@ -204,7 +204,13 @@ class HomeUserTests(unittest.TestCase):
     def test_a_home_after_an_absolute_path_a_drive_or_a_host_is_a_home(self):
         for text in ("cat /home/jdoe/.bashrc", "/var/home/jdoe/notes", "/export/home/jdoe/x", "file:///home/jdoe/x.txt",
                      "/mnt/c/Users/jdoe/Desktop", "scp a.txt build:/home/jdoe/in/", '{"cwd": "/home/jdoe/app"}',
-                     "C:/Users/jdoe/AppData", "-v /home/jdoe/data:/data", "(/Users/jdoe/src)"):
+                     "C:/Users/jdoe/AppData", "-v /home/jdoe/data:/data", "(/Users/jdoe/src)",
+                     '"/Volumes/Team Share/home/jdoe/work"', "/var/team:blue/home/jdoe/work",
+                     "file://localhost/home/jdoe/work", "file:///mnt/c/Users/jdoe/src",
+                     "/" + "d" * 240 + "/home/jdoe/work", "x " + "d" * 240 + "/home/jdoe/work",
+                     "file:///C:/Users/jdoe/project/app.py", "ssh://git@gitserver/home/jdoe/repos/x.git",
+                     "sftp://server/home/jdoe/", "smb://nas/Users/jdoe/docs", "vscode-remote://ssh-remote+box/home/jdoe/x",
+                     "gcc -I/home/jdoe/proj/include", "docker run -v/home/jdoe/data:/data"):
             with self.subTest(text=text):
                 self.assertEqual(values(text), [("user-in-home-path", "jdoe")])
 

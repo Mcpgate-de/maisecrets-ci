@@ -590,7 +590,9 @@ class ScanRuleTests(unittest.TestCase):
                      f"https://b.s3.amazonaws.com/k?x-amz-credential={scope}&x-amz-signature=" + "9f3c" * 16,
                      f"Authorization: AWS4-HMAC-SHA256 Credential={kid}/20261008/eu-central-1/s3/aws4_request"):
             with self.subTest(text=text[:40]):    # the signature of a presigned URL is a secret of its own
-                self.assertEqual([k for k in kinds(text) if k[0] != "presigned-url-signature"], [])
+                got = kinds(text)
+                self.assertEqual([k for k in got if k[0] != "presigned-url-signature"], [])
+                self.assertEqual(len(got), 1 if "ignature=" in text else 0)
         # the same id anywhere else stays a hit: it shows where the secret half is (and the premise of the cases)
         # a bare Credential= with no date/region/service/aws4_request scope is no SigV4 scope (codex review of 0.6.8)
         for text in (f"aws_access_key_id = {kid}", f"export AWS_ACCESS_KEY_ID={kid}", f"id {kid} in a note",
