@@ -30,6 +30,9 @@ ALLOWED = ("MAISECRETS_NATIVE_BACKEND_TEST", "MAISECRETS_NATIVE_CLIPBOARD_TEST",
            "no pdftotext that maisecrets trusts",
            # an access control list made with chmod +a (tests/test_file_reads.py); the Linux branch has its own test
            "chmod +a is macOS",
+           # the network guard of the Cloakroom bench adapter (tests/test_bench_cloakroom_adapter.py): sandbox-exec
+           # exists on macOS only; the GitHub macOS runner runs it with the whole suite
+           "sandbox-exec is macOS only",
            # the replay timing stress check (tests/test_replay_can_fail.py): about 6 minutes, run by hand on a runner
            "MAISECRETS_REPLAY_STRESS=1")
 
