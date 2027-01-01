@@ -446,12 +446,12 @@ def _session_meta(k: _Keep, rec: dict) -> None:
     k.keys_of(("payload",), pl, only=_META_PAYLOAD_KEYS)
     if isinstance(pl.get("dynamic_tools"), list):
         for i, d in enumerate(pl["dynamic_tools"]):
-            _dynamic_tool(k, ("payload", "dynamic_tools", i), d, True)
+            _dynamic_tool(k, ("payload", "dynamic_tools", i), d)
 
 
-def _dynamic_tool(k: _Keep, p: tuple, d, top: bool) -> None:
-    """A Codex dynamic tool (camelCase): its field keys, name, type and schemas; a top-level namespace's functions;
-    the namespace string of the older flat form. Its description is content."""
+def _dynamic_tool(k: _Keep, p: tuple, d) -> None:
+    """A Codex dynamic tool (camelCase): its field keys, name, type and schemas; a namespace's functions;
+    the namespace string of the older flat form. Its description is content. A namespace holds functions only."""
     if not isinstance(d, dict):
         return
     k.keys_of(p, d, only=_DYNAMIC_FIELDS)
@@ -461,10 +461,10 @@ def _dynamic_tool(k: _Keep, p: tuple, d, top: bool) -> None:
     for key in ("inputSchema", "outputSchema"):
         if isinstance(d.get(key), dict):
             _schema(k, p + (key,), d[key])
-    if top and d.get("type") == "namespace" and isinstance(d.get("tools"), list):
+    if d.get("type") == "namespace" and isinstance(d.get("tools"), list):
         for i, sub in enumerate(d["tools"]):
             if isinstance(sub, dict) and sub.get("type") != "namespace":
-                _dynamic_tool(k, p + ("tools", i), sub, False)
+                _dynamic_tool(k, p + ("tools", i), sub)
 
 
 _TWICE = object()
