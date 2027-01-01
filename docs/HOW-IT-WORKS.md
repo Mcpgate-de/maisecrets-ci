@@ -568,7 +568,7 @@ Four sources, one scanner (`maisecrets/detection/core.py`):
   such as `USt-IdNr` or `VAT` nearby: alone, that shape is often a FIX tag or
   an XML id. A Handelsregister number is not reported: it names a company, is
   public and is no personal data. Own rules (`REGIONAL_RULES` in
-  `maisecrets/detection/core.py`) add what Presidio lacks: the Personalausweis and
+  `maisecrets/detection/rule_loading.py`) add what Presidio lacks: the Personalausweis and
   Reisepass number in the 9 characters the card prints (Presidio read the 9th
   as a check digit, which only the machine-readable zone carries), the
   Steuer-ID and the Rentenversicherungsnummer with the spaces of their printed

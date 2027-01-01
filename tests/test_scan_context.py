@@ -201,7 +201,7 @@ class NoModuleScanStateTests(unittest.TestCase):
         # core.py and the modules that hold its parts, read as one module: core.py imports each of their names
         self.tree = ast.Module(body=[node for m in ("core", "value_checks", "own_rules", "text_index", "encoded_mail",
                                                "fields", "prefilter", "keyword_tail", "copy_scan", "term_claims",
-                                               "rule_of_your_own")
+                                               "rule_of_your_own", "rule_loading")
                                      for node in ast.parse((ROOT / "maisecrets" / "detection" / f"{m}.py")
                                                            .read_text(encoding="utf-8")).body], type_ignores=[])
         self.names = _module_names(self.tree)
