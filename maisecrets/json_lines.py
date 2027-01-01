@@ -63,7 +63,8 @@ def _mask_digits_in_strings(data: bytes, digits: list[bytes]) -> tuple[bytes, in
 # in the content of a record. Each line is decoded whole first (a key twice makes it no valid record), the decoded
 # record says which of its places are the client's structure (_classify, with the kind of the record and of each
 # part known, whatever the order of the keys), and only then are the bytes of each string sorted. The places were
-# measured in Claude Code 2.1.341 and Codex 0.175 transcripts; every other place is content, its keys too.
+# measured in Claude Code 2.1.341 and Codex 0.175 transcripts (session_meta in
+# Codex 0.179); every other place is content, its keys too.
 
 # one JSON string (its inner bytes in group 1, the closing quote in group 2), or one sign
 _TOKEN_RE = _LazyRx(rb'"((?:[^"\\\x00-\x1f]|\\["\\/bfnrt]|\\u[0-9a-fA-F]{4})*)("?)|[{}\[\]:,]')

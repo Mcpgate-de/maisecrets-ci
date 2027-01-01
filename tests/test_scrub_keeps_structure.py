@@ -267,6 +267,15 @@ class ScrubKeepsTheStructureTests(unittest.TestCase):
                                                                                         "description", "inputSchema")})
         self.assertEqual(("/tmp/****", "**** the rules."), (pl["cwd"], pl["base_instructions"]["text"]))
 
+    def test_a_codex_session_meta_keeps_the_structure_words_of_its_dynamic_tools(self):
+        out = {"type": "object", "properties": {"Read": {"type": "string"}}, "required": ["Read"]}
+        words = ["description", "inputSchema", "source", "dynamic_tools", "function", "namespace"]
+        rec = {"type": "session_meta", "payload": {"source": "cli", "dynamic_tools": [
+            {"type": "function", "name": "a", "description": "d", "inputSchema": {"type": "object"},
+             "outputSchema": out},
+            {"type": "namespace", "name": "n", "description": "d", "tools": []}]}}
+        self.assertEqual(rec, json.loads(self.scrub([rec], words + [TOOL])[0]))
+
     def test_an_all_digit_value_keeps_a_tool_name_and_is_masked_in_the_output(self):
         digits = "31415926"
         call = {"type": "response_item", "payload": {"type": "function_call", "name": digits, "call_id": "c3",
