@@ -30,7 +30,7 @@ from bench import score, sources  # noqa: E402
 
 ADAPTERS = ("maisecrets", "detect_secrets", "secret_scan", "pii_anon", "preserve", "presidio", "maisecrets_ner",
             "maisecrets_remote", "ai_gateway", "gitleaks", "betterleaks", "trufflehog", "kingfisher", "kingfisher1",
-            "noseyparker")
+            "noseyparker", "redact")
 HOLDOUT_LOG = ROOT / "bench" / "HOLDOUT-LOG.md"
 MANIFEST = ROOT / "bench" / "holdout.manifest"
 

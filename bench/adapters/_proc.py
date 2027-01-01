@@ -67,13 +67,15 @@ def identity(python: str, dist: str, version: str = "", commit: str = "") -> dic
     return got
 
 
-def run(cmd: list, name: str, env: dict, cwd: str, timeout: int = 0) -> subprocess.CompletedProcess:
+def run(cmd: list, name: str, env: dict, cwd: str, timeout: int = 0,
+        stdin_text: str | None = None) -> subprocess.CompletedProcess:
     """subprocess.run in a session of its own: on a timeout the whole process group ends, and the error names only
-    the scanner."""
+    the scanner. `stdin_text` goes to the tool's standard input (a tool that reads its cases there)."""
+    extra = {} if stdin_text is None else {"stdin": subprocess.PIPE, "encoding": "utf-8"}
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, cwd=cwd,
-                         start_new_session=os.name != "nt")
+                         start_new_session=os.name != "nt", **extra)
     try:
-        out, err = p.communicate(timeout=timeout or TIMEOUT)
+        out, err = p.communicate(input=stdin_text, timeout=timeout or TIMEOUT)
     except subprocess.TimeoutExpired:
         if os.name != "nt":
             os.killpg(p.pid, signal.SIGKILL)
