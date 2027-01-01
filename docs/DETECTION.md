@@ -493,7 +493,7 @@ for leaf, m in findings_by_leaf(detector, response):     # layout "lines", the d
   a number is never a leaf. Scan such numbers this way, not each apart: a call has a fixed cost, and a metric series
   of 2,680 epoch-ms timestamps scanned one by one took 1.7 s, in one call with `numbers=True` 0.09 s (Apple M5, the
   answer of ai-gateway #1822, 2026-11-11). A short text scanned alone costs less since 0.9.6 too (it walks only the
-  rules its alphabet allows), but the cost per call stays.
+  rules whose gate words stand in it, #324), but the cost per call stays.
 - **label=** (since 0.9.61, layout "lines" only): a function of a string's path that gives the label written before
   the string, `""` for none, in place of `leaves.label(path)`. A caller that reads each string alone after a label of
   its own (its last key, where `label()` takes the key above a wrapper such as `value`) gets the same guarantee in one

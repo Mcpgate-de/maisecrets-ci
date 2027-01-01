@@ -473,7 +473,7 @@ def _ranked(active) -> list:
     """(priority, rule) of every rule, sorted by priority = (phase, band, seq) (maisecrets/detection/registry.py)."""
     from . import core
     from .registry import BANDS, PHASES, filters_of, form_of, key_of, matcher_of
-    from .prefilter import leading_literal, required_literals
+    from .prefilter import leading_literal, required_literals, short_literals
     rules_phase, user_phase = PHASES["rules"], PHASES["user"]
     out = []
     for source, rs in core._rule_sources(active):
@@ -486,6 +486,7 @@ def _ranked(active) -> list:
             object.__setattr__(r, "phase", phase)
             object.__setattr__(r, "prefix", leading_literal(r.regex, r.matcher, r.keywords, source))
             object.__setattr__(r, "need", required_literals(r, source))
+            object.__setattr__(r, "short_need", short_literals(r, source))
             out.append(((phase, band, seq), r))
     out.sort(key=lambda x: x[0])
     return out
