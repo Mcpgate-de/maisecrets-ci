@@ -224,6 +224,7 @@ class Rule:
     phase: int = 0                     # registry.PHASES: 1 the built-in rules, 3 the rules of your own; set by rules()
     prefix: tuple = _NO_PREFIX         # the literal every match starts with (prefilter.py); set by rules()
     need: tuple = ()                   # prefilter.required_literals; set by rules()
+    short_need: tuple = ()             # prefilter.short_literals, for a rule with no other gate; set by rules()
 
 
 # ----------------------------------------------------- value checks that read the detector --
@@ -2272,7 +2273,7 @@ def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: 
             continue
         if _lacks_prefix(rule.prefix, text, low) if gates is None else gates.lacks_prefix(rule.prefix, text, low):
             continue
-        if _lacks_required(rule.need, text, low):
+        if _lacks_required(rule.need or rule.short_need, text, low):
             continue
         # a rule that cannot fire without a context word need not run its regex without one
         alone = channel == "tool" and rule.id in CARD_ALONE_IN_TOOL

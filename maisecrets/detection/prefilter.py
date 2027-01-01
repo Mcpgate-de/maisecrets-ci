@@ -69,7 +69,7 @@ def leading_literal(regex, matcher: str, keywords: tuple, source: str) -> tuple:
     if keywords or source == "user" or matcher not in LITERAL_MATCHERS or not isinstance(pattern, str):
         return NONE
     hit = _known().get(literal_key(pattern, regex.flags))
-    if isinstance(hit, list) and len(hit) in (2, 3) and isinstance(hit[0], str):
+    if isinstance(hit, list) and len(hit) in (2, 3, 4) and isinstance(hit[0], str):
         return (hit[0], bool(hit[1])) if hit[0] else NONE
     return parsed_literal(regex)
 
@@ -222,11 +222,8 @@ def parsed_required(regex, lim=_LIMITS) -> tuple:
     return tuple(sorted({x.lower() for x in found}))
 
 
-def parsed_need(regex) -> tuple:
-    """parsed_required, else the short literals of _SHORT (at most _SHORT_COUNT of them), else ()."""
-    got = parsed_required(regex)
-    if got:
-        return got
+def parsed_short(regex) -> tuple:
+    """short_literals by parsing the pattern: the literals of _SHORT, at most _SHORT_COUNT of them, else ()."""
     got = parsed_required(regex, _SHORT)
     return got if len(got) <= _SHORT_COUNT else ()
 
@@ -239,9 +236,23 @@ def required_literals(rule, source: str) -> tuple:
     if gated or source == "user" or rule.matcher not in LITERAL_MATCHERS or not isinstance(pattern, str):
         return ()
     hit = _known().get(literal_key(pattern, regex.flags))
-    if isinstance(hit, list) and len(hit) == 3 and isinstance(hit[2], list):
+    if isinstance(hit, list) and len(hit) in (3, 4) and isinstance(hit[2], list):
         return tuple(hit[2])
-    return parsed_need(regex)
+    return parsed_required(regex)
+
+
+def short_literals(rule, source: str) -> tuple:
+    """The short literals of a rule that required_literals gives nothing (#324), or (). Apart from `need`: the fast tier
+    of the session audit reads `need` as anchors, where a literal such as `.` or `:` would stand on every line."""
+    regex, pattern = rule.regex, getattr(rule.regex, "pattern", None)
+    gated = rule.keywords or rule.prefix[0] or rule.need or (
+        rule.context and (rule.require_context or rule.score < 0.5))
+    if gated or source == "user" or rule.matcher not in LITERAL_MATCHERS or not isinstance(pattern, str):
+        return ()
+    hit = _known().get(literal_key(pattern, regex.flags))
+    if isinstance(hit, list) and len(hit) == 4 and isinstance(hit[3], list):
+        return tuple(hit[3])
+    return parsed_short(regex)
 
 
 def lacks_required(need: tuple, text: str, low: str) -> bool:
@@ -364,7 +375,7 @@ class WordIndex:
             need, icase = rule.prefix or NONE
             if need:
                 (low if icase else case).add(need.lower() if icase else need)
-            low.update(x for x in rule.need or () if x)
+            low.update(x for x in rule.need or rule.short_need if x)
         self.low, self.case = _Words(low), _Words(case)
         self.lists: dict = {}    # (words in the lower case, words in the text, ASCII) -> the rules
         self.shared: dict = {}   # one tuple for each list of rules: many found sets give the same list
@@ -398,7 +409,8 @@ class WordIndex:
             need, icase = rule.prefix or NONE
             if need and (need.lower() not in in_low if icase else need not in in_text):
                 continue
-            if rule.need and ascii_ and not any(not x or x in in_low for x in rule.need):
+            lits = rule.need or rule.short_need
+            if lits and ascii_ and not any(not x or x in in_low for x in lits):
                 continue
             keep.append(i)
         ids = tuple(keep)

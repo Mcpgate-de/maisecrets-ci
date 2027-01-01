@@ -133,6 +133,7 @@ class RequiredLiteralTests(unittest.TestCase):
     def setUpClass(cls):
         cls.det = _detector()
         cls.gated = [r for r in cls.det.rules() if r.need]
+        cls.short = [r for r in cls.det.rules() if r.short_need]
 
     def test_rules_without_another_gate_get_their_literals(self):
         self.assertGreater(len(self.gated), 30, "premise: most ungated rules get a gate")
@@ -186,34 +187,39 @@ class RequiredLiteralTests(unittest.TestCase):
                 self.assertEqual(with_gate, without)
 
     def test_no_literal_holds_a_letter_that_folds_to_ascii(self):
-        for r in self.gated:
-            for x in r.need:
+        for r in self.gated + self.short:
+            for x in r.need or r.short_need:
                 self.assertFalse(any(prefilter._folds_to_ascii(ch) for ch in x if not ch.isascii()), r.id)
         self.assertTrue(prefilter._folds_to_ascii("ſ") and prefilter._folds_to_ascii("K"))
         self.assertFalse(prefilter._folds_to_ascii("密"))
 
     def test_the_file_holds_the_parser_s_literals(self):
         for r in self.gated:
-            self.assertEqual(r.need, prefilter.parsed_need(r.regex), r.id)
+            self.assertEqual(r.need, prefilter.parsed_required(r.regex), r.id)
+        for r in self.short:
+            self.assertEqual(r.short_need, prefilter.parsed_short(r.regex), r.id)
 
     def test_a_rule_with_no_long_literal_gets_a_short_one(self):
-        # #324: the rules that ran on every text get a literal of 1 character or more where the pattern names one
-        short = {r.id: r.need for r in self.gated if not prefilter.parsed_required(r.regex)}
+        # #324: the rules that ran on every text get a literal of 1 character or more where the pattern names one,
+        # apart from `need` (the fast tier of the session audit reads `need` as anchors)
+        short = {r.id: r.short_need for r in self.short}
         self.assertGreaterEqual(len(short), 12, "premise: most rules without a gate get a short literal")
         self.assertEqual(short.get("email"), ('"@', "@", "@["))
         self.assertEqual(short.get("phone"), ("+",))
-        self.assertTrue(all(len(n) <= prefilter._SHORT_COUNT for n in short.values()))
-        self.assertEqual(prefilter.parsed_need(re.compile(r"[a-z]+\d+")), (), "no literal at all: no gate")
-        self.assertEqual(prefilter.parsed_need(re.compile(r"[a-z]+@[a-z]+")), ("@",))
-        self.assertEqual(prefilter.parsed_need(re.compile(r"[a-z]+(?:" + "|".join(
+        for r in self.short:
+            self.assertFalse(r.need or r.keywords or r.prefix[0], f"{r.id} has another gate already")
+            self.assertLessEqual(len(r.short_need), prefilter._SHORT_COUNT)
+        self.assertEqual(prefilter.parsed_short(re.compile(r"[a-z]+\d+")), (), "no literal at all: no gate")
+        self.assertEqual(prefilter.parsed_short(re.compile(r"[a-z]+@[a-z]+")), ("@",))
+        self.assertEqual(prefilter.parsed_short(re.compile(r"[a-z]+(?:" + "|".join(
             chr(65 + i) * 2 for i in range(16)) + ")")), tuple(chr(97 + i) * 2 for i in range(16)))
-        self.assertEqual(prefilter.parsed_need(re.compile(r"[a-z]+(?:" + "|".join(
+        self.assertEqual(prefilter.parsed_short(re.compile(r"[a-z]+(?:" + "|".join(
             chr(65 + i) * 2 for i in range(17)) + ")")), (), "more short literals than _SHORT_COUNT: no gate")
 
     def test_every_generated_match_of_a_short_gate_holds_its_literal(self):
         # a proof per rule on data the corpora lack: matches built from the parsed pattern, with each letter in either
         # case (re.IGNORECASE) and beside characters that are not ASCII (then the gate never skips)
-        short = [r for r in self.gated if not prefilter.parsed_required(r.regex)]
+        short = self.short
         self.assertGreaterEqual(len(short), 12)
         rng = random.Random(324)
         with self.det.activate():
@@ -222,15 +228,15 @@ class RequiredLiteralTests(unittest.TestCase):
             rx = re.compile(r.regex.pattern, r.regex.flags)
             matched = 0
             # a pad shares no character with a literal, so a literal in the text stands inside the built match
-            pads = [p for p in _PADS if not any(ch in p.lower() for x in r.need for ch in x)]
+            pads = [p for p in _PADS if not any(ch in p.lower() for x in r.short_need for ch in x)]
             for text in _generated(rx, rng, 600, pads):
                 if not rx.search(text):
                     continue
                 matched += 1
                 low = core._lower(text)
-                self.assertFalse(prefilter.lacks_required(r.need, text, low), (r.id, r.need))
+                self.assertFalse(prefilter.lacks_required(r.short_need, text, low), (r.id, r.short_need))
                 wide = "é " + text
-                self.assertFalse(prefilter.lacks_required(r.need, wide, core._lower(wide)), r.id)
+                self.assertFalse(prefilter.lacks_required(r.short_need, wide, core._lower(wide)), r.id)
                 with self.det.activate():
                     self.assertIn(r, prefilter.word_order(self.det, order, wide, core._lower(wide)), r.id)
             with self.subTest(rule=r.id):

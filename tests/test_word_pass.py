@@ -80,7 +80,8 @@ def plain(order, text: str, low: str) -> list:
             continue
         if rule.keywords and not prefilter.any_keyword(rule.keywords, low, {}):
             continue
-        if prefilter.lacks_prefix(rule.prefix, text, low) or prefilter.lacks_required(rule.need, text, low):
+        if prefilter.lacks_prefix(rule.prefix, text, low) or prefilter.lacks_required(rule.need or rule.short_need,
+                                                                                      text, low):
             continue
         out.append(rule)
     return out
