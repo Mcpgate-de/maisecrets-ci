@@ -256,3 +256,8 @@ are not published: the numbers of record come from the release baseline (`script
 | 2026-12-31 | maisecrets 0.9.70+d337b843 d337b843a7f3e9349c75b7e2372643d87d358888 | holdout-v2 | 872 | 0.6594 | 0.9972 | 2 |
 | 2027-01-01 | maisecrets 0.9.71 (PyPI; comparison with redact, 14 empty bodies skipped) | ghissues | 25401 | 0.7235 | 0.7081 | 1128 |
 | 2027-01-01 | redact 3a6e203 (same run, 14 empty bodies skipped) | ghissues | 25401 | 0.7679 | 0.4673 | 3982 |
+| 2027-01-01 | maisecrets next 2340e409033225673750315c7d62ec2d80edf937 (common run, one scorer: bench/score.py, ghissues.metrics, scope secret; 25,387 scored cases) | ghissues | 25387 | 0.7235 | 0.7083 | 1127 |
+| 2027-01-01 | maisecrets 0.9.71 (same common run) | ghissues | 25387 | 0.7235 | 0.7081 | 1128 |
+| 2027-01-01 | redact 3a6e203 (same common run) | ghissues | 25387 | 0.7679 | 0.4673 | 3982 |
+| 2027-01-01 | gitleaks 8.30.1 (same common run) | ghissues | 25387 | 0.5323 | 0.8895 | 263 |
+| 2027-01-01 | betterleaks 1.9.0 (same common run) | ghissues | 25387 | 0.5456 | 0.6321 | 1185 |
