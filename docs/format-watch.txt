@@ -2623,6 +2623,7 @@ hcp
 herokuplatformkey
 http
 huggingfaceapikey
+ibmclouduserkey
 jwt
 mistralapikey
 npmjsaccesstoken
