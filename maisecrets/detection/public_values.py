@@ -35,9 +35,32 @@ def no_person_value(value: str, typ: str) -> bool:
 
 # Ids that their vendor documents as public (#322): a publishable key (pk_live_/pk_test_: Stripe, Clerk, Paystack) goes
 # into browser code, and a Twilio Account SID names the account; its Auth Token is the secret. sk_ and rk_ stay hits
-_PUBLIC_ID_RE = LazyRx(r"pk_(?:live|test)_[A-Za-z0-9]{10,247}|AC[0-9a-f]{32}")
+_PK_RE = LazyRx(r"pk_(?:live|test)_[A-Za-z0-9]{10,247}")
+_SID_RE = LazyRx(r"AC[0-9a-f]{32}")
+# pk_ is public only near its provider's name, as in betterleaks' generic-api-key filter (other services use pk_test_
+# for a secret)
+_PK_PROVIDER_RE = LazyRx(r"(?i)stripe|woo|wcm|paystack|clerk|magic|revert|publishable")
+# only the generic key rules: a person's own rule and a password, auth or login rule (label-mysql-p, ds-basic-auth, a
+# password column) assign a credential, and the value stays a hit there
+_KEY_RULE_RE = LazyRx(r"generic-api-key|ds-keyword-|label-secret-literal|label-weak-key|label-prose-key")
+# the same for the label of the field before the value (password: <v>, Authorization: Bearer <v>)
+_CREDENTIAL_LABEL_RE = LazyRx(r"(?i)pass|pwd|secret|token|bearer|basic|auth|credential|private|kennwort")
+_FIELD_SEP_RE = LazyRx(r".*[,;{}\t]", re.S)
 
 
-def public_identifier(value: str, typ: str) -> bool:
-    """A SECRET hit whose whole value is a public id: core.py drops it, whichever rule found it."""
-    return typ == "SECRET" and _PUBLIC_ID_RE.fullmatch(value.strip("\"'` ")) is not None
+def public_identifier(value: str, typ: str, rule_id: str = "", text: str = "", start: int = 0, end: int = 0) -> bool:
+    """A SECRET hit of a key or id label, or of none, whose whole value is a public id: core.py drops it."""
+    if typ != "SECRET" or not _KEY_RULE_RE.match(rule_id):
+        return False
+    v = value.strip("\"'` ")
+    pk = _PK_RE.fullmatch(v) is not None
+    if not pk and _SID_RE.fullmatch(v) is None:
+        return False
+    from .text_index import _line_end, _line_start
+    line = _line_start(text, start)
+    label = text[max(line, start - 60):start]
+    cut = _FIELD_SEP_RE.match(label)
+    if _CREDENTIAL_LABEL_RE.search(label[cut.end():] if cut else label):
+        return False
+    return not pk or _PK_PROVIDER_RE.search(text, max(line, start - 150), min(_line_end(text, start), end + 50)) \
+        is not None

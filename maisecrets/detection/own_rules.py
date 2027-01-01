@@ -367,6 +367,9 @@ OWN_RULES: list[dict] = [
     # such as seed, mnemonic or wallet in the 200 characters before it or on its line; 15 and more (5 to 8 bits) stand
     # alone
     {"id": "crypto-seed-phrase", "type": "SECRET", "regex": r"(?!)"},
+    # a Twilio Auth Token glued to its Account SID (SID:token, SID_token): the token is the secret, the SID a public id
+    {"id": "twilio-sid-joined-token", "type": "SECRET", "secret_group": 1, "validator": "random_hex",
+     "regex": r"(?<![A-Za-z0-9])AC[0-9a-f]{32}[_:-]([0-9a-f]{32})(?![A-Za-z0-9])"},
     {"id": "auth-scheme-apikey", "type": "SECRET", "secret_group": 1, "validator": "apikey_value",
      "regex": r"(?i:authorization)[\"']?\]?[ \t]*[:=][ \t]*[\"'`]?ApiKey[ \t]+([A-Za-z0-9+/_-]{8,1024}={0,2})"
               r"(?![\w+/=-])"},

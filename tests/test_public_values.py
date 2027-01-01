@@ -79,11 +79,65 @@ class PublicIdentifierTests(unittest.TestCase):
             return [(m.type, text[m.start:m.end]) for m in detect.scan(text, channel=channel)]
 
     def test_a_publishable_key_is_no_secret(self):
-        for text in ("STRIPE_PUBLISHABLE_KEY=" + self.PK, "stripe key: " + self.PK_TEST, 'api_key = "' + self.PK + '"',
-                     '{"publishableKey": "' + self.PK + '"}', "password: " + self.PK):
+        for text in ("STRIPE_PUBLISHABLE_KEY=" + self.PK, "stripe key: " + self.PK_TEST,
+                     'stripe: api_key = "' + self.PK + '"', '{"publishableKey": "' + self.PK + '"}'):
             for channel in ("tool", "prompt"):
                 with self.subTest(text=text[:16], channel=channel):
                     self.assertEqual(self.values(text, channel), [])
+
+    def test_a_pk_key_without_its_provider_stays_a_secret(self):
+        # betterleaks' condition: another service may use pk_test_ for a secret
+        for text in ('api_key = "' + self.PK + '"', "key: " + self.PK_TEST):
+            for channel in ("tool", "prompt"):
+                with self.subTest(text=text[:10], channel=channel):
+                    self.assertEqual([t for t, _ in self.values(text, channel)], ["SECRET"])
+
+    def test_a_public_id_in_a_password_or_auth_field_stays_a_secret(self):
+        for v in (self.PK, self.SID):
+            for text in ("stripe twilio password: " + v, '{"stripe_password": "' + v + '"}',
+                         "Authorization: Bearer " + v, "stripe twilio token=" + v,
+                         "stripe twilio mysql -u bob -p" + v):
+                for channel in ("tool", "prompt"):
+                    with self.subTest(v=v[:4], text=text[:14], channel=channel):
+                        self.assertIn(("SECRET", v), self.values(text, channel))
+            # forms of the tool channel only
+            for text in ("stripe twilio\nuser,password\nbob," + v + "\n", "stripe twilio login bob / " + v):
+                with self.subTest(v=v[:4], text=text[:20]):
+                    self.assertIn(("SECRET", v), self.values(text, "tool"))
+        text = "stripe\n| user | password |\n|---|---|\n| bob | " + self.PK + " |"
+        self.assertIn(("SECRET", self.PK), self.values(text, "tool"), "a password column")
+
+    def test_a_password_in_an_earlier_field_does_not_keep_a_publishable_key(self):
+        text = '{"secretKey": "' + self.SK + '", "publishableKey": "' + self.PK + '"}'
+        for channel in ("tool", "prompt"):
+            with self.subTest(channel=channel):
+                self.assertEqual(self.values(text, channel), [("SECRET", self.SK)])
+        self.assertEqual(self.values('{"token_count": 1, "publishableKey": "' + self.PK + '"}', "tool"), [])
+
+    def test_a_rule_of_your_own_keeps_a_public_id(self):
+        from maisecrets import detection
+
+        class Mine(detection.Sources):
+            def user_rules(self):
+                return [detection.user_rule("shop-key", "SECRET", r"shop=(pk_live_\w+)", secret_group=1)]
+        d = detection.Detector(regions=detection.Active(regions=("generic",), languages=("en",), source="t"),
+                               sources=Mine(), references=detection.NO_REFERENCES,
+                               host=detection.Host(user="t", year=2026))
+        hits = [(m.kind, m.value) for m in d.findings("stripe shop=" + self.PK, channel="tool")]
+        self.assertEqual(hits, [("user:shop-key", self.PK)])
+
+    def test_a_key_glued_to_a_pk_key_stays_masked(self):
+        for sep in ("_", "-"):
+            text = "stripe key=" + self.PK + sep + self.SK
+            hits = [m for m in self.scan_tool(text) if m.type == "SECRET"]
+            for part in (self.PK, self.SK):
+                a = text.index(part)
+                with self.subTest(sep=sep, part=part[:3]):
+                    self.assertTrue(any(m.start <= a and a + len(part) <= m.end for m in hits))
+
+    def scan_tool(self, text: str) -> list:
+        with detect.Detector(regions=regions.Active(regions=("generic",), languages=("en",), source="test")).activate():
+            return detect.scan(text, channel="tool")
 
     def test_a_secret_or_restricted_key_beside_it_stays_a_secret(self):
         for key in (self.SK, self.RK, self.SK_TEST):
@@ -92,6 +146,12 @@ class PublicIdentifierTests(unittest.TestCase):
                 with self.subTest(key=key[:8], channel=channel):
                     self.assertEqual(self.values(text, channel), [("SECRET", key)])
         self.assertEqual(self.values("stripe: " + self.RK, "tool"), [("SECRET", self.RK)])
+
+    def test_a_secret_key_after_a_key_label_stays_a_secret(self):
+        for key in (self.SK, self.SK_TEST, "rk" + self.SK[2:]):
+            for channel in ("tool", "prompt"):
+                with self.subTest(key=key[:8], channel=channel):
+                    self.assertEqual(self.values("stripe api_key = " + key, channel), [("SECRET", key)])
 
     def test_a_twilio_account_sid_is_no_secret_and_its_auth_token_is(self):
         for text in ("twilio sid " + self.SID, 'client = Client("' + self.SID + '")', "api_key: " + self.SID):
@@ -103,15 +163,29 @@ class PublicIdentifierTests(unittest.TestCase):
                 with self.subTest(text=text[:12], channel=channel):
                     self.assertEqual(self.values(text, channel), [("SECRET", self.HEX32)])
 
+    def test_an_auth_token_glued_to_its_sid_stays_a_secret(self):
+        for sep in ("_", "-", ":"):
+            text = "twilio " + self.SID + sep + self.HEX32
+            for channel in ("tool", "prompt"):
+                with self.subTest(sep=sep, channel=channel):
+                    self.assertEqual(self.values(text, channel), [("SECRET", self.HEX32)])
+        self.assertEqual(self.values("twilio key: " + self.HEX32, "tool"), [("SECRET", self.HEX32)], "a bare token")
+        counted = "0123456789abcdef" * 2
+        self.assertEqual(self.values("twilio " + self.SID + "-" + counted, "tool"), [], "a counted fixture")
+
     def test_the_bounds_of_the_public_ids(self):
-        pid = public_values.public_identifier
-        self.assertTrue(pid('"' + self.PK + '"', "SECRET"), "quotes around the value")
+        def pid(v, typ="SECRET", rule="generic-api-key"):
+            text = "stripe key: " + v
+            return public_values.public_identifier(v, typ, rule, text, 12, len(text))
+        self.assertTrue(pid('"' + self.PK + '"'), "quotes around the value")
         self.assertFalse(pid(self.PK, "PHONE"), "a SECRET check only")
-        self.assertFalse(pid("pk" + "_live_" + "abc123def", "SECRET"), "nine characters are too short")
-        self.assertFalse(pid(self.SK, "SECRET"))
-        self.assertFalse(pid(self.PK + "/" + self.SK, "SECRET"), "the whole value, not a part")
-        self.assertFalse(pid("AC" + self.SID[2:].upper(), "SECRET"), "a SID has lower-case hex")
-        self.assertFalse(pid(self.SID + "0", "SECRET"))
+        self.assertFalse(pid(self.PK, rule="user:mine"), "a rule of your own")
+        self.assertFalse(pid("pk" + "_live_" + "abc123def"), "nine characters are too short")
+        self.assertFalse(pid(self.SK))
+        for sep in ("/", "_", "-"):
+            self.assertFalse(pid(self.PK + sep + self.SK), "the whole value, not a part")
+        self.assertFalse(pid("AC" + self.SID[2:].upper()), "a SID has lower-case hex")
+        self.assertFalse(pid(self.SID + "0"))
 
 
 if __name__ == "__main__":
