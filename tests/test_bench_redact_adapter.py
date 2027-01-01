@@ -133,6 +133,7 @@ class RedactAdapter(unittest.TestCase):
                     _record(extra="build\tvcs.revision=" + "1" * 40 + "\n"),
                     _record(extra="build\tvcs.revision=" + redact.COMMIT + "\n"),     # a setting twice
                     _record(rev="", modified="", path="example.com/other"),          # another package, no commit data
+                    _record(rev="", modified="true"),                                # a changed tree, no revision
                     _record(longer=1000),                                            # a length past the end of the file
                     redact._MAGIC + bytes([8, 2]) + b"\0" * 16 + b"\x80" * 12):      # a length that never ends
             with self.subTest(rec=rec):

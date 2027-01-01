@@ -12,7 +12,9 @@ Go writes a build record into the binary (what `go version -m` shows): the main 
 tree had changes. The adapter reads it as Go's debug/buildinfo does. A binary of another package, another commit or a
 changed tree is refused, and so is one with several records; a binary without the record (built with
 -buildvcs=false or outside a checkout) runs, and its result names the commit as not checked. The adapter copies the
-binary once: the record, the sha256 in the description and the run all use that copy.
+binary once: the record, the sha256 in the description and the run all use that copy. The reader looks for the record
+in the whole file, not in the section of the executable format: it proves the build of an ordinary binary, and a file
+made to fake a record can pass it; the sha256 names the binary in either case.
 
 `evaluate -creddetx` reads one JSON object per line with `id` and `text` on its standard input and writes one line
 per row: `{"id": ..., "spans": [{"start": s, "end": e}, ...]}`, offsets in Unicode code points, end exclusive, one
@@ -91,6 +93,8 @@ def build_commit(data: bytes):
     rec = build_record(data)
     if rec is not None and rec["path"] != PACKAGE:
         raise _err(f"the binary is not {PACKAGE}")
+    if rec is not None and rec["settings"].get("vcs.modified", "false") != "false":
+        raise _err("the binary was built from a tree with changes (build it with the output outside the checkout)")
     if rec is None or "vcs.revision" not in rec["settings"]:
         return None
     if rec["settings"]["vcs.revision"] != COMMIT:
