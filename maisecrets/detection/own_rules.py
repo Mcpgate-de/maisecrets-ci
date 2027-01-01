@@ -96,6 +96,9 @@ GITEA_NAME = (r"(?<![A-Za-z0-9])(?:(?<![_.-])|" + _NOT_A_DIGEST + r")(?i:forgejo
               r"(?:[_.-][A-Za-z0-9]{1,12}|[A-Z][a-z0-9]{1,11}){0,2}"
               r"(?:[_.-](?i:token|secret|access|pat)|Token|Secret|Access|Pat"
               r"|(?<![_.-](?i:public))(?<![_.-](?i:pub))(?<!Public)(?<!Pub)(?:[_.-](?i:key)|Key))")
+# an Azure DevOps token name (AZURE_DEVOPS_EXT_PAT, ADO_PAT, AzureDevOpsPat): the word, up to two words, pat at the end
+ADO_NAME = (r"(?<![A-Za-z0-9])(?i:azure[_.-]?devops|azdo|vsts|ado)(?:[_.-][A-Za-z0-9]{1,24}|[A-Z][a-z0-9]{1,23}){0,2}"
+            r"(?:[_.-](?i:pat)|(?<=[a-z0-9])(?:Pat|PAT))")
 
 OWN_RULES: list[dict] = [
     # ?token=… / &api_key=… in a URL
@@ -483,6 +486,15 @@ OWN_RULES: list[dict] = [
               r"\\{0,5}[\"']([0-9a-f]{40})\\{0,5}[\"']"
               r"(?=(?:[ \t\r\n]|\\{1,5}[nrt])*,(?:[ \t\r\n]|\\{1,5}[nrt])*\\{0,5}[\"']token_last_eight\\{0,5}[\"']"
               r"(?:[ \t\r\n]|\\{1,5}[nrt])*:)"},
+    # an Azure DevOps personal access token after its name (ADO_NAME): it has no prefix, 52 lower-case letters and
+    # digits, or 84 letters and digits with AZDO after the 76th (or 75th) since 2024 (Microsoft Learn, "PAT format",
+    # counts "positions 76 through 80"). `late: last`, as the Gitea rule: it adds only where no hit is, so a value
+    # that holds such a name (access_key=ADO_PAT=<token>&<rest>) keeps the span of the rule that took it whole
+    {"id": "azure-devops-pat-label", "type": "SECRET", "secret_group": 1, "late": "last",
+     "regex": ADO_NAME + r"(?:\\{0,5}[\"'`]|[ \t\r\n]|\\{1,5}[nrt]){0,6}(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)"
+              r"(?:\\{0,5}[\"'`]|[ \t\r\n=]|\\{1,5}[nrt]){0,12}"
+              r"([a-z0-9]{52}|[A-Za-z0-9]{75}(?:[A-Za-z0-9]AZDO|AZDO[A-Za-z0-9])[A-Za-z0-9]{4})"
+              r"(?:\\{0,5}['\"`]|[\s;&|<>]|\\{1,5}[nrt]|$|(?<!['\"`])[.,:!?)](?=\s|$)(?!\s*['\"`]))"},
 ]
 
 

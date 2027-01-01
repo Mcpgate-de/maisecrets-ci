@@ -15,7 +15,7 @@ import heapq
 
 from . import deadline as _deadline
 from .lazy_regex import LazyRx as _LazyRx
-from .own_rules import GITEA_NAME, OWN_RULES
+from .own_rules import ADO_NAME, GITEA_NAME, OWN_RULES
 
 LATE_IDS = frozenset(d["id"] for d in OWN_RULES if d.get("late"))
 # the Gitea and Forgejo rules of #258 (`late: last`): they add only after the other late rules finished, against all
@@ -40,9 +40,11 @@ def _der_hinted(text: str, channel: str) -> bool:
 
 
 # the starts of the LAST_IDS rules: gto_, the admin line, the token_last_eight field of the API answer, a name with
-# forgejo, codeberg or gitea; in the tool channel also in the copy without disguises, as for authorization
+# forgejo, codeberg or gitea, an Azure DevOps token name; in the tool channel also in the copy without disguises, as
+# for authorization
 _LAST_HINT_RE = _LazyRx(r"gto_[a-z2-7]{51}[aq]|successfully created: [0-9a-f]{40}|token_last_eight"
                         r"|(?i:forgejo|codeberg|gitea)")
+_ADO_HINT_RE = _LazyRx(ADO_NAME)   # apart: in one alternation with the above, the hint read prose at twice the cost
 _HEX40_RE = _LazyRx(r"[0-9a-f]{40}")
 _GITEA_NAME_RE = _LazyRx(GITEA_NAME + r"\Z")
 # an escaped line break or tab of JSON text: an odd run of 1, 3 or 5 backslashes before n, r or t (as the rule)
@@ -200,12 +202,12 @@ def _auth_hinted(text: str, channel: str) -> bool:
 
 def _last_hinted(text: str, channel: str) -> bool:
     """Whether a start of a LAST_IDS rule is in the text, or in the tool channel in its copy without disguises."""
-    if _LAST_HINT_RE.search(text):
+    if _LAST_HINT_RE.search(text) or _ADO_HINT_RE.search(text):
         return True
     if channel == "tool" and _DISGUISE_RE.search(text) and _deadline.passed():
         return True   # no copy past the deadline: the scan after the hint stops there
     n = _plain(text) if channel == "tool" and _DISGUISE_RE.search(text) else None
-    return n is not None and n.text is not text and bool(_LAST_HINT_RE.search(n.text))
+    return n is not None and n.text is not text and bool(_LAST_HINT_RE.search(n.text) or _ADO_HINT_RE.search(n.text))
 
 
 def _named(text: str, auth, channel: str = "prompt", strict: bool = False) -> list:

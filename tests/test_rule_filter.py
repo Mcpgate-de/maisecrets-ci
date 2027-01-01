@@ -180,7 +180,6 @@ class BetterleaksRuleTests(unittest.TestCase):
             "vault-service-token.legacy": "s." + tok(24, low),
             "twilio-api-key.legacy": "SK" + tok(32, hexd),
             "codecov-access-token.legacy": "codecov: " + tok(32, low),
-            "azure-devops-pat-label": "AZURE_DEVOPS_EXT_PAT=" + tok(52, low),
         }
         # the signature rules of the research (0.7.9) get a token from their researched pattern
         import test_researched_formats as researched

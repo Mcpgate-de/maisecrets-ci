@@ -1,7 +1,7 @@
 """An Azure DevOps personal access token after its name (own rule azure-devops-pat-label).
 
 The token has no prefix: 52 lower-case letters and digits, or 84 letters and digits with AZDO near the end (the form
-since 2024). The rule needs the name and that shape, and runs after the keyword rules (own_secret_rules.json).
+since 2024). The rule needs the name and that shape, and adds only where no hit is (`late: last`).
 Every value is generated at run time, so no literal sits in the tree.
 
 Run: python3 -m unittest tests.test_azure_devops_pat -v
@@ -79,11 +79,14 @@ class AzureDevOpsPatTests(unittest.TestCase):
                 self.assertNotIn("azure-devops-pat-label", [k for k, _v in hits(text)])
 
     def test_a_password_value_that_holds_such_a_name_keeps_its_whole_span(self):
-        """Gate B of 6b98ab31: before the keyword rules, the rule took only the token, the keyword rule's hit over the
-        whole value then overlapped and was dropped, and the rest of the value was shown."""
+        """Gate B of 6b98ab31 and ac25eed3: an ordinary rule took only the token, the hit over the whole value of a rule
+        after it (a keyword rule, label-secret-literal, url-password-signs) then overlapped and was dropped, and the
+        rest of the value was shown. As a `late: last` rule it adds only where no hit is."""
         tok, tail = classic(), "Zq" + "".join(_RND.choice(_ALNUM) for _ in range(10))
         for text in (f'password="vsts_pat={tok};{tail}"', f'api_key = "ado_pat={tok} {tail}"',
-                     f"password=ado_pat:{tok};{tail}", f'password="ado_pat={tok} {tail}"'):
+                     f"password=ado_pat:{tok};{tail}", f'password="ado_pat={tok} {tail}"',
+                     f"access_key=AZURE_DEVOPS_EXT_PAT={tok}&{tail}", f"access_key: AzureDevOpsPat={tok};{tail}",
+                     f"https://user:vsts_pat={tok};{tail}@dev.azure.com/org"):
             with self.subTest(text=text[:20]):
                 spans = [(m.start, m.end) for m in detect.findings(text, channel="tool")]
                 for part in (tok, tail):
@@ -91,11 +94,10 @@ class AzureDevOpsPatTests(unittest.TestCase):
                     self.assertTrue(any(s <= a and a + len(part) <= e for s, e in spans), (part == tok, spans))
 
     def test_a_long_run_of_near_names_scans_in_linear_time(self):
-        import json
         import re
         import time
-        rules = json.loads((ROOT / "maisecrets/detection/rules/own_secret_rules.json").read_text(encoding="utf-8"))
-        rx = re.compile(next(d["regex"] for d in rules["rules"] if d["id"] == "azure-devops-pat-label"))
+        from maisecrets.detection.own_rules import OWN_RULES
+        rx = re.compile(next(d["regex"] for d in OWN_RULES if d["id"] == "azure-devops-pat-label"))
 
         def cost(size: int) -> float:
             text = ("ADO_BUILD_" * (size // 10))[:size] + "PA"
