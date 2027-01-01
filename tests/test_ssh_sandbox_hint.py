@@ -1,12 +1,12 @@
 """#184: an ssh command that fails with a sign of the Claude Code sandbox (hidden ~/.ssh, refused agent) gets one
 hint per session that names the sandbox and sandbox.filesystem.allowRead. Other failures, other commands, a success
-and Codex get none; the answer the hook built stays, and a busy record never delays it."""
+and Codex get none; the answer the hook built stays, and the hint never costs the answer its time."""
 from __future__ import annotations
 
 import json
 import os
+import shutil
 import sys
-import threading
 import time
 import unittest
 import uuid
@@ -19,7 +19,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _isolate  # noqa: E402,F401  first: a temp vault home, never the real one
 
 from maisecrets import hooks, ssh_sandbox  # noqa: E402
-from maisecrets.home import _lock_for  # noqa: E402
 from maisecrets.vault import HOME  # noqa: E402
 import _hygiene  # noqa: E402
 from _hygiene import CLAUDE, CODEX  # noqa: E402
@@ -30,11 +29,14 @@ SIGNS = {
     "agent": "Error connecting to agent: Operation not permitted",
     "config": "Can't open user config file /home/u/.ssh/config: Operation not permitted",
     "enclave": "sign_and_send_pubkey: signing failed for ECDSA-SK \"key\" from agent: device not found",
+    "sk-key": "Confirm user presence for key ED25519-SK SHA256:abc: device not found",
 }
+# exit_wrap's last line, as Claude Code sends it: in stdout, with stderr empty
 WRAPPED = ("\n[maisecrets: the command ended with exit code 255. maisecrets reports it as 0, so that it can mask a "
            "value in this output]\n")
 # assembled, so the repository's own scan does not take the fixture for a secret
 TOKEN = "glpat-" + "SandboxHintXyz12345678"
+MARKERS = Path(HOME, ssh_sandbox.DIR)
 
 
 def setUpModule():  # noqa: N802 - unittest hook
@@ -42,11 +44,12 @@ def setUpModule():  # noqa: N802 - unittest hook
 
 
 def tearDownModule():  # noqa: N802 - unittest hook
-    for f in ("index.json", "vault.json", "audit.log", "hooks.log", ssh_sandbox._SESSIONS):
+    for f in ("index.json", "vault.json", "audit.log", "hooks.log"):
         try:
             os.unlink(Path(HOME, f))
         except FileNotFoundError:
             pass
+    shutil.rmtree(MARKERS, ignore_errors=True)
     _hygiene.assert_pristine()
 
 
@@ -59,7 +62,7 @@ def _failed(command: str, error: str, session: str, client: dict = CLAUDE, **too
     return hooks.HANDLERS["post-tool-failure"](_failed_payload(command, error, session, client, **tool_input))
 
 
-def _ran(command: str, stderr: str, session: str, stdout: str = "") -> dict:
+def _ran(command: str, stdout: str, session: str, stderr: str = "") -> dict:
     return hooks.HANDLERS["post-tool"]({
         "hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_use_id": "t2", "tool_input": {"command": command},
         "tool_response": {"stdout": stdout, "stderr": stderr, "interrupted": False}, "session_id": session, **CLAUDE})
@@ -74,8 +77,12 @@ def _session() -> str:
     return "ssh-sandbox-" + uuid.uuid4().hex
 
 
+def _markers() -> list:
+    return sorted(os.listdir(MARKERS)) if MARKERS.is_dir() else []
+
+
 class SandboxHintTests(unittest.TestCase):
-    def test_each_sign_after_an_ssh_command_gives_the_hint_once(self):
+    def test_each_sign_after_an_ssh_command_gives_the_hint_once_per_session(self):
         for name, error in SIGNS.items():
             with self.subTest(sign=name):
                 session = _session()
@@ -83,11 +90,13 @@ class SandboxHintTests(unittest.TestCase):
                 self.assertTrue(_has_hint(out), out)
                 self.assertEqual(out["hookSpecificOutput"]["hookEventName"], "PostToolUseFailure")
                 self.assertFalse(_has_hint(_failed("ssh buildbox uptime", error, session)), "a second failure")
+                self.assertTrue(_has_hint(_failed("ssh buildbox uptime", error, _session())), "another session")
 
     def test_the_ssh_type_commands_get_it(self):
         for command in ("scp a.txt buildbox:/tmp/", "sftp buildbox", "rsync -a -e ssh src/ buildbox:dst/",
                         "git push origin main", "git -C repo fetch", "git clone git@example.invalid:o/r.git",
                         "git -c core.sshCommand=x push", "git --no-pager pull", "git remote update",
+                        'git -C "my repo" fetch', "git --git-dir /r/.git push", "git --work-tree /r pull",
                         "ssh-add -l", "ssh-keygen -Y sign -f k file", "gh repo clone o/r"):
             with self.subTest(command=command):
                 self.assertTrue(_has_hint(_failed(command, SIGNS["publickey"], _session())))
@@ -111,21 +120,27 @@ class SandboxHintTests(unittest.TestCase):
     def test_another_ssh_failure_gets_no_hint(self):
         for error in ("ssh: connect to host buildbox port 22: Connection refused",
                       "ssh: Could not resolve hostname host.example.invalid: Name or service not known",
-                      "mount: /mnt/usb: special device not found."):
+                      "mount: /mnt/usb: special device not found.",
+                      "mount: /mnt/ssh-backup: special device not found",
+                      "key=sk-abc ; usb device not found"):
             with self.subTest(error=error):
                 self.assertFalse(_has_hint(_failed("ssh buildbox 'mount /mnt/usb'", error, _session())))
 
     def test_a_success_gets_no_hint(self):
         # a remote log that holds the words, and the command ended with 0
         self.assertFalse(_has_hint(_ran("ssh buildbox 'tail auth.log'", SIGNS["publickey"], _session())))
-        # the marker line only in the remote output, not as the last line of stderr
+        # the marker line only in the remote output, not as the last line of stdout or stderr
         self.assertFalse(_has_hint(_ran("ssh buildbox 'cat x.log'", SIGNS["publickey"] + WRAPPED + "done\n",
                                         _session())))
+        self.assertFalse(_has_hint(_ran("ssh buildbox 'cat x.log'", "", _session(),
+                                        stderr=SIGNS["publickey"] + WRAPPED + "done\n")))
 
     def test_a_wrapped_failure_in_post_tool_use_gets_the_hint(self):
         out = _ran("ssh buildbox uptime", SIGNS["publickey"] + WRAPPED, _session())
         self.assertTrue(_has_hint(out), out)
         self.assertEqual(out["hookSpecificOutput"]["hookEventName"], "PostToolUse")
+        # the marker at the end of stderr counts too
+        self.assertTrue(_has_hint(_ran("ssh buildbox uptime", "", _session(), stderr=SIGNS["publickey"] + WRAPPED)))
 
     def test_codex_and_a_command_outside_the_sandbox_get_no_hint(self):
         self.assertFalse(_has_hint(_failed("ssh buildbox uptime", SIGNS["alias"], _session(), CODEX)))
@@ -138,7 +153,7 @@ class SandboxHintTests(unittest.TestCase):
 
 class TheAnswerStaysTests(unittest.TestCase):
     def test_a_masked_wrapped_failure_keeps_its_mask_and_gets_the_hint(self):
-        out = _ran("ssh buildbox env", SIGNS["publickey"] + WRAPPED, _session(), stdout=f"TOKEN={TOKEN}\n")
+        out = _ran("ssh buildbox env", f"TOKEN={TOKEN}\n" + SIGNS["publickey"] + WRAPPED, _session())
         hso = out["hookSpecificOutput"]
         self.assertNotIn(TOKEN, json.dumps(hso["updatedToolOutput"]))
         self.assertIn("SECRET_c", json.dumps(hso["updatedToolOutput"]))
@@ -153,71 +168,42 @@ class TheAnswerStaysTests(unittest.TestCase):
         self.assertTrue(_has_hint(out))
 
 
-class TheHintNeverWaitsTests(unittest.TestCase):
-    def test_a_busy_record_lock_leaves_the_answer_byte_identical_and_fast(self):
-        payload = _failed_payload("ssh buildbox env", f"TOKEN={TOKEN}\n" + SIGNS["publickey"], _session())
-        lock = _lock_for(HOME / ".ssh-sandbox-hints.lock")
-        held, done = threading.Event(), threading.Event()
-
-        def hold():
-            with lock:
-                held.set()
-                done.wait(10)
-
-        holder = threading.Thread(target=hold, daemon=True)
-        holder.start()
-        self.assertTrue(held.wait(5))
-        try:
-            with mock.patch.object(ssh_sandbox, "hint", wraps=ssh_sandbox.hint) as spy:
-                base = hooks.post_tool_failure(dict(payload))
-                start = time.monotonic()
-                out = hooks.HANDLERS["post-tool-failure"](dict(payload))
-                took = time.monotonic() - start
-        finally:
-            done.set()
-            holder.join(5)
-        self.assertTrue(spy.called, "the hint ran and found the lock busy")
+class TheHintCostsNothingTests(unittest.TestCase):
+    def _identical_without_hint(self, payload: dict) -> None:
+        with mock.patch.object(ssh_sandbox, "hint", return_value=None):
+            base = hooks.HANDLERS["post-tool-failure"](dict(payload))
+        out = hooks.HANDLERS["post-tool-failure"](dict(payload))
         self.assertEqual(json.dumps(out, sort_keys=True), json.dumps(base, sort_keys=True))
-        self.assertLess(took, 2.0)
 
-    def test_the_record_lock_does_not_wait(self):
-        lock = _lock_for(HOME / ".ssh-sandbox-hints.lock")
-        held, done = threading.Event(), threading.Event()
-
-        def hold():
-            with lock:
-                held.set()
-                done.wait(10)
-
-        holder = threading.Thread(target=hold, daemon=True)
-        holder.start()
-        self.assertTrue(held.wait(5))
+    def test_a_marker_folder_that_cannot_be_made_gives_no_hint_and_the_same_answer(self):
+        blocked = Path(HOME, "ssh-sandbox-blocked")
+        blocked.write_text("a file where the folder would be")
         try:
-            start = time.monotonic()
-            claimed = ssh_sandbox._claim(_session())
-            took = time.monotonic() - start
+            for folder in (blocked.name, blocked.name + "/markers"):    # FileExistsError, NotADirectoryError
+                with self.subTest(folder=folder), mock.patch.object(ssh_sandbox, "DIR", folder):
+                    self.assertFalse(ssh_sandbox._claim(_session()), "no error escapes the claim")
+                    self._identical_without_hint(
+                        _failed_payload("ssh buildbox env", f"TOKEN={TOKEN}\n" + SIGNS["publickey"], _session()))
         finally:
-            done.set()
-            holder.join(5)
-        self.assertFalse(claimed)
-        self.assertLess(took, 1.0)
+            blocked.unlink()
 
-    def test_a_stalled_record_costs_the_hint_only(self):
-        release = threading.Event()
-        with mock.patch.object(ssh_sandbox, "_claim", side_effect=lambda s: release.wait(5)):
-            start = time.monotonic()
-            out = _failed("ssh buildbox uptime", SIGNS["alias"], _session())
-            took = time.monotonic() - start
-        release.set()
-        self.assertFalse(_has_hint(out))
-        self.assertLess(took, 2.0)
-
-    def test_near_the_hook_deadline_no_record_is_tried(self):
+    def test_near_the_hook_deadline_no_hint_and_no_marker(self):
+        before = _markers()
+        payload = _failed_payload("ssh buildbox uptime", SIGNS["alias"], _session())
         with mock.patch("maisecrets.vault.hook_window", return_value=(time.monotonic() - 9.5, 10.0)), \
-                mock.patch.object(ssh_sandbox, "_claim") as claim:
-            out = _failed("ssh buildbox uptime", SIGNS["alias"], _session())
-        claim.assert_not_called()
-        self.assertFalse(_has_hint(out))
+                mock.patch.object(ssh_sandbox, "_is_ssh", wraps=ssh_sandbox._is_ssh) as parsed:
+            self._identical_without_hint(payload)
+        parsed.assert_not_called()
+        self.assertEqual(_markers(), before)
+
+    def test_with_time_left_the_hint_comes(self):
+        with mock.patch("maisecrets.vault.hook_window", return_value=(time.monotonic(), 10.0)):
+            self.assertTrue(_has_hint(_failed("ssh buildbox uptime", SIGNS["alias"], _session())))
+
+    def test_a_full_marker_folder_gives_no_hint(self):
+        _failed("ssh buildbox uptime", SIGNS["alias"], _session())        # at least one marker
+        with mock.patch.object(ssh_sandbox, "_MAX", len(_markers())):
+            self.assertFalse(_has_hint(_failed("ssh buildbox uptime", SIGNS["alias"], _session())))
 
 
 if __name__ == "__main__":
