@@ -796,6 +796,54 @@ class LabelValueTests(unittest.TestCase):
         # at the end of the line nothing was cut: one word is still the value
         self.assertEqual(kinds("pass§wort: Sommerwiese"), [("ds-keyword-colon", "Sommerwiese")])
 
+    def test_words_in_camel_case_before_more_text_stay_text(self):
+        for text in ("the sec§ret: UserPromptSubmit runs first", "the sec§ret: PasswordField holds it",
+                     "pass§word=ConnectionString from the vault", "sec§ret: SessionStart reads it",
+                     "sec§ret: AccessToken expires soon", "pass§word: YourPasswordHere and more",
+                     # one capitalised word starts a sentence, a word of the list or not
+                     "sec§ret: Kubernetes handles it", "sec§ret: Bitwarden stores it"):
+            for channel in ("prompt", "tool"):
+                with self.subTest(text=text, channel=channel):
+                    self.assertEqual(kinds(text, channel=channel), [])
+
+    @staticmethod
+    def _missed(values: list[str], channel: str) -> list[str]:
+        label = "DB_PASS§WORD="
+        out = []
+        for v in values:
+            text = "aa bbb " + label + v + " ff"
+            s = text.replace("§", "").index(v)
+            if not any(m.start <= s and m.end >= s + len(v) for m in scan(text, channel=channel)):
+                out.append(v)
+        return out
+
+    def test_a_random_password_of_capitalised_parts_before_more_text_is_a_value(self):
+        # #326: letters only, each capital followed by small letters (the shape of CamelCase words), was dropped as
+        # the start of a sentence when text followed; its parts are no words
+        r = random.Random(326)
+        values = []
+        for n in (16, 20) * 1000:
+            v = ""
+            while n - len(v) > 4:
+                v += r.choice(string.ascii_uppercase) + rnd(r.randint(1, 3), string.ascii_lowercase, r)
+            left = n - len(v)   # 1 to 4: one small letter more, or a last part
+            v += rnd(1, string.ascii_lowercase, r) if left == 1 else (
+                r.choice(string.ascii_uppercase) + rnd(left - 1, string.ascii_lowercase, r))
+            values.append(v)
+        self.assertTrue(all(re.fullmatch(r"(?:[A-Z][a-z]+)+", v) and len(v) in (16, 20) for v in values))
+        for channel in ("prompt", "tool"):
+            with self.subTest(channel=channel):
+                self.assertEqual(len(self._missed(values, channel)), 0)
+
+    def test_a_random_password_of_letters_only_before_more_text_is_rarely_missed(self):
+        # #326: a run of capitals inside a camelCase shape (abcdeFGhIJ…) counted as no word, so the value read as an
+        # identifier of three words; of this draw next missed 80, this commit 13
+        r = random.Random(3260)
+        values = [rnd(20, string.ascii_letters, r) for _ in range(3000)]
+        for channel in ("prompt", "tool"):
+            with self.subTest(channel=channel):
+                self.assertLessEqual(len(self._missed(values, channel)), 30)
+
     def test_code_after_a_colon_is_not_a_value(self):
         # `if not token: continue` stored the statement word, and every later text with it was redacted,
         # this repository's own code included (field report, 2026-09-29)

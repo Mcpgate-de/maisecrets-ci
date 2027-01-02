@@ -823,7 +823,8 @@ def _short_word(v: str) -> bool:
         return True
     if not _CAMEL_RE.match(w):
         return False
-    words = [x.lower() for x in re.findall(r"[A-Z]?[a-z0-9]+", w)]
+    # a run of capitals is a word too (parseHTTPResponse: 3); skipped, a random value of letters read as 3 words (#326)
+    words = [x.lower() for x in re.findall(r"[A-Z]+(?![a-z0-9])|[A-Z]?[a-z0-9]+", w)]
     # correctHorseBatteryStaple is a passphrase (final review, 2026-09-30)
     return len(words) <= 3 or any(x in _IDENT_WORDS for x in words)
 

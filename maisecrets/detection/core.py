@@ -701,6 +701,20 @@ PRESIDIO_WHOLE_DIGIT_RUN = frozenset({"us-bank", "us-license#1"})
 PRESIDIO_WHOLE_TOKEN = frozenset({"medical-license"})
 _WHITESPACE_RE = _LazyRx(r"\s")
 _CAPITALISED_WORD_RE = _LazyRx(r"(?:[A-Z][a-z]+)+")
+_CAPITALISED_PART_RE = _LazyRx(r"[A-Z][a-z]+")
+_SHORT_EN_WORDS = _words("passwords/short-english-words")
+
+
+def _capitalised_prose(v: str) -> bool:
+    """A value of _CAPITALISED_WORD_RE cut before more text that starts a sentence: one word (`Developers, …`), or
+    words for half its letters or more (`PostToolUse must …`). A random password of letters only can have the shape
+    too (Kv, Xkq, Oif, …: 1 in 220 of 20 letters), and its parts are no words (#326)."""
+    parts = _CAPITALISED_PART_RE.findall(v)
+    if len(parts) == 1 or not english_words():
+        return True
+    return 2 * sum(len(p) for p in parts if p.lower() in _SHORT_EN_WORDS or _dictionary_word(p)) >= len(v)
+
+
 # the stops of a sentence after an unquoted value (the regex never ends a value on a comma)
 _SENTENCE_STOP = ".;"
 # rules whose value check is cheap and refuses most candidates: it runs before the checks of the code around a value
@@ -2355,7 +2369,7 @@ def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: 
                     # the regex never ends a value on a comma; the cut keeps that rule
                     secret = secret[:cut.start()].rstrip(",")
                     end = start + len(secret)
-                    if _CAPITALISED_WORD_RE.fullmatch(secret):
+                    if _CAPITALISED_WORD_RE.fullmatch(secret) and _capitalised_prose(secret):
                         continue
             if keyword and _ANCHOR_OR_TAG_RE.fullmatch(secret.strip()):
                 # a quoted scalar is never an anchor: the colon must stand right before it (review of b4a7c54)
