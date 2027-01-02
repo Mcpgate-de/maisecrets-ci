@@ -2129,3 +2129,107 @@ class AuthSchemeAnyCaseTests(unittest.TestCase):
                 got = [k for k, _v in kinds(text, channel="tool")]
                 self.assertNotIn("auth-scheme", got)
                 self.assertNotIn("auth-scheme-any-case", got)
+
+
+def _grouped(s: str, sizes) -> str:
+    out, i = [], 0
+    for n in sizes:
+        out.append(s[i:i + n])
+        i += n
+    assert i == len(s), (sizes, len(s))
+    return " ".join(out)
+
+
+class IbanInAnyGroupingTests(unittest.TestCase):
+    """#329: an IBAN with a separator off the groups of four (the German bank code groups 3-3-2) was never found,
+    although its length and its check digits were right. Every IBAN here is built at run time."""
+    BLZ = "".join(str((3 * i + 5) % 10) for i in range(8))          # a synthetic bank code, 8 digits
+    ACCOUNT = "0" + "".join(str((7 * i + 2) % 10) for i in range(9))  # a synthetic account number, 10 digits
+    DE = iban_complete("DE", BLZ + ACCOUNT)
+    GB = iban_complete("GB", "ABCD" + "".join(str((i * 5 + 1) % 10) for i in range(14)))
+    DE_GROUPS = ((4, 3, 3, 2, 4, 3, 3), (4, 4, 2, 4, 4, 4), (4, 8, 10), (4, 3, 3, 2, 10), (4, 2, 2, 4, 4, 6))
+
+    @staticmethod
+    def bad(iban: str) -> str:
+        return iban[:2] + f"{(int(iban[2:4]) + 1) % 100:02d}" + iban[4:]
+
+    def iban_hits(self, text: str, channel: str = "prompt") -> list:
+        return [text[m.start:m.end] for m in detect.Detector().findings(text, channel) if m.type == "IBAN"]
+
+    def test_the_german_bank_code_groups_are_found_after_a_label_and_in_prose(self):
+        self.assertEqual(len(self.DE), detect.IBAN_LENGTH["DE"])
+        g = _grouped(self.DE, (4, 3, 3, 2, 4, 3, 3))
+        for text in ("IBAN: " + g, "Bitte an " + g + " zahlen", g, "Konto " + g + ".", "(" + g + ")"):
+            for channel in ("prompt", "tool"):
+                with self.subTest(text=text, channel=channel):
+                    self.assertEqual(self.iban_hits(text, channel), [g])
+                    self.assertEqual([m.type for m in scan(text, channel=channel)], ["IBAN"])
+
+    def test_other_groupings_are_found_whole(self):
+        for sizes in self.DE_GROUPS:
+            g = _grouped(self.DE, sizes)
+            for sep in (" ", "-", "\u00a0"):
+                text = "IBAN " + g.replace(" ", sep) + " bitte"
+                with self.subTest(sizes=sizes, sep=repr(sep)):
+                    self.assertEqual(self.iban_hits(text), [g.replace(" ", sep)])
+        g = _grouped(self.GB, (4, 4, 6, 8))   # the bank code in letters, then the sort code and the account
+        self.assertEqual(self.iban_hits("account " + g + " thanks"), [g])
+
+    def test_a_wrong_check_digit_stays_clear_in_every_grouping(self):
+        for iban in (self.DE, self.GB):
+            for sizes in self.DE_GROUPS + ((4, 4, 6, 8),):
+                if sum(sizes) != len(iban):
+                    continue
+                text = "IBAN: " + _grouped(self.bad(iban), sizes)
+                with self.subTest(text=text):
+                    self.assertEqual(self.iban_hits(text), [])
+                    self.assertEqual(self.iban_hits(text, "tool"), [])
+
+    def test_a_list_of_numbers_or_words_in_capitals_is_no_iban(self):
+        digits = "".join(str((i * 7 + 3) % 10) for i in range(18))
+        ones = iban_complete("DE", digits)
+        words = iban_complete("GB", "THISISALOUDREMARK" + "S")
+        for text in ("values " + " ".join(ones[:4]) + " " + " ".join(ones[4:]),    # groups of one digit
+                     "ref " + ones[:4] + " " + " ".join(ones[4:]),
+                     "NOTE " + _grouped(words, (4, 4, 2, 5, 7)),                    # letters past the bank code
+                     "DE12 " + " ".join(str(i % 10) for i in range(400)),
+                     "DE12 " + " ".join("%03d" % i for i in range(300))):
+            with self.subTest(text=text[:40]):
+                self.assertEqual(self.iban_hits(text), [])
+                self.assertEqual(self.iban_hits(text, "tool"), [])
+
+    def test_a_date_or_a_phone_number_next_to_it_stays_out_of_the_span(self):
+        g = _grouped(self.DE, (4, 3, 3, 2, 4, 3, 3))
+        for after in (" 12.03.2026", " 030 1234567", " 12 34", " 2026", " DE", " zahlen bis 12.03."):
+            text = "IBAN: " + g + after
+            with self.subTest(after=after):
+                self.assertEqual(self.iban_hits(text), [g])
+        text = "am 12.03.2026 an " + g + " und 030 1234567"
+        self.assertEqual(self.iban_hits(text), [g])
+
+    def test_the_record_scan_finds_it_in_both_layouts(self):
+        from maisecrets.detection import leaves
+        g = _grouped(self.DE, (4, 3, 3, 2, 4, 3, 3))
+        for obj in ({"iban": g}, {"note": "Bitte an " + g + " zahlen"}, {"rows": [{"konto": g, "betrag": 12}]}):
+            for layout in ("lines", "json"):
+                for channel in ("tool", "prompt"):
+                    got = [leaf.value[m.start:m.end] for leaf, m in
+                           leaves.findings_by_leaf(detect.Detector(), obj, channel, layout=layout) if m.type == "IBAN"]
+                    with self.subTest(obj=list(obj), layout=layout, channel=channel):
+                        self.assertEqual(got, [g])
+
+    def test_the_grouping_check_keeps_the_groups_of_four(self):
+        self.assertTrue(detect._iban_ok(_grouped(self.DE, (4, 4, 4, 4, 4, 2))))
+        self.assertTrue(detect._iban_ok(_grouped(self.DE, (4, 3, 3, 2, 4, 3, 3))))
+        self.assertFalse(detect._iban_ok(_grouped(self.DE, (4, 3, 3, 2, 4, 3, 2, 1))))   # a group of one
+        self.assertFalse(detect._iban_ok(_grouped(self.DE + "1", (4, 3, 3, 2, 4, 3, 4))))  # not the country's length
+
+    def test_long_spaced_digit_runs_scan_in_linear_time(self):
+        from _timing import assert_linear
+        assert_linear(self, lambda t: detect.findings(t, channel="tool"),
+                      lambda n: "DE89 " + " ".join(str(i % 10) for i in range(n // 2)), 64000)
+        assert_linear(self, lambda t: detect.findings(t, channel="tool"),
+                      lambda n: " ".join("%02d" % (i % 100) for i in range(n // 3)), 64000)
+        g = _grouped(self.DE, (4, 3, 3, 2, 4, 3, 3)) + " "
+        assert_linear(self, lambda t: detect.findings(t, channel="tool"),
+                      lambda n: (g * (n // len(g) + 1))[:n], 64000)

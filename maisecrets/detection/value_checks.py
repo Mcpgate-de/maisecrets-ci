@@ -133,6 +133,13 @@ def _iban_ok(raw: str) -> bool:
         return False
     if raw != raw.upper() and IBAN_LENGTH.get(s[:2]) != len(s):
         return False
+    groups = re.split(r"[ \u00a0\u202f-]", raw.upper())
+    if any(len("".join(groups[:i])) % 4 for i in range(1, len(groups))) and (
+            IBAN_LENGTH.get(s[:2]) != len(s) or min(map(len, groups)) < 2
+            or not re.fullmatch(r"[A-Z]{2}[0-9]{2}[A-Z]{0,4}[0-9]+", s)):
+        # a separator off the groups of four (#329): the country's length, no group of one character (a list of
+        # numbers), and letters only in the bank code at the front (GB, NL), no words in capitals
+        return False
     rearranged = s[4:] + s[:4]
     return int("".join(str(ord(c) - 55) if c.isalpha() else c for c in rearranged)) % 97 == 1
 
