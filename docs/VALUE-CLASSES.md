@@ -17,7 +17,7 @@ them.
 |---|---|
 | A, access: does the value give access or allow an action, alone or with other values in the same text? | a secret (group 1) |
 | B, person: can the receiver, or a later reader, name a natural person from the value, with means that are reasonably likely to be used? | personal data (groups 2, 6 and 8) |
-| C, public: does the vendor or a statute state that the value is public, or does the vendor state that it authenticates only together with a secret? | a public identifier (group 4a or 4b) |
+| C, public: does the vendor or a statute state that the value is public, or does the page read the vendor's authentication method as one where the value acts only together with a secret? | a public identifier (group 4a or 4b) |
 | D, repeat: one reading for a value and for its copies in one text | an idea for later work; the page does not describe the handling of copies |
 
 - The wording of question B follows recital 26 of the GDPR. The page borrows the wording. It draws no legal
@@ -32,7 +32,7 @@ them.
 | 2 | Personal data of a person | a value with a yes to question B | a name, a mailbox, a phone number, a bank account, an ID number, a birth date |
 | 3 | Contact data of an organisation | a value of the forms of group 2 that belongs to a company, an office or a public place | an address, a company number, a switchboard number, a role mailbox |
 | 4a | Public identifier | a value that its vendor or a statute states to be public | see "Group 4 in two parts" |
-| 4b | Identifier that authenticates only with a secret | a value that its vendor does not call public, and that the vendor says authenticates only together with a secret | see "Group 4 in two parts" |
+| 4b | Identifier that acts only with a secret | a value that its vendor does not call public; the page reads the vendor's authentication method as one where the value acts only together with a secret | see "Group 4 in two parts" |
 | 5 | Example or test fixture | a value that a vendor publishes for tests, or a value of test code | a documented test card number, a password of a test |
 | 6 | Identifiers of the own user | a value of the forms of group 2 that belongs to the person who runs the session | the login name, the mailbox |
 | 7 | Network identifiers | a value that names a machine on a network | an IP address, a host name |
@@ -45,18 +45,19 @@ class of the benchmark ([DETECTION.md](DETECTION.md), "The type vocabulary"). Th
 file. The last column is the reading of this page; the file does not hold it, and no rule reads it.
 
 - "By the owner" marks a type that a person and an organisation can both hold, and a type for which the page is
-  not sure that only a natural person holds it.
+  not sure that only a natural person holds it. A sole trader, a freelancer and a practice of one doctor hold
+  business numbers too.
 - `CARD` has the family `pii` in the file, and the page follows the file.
 - `USERNAME` and `IP` have one type for several readings.
 - The file has no type for a host name and none for the content of group 8.
 
 | Type | Family | Class | Reading |
 |---|---|---|---|
-| `ABA_ROUTING_NUMBER` | pii | `pii.bank_account` | 3 organisation |
+| `ABA_ROUTING_NUMBER` | pii | `pii.bank_account` | 3 organisation (it names the bank, not the account holder) |
 | `ADDRESS` | pii | `pii.address` | 2 or 3, by the owner |
 | `AT_SOCIAL_SECURITY` | pii | `pii.national_id` | 2 person |
-| `AT_UID` | pii | `pii.tax_id` | 3 organisation |
-| `AU_ABN` | pii | `pii.national_id` | 3 organisation |
+| `AT_UID` | pii | `pii.tax_id` | 2 or 3, by the owner |
+| `AU_ABN` | pii | `pii.national_id` | 2 or 3, by the owner |
 | `AU_ACN` | pii | `pii.national_id` | 3 organisation |
 | `AU_MEDICARE` | pii | `pii.national_id` | 2 person |
 | `AU_TFN` | pii | `pii.national_id` | 2 or 3, by the owner |
@@ -65,8 +66,8 @@ file. The last column is the reading of this page; the file does not hold it, an
 | `CA_POSTAL_CODE` | pii | `pii.address` | 2 or 3, by the owner |
 | `CA_SIN` | pii | `pii.national_id` | 2 person |
 | `CH_AHV` | pii | `pii.national_id` | 2 person |
-| `CH_UID` | pii | `pii.tax_id` | 3 organisation |
-| `DE_BSNR` | pii | `pii.national_id` | 3 organisation |
+| `CH_UID` | pii | `pii.tax_id` | 2 or 3, by the owner |
+| `DE_BSNR` | pii | `pii.national_id` | 2 or 3, by the owner |
 | `DE_FUEHRERSCHEIN` | pii | `pii.national_id` | 2 person |
 | `DE_HEALTH_INSURANCE` | pii | `pii.national_id` | 2 person |
 | `DE_ID_CARD` | pii | `pii.national_id` | 2 person |
@@ -77,7 +78,7 @@ file. The last column is the reading of this page; the file does not hold it, an
 | `DE_SOCIAL_SECURITY` | pii | `pii.national_id` | 2 person |
 | `DE_TAX_ID` | pii | `pii.tax_id` | 2 person |
 | `DE_TAX_NUMBER` | pii | `pii.national_id` | 2 or 3, by the owner |
-| `DE_VAT_ID` | pii | `pii.national_id` | 3 organisation |
+| `DE_VAT_ID` | pii | `pii.national_id` | 2 or 3, by the owner |
 | `EMAIL` | pii | `pii.email` | 2 or 3, by the owner |
 | `ES_NIE` | pii | `pii.national_id` | 2 person |
 | `ES_NIF` | pii | `pii.national_id` | 2 or 3, by the owner |
@@ -86,18 +87,18 @@ file. The last column is the reading of this page; the file does not hold it, an
 | `IBAN` | pii | `pii.iban` | 2 or 3, by the owner |
 | `ID_NUMBER` | pii | `pii.national_id` | 2 or 3, by the owner |
 | `IN_AADHAAR` | pii | `pii.national_id` | 2 person |
-| `IN_GSTIN` | pii | `pii.national_id` | 3 organisation |
+| `IN_GSTIN` | pii | `pii.national_id` | 2 or 3, by the owner |
 | `IN_PAN` | pii | `pii.national_id` | 2 or 3, by the owner |
 | `IN_PASSPORT` | pii | `pii.national_id` | 2 person |
 | `IN_VEHICLE_REGISTRATION` | pii | `pii.national_id` | 2 or 3, by the owner |
 | `IN_VOTER` | pii | `pii.national_id` | 2 person |
-| `IP` | pii | `pii.ip` | 2 or 7 |
+| `IP` | pii | `pii.ip` | 7, and 2 where the address links to a natural person |
 | `IT_DRIVER_LICENSE` | pii | `pii.national_id` | 2 person |
 | `IT_FISCAL_CODE` | pii | `pii.national_id` | 2 or 3, by the owner |
 | `IT_IDENTITY_CARD` | pii | `pii.national_id` | 2 person |
 | `IT_PASSPORT` | pii | `pii.national_id` | 2 person |
-| `IT_VAT_CODE` | pii | `pii.national_id` | 3 organisation |
-| `KR_BRN` | pii | `pii.national_id` | 3 organisation |
+| `IT_VAT_CODE` | pii | `pii.national_id` | 2 or 3, by the owner |
+| `KR_BRN` | pii | `pii.national_id` | 2 or 3, by the owner |
 | `KR_DRIVER_LICENSE` | pii | `pii.national_id` | 2 person |
 | `KR_FRN` | pii | `pii.national_id` | 2 person |
 | `KR_PASSPORT` | pii | `pii.national_id` | 2 person |
@@ -112,10 +113,10 @@ file. The last column is the reading of this page; the file does not hold it, an
 | `PH_UMID` | pii | `pii.national_id` | 2 person |
 | `PL_PESEL` | pii | `pii.national_id` | 2 person |
 | `SECRET` | secret | `secret` | 1 secret |
-| `SE_ORGANISATIONSNUMMER` | pii | `pii.national_id` | 3 organisation |
+| `SE_ORGANISATIONSNUMMER` | pii | `pii.national_id` | 2 or 3, by the owner |
 | `SE_PERSONNUMMER` | pii | `pii.national_id` | 2 person |
 | `SG_NRIC_FIN` | pii | `pii.national_id` | 2 person |
-| `SG_UEN` | pii | `pii.national_id` | 3 organisation |
+| `SG_UEN` | pii | `pii.national_id` | 2 or 3, by the owner |
 | `TH_TNIN` | pii | `pii.national_id` | 2 person |
 | `TR_LICENSE_PLATE` | pii | `pii.national_id` | 2 or 3, by the owner |
 | `TR_NATIONAL_ID` | pii | `pii.national_id` | 2 person |
@@ -124,7 +125,7 @@ file. The last column is the reading of this page; the file does not hold it, an
 | `UK_NINO` | pii | `pii.national_id` | 2 person |
 | `UK_PASSPORT` | pii | `pii.national_id` | 2 person |
 | `UK_VEHICLE_REGISTRATION` | pii | `pii.national_id` | 2 or 3, by the owner |
-| `USERNAME` | pii | `pii.username` | 2 or 6 |
+| `USERNAME` | pii | `pii.username` | 2, 3 or 6, by the owner |
 | `US_BANK_NUMBER` | pii | `pii.bank_account` | 2 or 3, by the owner |
 | `US_DRIVER_LICENSE` | pii | `pii.national_id` | 2 person |
 | `US_ITIN` | pii | `pii.national_id` | 2 person |
@@ -140,29 +141,31 @@ file. The last column is the reading of this page; the file does not hold it, an
 | `ZA_INCOME_TAX_NUMBER` | pii | `pii.tax_id` | 2 or 3, by the owner |
 | `ZA_LICENSE_PLATE` | pii | `pii.national_id` | 2 or 3, by the owner |
 | `ZA_PASSPORT` | pii | `pii.national_id` | 2 person |
-| `ZA_TRAFFIC_REGISTER_NUMBER` | pii | `pii.national_id` | 2 or 3, by the owner |
-| `ZA_VAT_NUMBER` | pii | `pii.national_id` | 3 organisation |
+| `ZA_TRAFFIC_REGISTER_NUMBER` | pii | `pii.national_id` | 2 person |
+| `ZA_VAT_NUMBER` | pii | `pii.national_id` | 2 or 3, by the owner |
 
 ## Group 4 in two parts
 
 The page puts a kind of value in group 4 for one of two reasons. An entry with neither reason is not in group 4.
 
 - **4a, public identifier.** The vendor or a statute states that the value is public. The source is that statement.
-- **4b, identifier that authenticates only with a secret.** The vendor does not call the value public. The vendor
-  states that the value authenticates only together with a secret; that is the page's answer to question A. The
-  entry quotes the caution of the vendor and the vendor's text on what the value reveals. For question B the page
-  has no source.
+- **4b, identifier that acts only with a secret.** The vendor does not call the value public. The page reads the
+  authentication method that the vendor describes as one where the value acts only together with a secret. That
+  is the reading of this page for that method, not a statement of the vendor, and it is the page's answer to
+  question A. The entry quotes the method, the caution of the vendor and the vendor's text on what the value
+  reveals. For question B the page has no source.
 
 Group 4 is a reading of this page, with its sources. It says nothing about a rule.
 
 | Kind | Part |
 |---|---|
-| A publishable key (`pk_live_`, `pk_test_`) | 4a |
+| A Stripe publishable key (`pk_live_`, `pk_test_`) | 4a |
 | A German company register number | 4a |
 | The access key id of an AWS credential | 4b |
 | A Twilio Account SID | 4b |
 
-The code names the `pk_` prefix for more than one provider (`_PK_PROVIDERS`). This page has a source for one.
+The code accepts a `pk_live_` or `pk_test_` key under the key name of more than one provider (`_PK_PROVIDERS`).
+This page has a source for Stripe only.
 
 ### Sources
 
@@ -183,7 +186,7 @@ repository cannot check a quote; the day of the read is the reference.
   - § 40 no. 3 b HRV, https://www.gesetze-im-internet.de/hdlregvfg/__40.html , on the entry of a sole trader and
     of personally liable partners: "jeweils mit Familiennamen, Vornamen, Geburtsdatum und Wohnort". This is the
     caution for the entry.
-  - Not read: the text of the act of 2021 on the digitalisation of company law (DiRUG).
+  - Not verified by fetch: the text of the act of 2021 on the digitalisation of company law (DiRUG).
 - **AWS access key id (4b).** The pages read do not call the access key id public. Read on 2027-01-02:
   - IAM User Guide, "Manage access keys for IAM users",
     https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_access-keys.html : "You must use both the access
@@ -195,16 +198,20 @@ repository cannot check a quote; the day of the read is the reference.
     https://docs.aws.amazon.com/accounts/latest/reference/manage-acct-identifiers.html : "While account IDs, like
     any identifying information, should be used and shared carefully, they are not considered secret, sensitive, or
     confidential information."
-  - The caution: Amazon S3 User Guide, "Download and upload objects with presigned URLs",
-    https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-presigned-url.html : "In essence, presigned URLs are
-    bearer tokens that grant access to those who possess them."
-  - Not read: the page of the Amazon S3 API Reference on a signature in a query string.
+  - The caution for the key pair: the IAM page above: "save the access key ID and secret access key in a secure
+    location."
+  - Context on the whole signed URL, not on the key id: Amazon S3 User Guide, "Download and upload objects with
+    presigned URLs", https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-presigned-url.html : "In essence,
+    presigned URLs are bearer tokens that grant access to those who possess them."
+  - Not verified by fetch: the page of the Amazon S3 API Reference on a signature in a query string.
 - **Twilio Account SID (4b).** The pages read do not call the Account SID public. Read on 2027-01-02:
   - "Twilio API requests", https://www.twilio.com/docs/usage/requests-to-twilio : "use the Account SID as the HTTP
     Basic authentication username and the Auth Token as the password."
+  - What the SID reveals: Twilio REST API, Accounts resource, property `sid`: "A 34 character string that
+    uniquely identifies this resource."
   - The caution: "Secure your Twilio Credentials", https://www.twilio.com/docs/usage/secure-credentials : "To secure
     your Twilio Account SID and Authentication token, store them in environment variables."
-  - Not read: the two articles of the Twilio Help Center on the Account SID and on the Auth Token.
+  - Not verified by fetch: the two articles of the Twilio Help Center on the Account SID and on the Auth Token.
 
 ## Where the code decides
 
@@ -214,12 +221,14 @@ Files and symbols, with the topic of each. For what each one does, read the code
 - `maisecrets/detection/types.json`: the types, with family and class. `tests/test_type_vocabulary.py`: its test.
 - `mission/M1-a-value-never-reaches-the-model.toml`: the promise on values, and its end.
 - [THREAT-MODEL.md](THREAT-MODEL.md), control C2, and [KNOWN-GAPS.md](KNOWN-GAPS.md): stored values and terms.
-- `maisecrets/detection/public_values.py`, `public_identifier` and `_PK_PROVIDERS`: publishable keys and account
-  identifiers.
-- `maisecrets/detection/public_values.py`, `no_person_value`: toll-free phone numbers.
+- `maisecrets/detection/public_values.py`, `public_identifier` and `_PK_PROVIDERS`: publishable keys and the Twilio
+  Account SID.
+- `maisecrets/detection/public_values.py`, `no_person_value`: toll-free North American phone numbers, and bank numbers
+  that are a run of digits.
 - `maisecrets/detection/core.py`, `_SIGV4_SCOPE_RE`, and the filter `sigv4-scope` in
   `maisecrets/detection/registry.py`: the key id of an AWS credential scope.
-- `maisecrets/detection/own_rules.py`, the rule `presigned-url-signature`: the signature of a signed URL.
+- `maisecrets/detection/own_rules.py`, the rule `presigned-url-signature`: AWS and Google signatures in the query of a
+  signed URL.
 - `maisecrets/detection/core.py`, `is_public_test_value`, and `maisecrets/detection/rules/public_test_values.txt`:
   published test values.
 - `maisecrets/detection/core.py`, `is_fixture`: values of test code.
@@ -227,10 +236,11 @@ Files and symbols, with the topic of each. For what each one does, read the code
   words near an address.
 - The setting `business_addresses`: `maisecrets/settings.py`, `maisecrets/home.py` and
   `maisecrets/detection/regions.py`. [ADMIN.md](ADMIN.md) describes the settings and the allow list.
-- `maisecrets/detection/company_numbers.py`, `COMPANY_NUMBER_TYPES`: numbers of a company next to its address.
+- `maisecrets/detection/company_numbers.py`, `COMPANY_NUMBER_TYPES`: the German postcode (`DE_PLZ`) and VAT ID
+  (`DE_VAT_ID`) of a company next to its address.
 - `maisecrets/detection/personal.py`, the rule `user-in-home-path` and `_service_user`: login names in a home path.
   [THREAT-MODEL.md](THREAT-MODEL.md), the item "The person's own login name": the own login name.
 - `maisecrets/detection/value_checks.py`, `_public_ip` and `_RESOLVER_IPS`: IP addresses.
 - `maisecrets/redaction.py`, `redact`: the redaction of a text in the plugin.
 
-The open questions on these groups are in the issue tracker of the project.
+Questions on these groups go to the issue tracker of the project.
