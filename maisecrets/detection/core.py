@@ -701,6 +701,32 @@ PRESIDIO_WHOLE_DIGIT_RUN = frozenset({"us-bank", "us-license#1"})
 PRESIDIO_WHOLE_TOKEN = frozenset({"medical-license"})
 _WHITESPACE_RE = _LazyRx(r"\s")
 _CAPITALISED_WORD_RE = _LazyRx(r"(?:[A-Z][a-z]+)+")
+_CAPITALISED_PART_RE = _LazyRx(r"[A-Z][a-z]+")
+_SHORT_EN_WORDS = _words("passwords/short-english-words")
+
+
+def _known_part(p: str) -> bool:
+    """A part of a capitalised name that is a word: of the word list, a short English word, a word of code or of an
+    identifier (HikariConfig), or a word that ends in -ier for -y (BcryptVerifier)."""
+    low = p.lower()
+    return (low in _SHORT_EN_WORDS or low in _IDENT_WORDS or is_code_word(p) or _dictionary_word(p)
+            or low.endswith("ier") and low[:-3] + "y" in english_words())
+
+
+def _capitalised_prose(v: str) -> bool:
+    """A value of _CAPITALISED_WORD_RE cut before more text that starts a sentence or names a class: one word
+    (`Developers, …`), two words whose second is known (_known_part): the head noun of a class or a product
+    (KubernetesSecret, GitHub), or three words and more whose known parts hold half the letters of the whole value
+    or more (`PostToolUse must …`). A random password of letters only can have the shape too, and its parts are no
+    words (#326)."""
+    parts = _CAPITALISED_PART_RE.findall(v)
+    if len(parts) == 1 or not english_words():
+        return True
+    if len(parts) == 2 and _known_part(parts[1]):
+        return True
+    return 2 * sum(len(p) for p in parts if _known_part(p)) >= len(v)
+
+
 # the stops of a sentence after an unquoted value (the regex never ends a value on a comma)
 _SENTENCE_STOP = ".;"
 # rules whose value check is cheap and refuses most candidates: it runs before the checks of the code around a value
@@ -2355,7 +2381,7 @@ def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: 
                     # the regex never ends a value on a comma; the cut keeps that rule
                     secret = secret[:cut.start()].rstrip(",")
                     end = start + len(secret)
-                    if _CAPITALISED_WORD_RE.fullmatch(secret):
+                    if _CAPITALISED_WORD_RE.fullmatch(secret) and _capitalised_prose(secret):
                         continue
             if keyword and _ANCHOR_OR_TAG_RE.fullmatch(secret.strip()):
                 # a quoted scalar is never an anchor: the colon must stand right before it (review of b4a7c54)

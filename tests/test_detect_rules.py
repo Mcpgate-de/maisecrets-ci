@@ -796,6 +796,114 @@ class LabelValueTests(unittest.TestCase):
         # at the end of the line nothing was cut: one word is still the value
         self.assertEqual(kinds("pass§wort: Sommerwiese"), [("ds-keyword-colon", "Sommerwiese")])
 
+    def test_words_in_camel_case_before_more_text_stay_text(self):
+        for text in ("the sec§ret: UserPromptSubmit runs first", "the sec§ret: PasswordField holds it",
+                     "pass§word=ConnectionString from the vault", "sec§ret: SessionStart reads it",
+                     "sec§ret: AccessToken expires soon", "pass§word: YourPasswordHere and more",
+                     # one capitalised word starts a sentence, a word of the list or not
+                     "sec§ret: Kubernetes handles it", "sec§ret: Bitwarden stores it",
+                     # a class name: a word of code or an identifier, a word with -ier, an acronym in camelCase
+                     "sec§ret: BcryptVerifier runs", "sec§ret: HikariConfig is loaded",
+                     "pass§word=myHTTPConnectionPool", "pass§word=myHTTPConnectionPool then",
+                     # two words whose second is known: the head noun of a class or a product name
+                     "sec§ret: KubernetesSecret is mounted", "the sec§ret: KerberosTicket runs first",
+                     "sec§ret: MicrosoftGraph reads it", "pass§word: FirebaseAuth and more",
+                     "sec§ret: KeycloakAdapter runs",
+                     # an acronym of identifier-acronyms in a camelCase identifier
+                     "pass§word=hasCSRFPolicyCache", "pass§word: stsAssumeRoleARN",
+                     "DB_PASS§WORD=getKMSKeyRole; ff"):
+            for channel in ("prompt", "tool"):
+                with self.subTest(text=text, channel=channel):
+                    self.assertEqual(kinds(text, channel=channel), [])
+
+    def test_words_for_half_the_letters_are_the_edge_of_prose(self):
+        # three words and more: Tool and Use are 7 of 14 letters: text; 7 of 15: a value, with its whole span
+        half, less = "Qzxwvbq" + "Tool" + "Use", "Qzxwvbqj" + "Tool" + "Use"
+        for channel in ("prompt", "tool"):
+            with self.subTest(channel=channel):
+                self.assertEqual(kinds("sec§ret: " + half + " runs", channel=channel), [])
+                self.assertEqual([(m.value, m.start) for m in scan("sec§ret: " + less + " runs", channel=channel)],
+                                 [(less, 8)])
+
+    def test_a_random_password_of_two_capitalised_parts_before_more_text_is_a_value(self):
+        # only a known second word makes two words a name; random small letters after each capital make none
+        r = random.Random(3262)
+        values = [r.choice(string.ascii_uppercase) + rnd(5, string.ascii_lowercase, r)
+                  + r.choice(string.ascii_uppercase) + rnd(5, string.ascii_lowercase, r) for _ in range(500)]
+        for channel in ("prompt", "tool"):
+            with self.subTest(channel=channel):
+                self.assertEqual(len(self._missed(values, channel)), 0)
+
+    def test_each_kind_of_known_part_keeps_a_name_text(self):
+        # each case stays text through one check alone: a word of code (elif), a short English word (use), and an
+        # identifier word in the camelCase count (Token, with a lone capital Q that would count as a fourth word)
+        for text in ("sec§ret: Qzxwv" + "Elif runs", "sec§ret: Qzxwv" + "Use runs", "pass§word=qzvQWx" + "Token then"):
+            for channel in ("prompt", "tool"):
+                with self.subTest(text=text, channel=channel):
+                    self.assertEqual(kinds(text, channel=channel), [])
+
+    def test_a_password_with_an_acronym_inside_stays_masked_whole(self):
+        # the count of camelCase words may only get stricter than before #326: API is an identifier word, and a
+        # value that was masked must stay masked with its whole span
+        v = "qzx" + "API" + "VexNopZuq"
+        for text in ("DB_PASS§WORD=" + v + " ff", 'DB_PASS§WORD="' + v + '" ff', "pass§word: " + v + " ff",
+                     "DB_PASS§WORD=" + v):
+            s = text.replace("§", "").index(v)
+            for channel in ("prompt", "tool"):
+                with self.subTest(text=text, channel=channel):
+                    self.assertEqual([(m.start, m.end) for m in scan(text, channel=channel)], [(s, s + len(v))])
+
+    @staticmethod
+    def _missed(values: list[str], channel: str) -> list[str]:
+        label = "DB_PASS§WORD="
+        out = []
+        for v in values:
+            text = "aa bbb " + label + v + " ff"
+            s = text.replace("§", "").index(v)
+            if not any(m.start <= s and m.end >= s + len(v) for m in scan(text, channel=channel)):
+                out.append(v)
+        return out
+
+    def test_a_random_password_of_capitalised_parts_before_more_text_is_a_value(self):
+        # #326: letters only, each capital followed by small letters (the shape of CamelCase words), was dropped as
+        # the start of a sentence when text followed; its parts are no words
+        r = random.Random(326)
+        values = []
+        for n in (16, 20) * 1000:
+            v = ""
+            while n - len(v) > 4:
+                v += r.choice(string.ascii_uppercase) + rnd(r.randint(1, 3), string.ascii_lowercase, r)
+            left = n - len(v)   # 1 to 4: one small letter more, or a last part
+            v += rnd(1, string.ascii_lowercase, r) if left == 1 else (
+                r.choice(string.ascii_uppercase) + rnd(left - 1, string.ascii_lowercase, r))
+            values.append(v)
+        self.assertTrue(all(re.fullmatch(r"(?:[A-Z][a-z]+)+", v) and len(v) in (16, 20) for v in values))
+        for channel in ("prompt", "tool"):
+            with self.subTest(channel=channel):
+                self.assertEqual(len(self._missed(values, channel)), 0)
+
+    def test_a_random_password_of_letters_only_before_more_text_is_rarely_missed(self):
+        # #326: a run of capitals inside a camelCase shape (abcdeFGhIJ…) counted as no word, so the value read as an
+        # identifier of three words; of this draw next missed 80, this commit 11
+        r = random.Random(3260)
+        values = [rnd(20, string.ascii_letters, r) for _ in range(3000)]
+        for channel in ("prompt", "tool"):
+            with self.subTest(channel=channel):
+                self.assertLessEqual(len(self._missed(values, channel)), 20)
+                # next masked these two whole; a looser count of words lost them
+                for i in (643, 1387):
+                    text = "aa bbb DB_PASS§WORD=" + values[i] + " ff"
+                    s = text.replace("§", "").index(values[i])
+                    self.assertEqual([(m.start, m.end) for m in scan(text, channel=channel)], [(s, s + 20)])
+
+    def test_a_random_password_of_12_letters_before_more_text_is_mostly_found(self):
+        # 100,000 values of 12 letters: next missed 27.3 %, this commit 3.8 %; this draw: next 810, this commit 106
+        r = random.Random(3261)
+        values = [rnd(12, string.ascii_letters, r) for _ in range(3000)]
+        for channel in ("prompt", "tool"):
+            with self.subTest(channel=channel):
+                self.assertLessEqual(len(self._missed(values, channel)), 135)
+
     def test_code_after_a_colon_is_not_a_value(self):
         # `if not token: continue` stored the statement word, and every later text with it was redacted,
         # this repository's own code included (field report, 2026-09-29)
