@@ -2230,6 +2230,25 @@ class IbanInAnyGroupingTests(unittest.TestCase):
         self.assertFalse(ok(_grouped(longer, (4, 3, 3, 2, 4, 3, 4))))
         self.assertEqual(self.iban_hits("IBAN: " + _grouped(longer, (4, 3, 3, 2, 4, 3, 4))), [])
 
+    def test_letters_after_the_bank_code_digits_stay_clear(self):
+        # Gate B, m1: the check digits and the length are right; only the place of the letters refuses it
+        gb = iban_complete("GB", "12" + "AB" + "".join(str((i * 3 + 2) % 10) for i in range(14)))
+        self.assertEqual(len(gb), detect.IBAN_LENGTH["GB"])
+        self.assertTrue(detect._iban_ok(gb))
+        g = _grouped(gb, (4, 3, 3, 4, 4, 4))
+        self.assertEqual(self.iban_hits("IBAN: " + g + " fertig"), [])
+        self.assertEqual(self.iban_hits("IBAN: " + g + " fertig", "tool"), [])
+
+    def test_a_digit_or_letter_right_after_the_account_gives_no_cut_span(self):
+        # Gate B, m8: the first 22 characters are a right IBAN; the account goes on with no separator
+        g = _grouped(self.DE, (4, 3, 3, 2, 10))
+        for tail in ("5", "55", "X", "x7"):
+            for head in ("Zeile ", "IBAN: "):
+                text = head + g + tail + " fertig"
+                with self.subTest(text=text):
+                    self.assertEqual(self.iban_hits(text), [])
+                    self.assertEqual(self.iban_hits(text, "tool"), [])
+
     def test_a_rejected_candidate_hides_no_later_iban(self):
         # Gate A: a candidate off the groups of four that fails its check took the start of the IBAN behind it
         four = _grouped(self.DE, (4, 4, 4, 4, 4, 2))
