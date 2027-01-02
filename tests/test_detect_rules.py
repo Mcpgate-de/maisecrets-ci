@@ -2244,6 +2244,11 @@ class IbanInAnyGroupingTests(unittest.TestCase):
                        leaves.findings_by_leaf(detect.Detector(), {"x": text}, "tool", layout=layout)
                        if m.type == "IBAN"]
                 self.assertEqual(got, [four])
+        # a later IBAN that only the new rule finds: the rejected candidate runs into it
+        at = _grouped(iban_complete("AT", "".join(str((i * 7 + 4) % 10) for i in range(16))), (4, 3, 3, 4, 6))
+        for head in ("IBAN AT12 34 ", "IBAN: DE12 123 456 ", "IBAN AT12 "):
+            with self.subTest(head=head):
+                self.assertEqual(self.iban_hits(head + at), [at])
 
     def test_what_the_vendored_rule_finds_at_the_same_start_stays(self):
         # Gate A: a 24-character AT value that the vendored rule takes; the new rule's 20-character candidate at the
