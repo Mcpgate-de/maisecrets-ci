@@ -82,8 +82,8 @@ def _pick(items, C, rng) -> str:
 
 
 def _sample(items, C, repeats, rng, groups) -> str:
-    """One string that the items may match: lookarounds are left out, so the caller keeps only the strings the regex
-    really matches."""
+    """One string that the items may match: lookarounds are left out, except a look-ahead that holds a group, so the
+    caller keeps only the strings the regex really matches."""
     out = []
     for op, av in items:
         if op is C.LITERAL:
@@ -110,6 +110,9 @@ def _sample(items, C, repeats, rng, groups) -> str:
             out.append(_sample(av[1] if av[0] in groups or av[2] is None else av[2], C, repeats, rng, groups))
         elif op is getattr(C, "ATOMIC_GROUP", None):
             out.append(_sample(av, C, repeats, rng, groups))
+        elif op is C.ASSERT and av[0] == 1 and any(o is C.SUBPATTERN for o, _ in av[1]):
+            # a rule that reads its whole value in a look-ahead group (iban-de-bank-groups): the group is the match
+            out.append(_sample(av[1], C, repeats, rng, groups))
         elif op is C.CATEGORY:
             out.append(_pick([(op, av)], C, rng))
     return "".join(out)

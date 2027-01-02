@@ -137,6 +137,38 @@ def _iban_ok(raw: str) -> bool:
     return int("".join(str(ord(c) - 55) if c.isalpha() else c for c in rearranged)) % 97 == 1
 
 
+# an IBAN with its separators off the groups of four (#329). The vendored rule stays as it is; these two own rules
+# (own_rules.py) read each start apart, so a rejected candidate hides nothing. Without a label only the German bank
+# code groups: DE, the check digits, the bank code 3-3-2 and the 10-digit account in any grouping. Any other country
+# or grouping needs an account word before it (core.PRESIDIO_LABEL_BEFORE). Lower case, and letters after the bank
+# code at the front (MT, some IT and FR accounts), stay unsupported
+_IBAN_SEP = "[ \u00a0\u202f-]"
+_IBAN_NOT_AFTER = r"(?![A-Za-z0-9])(?![./:][0-9])"   # no date or time goes on after the last group
+IBAN_DE_BANK_GROUPS = (r"(?<![A-Za-z0-9])(?=(DE[0-9]{2}" + _IBAN_SEP + r"?[0-9]{3}" + _IBAN_SEP + r"[0-9]{3}"
+                       + _IBAN_SEP + r"[0-9]{2}(?:" + _IBAN_SEP + r"?[0-9]){10}" + _IBAN_NOT_AFTER + "))")
+
+
+def iban_any_groups() -> str:
+    """The IBAN of a country with its length from IBAN_LENGTH: one separator at most before each character."""
+    by_len: dict = {}
+    for cc, n in IBAN_LENGTH.items():
+        by_len.setdefault(n, []).append(cc)
+    branches = "|".join(f"(?:{'|'.join(sorted(ccs))})[0-9]{{2}}(?:{_IBAN_SEP}?[A-Z0-9]){{{n - 4}}}" + _IBAN_NOT_AFTER
+                        for n, ccs in sorted(by_len.items()))
+    return f"(?<![A-Za-z0-9])(?=({branches}))"
+
+
+def _iban_grouped_ok(raw: str) -> bool:
+    """A candidate of the two rules: the country's length, no group of one character (a list of numbers), letters
+    only in a bank code at the front (GB, NL), and the check digits."""
+    groups = re.split(_IBAN_SEP, raw)
+    if all(len(g) == 4 for g in groups[:-1]):
+        return False   # compact or in groups of four: the vendored rule alone judges it
+    s = "".join(groups)
+    return (IBAN_LENGTH.get(s[:2]) == len(s) and min(map(len, groups)) >= 2
+            and re.fullmatch(r"[A-Z]{2}[0-9]{2}[A-Z]{0,4}[0-9]+", s) is not None and _iban_ok(s))
+
+
 # the label before a value, one token: `lastPasswordChangeDateTime: `, `"next_page_token": "`. A quote before it is
 # group 1: a JSON or YAML key. Words a space joins are prose (`Key rotated: <the new key>`) and give no such label
 _LABEL_WORDS_TAIL_RE = _LazyRx(r"(\\?[\"'])?([A-Za-z_][\w.-]*)\\?[\"']?\s*(?::=|=>|[:=])\s*\\?[\"'`]?$")
