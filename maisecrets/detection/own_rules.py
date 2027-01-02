@@ -5,6 +5,7 @@ object. A patch of one of these names on the core does not reach the functions o
 from __future__ import annotations
 
 from .lazy_regex import LazyRx as _LazyRx
+from .value_checks import IBAN_DE_BANK_GROUPS, iban_any_groups
 
 
 # --------------------------------------------------------------- own rules --
@@ -124,6 +125,13 @@ OWN_RULES: list[dict] = [
      "regex": r"(?:(?<![A-Za-z0-9])|(?<=\?[0-9]{2}))[a-z]{2}[0-9]{2}"
               r"(?:[a-z0-9]{11,30}|(?:[ -][a-z0-9]{4}){2,7}(?:[ -][a-z0-9]{1,3})?)"
               r"(?![A-Za-z0-9])"},
+    # an IBAN with its separators off the groups of four (#329, value_checks.IBAN_DE_BANK_GROUPS). A look-ahead
+    # takes the candidate: a rejected one consumes no text, and the vendored rule ran before, so its hits stay
+    {"id": "iban-de-bank-groups", "type": "IBAN", "validator": "iban_grouped", "secret_group": 1,
+     "regex": IBAN_DE_BANK_GROUPS},
+    {"id": "iban-any-grouping", "type": "IBAN", "validator": "iban_grouped", "secret_group": 1,
+     "context": ("iban", "konto", "kontonummer", "bankverbindung", "bank", "account"), "require_context": True,
+     "regex": iban_any_groups()},
     {"id": "email-percent-encoded", "type": "EMAIL", "validator": "person_email_encoded",
      # the @ as %40 in a query string, a form body, an access log (public benchmark, 2026-10-11: 7 addresses
      # passed); scan() keeps it only where an address is expected (_ENCODED_MAIL_CONTEXT_RE). Also the JSON escape

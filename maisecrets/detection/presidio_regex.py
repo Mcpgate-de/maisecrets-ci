@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from .value_checks import _IBAN_GROUP_SEP_UPSTREAM, IBAN_LENGTH, PRESIDIO_GROUP_SEP
+from .value_checks import _IBAN_GROUP_SEP_UPSTREAM, PRESIDIO_GROUP_SEP
 
 # the digits of a phone number after its +: a licence or passport pattern took them from the phone rule. A + right
 # after a letter or a digit is a separator (EDIFACT segments), and a number after it stays a document number
@@ -59,28 +59,12 @@ def _label_consumed(regex: str) -> tuple[str, int]:
     return f"(?i:{label})({regex[i:]})", re.compile(label).groups + 1
 
 
-def _iban_any_groups(sep: str) -> str:
-    """An IBAN of a known country with one separator at any place after the check digits (`DE89 370 400 44 …`, the
-    German bank code groups): Presidio takes a separator only between groups of four, and such an IBAN stayed in the
-    clear (#329). The count of characters is the country's length, so a date or a word after it stays out of the span;
-    each character takes at most one separator, so the cost stays linear. _iban_ok checks such a grouping strictly."""
-    by_len: dict = {}
-    for cc, n in IBAN_LENGTH.items():
-        by_len.setdefault(n, []).append(cc)
-    branches = "|".join(f"(?:{'|'.join(sorted(ccs))})[0-9]{{2}}(?:{sep}?[A-Z0-9]){{{n - 4}}}"
-                        for n, ccs in sorted(by_len.items()))
-    return f"(?=[A-Z]{{2}}[0-9]{{2}}{sep}?[A-Z0-9])(?:{branches})(?![A-Z0-9])"
-
-
 def _presidio_regex(rec_id: str, regex: str) -> str:
     left = PRESIDIO_LEFT_SUBFIELD.get(rec_id)
     if left and regex.startswith(_IBAN_LEFT):
-        regex = regex[len(_IBAN_LEFT):]
+        regex = left + regex[len(_IBAN_LEFT):]
         sep = PRESIDIO_GROUP_SEP.get(rec_id)
-        if not sep:
-            return left + regex
-        # the exact length first: the groups of four can end early on such a grouping (`… 0532 013 000`)
-        return left + "(?:" + _iban_any_groups(sep) + "|" + regex.replace(_IBAN_GROUP_SEP_UPSTREAM, sep) + ")"
+        return regex.replace(_IBAN_GROUP_SEP_UPSTREAM, sep) if sep else regex
     first = PRESIDIO_CARD_FIRST.get(rec_id)
     if first and regex.count(_CARD_FIRST_UPSTREAM) == 1:
         # a Visa number of 19 digits (ISO/IEC 7812 allows 13, 16 and 19): Presidio's groups end at 17 digits, and
