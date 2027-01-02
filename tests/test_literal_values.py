@@ -383,8 +383,9 @@ class TokenFormatTests(unittest.TestCase):
 
 
 class AwsSessionTokenTests(unittest.TestCase):
-    """The STS session token in X-Amz-Security-Token (a presigned URL, a header) is a secret; the other X-Amz-
-    parameters stay text (label-aws-session-token)."""
+    """The STS session token in X-Amz-Security-Token (a presigned URL, a header) is a secret
+    (label-aws-session-token), and so is the signature of a presigned URL (presigned-url-signature); the key id and
+    the other X-Amz- parameters stay text."""
 
     def token(self) -> str:
         return "IQoJb3JpZ2luX2Vj" + b64(rnd(600))
@@ -398,10 +399,47 @@ class AwsSessionTokenTests(unittest.TestCase):
                + "&X-Amz-SignedHeaders=host&X-Amz-Signature=" + sig)
         got = kinds(url)
         self.assertIn(("label-aws-session-token", enc), got)
-        self.assertNotIn(sig, [v for _, v in got], "the signature stays text")
+        self.assertIn(("presigned-url-signature", sig), got, "the signature of a presigned URL is a secret too")
         for text in (f"X-Amz-Security-Token: {tok}", f'headers = {{"x-amz-security-token": "{tok}"}}'):
             with self.subTest(form=text[:22]):
                 self.assertIn(("label-aws-session-token", tok), kinds(text))
+
+    def test_the_signature_of_a_presigned_url_is_a_hit_in_each_query_form(self):
+        sig = "".join(RNG.choice("0123456789abcdef") for _ in range(64))
+        goog = "".join(RNG.choice("0123456789abcdef") for _ in range(512))
+        kid = "AKIA" + "".join(RNG.choice("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567") for _ in range(16))
+        scope = kid + "%2F20270101%2Feu-central-1%2Fs3%2Faws4_request"
+        for text, want in ((f"https://b.s3.amazonaws.com/o?X-Amz-Credential={scope}&X-Amz-Signature={sig}", sig),
+                           (f"curl 'https://b/o?x-amz-signature={sig}&x-amz-expires=60'", sig),
+                           (f'<a href="https://b/o?X-Amz-Expires=60&amp;X-Amz-Signature={sig}">', sig),
+                           (f"https%3A%2F%2Fb%2Fo%3FX-Amz-Expires%3D60%26X-Amz-Signature={sig}", sig),
+                           (f"redirect=https%3A%2F%2Fb%2Fo%3FX-Amz-Signature%3D{sig}%26X-Amz-Expires%3D60", sig),
+                           (f"u=https%253A%252F%252Fb%252Fo%253Fa%253D1%2526X-Amz-Signature%253D{sig}", sig),
+                           (f'{{"url": "https://b/o?X-Amz-Expires=60\\u0026X-Amz-Signature={sig}"}}', sig),
+                           (f'{{"url": "https://b/o?a\\u003d1\\u0026X-Amz-Signature\\u003d{sig}"}}', sig),
+                           (f"https://b/o?X-Amz-Signature={sig.upper()}", sig.upper()),
+                           (f"https://storage.googleapis.com/b/o?X-Goog-Algorithm=GOOG4-RSA-SHA256"
+                            f"&X-Goog-Signature={goog}", goog)):
+            with self.subTest(text=text[:30]):
+                got = kinds(text)
+                self.assertIn(("presigned-url-signature", want), got)
+                self.assertNotIn(kid, [v for _, v in got], "the key id stays text")
+
+    def test_the_signature_of_a_signed_request_a_digest_and_prose_stay_text(self):
+        sig = "".join(RNG.choice("0123456789abcdef") for _ in range(64))
+        for text in (f"Authorization: AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20270101/us-east-1/s3/aws4_request, "
+                     f"SignedHeaders=host;x-amz-date, Signature={sig}",
+                     f"x-amz-content-sha256: {sig}",
+                     f"<X-Amz-Signature>{sig}</X-Amz-Signature>",
+                     f"X-Amz-Signature={sig}",                                  # no query: a log field, a doc
+                     f"https://b/o?X-Amz-Signature={sig[:40]}",                  # too short for a SigV4 signature
+                     f"https://b/o?X-Amz-Signature={sig}g",                      # no boundary after the hex
+                     f"https://b/o?X-Amz-Signature={sig}a",                      # 65 hex: no SigV4 signature
+                     f"https://b/obj;X-Amz-Signature={sig}",                     # a path parameter, no query
+                     "https://b/o?X-Amz-Signature=${SIGNATURE}"):
+            prot = "${SIGNATURE}" if "${" in text else sig[:40] if sig[40:] not in text else sig
+            with self.subTest(text=text[:30]):
+                self.assertEqual([v for _, v in kinds(text) if v in prot or prot in v], [], "no rule takes the value")
 
     def test_a_reference_prose_and_the_other_parameters_stay_text(self):
         k = key(16)

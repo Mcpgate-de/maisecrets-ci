@@ -710,8 +710,14 @@ Four sources, one scanner (`maisecrets/detection/core.py`):
   text.
 - The STS session token of temporary AWS credentials (0.6.16, `label-aws-session-token`): the
   value of `X-Amz-Security-Token` in a presigned URL (percent-encoded) or a header, 100 to 4096
-  characters. The other `X-Amz-` parameters stay text: the key id in `X-Amz-Credential`, the
-  signature, the date.
+  characters. The key id in `X-Amz-Credential` and the date stay text.
+- The signature in the query of a presigned URL (`presigned-url-signature`): the hex value of
+  `X-Amz-Signature` (AWS SigV4, 64 characters) or `X-Goog-Signature` (Google Cloud Storage V4,
+  64 to 1024 characters) after `?`, `&`, `&amp;` or a JSON `\u0026`, also in a URL that is
+  percent-encoded once or twice. Whoever holds the URL can read or write the object until it
+  expires. The signature of a signed request (`Signature=` in an
+  `Authorization` header) is good for that one request and stays text, and so does the value
+  after a bare `X-Amz-Signature=` outside a query.
 - Four token formats with a public prefix that the vendored rulesets lack (0.6.16): the third
   NTLMSSP message in base64 (`Authorization: NTLM TlRMTVNTUAAD…`; the negotiate and challenge
   messages carry no password-derived response and stay text), a NATS nkey seed (`SU…`, 58
