@@ -207,8 +207,8 @@ repository cannot check a quote; the day of the read is the reference.
 - **Twilio Account SID (4b).** The pages read do not call the Account SID public. Read on 2027-01-02:
   - "Twilio API requests", https://www.twilio.com/docs/usage/requests-to-twilio : "use the Account SID as the HTTP
     Basic authentication username and the Auth Token as the password."
-  - What the SID reveals: Twilio REST API, Accounts resource, property `sid`: "A 34 character string that
-    uniquely identifies this resource."
+  - What the SID reveals: "REST API: Accounts", https://www.twilio.com/docs/iam/api/account , property `sid`:
+    "A 34 character string that uniquely identifies this resource."
   - The caution: "Secure your Twilio Credentials", https://www.twilio.com/docs/usage/secure-credentials : "To secure
     your Twilio Account SID and Authentication token, store them in environment variables."
   - Not verified by fetch: the two articles of the Twilio Help Center on the Account SID and on the Auth Token.
