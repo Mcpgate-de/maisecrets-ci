@@ -1,0 +1,44 @@
+# Effect: a word here makes maisecrets mask LESS. Add one when a value is masked wrongly.
+# Format: one entry per line, lower case; a comment line opens a block; each block sorted.
+# an acronym in a camelCase identifier (stsAssumeRoleARN, hasCSRFPolicyCache): its run of capitals counts as no word.
+# Read as _IDENT_ACRONYMS in maisecrets/detection/value_checks.py. It acts only after _short_word_loose called the
+# value an identifier, so it never unmasks a value that _short_word_loose masked.
+api
+arn
+aws
+cli
+cors
+cpu
+csrf
+db
+dns
+dsn
+gcp
+gpu
+html
+http
+https
+iam
+id
+io
+json
+jwt
+kms
+mfa
+oidc
+otp
+pdf
+ram
+saml
+sdk
+sql
+ssh
+ssl
+tls
+ui
+uri
+url
+uuid
+vpc
+xml
+xss

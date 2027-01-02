@@ -804,19 +804,43 @@ class LabelValueTests(unittest.TestCase):
                      "sec§ret: Kubernetes handles it", "sec§ret: Bitwarden stores it",
                      # a class name: a word of code or an identifier, a word with -ier, an acronym in camelCase
                      "sec§ret: BcryptVerifier runs", "sec§ret: HikariConfig is loaded",
-                     "pass§word=myHTTPConnectionPool", "pass§word=myHTTPConnectionPool then"):
+                     "pass§word=myHTTPConnectionPool", "pass§word=myHTTPConnectionPool then",
+                     # two words whose second is known: the head noun of a class or a product name
+                     "sec§ret: KubernetesSecret is mounted", "the sec§ret: KerberosTicket runs first",
+                     "sec§ret: MicrosoftGraph reads it", "pass§word: FirebaseAuth and more",
+                     "sec§ret: KeycloakAdapter runs",
+                     # an acronym of identifier-acronyms in a camelCase identifier
+                     "pass§word=hasCSRFPolicyCache", "pass§word: stsAssumeRoleARN",
+                     "DB_PASS§WORD=getKMSKeyRole; ff"):
             for channel in ("prompt", "tool"):
                 with self.subTest(text=text, channel=channel):
                     self.assertEqual(kinds(text, channel=channel), [])
 
     def test_words_for_half_the_letters_are_the_edge_of_prose(self):
-        # Tool is 4 of 8 letters: text; 4 of 9: a value, with its whole span
-        half, less = "Qzxw" + "Tool", "Qzxwv" + "Tool"
+        # three words and more: Tool and Use are 7 of 14 letters: text; 7 of 15: a value, with its whole span
+        half, less = "Qzxwvbq" + "Tool" + "Use", "Qzxwvbqj" + "Tool" + "Use"
         for channel in ("prompt", "tool"):
             with self.subTest(channel=channel):
                 self.assertEqual(kinds("sec§ret: " + half + " runs", channel=channel), [])
                 self.assertEqual([(m.value, m.start) for m in scan("sec§ret: " + less + " runs", channel=channel)],
                                  [(less, 8)])
+
+    def test_a_random_password_of_two_capitalised_parts_before_more_text_is_a_value(self):
+        # only a known second word makes two words a name; random small letters after each capital make none
+        r = random.Random(3262)
+        values = [r.choice(string.ascii_uppercase) + rnd(5, string.ascii_lowercase, r)
+                  + r.choice(string.ascii_uppercase) + rnd(5, string.ascii_lowercase, r) for _ in range(500)]
+        for channel in ("prompt", "tool"):
+            with self.subTest(channel=channel):
+                self.assertEqual(len(self._missed(values, channel)), 0)
+
+    def test_each_kind_of_known_part_keeps_a_name_text(self):
+        # each case stays text through one check alone: a word of code (elif), a short English word (use), and an
+        # identifier word in the camelCase count (Token, with a lone capital Q that would count as a fourth word)
+        for text in ("sec§ret: Qzxwv" + "Elif runs", "sec§ret: Qzxwv" + "Use runs", "pass§word=qzvQWx" + "Token then"):
+            for channel in ("prompt", "tool"):
+                with self.subTest(text=text, channel=channel):
+                    self.assertEqual(kinds(text, channel=channel), [])
 
     def test_a_password_with_an_acronym_inside_stays_masked_whole(self):
         # the count of camelCase words may only get stricter than before #326: API is an identifier word, and a

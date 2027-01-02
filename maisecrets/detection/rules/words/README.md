@@ -133,6 +133,7 @@ Passwords, keys and tokens: label words, and words that make a value code, prose
 | `passwords/export-login-columns.txt` | more | a column of a password-manager export that holds the login, next to the password column. |
 | `passwords/export-secret-column-pairs.txt` | more | two words of a column name of a password-manager export that together name a secret: api key. |
 | `passwords/export-secret-columns.txt` | more | a column of a password-manager export that holds a secret. |
+| `passwords/identifier-acronyms.txt` | less | an acronym in a camelCase identifier (stsAssumeRoleARN, hasCSRFPolicyCache): its run of capitals counts as no word. |
 | `passwords/identifier-key-words.txt` | less | the word before `key` in the name of a key that is an identifier: file_key (Figma), partition_key, idempotency … |
 | `passwords/identifier-words.txt` | less | a camelCase value with one of these words is an identifier of code, not a passphrase. |
 | `passwords/known-words.txt` | less | words that the English word list lacks: a value made of words is no random secret. |

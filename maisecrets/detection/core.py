@@ -715,10 +715,14 @@ def _known_part(p: str) -> bool:
 
 def _capitalised_prose(v: str) -> bool:
     """A value of _CAPITALISED_WORD_RE cut before more text that starts a sentence or names a class: one word
-    (`Developers, …`), or a value whose known parts (_known_part) hold half its letters or more (`PostToolUse
-    must …`). A random password of letters only can have the shape too, and its parts are no words (#326)."""
+    (`Developers, …`), two words whose second is known (_known_part): the head noun of a class or a product
+    (KubernetesSecret, GitHub), or three words and more whose known parts hold half the letters of the whole value
+    or more (`PostToolUse must …`). A random password of letters only can have the shape too, and its parts are no
+    words (#326)."""
     parts = _CAPITALISED_PART_RE.findall(v)
     if len(parts) == 1 or not english_words():
+        return True
+    if len(parts) == 2 and _known_part(parts[1]):
         return True
     return 2 * sum(len(p) for p in parts if _known_part(p)) >= len(v)
 
