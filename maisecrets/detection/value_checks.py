@@ -817,16 +817,35 @@ def _names_itself(v: str) -> bool:
 _IDENT_WORDS = _words("passwords/identifier-words")
 
 
-def _short_word(v: str) -> bool:
+def _short_word_loose(v: str) -> bool:
     w = v.strip().rstrip(",;})]")
     if w.lower() in _SHORT_WORDS:
         return True
     if not _CAMEL_RE.match(w):
         return False
-    # a run of capitals is a word too (parseHTTPResponse: 3); skipped, a random value of letters read as 3 words (#326)
-    words = [x.lower() for x in re.findall(r"[A-Z]+(?![a-z0-9])|[A-Z]?[a-z0-9]+", w)]
+    words = [x.lower() for x in re.findall(r"[A-Z]?[a-z0-9]+", w)]
     # correctHorseBatteryStaple is a passphrase (final review, 2026-09-30)
     return len(words) <= 3 or any(x in _IDENT_WORDS for x in words)
+
+
+_CAMEL_WORD_RE = _LazyRx(r"[A-Z]?[a-z0-9]+")
+
+
+def _short_word(v: str) -> bool:
+    """A type, a keyword of code or a camelCase identifier. Stricter than _short_word_loose only (#326): each run of
+    capitals that its words skip counts as a word too (abcdeFGhIJk: 5 words, a random value), unless the run is a
+    word of the list, such as an acronym (myHTTPConnectionPool: 3 words, as before)."""
+    if not _short_word_loose(v):
+        return False
+    w = v.strip().rstrip(",;})]")
+    if w.lower() in _SHORT_WORDS or not _CAMEL_RE.match(w):
+        return True
+    words = [x.lower() for x in _CAMEL_WORD_RE.findall(w)]
+    if any(x in _IDENT_WORDS for x in words):
+        return True
+    known = english_words()
+    skipped = [run for run in _CAMEL_WORD_RE.sub(" ", w).split() if run.lower() not in known]
+    return len(words) + len(skipped) <= 3
 
 
 _LOWER_WORDS_RE = _LazyRx(r"[a-z0-9]+(?:[-_.][a-z0-9]+)*")

@@ -801,10 +801,33 @@ class LabelValueTests(unittest.TestCase):
                      "pass§word=ConnectionString from the vault", "sec§ret: SessionStart reads it",
                      "sec§ret: AccessToken expires soon", "pass§word: YourPasswordHere and more",
                      # one capitalised word starts a sentence, a word of the list or not
-                     "sec§ret: Kubernetes handles it", "sec§ret: Bitwarden stores it"):
+                     "sec§ret: Kubernetes handles it", "sec§ret: Bitwarden stores it",
+                     # a class name: a word of code or an identifier, a word with -ier, an acronym in camelCase
+                     "sec§ret: BcryptVerifier runs", "sec§ret: HikariConfig is loaded",
+                     "pass§word=myHTTPConnectionPool", "pass§word=myHTTPConnectionPool then"):
             for channel in ("prompt", "tool"):
                 with self.subTest(text=text, channel=channel):
                     self.assertEqual(kinds(text, channel=channel), [])
+
+    def test_words_for_half_the_letters_are_the_edge_of_prose(self):
+        # Tool is 4 of 8 letters: text; 4 of 9: a value, with its whole span
+        half, less = "Qzxw" + "Tool", "Qzxwv" + "Tool"
+        for channel in ("prompt", "tool"):
+            with self.subTest(channel=channel):
+                self.assertEqual(kinds("sec§ret: " + half + " runs", channel=channel), [])
+                self.assertEqual([(m.value, m.start) for m in scan("sec§ret: " + less + " runs", channel=channel)],
+                                 [(less, 8)])
+
+    def test_a_password_with_an_acronym_inside_stays_masked_whole(self):
+        # the count of camelCase words may only get stricter than before #326: API is an identifier word, and a
+        # value that was masked must stay masked with its whole span
+        v = "qzx" + "API" + "VexNopZuq"
+        for text in ("DB_PASS§WORD=" + v + " ff", 'DB_PASS§WORD="' + v + '" ff', "pass§word: " + v + " ff",
+                     "DB_PASS§WORD=" + v):
+            s = text.replace("§", "").index(v)
+            for channel in ("prompt", "tool"):
+                with self.subTest(text=text, channel=channel):
+                    self.assertEqual([(m.start, m.end) for m in scan(text, channel=channel)], [(s, s + len(v))])
 
     @staticmethod
     def _missed(values: list[str], channel: str) -> list[str]:
@@ -837,12 +860,25 @@ class LabelValueTests(unittest.TestCase):
 
     def test_a_random_password_of_letters_only_before_more_text_is_rarely_missed(self):
         # #326: a run of capitals inside a camelCase shape (abcdeFGhIJ…) counted as no word, so the value read as an
-        # identifier of three words; of this draw next missed 80, this commit 13
+        # identifier of three words; of this draw next missed 80, this commit 11
         r = random.Random(3260)
         values = [rnd(20, string.ascii_letters, r) for _ in range(3000)]
         for channel in ("prompt", "tool"):
             with self.subTest(channel=channel):
-                self.assertLessEqual(len(self._missed(values, channel)), 30)
+                self.assertLessEqual(len(self._missed(values, channel)), 20)
+                # next masked these two whole; a looser count of words lost them
+                for i in (643, 1387):
+                    text = "aa bbb DB_PASS§WORD=" + values[i] + " ff"
+                    s = text.replace("§", "").index(values[i])
+                    self.assertEqual([(m.start, m.end) for m in scan(text, channel=channel)], [(s, s + 20)])
+
+    def test_a_random_password_of_12_letters_before_more_text_is_mostly_found(self):
+        # 100,000 values of 12 letters: next missed 27.3 %, this commit 3.8 %; this draw: next 810, this commit 106
+        r = random.Random(3261)
+        values = [rnd(12, string.ascii_letters, r) for _ in range(3000)]
+        for channel in ("prompt", "tool"):
+            with self.subTest(channel=channel):
+                self.assertLessEqual(len(self._missed(values, channel)), 135)
 
     def test_code_after_a_colon_is_not_a_value(self):
         # `if not token: continue` stored the statement word, and every later text with it was redacted,

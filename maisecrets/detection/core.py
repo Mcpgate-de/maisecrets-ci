@@ -705,14 +705,22 @@ _CAPITALISED_PART_RE = _LazyRx(r"[A-Z][a-z]+")
 _SHORT_EN_WORDS = _words("passwords/short-english-words")
 
 
+def _known_part(p: str) -> bool:
+    """A part of a capitalised name that is a word: of the word list, a short English word, a word of code or of an
+    identifier (HikariConfig), or a word that ends in -ier for -y (BcryptVerifier)."""
+    low = p.lower()
+    return (low in _SHORT_EN_WORDS or low in _IDENT_WORDS or is_code_word(p) or _dictionary_word(p)
+            or low.endswith("ier") and low[:-3] + "y" in english_words())
+
+
 def _capitalised_prose(v: str) -> bool:
-    """A value of _CAPITALISED_WORD_RE cut before more text that starts a sentence: one word (`Developers, …`), or
-    words for half its letters or more (`PostToolUse must …`). A random password of letters only can have the shape
-    too (Kv, Xkq, Oif, …: 1 in 220 of 20 letters), and its parts are no words (#326)."""
+    """A value of _CAPITALISED_WORD_RE cut before more text that starts a sentence or names a class: one word
+    (`Developers, …`), or a value whose known parts (_known_part) hold half its letters or more (`PostToolUse
+    must …`). A random password of letters only can have the shape too, and its parts are no words (#326)."""
     parts = _CAPITALISED_PART_RE.findall(v)
     if len(parts) == 1 or not english_words():
         return True
-    return 2 * sum(len(p) for p in parts if p.lower() in _SHORT_EN_WORDS or _dictionary_word(p)) >= len(v)
+    return 2 * sum(len(p) for p in parts if _known_part(p)) >= len(v)
 
 
 # the stops of a sentence after an unquoted value (the regex never ends a value on a comma)
