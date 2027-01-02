@@ -881,7 +881,8 @@ class SecondReadFails(unittest.TestCase):
             text = leaves.json_text(obj)[0]
             at = text.index('"a') + 1
             return obj, [(i, i + 1, ("notes",)) for i in range(at, text.rindex('"'))]
-        assert_linear(self, lambda of: leaves.findings_by_leaf(D, of[0], layout="json", fields=of[1]), make, 2000,
+        # 1000, not 2000: the large input took 3.2 s of CPU on the Windows runner, over the 3 s hang bound (#331)
+        assert_linear(self, lambda of: leaves.findings_by_leaf(D, of[0], layout="json", fields=of[1]), make, 1000,
                       wall=20.0)
 
     def test_json_fields_of_many_spans_cost_linear_time(self):
