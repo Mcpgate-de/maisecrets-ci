@@ -191,7 +191,8 @@ class RuleLoaderTests(unittest.TestCase):
         self.assertLess(pos["iban"], pos["email"])
         n = len(detect.LITERAL_RULES)   # the label and literal rules run last: they take only what no rule took
         self.assertEqual(ids[-n:], [d["id"] for d in detect.LITERAL_RULES])
-        self.assertEqual(ids[-n - 4:-n], ["email", "iban-lowercase", "email-percent-encoded", "phone"])
+        self.assertEqual(ids[-n - 6:-n], ["email", "iban-lowercase", "iban-de-bank-groups", "iban-any-grouping",
+                                          "email-percent-encoded", "phone"])
         self.assertIs(detect.rules(), detect.rules())
 
     def test_a_broken_config_falls_back_to_the_default_regions(self):
@@ -2129,3 +2130,187 @@ class AuthSchemeAnyCaseTests(unittest.TestCase):
                 got = [k for k, _v in kinds(text, channel="tool")]
                 self.assertNotIn("auth-scheme", got)
                 self.assertNotIn("auth-scheme-any-case", got)
+
+
+def _grouped(s: str, sizes) -> str:
+    out, i = [], 0
+    for n in sizes:
+        out.append(s[i:i + n])
+        i += n
+    assert i == len(s), (sizes, len(s))
+    return " ".join(out)
+
+
+class IbanInAnyGroupingTests(unittest.TestCase):
+    """#329: an IBAN with a separator off the groups of four (the German bank code groups 3-3-2) was never found,
+    although its length and its check digits were right. Every IBAN here is built at run time."""
+    BLZ = "".join(str((3 * i + 5) % 10) for i in range(8))          # a synthetic bank code, 8 digits
+    ACCOUNT = "0" + "".join(str((7 * i + 2) % 10) for i in range(9))  # a synthetic account number, 10 digits
+    DE = iban_complete("DE", BLZ + ACCOUNT)
+    GB = iban_complete("GB", "ABCD" + "".join(str((i * 5 + 1) % 10) for i in range(14)))
+    DE_GROUPS = ((4, 3, 3, 2, 4, 3, 3), (4, 4, 2, 4, 4, 4), (4, 8, 10), (4, 3, 3, 2, 10), (4, 2, 2, 4, 4, 6))
+
+    @staticmethod
+    def bad(iban: str) -> str:
+        return iban[:2] + f"{(int(iban[2:4]) + 1) % 100:02d}" + iban[4:]
+
+    def iban_hits(self, text: str, channel: str = "prompt") -> list:
+        return [text[m.start:m.end] for m in detect.Detector().findings(text, channel) if m.type == "IBAN"]
+
+    def test_the_german_bank_code_groups_are_found_after_a_label_and_in_prose(self):
+        self.assertEqual(len(self.DE), detect.IBAN_LENGTH["DE"])
+        g = _grouped(self.DE, (4, 3, 3, 2, 4, 3, 3))
+        for text in ("IBAN: " + g, "Bitte an " + g + " zahlen", g, "Konto " + g + ".", "(" + g + ")"):
+            for channel in ("prompt", "tool"):
+                with self.subTest(text=text, channel=channel):
+                    self.assertEqual(self.iban_hits(text, channel), [g])
+                    self.assertEqual([m.type for m in scan(text, channel=channel)], ["IBAN"])
+
+    def test_other_groupings_are_found_whole(self):
+        for sizes in self.DE_GROUPS:
+            g = _grouped(self.DE, sizes)
+            for sep in (" ", "-", "\u00a0"):
+                text = "IBAN " + g.replace(" ", sep) + " bitte"
+                with self.subTest(sizes=sizes, sep=repr(sep)):
+                    self.assertEqual(self.iban_hits(text), [g.replace(" ", sep)])
+        g = _grouped(self.GB, (4, 4, 6, 8))   # the bank code in letters, then the sort code and the account
+        self.assertEqual(self.iban_hits("account " + g + " thanks"), [g])
+
+    def test_a_wrong_check_digit_stays_clear_in_every_grouping(self):
+        for iban in (self.DE, self.GB):
+            for sizes in self.DE_GROUPS + ((4, 4, 6, 8),):
+                if sum(sizes) != len(iban):
+                    continue
+                text = "IBAN: " + _grouped(self.bad(iban), sizes)
+                with self.subTest(text=text):
+                    self.assertEqual(self.iban_hits(text), [])
+                    self.assertEqual(self.iban_hits(text, "tool"), [])
+
+    def test_a_list_of_numbers_or_words_in_capitals_is_no_iban(self):
+        digits = "".join(str((i * 7 + 3) % 10) for i in range(18))
+        ones = iban_complete("DE", digits)
+        words = iban_complete("GB", "THISISALOUDREMARK" + "S")
+        for text in ("values " + " ".join(ones[:4]) + " " + " ".join(ones[4:]),    # groups of one digit
+                     "ref " + ones[:4] + " " + " ".join(ones[4:]),
+                     "NOTE " + _grouped(words, (4, 4, 2, 5, 7)),                    # letters past the bank code
+                     "DE12 " + " ".join(str(i % 10) for i in range(400)),
+                     "DE12 " + " ".join("%03d" % i for i in range(300))):
+            with self.subTest(text=text[:40]):
+                self.assertEqual(self.iban_hits(text), [])
+                self.assertEqual(self.iban_hits(text, "tool"), [])
+
+    def test_a_date_or_a_phone_number_next_to_it_stays_out_of_the_span(self):
+        g = _grouped(self.DE, (4, 3, 3, 2, 4, 3, 3))
+        for after in (" 12.03.2026", " 030 1234567", " 12 34", " 2026", " DE", " zahlen bis 12.03."):
+            text = "IBAN: " + g + after
+            with self.subTest(after=after):
+                self.assertEqual(self.iban_hits(text), [g])
+        text = "am 12.03.2026 an " + g + " und 030 1234567"
+        self.assertEqual(self.iban_hits(text), [g])
+
+    def test_the_record_scan_finds_it_in_both_layouts(self):
+        from maisecrets.detection import leaves
+        g = _grouped(self.DE, (4, 3, 3, 2, 4, 3, 3))
+        for obj in ({"iban": g}, {"note": "Bitte an " + g + " zahlen"}, {"rows": [{"konto": g, "betrag": 12}]}):
+            for layout in ("lines", "json"):
+                for channel in ("tool", "prompt"):
+                    got = [leaf.value[m.start:m.end] for leaf, m in
+                           leaves.findings_by_leaf(detect.Detector(), obj, channel, layout=layout) if m.type == "IBAN"]
+                    with self.subTest(obj=list(obj), layout=layout, channel=channel):
+                        self.assertEqual(got, [g])
+
+    def test_the_grouping_check_wants_the_country_length_and_no_group_of_one(self):
+        ok = detect.VALIDATORS["iban_grouped"]
+        self.assertTrue(ok(_grouped(self.DE, (4, 3, 3, 2, 4, 3, 3))))
+        self.assertFalse(ok(_grouped(self.DE, (4, 3, 3, 2, 4, 3, 2, 1))))   # a group of one
+        self.assertFalse(ok(_grouped(self.DE, (4, 4, 4, 4, 4, 2))))         # the vendored rule's own forms
+        self.assertFalse(ok(self.DE))
+        longer = iban_complete("DE", self.BLZ + self.ACCOUNT + "7")       # check digits right, 23 characters
+        self.assertTrue(detect._iban_ok(longer))                           # the vendored check takes it
+        self.assertFalse(ok(_grouped(longer, (4, 3, 3, 2, 4, 3, 4))))
+        self.assertEqual(self.iban_hits("IBAN: " + _grouped(longer, (4, 3, 3, 2, 4, 3, 4))), [])
+
+    def test_letters_after_the_bank_code_digits_stay_clear(self):
+        # Gate B, m1: the check digits and the length are right; only the place of the letters refuses it
+        gb = iban_complete("GB", "12" + "AB" + "".join(str((i * 3 + 2) % 10) for i in range(14)))
+        self.assertEqual(len(gb), detect.IBAN_LENGTH["GB"])
+        self.assertTrue(detect._iban_ok(gb))
+        g = _grouped(gb, (4, 3, 3, 4, 4, 4))
+        self.assertEqual(self.iban_hits("IBAN: " + g + " fertig"), [])
+        self.assertEqual(self.iban_hits("IBAN: " + g + " fertig", "tool"), [])
+
+    def test_a_digit_or_letter_right_after_the_account_gives_no_cut_span(self):
+        # Gate B, m8: the first 22 characters are a right IBAN; the account goes on with no separator
+        g = _grouped(self.DE, (4, 3, 3, 2, 10))
+        for tail in ("5", "55", "X", "x7"):
+            for head in ("Zeile ", "IBAN: "):
+                text = head + g + tail + " fertig"
+                with self.subTest(text=text):
+                    self.assertEqual(self.iban_hits(text), [])
+                    self.assertEqual(self.iban_hits(text, "tool"), [])
+
+    def test_a_rejected_candidate_hides_no_later_iban(self):
+        # Gate A: a candidate off the groups of four that fails its check took the start of the IBAN behind it
+        four = _grouped(self.DE, (4, 4, 4, 4, 4, 2))
+        for head in ("DE12 123 5670123 ", "DE12 123 456 78 ", "IBAN DE12 123 456 78 901 "):
+            text = head + four
+            for channel in ("prompt", "tool"):
+                with self.subTest(head=head, channel=channel):
+                    self.assertEqual(self.iban_hits(text, channel), [four])
+            from maisecrets.detection import leaves
+            for layout in ("lines", "json"):
+                got = [leaf.value[m.start:m.end] for leaf, m in
+                       leaves.findings_by_leaf(detect.Detector(), {"x": text}, "tool", layout=layout)
+                       if m.type == "IBAN"]
+                self.assertEqual(got, [four])
+        # a later IBAN that only the new rule finds: the rejected candidate runs into it
+        at = _grouped(iban_complete("AT", "".join(str((i * 7 + 4) % 10) for i in range(16))), (4, 3, 3, 4, 6))
+        for head in ("IBAN AT12 34 ", "IBAN: DE12 123 456 ", "IBAN AT12 "):
+            with self.subTest(head=head):
+                self.assertEqual(self.iban_hits(head + at), [at])
+
+    def test_what_the_vendored_rule_finds_at_the_same_start_stays(self):
+        # Gate A: a 24-character AT value that the vendored rule takes; the new rule's 20-character candidate at the
+        # same start failed and took the hit with it
+        at = iban_complete("AT", "".join(str((i * 3 + 1) % 10) for i in range(20)))
+        self.assertEqual(len(at), 24)
+        four = _grouped(at, (4, 4, 4, 4, 4, 4))
+        for text, want in (("IBAN " + four, four), ("Konto " + at, at), (four + " und mehr", four)):
+            with self.subTest(text=text):
+                self.assertEqual(self.iban_hits(text), [want])
+
+    def test_a_date_never_gives_the_last_digits(self):
+        # Gate A: the day of a date that starts before the country length is reached closed the count
+        acct = self.ACCOUNT[:8] + "12"
+        iban = iban_complete("DE", self.BLZ + acct)
+        body = _grouped(iban, (4, 3, 3, 2, 4, 4, 2))[:-2]
+        for text in ("Bitte an " + body + "12.03.2026 zahlen", "IBAN: " + body + "12/03/2026",
+                     "IBAN: " + body + "12:30 Uhr"):
+            with self.subTest(text=text):
+                self.assertEqual(self.iban_hits(text), [])
+                self.assertEqual(self.iban_hits(text, "tool"), [])
+
+    def test_another_grouping_needs_an_account_word_on_its_line(self):
+        at = iban_complete("AT", "".join(str((i * 7 + 4) % 10) for i in range(16)))
+        g = _grouped(at, (4, 3, 3, 4, 6))
+        de = _grouped(self.DE, (4, 4, 2, 4, 4, 4))
+        for value in (g, de):
+            with self.subTest(value=value):
+                self.assertEqual(self.iban_hits("Zeile " + value + " fertig"), [])
+                self.assertEqual(self.iban_hits("Konto\n" + value), [])   # the word on the line before
+                for label in ("IBAN: ", "Kontonummer ", "Bankverbindung: ", "account no. ", "bank "):
+                    self.assertEqual(self.iban_hits(label + value + " fertig"), [value])
+                self.assertEqual(self.iban_hits("IBAN " + "x" * 40 + " " + value), [])   # the word too far
+        # the German bank code groups need no word
+        self.assertEqual(self.iban_hits("Zeile " + _grouped(self.DE, (4, 3, 3, 2, 10)) + " fertig"),
+                         [_grouped(self.DE, (4, 3, 3, 2, 10))])
+
+    def test_long_spaced_digit_runs_scan_in_linear_time(self):
+        from _timing import assert_linear
+        assert_linear(self, lambda t: detect.findings(t, channel="tool"),
+                      lambda n: "DE89 " + " ".join(str(i % 10) for i in range(n // 2)), 64000)
+        assert_linear(self, lambda t: detect.findings(t, channel="tool"),
+                      lambda n: " ".join("%02d" % (i % 100) for i in range(n // 3)), 64000)
+        g = _grouped(self.DE, (4, 3, 3, 2, 4, 3, 3)) + " "
+        assert_linear(self, lambda t: detect.findings(t, channel="tool"),
+                      lambda n: (g * (n // len(g) + 1))[:n], 64000)

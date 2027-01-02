@@ -99,7 +99,8 @@ from .value_checks import (  # noqa: F401
     RESERVED_WORD_RULES, is_reserved_word, reserved_word_spellings, unquoted_reserved_word, _unquoted_reserved_word,
     _a_version, _a_dotted_date_time, _LABEL_WORDS_TAIL_RE, _bitlocker_key_ok,
     _re2_to_python, _POSIX_CLASSES, shannon_entropy, ENTROPY_BY_ALPHABET, ENTROPY_BY_ALPHABET_RULES, _B62, _ALPHABETS,
-    alphabet_of, _base64_of_text, _entropy_ok, _luhn_ok, IBAN_LENGTH, _iban_ok, _RESOLVER_IPS, _public_ip,
+    alphabet_of, _base64_of_text, _entropy_ok, _luhn_ok, IBAN_LENGTH, _iban_ok, _iban_grouped_ok, _RESOLVER_IPS,
+    _public_ip,
     _IBAN_GROUP_SEP_UPSTREAM, PRESIDIO_GROUP_SEP, token_count, digit_label, more_careful,
     _de_tax_id_ok, _de_social_security_ok, _de_health_insurance_ok, _de_lanr_ok, _de_vat_id_ok, _B64_PEM_PRIVATE_RE,
     _OPENSSH_MAGIC, _pem_body_ok, _B64_LINE_RE, _B64_PEM_STARTS, _b64_needles, _PRIVATE_KEY_NEEDLES, _PEM_END_RE,
@@ -601,6 +602,7 @@ VALIDATORS = {
     "luhn": lambda v: _luhn_ok(re.sub(r"\D", "", v)),
     "bitlocker_key": _bitlocker_key_ok,
     "iban": _iban_ok,
+    "iban_grouped": _iban_grouped_ok,
     "public_ip": _public_ip,
     "not_placeholder": lambda v: v.lower() not in {"placeholder", "changeme", "redacted", "example"}
     and not v.startswith("<"),
@@ -680,7 +682,7 @@ PRESIDIO_NO_DATE = frozenset({"us-bank"})
 # numbers in Nemotron, mostly table rows whose label is the header line above. 30 characters lost 251 there; across
 # lines took 948 false alarms back for 25. It needs the card fix: before it, 681 Mendeley card numbers were found only
 # by this rule (docs/BENCHMARKS.md, "Rule changes measured with Benchmark V1")
-PRESIDIO_LABEL_BEFORE = {"us-bank": 60}
+PRESIDIO_LABEL_BEFORE = {"us-bank": 60, "iban-any-grouping": 30}   # the account word on the line of the IBAN (#329)
 # A driver license written in hyphenated groups (Wisconsin A123-4567-8901-23, Illinois A123-4567-8901): Presidio's
 # pattern ends at a word boundary, so it took the letter and the first digits and left the rest in the clear
 # (Benchmark V1, Gretel dev: 114 licenses with 11 of 15 characters unmasked). The hit takes up to four following
