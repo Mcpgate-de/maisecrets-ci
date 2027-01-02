@@ -191,7 +191,7 @@ In Claude Code, maisecrets also loads a mod, `claude-mod/maisecrets-mod.mjs`. Th
 - **Administering it:** [docs/ADMIN.md](docs/ADMIN.md).
 - **How it works:** [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md), and what is defended:
   [docs/THREAT-MODEL.md](docs/THREAT-MODEL.md).
-- **What is masked and what stays text:** [docs/VALUE-CLASSES.md](docs/VALUE-CLASSES.md).
+- **Value groups:** [docs/VALUE-CLASSES.md](docs/VALUE-CLASSES.md).
 - **Known gaps:** [docs/KNOWN-GAPS.md](docs/KNOWN-GAPS.md).
 - **Clients:** [docs/CLIENTS.md](docs/CLIENTS.md).
 - **Benchmarks:** [mcpgate.de/maisecrets/built-to-be-checked](https://mcpgate.de/maisecrets/built-to-be-checked/);

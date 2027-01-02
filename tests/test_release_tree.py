@@ -155,6 +155,7 @@ class ReleaseTreeTests(unittest.TestCase):
                       "docs/DETECTION.md", "docs/PYPI.md",
                       # the user documents by reader, linked from the README on GitHub
                       "docs/USING.md", "docs/ADMIN.md", "docs/HOW-IT-WORKS.md", "docs/KNOWN-GAPS.md",
+                      "docs/VALUE-CLASSES.md",
                       # what each client protects per data flow (#159), read on GitHub
                       "docs/PROTECTION-MATRIX.md",
                       # the rule source of betterleaks.json; the detector reads only the JSON
